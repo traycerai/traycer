@@ -53,7 +53,6 @@ export function useFirstTaskBot(epicId: string): TaskBotSummary | null {
               activeWorkers: 0,
             },
             threads: [],
-            archivedThreadIds: [],
             failedHostIds: [],
             archivedThreads: [],
           },

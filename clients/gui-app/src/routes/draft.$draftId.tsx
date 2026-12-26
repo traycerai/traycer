@@ -11,5 +11,7 @@ import { DraftRoute } from "./draft-route-components";
  * store, redirect to `/`, then the snapshot would arrive too late.
  */
 export const Route = createFileRoute("/draft/$draftId")({
+  // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
+  codeSplitGroupings: [],
   component: DraftRoute,
 });

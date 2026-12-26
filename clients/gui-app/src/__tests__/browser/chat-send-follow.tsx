@@ -1432,6 +1432,7 @@ export function Fixture(): ReactElement {
             <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                teamChat={false}
                 workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 layoutHandleRef={null}
@@ -1464,7 +1465,6 @@ export function Fixture(): ReactElement {
                 backgroundItems={state.backgroundItems}
                 scrollRequest={scroll}
                 onScrollRequestSettled={sampleNoop}
-                surfaceVisible
                 systemOverlayActive={false}
                 getMessageActions={() => null}
                 nextStepActions={{ canSend: false, onSend: () => false }}

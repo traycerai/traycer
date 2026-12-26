@@ -10,7 +10,7 @@ import {
 } from "@traycer/protocol/host/host-inventory";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { DesktopMainStreamRpcRegistry } from "@traycer/protocol/host/desktop-main-streams";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -57,7 +57,7 @@ export interface HostInventoryStreamCallbacks {
 }
 
 export interface HostInventoryStreamClientOptions {
-  readonly wsStreamClient: IHostStreamClient<DesktopMainStreamRpcRegistry>;
+  readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   readonly callbacks: HostInventoryStreamCallbacks;
 }
 

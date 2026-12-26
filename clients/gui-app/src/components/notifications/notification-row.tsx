@@ -42,6 +42,7 @@ import {
   NotificationMarkDot,
   type NotificationMarkDotTone,
 } from "@/components/notifications/notification-chat-mark";
+import { NotificationServiceMark } from "@/components/notifications/notification-service-mark";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { useHeadingFocusOnRemoval } from "@/components/notifications/use-heading-focus-on-removal";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -62,6 +63,7 @@ import {
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
+import { EPIC_ACCESS_LOST_ID_PREFIX } from "@/stores/notifications/app-local-notifications-store";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
@@ -209,6 +211,19 @@ function blockDepartingKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
   event.stopPropagation();
 }
 
+function isEpicAccessLostRow(row: MergedNotificationRow): boolean {
+  return (
+    row.source === "app-local" &&
+    row.sourceId.startsWith(EPIC_ACCESS_LOST_ID_PREFIX)
+  );
+}
+
+function isFromRowControl(event: MouseEvent<HTMLLIElement>): boolean {
+  return (
+    event.target instanceof Element && event.target.closest("button") !== null
+  );
+}
+
 function handleNotificationRowKeyDown(
   event: KeyboardEvent<HTMLLIElement>,
   canActivate: boolean,
@@ -351,6 +366,8 @@ export const NotificationRow = memo(function NotificationRow(
   // Same condition the navigable body button renders under, so keyboard
   // activation of a focused row and a click on that button are the same act.
   const canActivate = !leaving && isNavigable && !originUnavailable;
+  // The lost-access entry leads nowhere: pressing it only marks it read.
+  const acknowledgesOnPress = !leaving && !isRead && isEpicAccessLostRow(row);
 
   return (
     <m.li
@@ -375,9 +392,19 @@ export const NotificationRow = memo(function NotificationRow(
       // stop: Tab order still runs through the row's controls only.
       tabIndex={-1}
       onClickCapture={leaving ? blockDepartingClick : undefined}
+      onClick={(event) => {
+        if (acknowledgesOnPress && !isFromRowControl(event)) {
+          handleRowAcknowledge(row);
+        }
+      }}
       onKeyDownCapture={leaving ? blockDepartingKeyDown : undefined}
       onKeyDown={(event) =>
-        handleNotificationRowKeyDown(event, canActivate, row, props.onActivate)
+        handleNotificationRowKeyDown(
+          event,
+          canActivate || acknowledgesOnPress,
+          row,
+          acknowledgesOnPress ? handleRowAcknowledge : props.onActivate,
+        )
       }
       ref={bindRow}
       data-index={virtual?.index}
@@ -406,7 +433,12 @@ export const NotificationRow = memo(function NotificationRow(
           badge={
             markDot === null ? null : <NotificationMarkDot tone={markDot} />
           }
-          fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+          fallback={
+            <NotificationServiceMark
+              payload={row.payload}
+              fallback={<Icon className={cn("size-4", glyph.colorClassName)} />}
+            />
+          }
         />
       </span>
       <NotificationRowWithInlineControls
@@ -801,9 +833,9 @@ function notificationRowGlyph(row: MergedNotificationRow): RowGlyph {
 
 /**
  * The dot a notification's chat mark wears, as the sidebar marks a task:
- * red for a failure (a stalled agent included), amber for a pending prompt
- * still waiting on the person, and none for anything else, a finished turn
- * or an answered prompt included.
+ * red for a failure (a stalled agent and a bot's post that still did not go
+ * out included), amber for a pending prompt still waiting on the person, and
+ * none for anything else, a finished turn or an answered prompt included.
  */
 function notificationMarkDotTone(
   row: MergedNotificationRow,
@@ -812,6 +844,7 @@ function notificationMarkDotTone(
     return "failed";
   }
   if (row.resolvedAt !== null || row.hostKind === null) return null;
+  if (row.botService?.cause === "post_failed") return "failed";
   return HOST_NOTIFICATION_PENDING_PROMPT_KINDS.includes(row.hostKind)
     ? "needs-you"
     : null;
@@ -837,6 +870,7 @@ const HOST_KIND_GLYPHS: Record<
   "interview.requested": NEUTRAL_BELL,
   "feedback.drafted": NEUTRAL_BELL,
   "request.opened": NEUTRAL_BELL,
+  "bot.service": NEUTRAL_BELL,
   "workspace.operation.failed": FAILED_CHAT,
   // Only reachable for an `info` row: the severity branches above already
   // claim every `done`/`failure`/`needs_action` host-operation row, and the
@@ -882,6 +916,10 @@ const HOST_KIND_GLYPHS: Record<
   "setup.image.failed": FAILED_CHAT,
   // Waits for the reader to save it, as an invitation waits for an answer.
   "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  "bot.told": NEUTRAL_BELL,
+  "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
+  // Drawn only for a service this build has no mark for.
+  "connector.request.ended": NEUTRAL_BELL,
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,
   "secret.export.minted": NEUTRAL_BELL,

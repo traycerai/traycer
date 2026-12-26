@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -78,13 +79,14 @@ export function useChatComposerPrestart(input: {
     hostId,
     chatId,
   );
+  const presence = useSurfacePresence(focused);
   const deferredChatIdRef = useRef<string | null>(null);
   const deferPrestart = useCallback(() => {
     deferredChatIdRef.current = chatId;
   }, [chatId]);
   const requestPrestart = useCallback(
     (settings: ChatRunSettings) => {
-      if (!focused) return;
+      if (!presence.isOnScreen()) return;
       if (resting) {
         deferredChatIdRef.current = chatId;
         return;
@@ -117,7 +119,7 @@ export function useChatComposerPrestart(input: {
       });
     },
     [
-      focused,
+      presence,
       resting,
       storedDraft,
       epicId,
@@ -130,13 +132,19 @@ export function useChatComposerPrestart(input: {
     ],
   );
   useEffect(() => {
-    if (!prestartReady || deferredChatIdRef.current !== chatId) return;
-    if (!draftHasText && !draftHasImages) {
-      deferredChatIdRef.current = null;
-      return;
-    }
-    requestPrestart(settingsFromDerived(toolbarStore.getState()));
+    if (!prestartReady) return;
+    // Asked again when the chat comes back on screen, too.
+    return presence.during(() => {
+      if (deferredChatIdRef.current !== chatId) return undefined;
+      if (!draftHasText && !draftHasImages) {
+        deferredChatIdRef.current = null;
+        return undefined;
+      }
+      requestPrestart(settingsFromDerived(toolbarStore.getState()));
+      return undefined;
+    });
   }, [
+    presence,
     prestartReady,
     draftHasImages,
     draftHasText,

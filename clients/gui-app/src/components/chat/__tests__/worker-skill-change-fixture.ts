@@ -31,8 +31,11 @@ export function laidInto(
   changes: readonly WorkerSkillChange[],
   window: TranscriptWindow | null,
 ): readonly ChatMessage[] {
+  const focused = window !== null && window.focused !== null;
   return withWorkerSkillChanges(
     rows,
-    workerSkillChangesByTurn(changes, rows, window),
+    workerSkillChangesByTurn(changes, rows, window, focused),
+    window,
+    focused,
   );
 }

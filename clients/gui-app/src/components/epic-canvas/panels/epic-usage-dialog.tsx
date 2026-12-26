@@ -43,7 +43,7 @@ import {
   useTaskSandboxList,
   type SandboxReporting,
 } from "@/hooks/usage-analytics/use-task-sandbox-list";
-import { TASK_SANDBOX_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { SANDBOX_USAGE_PAGE_ROWS } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import {
   useTaskSandboxRows,
   type TaskSandboxRows,
@@ -58,10 +58,8 @@ import { UsageHarnessSplit } from "@/components/usage-analytics/usage-harness-sp
 import { UsageStatTiles } from "@/components/usage-analytics/usage-stat-tiles";
 import { UsageWindowPicker } from "@/components/usage-analytics/usage-window-picker";
 import { UsageExportImageActions } from "@/components/usage-analytics/usage-export-image-actions";
-import {
-  UsageDialogFrame,
-  USAGE_DIALOG_SHEET_CLASSES,
-} from "@/components/usage-analytics/usage-dialog-frame";
+import { UsageDialogFrame } from "@/components/usage-analytics/usage-dialog-frame";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import {
   UsageDialogEmpty,
   UsageDialogErrorState,
@@ -236,7 +234,7 @@ export function EpicUsageDialog(props: EpicUsageDialogProps): ReactNode {
         // carried `sm:max-w-lg`).
         className={cn(
           "flex h-[min(88dvh,46rem)] w-[min(92vw,48rem)] min-w-0 flex-col overflow-hidden sm:max-w-3xl",
-          USAGE_DIALOG_SHEET_CLASSES,
+          PHONE_SHEET_CLASSES,
           "max-[28rem]:h-[94dvh]",
         )}
         data-phone-sheet=""
@@ -333,7 +331,7 @@ function EpicUsageContentBody(props: EpicUsageContentBodyProps): ReactNode {
     epicId: props.epicId,
     windowDays: props.windowDays,
     sortBy: "charge",
-    pageRows: TASK_SANDBOX_PAGE_ROWS,
+    pageRows: SANDBOX_USAGE_PAGE_ROWS,
     enabled: props.open,
     reporting: props.reporting,
   });

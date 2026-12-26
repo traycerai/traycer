@@ -3,6 +3,11 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  failedRowAt,
+  rateLimit,
+  settledRow,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
@@ -11,6 +16,15 @@ import {
   type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
+import {
+  DENSE_INDEX,
+  DENSE_INDEX_UNLOADED_NONE,
+  focusedListRows,
+  NOW,
+  UNSEEN,
+  WHOLE_INDEX,
+  type FocusedIndexChat,
+} from "@/components/courier/__tests__/courier-focused-index-fixture";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
@@ -36,6 +50,7 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       now: AT,
       unseen: null,
       greetedAt: null,
+      teamChat: false,
       group: false,
       authors: null,
       viewerUserId: null,
@@ -60,6 +75,22 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...decided, request: stampOf("request-1", null, null) }),
     ).toBeNull();
   });
+
+  it.each(["notice first", "error first"])(
+    "draws none under a failure routing could not save, written %s",
+    (order) => {
+      const failed = settledRow(failedRowAt(1, 0, rateLimit(1)), 1);
+      const segments =
+        order === "notice first"
+          ? failed.segments
+          : failed.segments.toReversed();
+      const { cardRunTime } = courierThreadMarks(
+        [row({ ...failed, segments })],
+        CONTEXT,
+      );
+      expect(cardRunTime.size).toBe(0);
+    },
+  );
 
   it("keeps the run's own time under an approval without a request, an interview and any other card", () => {
     const interview: MessageSegment = {
@@ -96,6 +127,32 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
   });
+
+  it("keeps the run's own time under a post drawn as its line alone, not under one with a bubble", () => {
+    const post = (markdown: string, files: string[]): MessageSegment => ({
+      id: "post",
+      kind: "text",
+      markdown,
+      isStreaming: false,
+      connectorPost: {
+        sendId: "send-1",
+        provider: "slack",
+        place: { id: "C-eng", name: "#eng", kind: "public" },
+        thread: null,
+        status: "posted",
+        cause: null,
+        reason: null,
+        dismissed: false,
+        text: markdown === "" ? null : markdown,
+        files,
+        url: null,
+      },
+    });
+
+    expect(cardTimeUnder(post("", []))).not.toBeNull();
+    expect(cardTimeUnder(post("Deployed.", []))).toBeNull();
+    expect(cardTimeUnder(post("", ["report.pdf"]))).toBeNull();
+  });
 });
 
 /** Ten in the morning, local, on a fixed day. */
@@ -107,6 +164,7 @@ const CONTEXT: CourierMarksContext = {
   now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
   unseen: null,
   greetedAt: START,
+  teamChat: false,
   group: false,
   authors: null,
   viewerUserId: null,
@@ -283,14 +341,24 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ]);
   });
 
+  function recovered(id: string): MessageSegment {
+    return {
+      kind: "text",
+      id,
+      markdown: id,
+      isStreaming: false,
+      externalReply: { sendId: id, status: "posted" },
+    };
+  }
+
   it("counts the unseen bubbles and puts the New line above the first of them", () => {
     const marks = courierThreadMarks(
       [
         row(person(0, START)),
-        row(bot(1, START + MINUTE, [text("seen")])),
+        row(bot(1, START + MINUTE, [recovered("seen")])),
         row(person(2, START + 2 * MINUTE)),
-        row(bot(3, START + 3 * MINUTE, [text("a"), text("b")])),
-        row(bot(4, START + 4 * MINUTE, [text("c")])),
+        row(bot(3, START + 3 * MINUTE, [recovered("a"), recovered("b")])),
+        row(bot(4, START + 4 * MINUTE, [recovered("c")])),
       ],
       {
         ...CONTEXT,
@@ -308,7 +376,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ...CONTEXT,
     unseen: { after: START + MINUTE, upTo: START + 3 * MINUTE },
   };
-  const unseenReply = row(bot(2, START + 2 * MINUTE, [text("new")]));
+  const unseenReply = row(bot(2, START + 2 * MINUTE, [recovered("new")]));
 
   it("counts only loaded bubbles, as a floor, with a row not loaded after the last seen one", () => {
     const marks = courierThreadMarks(
@@ -333,16 +401,45 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ["bot bubble", row(bot(0, START, [text("seen")]))],
     ["person's message", row(person(0, START))],
   ])(
-    "counts exactly when a seen %s follows the only row not loaded",
+    "keeps a gap unknown when a seen %s follows the only row not loaded",
     (_label, seen) => {
       const marks = courierThreadMarks(
         [NOT_LOADED, seen, unseenReply],
         SEEN_ONE_MINUTE_IN,
       );
 
-      expect(marks.unreadMore).toBe(false);
+      expect(marks.unreadMore).toBe(true);
     },
   );
+
+  it("keeps the saved edge without losing a day change later in the screen", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: false, afterRunEnd: true } },
+        row(person(1, START + MINUTE)),
+        row(person(2, START + DAY)),
+      ],
+      { ...CONTEXT, greetedAt: null },
+    );
+    expect([...marks.dayBefore.keys()]).toEqual(["message-2"]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(true);
+  });
+
+  it("keeps a genuine day line at the saved edge without adding a run gap", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: true, afterRunEnd: false } },
+        row(person(1, START + MINUTE)),
+      ],
+      { ...CONTEXT, now: CONTEXT.now + DAY },
+    );
+    expect([...marks.dayBefore]).toEqual([[first.key, "Yesterday"]]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(false);
+  });
 
   it("still opens a new day where the day changes", () => {
     const marks = courierThreadMarks(
@@ -357,6 +454,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
 const VIEWER = "member-viewer";
 const VIEWER_CONTEXT: CourierMarksContext = {
   ...CONTEXT,
+  teamChat: true,
   viewerUserId: VIEWER,
 };
 
@@ -404,6 +502,22 @@ describe("courierThreadMarks, a group chat", () => {
         VIEWER_CONTEXT,
       ),
     ).toBe(true);
+  });
+
+  it("is not one in a person's own chat, whoever wrote in it", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(teammate(1, START + MINUTE, "member-2")),
+        row(slackFrom(2, null, START + 2 * MINUTE)),
+        row(bot(3, START + 3 * MINUTE, [text("a")])),
+      ],
+      { ...VIEWER_CONTEXT, teamChat: false, group: true },
+    );
+
+    expect(marks.group).toBe(false);
+    expect(marks.authorStart.size).toBe(0);
+    expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is one when a Slack message's author has no linked member", () => {
@@ -597,6 +711,7 @@ describe("courierThreadMarks, an answer to a request", () => {
     return courierThreadMarks(rows.map(row), {
       ...CONTEXT,
       viewerUserId,
+      teamChat: true,
       ownerUserId: OWNER,
     });
   }
@@ -671,5 +786,39 @@ describe("courierThreadMarks, a long turn drawn as many items", () => {
     } finally {
       reads.mockRestore();
     }
+  });
+});
+
+describe("courierThreadMarks over a window of the Focused index", () => {
+  function marksOf(chat: FocusedIndexChat): CourierThreadMarks {
+    return courierThreadMarks(focusedListRows(chat), {
+      ...CONTEXT,
+      now: NOW,
+      greetedAt: null,
+      teamChat: false,
+      unseen: UNSEEN,
+    });
+  }
+
+  it("marks what a window of every row marks", () => {
+    const marks = marksOf(DENSE_INDEX);
+
+    expect(marks.unreadFrom).toBe("b10");
+    expect(marks.unreadCount).toBe(3);
+    expect(marks.unreadMore).toBe(true);
+    expect([...marks.dayBefore.keys()]).toEqual(["p0", "b10"]);
+    expect([...marks.afterRunEnd]).toEqual([
+      "b1",
+      "p3",
+      "p7",
+      "b10",
+      "p11",
+      "b12",
+    ]);
+    expect(marks).toEqual(marksOf(WHOLE_INDEX));
+  });
+
+  it("marks the same with a listed entry of class none that is not loaded", () => {
+    expect(marksOf(DENSE_INDEX_UNLOADED_NONE)).toEqual(marksOf(WHOLE_INDEX));
   });
 });

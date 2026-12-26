@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { failedWords, needsYouReadingWords, needsYouWords } from "./ping-words";
-import type { TaskFailures } from "./task-failures";
+import { FLAGGED_FAILURE, type TaskFailures } from "./task-failures";
 import type { NeedsYouReading } from "./task-needs-you-counts";
 
 /** A task's two counts: conversations waiting on the person, and failed. */
@@ -22,6 +22,44 @@ const PING_TONE_CLASS: Record<PingTone, string> = {
 /** Two digits at most, so the pill stays a ping: "9+" past that. */
 function formatPingCount(count: number): string {
   return count > 9 ? "9+" : String(count);
+}
+
+/** The ping's disc and digit alone, never read out. */
+function PingDisc(props: {
+  readonly tone: PingTone;
+  readonly count: number;
+}): ReactNode {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-overline leading-4 font-semibold tabular-nums",
+        PING_TONE_CLASS[props.tone],
+      )}
+    >
+      {formatPingCount(props.count)}
+    </span>
+  );
+}
+
+/**
+ * A bot's or thread's unread failure, drawn as a task row draws one it knows
+ * only as a flag: the red ping with one, saying "Failed".
+ */
+export function FailedPing(props: { readonly testId: string }): ReactNode {
+  return (
+    <CountPing
+      tone="failed"
+      count={FLAGGED_FAILURE.count}
+      words={failedWords(FLAGGED_FAILURE)}
+      testId={props.testId}
+    />
+  );
+}
+
+/** {@link FailedPing}'s disc with no name or tooltip, for a copy that is only measured. */
+export function FailedPingDisc(): ReactNode {
+  return <PingDisc tone="failed" count={FLAGGED_FAILURE.count} />;
 }
 
 /**
@@ -48,15 +86,7 @@ function CountPing(props: {
         data-ping-count={props.count}
         className="flex shrink-0 items-center"
       >
-        <span
-          aria-hidden
-          className={cn(
-            "flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-overline leading-4 font-semibold tabular-nums",
-            PING_TONE_CLASS[props.tone],
-          )}
-        >
-          {formatPingCount(props.count)}
-        </span>
+        <PingDisc tone={props.tone} count={props.count} />
         <span className="sr-only">{props.words}</span>
       </span>
     </TooltipWrapper>

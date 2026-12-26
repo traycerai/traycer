@@ -1052,4 +1052,93 @@ describe("saved host passes belong to a server session", () => {
     expect(source.current(USER_A, hostId)).toEqual(newer);
     expect((await disk.load()).get(partition)?.get(hostId)).toEqual(saved);
   });
+
+  async function reloadFixture(environment: string, initial: HostTokenTable) {
+    onTestFinished(async () => {
+      await rm(hostTokensPath(environment), { force: true });
+    });
+    const disk = filePersistence(environment);
+    await disk.update(() => initial);
+    const session = { current: familyBearer("active") };
+    const source = createHostTokenSource({
+      persistence: disk,
+      mint: () => Promise.resolve({ kind: "no-sign-in" }),
+      signIn: (id) => (id === USER_A ? session.current : null),
+      now: () => 0,
+    });
+    await source.whenLoaded();
+    return { disk, source, session };
+  }
+
+  it("announces a sibling's new entry without repeating one already held", async () => {
+    const active = hostTokenSessionKey(USER_A, "active");
+    const held = { token: "held", expiresAtMs: 10_000 };
+    const added = { token: "new", expiresAtMs: 20_000 };
+    const ask = { signal: null, owner: null };
+    const { disk, source } = await reloadFixture(
+      "host-token-file-reload-once",
+      new Map([[active, new Map([["held-host", held]])]]),
+    );
+    const changes: HostTokenChange[] = [];
+    onTestFinished(
+      source.subscribe((change) => {
+        changes.push(change);
+      }),
+    );
+
+    await disk.update(
+      () =>
+        new Map([
+          [
+            active,
+            new Map([
+              ["held-host", held],
+              ["new-host", added],
+            ]),
+          ],
+          [
+            hostTokenSessionKey("user-b", "active"),
+            new Map([["other-host", added]]),
+          ],
+        ]),
+    );
+    const result = await source.obtain(USER_A, "new-host", false, ask);
+    expect(result.kind).toBe("ok");
+    expect(changes).toEqual([
+      { userId: USER_A, hostId: "new-host", replaced: null },
+    ]);
+  });
+
+  it("supersedes a read reload when a listener changes the sign-in", async () => {
+    const hostId = "computer-a";
+    // Without the check after notifying, the read would return the next session's entry.
+    const next = { token: "next", expiresAtMs: 30_000 };
+    const { disk, source, session } = await reloadFixture(
+      "host-token-file-reload-boundary",
+      new Map([
+        [hostTokenSessionKey(USER_A, "next"), new Map([[hostId, next]])],
+      ]),
+    );
+    const entry = { token: "first", expiresAtMs: 20_000 };
+    await disk.update(
+      () =>
+        new Map([
+          [hostTokenSessionKey(USER_A, "active"), new Map([[hostId, entry]])],
+        ]),
+    );
+    let changed = false;
+    onTestFinished(
+      source.subscribe(() => {
+        changed = true;
+        session.current = familyBearer("next");
+      }),
+    );
+
+    const result = await source.obtain(USER_A, hostId, false, {
+      signal: null,
+      owner: null,
+    });
+    expect(changed).toBe(true);
+    expect(result.kind).toBe("superseded");
+  });
 });

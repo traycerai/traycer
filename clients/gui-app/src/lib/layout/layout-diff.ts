@@ -208,9 +208,11 @@ export interface StyleChange {
 /** The arrangement's fields a change line can name, each set by one row. */
 export type ArrangementField =
   | "tabStripPlacement"
+  | "sideTabView"
   | "taskTabLayout"
   | "readingWidth"
   | "wideReadingWidthPx"
+  | "highlightUnread"
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "taskTitleActions"
@@ -223,9 +225,11 @@ export type ArrangementField =
 
 const ARRANGEMENT_FIELDS: ReadonlyArray<ArrangementField> = [
   "tabStripPlacement",
+  "sideTabView",
   "taskTabLayout",
   "readingWidth",
   "wideReadingWidthPx",
+  "highlightUnread",
   "sidebarSide",
   "sidebarStartCollapsed",
   "taskTitleActions",

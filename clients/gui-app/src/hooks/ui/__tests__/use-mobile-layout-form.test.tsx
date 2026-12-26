@@ -150,12 +150,19 @@ function ConditionalProbe(props: {
   );
 }
 
+/** The reading's forms, without the pixel widths the resolver's own test holds. */
+function formsOf(reading: string): unknown {
+  return JSON.parse(reading, (key, value: unknown) =>
+    key === "sidebarWidth" || key === "contentWidth" ? undefined : value,
+  );
+}
+
 function renderedForm(): unknown {
-  return JSON.parse(screen.getByRole("status").textContent);
+  return formsOf(screen.getByRole("status").textContent);
 }
 
 function renderedConditionalForm(id: string): unknown {
-  return JSON.parse(screen.getByTestId(id).textContent);
+  return formsOf(screen.getByTestId(id).textContent);
 }
 
 beforeEach(() => {

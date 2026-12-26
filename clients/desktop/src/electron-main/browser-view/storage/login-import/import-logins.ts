@@ -13,6 +13,7 @@ import type {
   LoginImportSource,
   LoginImportUnlock,
 } from "@traycer-clients/shared/platform/browser-view";
+import { registrableDomain } from "@traycer/protocol/host/browser/registrable-domain";
 import { log } from "../../../app/logger";
 import {
   cookieKeyId,
@@ -213,7 +214,9 @@ export interface LoginImportServiceDependencies extends LoginImportDiscoveryEnvi
    * the serializer, so the barrier holder can make it. Answers how many
    * hosts acked the jar; never rejects.
    */
-  readonly pushJarToHosts: () => Promise<number>;
+  readonly pushJarToHosts: (
+    importedSites: readonly string[],
+  ) => Promise<number>;
   /**
    * Main's own confirmation of the replacement, shown once the request has
    * been validated against its scan and before anything is read, prompted or
@@ -762,7 +765,14 @@ export class LoginImportService {
         }
         // Pushed whatever ended the write, and still inside the barrier - see
         // `pushJarToHosts`.
-        const notifiedHosts = await this.deps.pushJarToHosts();
+        const importedSites = new Set(
+          tally.writtenKeys.flatMap(
+            ({ domain }) => registrableDomain(domain) ?? [],
+          ),
+        );
+        const notifiedHosts = await this.deps.pushJarToHosts([
+          ...importedSites,
+        ]);
         if (tally.writtenKeys.length === 0) {
           // Touched and pushed, but nothing of the import's remains in the
           // jar: what stopped it is the whole answer, as above.

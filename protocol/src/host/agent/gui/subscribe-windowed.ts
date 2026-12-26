@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
   chatEventSchema,
@@ -17,6 +20,7 @@ import {
   openMessageSchemaPreSkillChange,
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
+  openMessageSchemaPreOutsideConversations,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -66,6 +70,7 @@ import {
 import {
   rowSkeletonEntrySchema,
   rowSkeletonEntrySchemaV153,
+  rowSkeletonEntrySchemaV172,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -374,6 +379,58 @@ export const chatReadAccumulatedFileChangeV10 = defineRpcContract({
 });
 
 /**
+ * One read of a bot's replies in (after, upTo], in milliseconds. Both
+ * transcript views use the same row id. A long turn can hold several sends,
+ * so the first reply also names the block the person can jump to.
+ *
+ * A missing capability, a refused read and an incomplete walk give the
+ * caller no count. Only a complete read can return zero.
+ */
+export const chatUnreadRepliesRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    after: z.number().finite(),
+    upTo: z.number().finite(),
+  }),
+);
+export type ChatUnreadRepliesRequest = z.infer<
+  typeof chatUnreadRepliesRequestSchema
+>;
+
+export const UNKNOWN_UNREAD_REPLIES = {
+  count: null,
+  firstRowId: null,
+  firstBlockId: null,
+} as const;
+
+export const chatUnreadRepliesResponseSchema = lazySchema(() =>
+  z.union([
+    z.object({ count: z.null(), firstRowId: z.null(), firstBlockId: z.null() }),
+    z.object({
+      count: z.literal(0),
+      firstRowId: z.null(),
+      firstBlockId: z.null(),
+    }),
+    z.object({
+      count: z.number().int().positive(),
+      firstRowId: z.string().min(1),
+      firstBlockId: z.string().min(1),
+    }),
+  ]),
+);
+export type ChatUnreadRepliesResponse = z.infer<
+  typeof chatUnreadRepliesResponseSchema
+>;
+
+export const chatUnreadRepliesV10 = defineRpcContract({
+  method: "chat.unreadReplies",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatUnreadRepliesRequestSchema,
+  responseSchema: chatUnreadRepliesResponseSchema,
+});
+
+/**
  * The locator shape a `chat.locateRow` request carries, and its search.
  *
  * Re-exported here for the same reason the setup interruption is: a producer
@@ -400,7 +457,7 @@ export {
  * hydration and the scroll is what is being held back, so the target is
  * never requested and the request parks forever.
  */
-export const chatLocateRowRequestSchema = lazySchema(() =>
+export const chatLocateRowRequestSchemaV10 = lazySchema(() =>
   z.object({
     /**
      * Present for the same reason it is on
@@ -410,6 +467,26 @@ export const chatLocateRowRequestSchema = lazySchema(() =>
     epicId: z.string(),
     chatId: z.string(),
     target: transcriptRowLocatorSchema,
+  }),
+);
+
+/**
+ * `chat.locateRow@1.1`: the request may ask for the answer in the positions of
+ * Focused view's own index.
+ *
+ * A client sends `focused` only for a window whose subscription came with
+ * `snapshot.focusedIndex` (`chat.subscribe@1.72`), with that index's rule
+ * version. The host finds the target over ALL rows exactly as it does without
+ * the field - a `message` target is still the last row that renders the
+ * record - and only then places that row in the Focused index. It never
+ * searches the listed rows alone: that would land on an earlier bubble where
+ * today the jump lands nowhere.
+ */
+export const chatLocateRowRequestSchema = lazySchema(() =>
+  chatLocateRowRequestSchemaV10.extend({
+    focused: z
+      .object({ ruleVersion: z.number().int().nonnegative() })
+      .optional(),
   }),
 );
 export type ChatLocateRowRequest = z.infer<typeof chatLocateRowRequestSchema>;
@@ -453,7 +530,7 @@ export type ChatLocateRowRequest = z.infer<typeof chatLocateRowRequestSchema>;
  * `reindexed`, which advances the epoch by the same predicate. A row id would
  * be a second, weaker check on top of a complete one.
  */
-export const chatLocateRowResponseSchema = lazySchema(() =>
+export const chatLocateRowResponseSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("found", [
     z.object({
       found: z.literal(true),
@@ -471,6 +548,52 @@ export const chatLocateRowResponseSchema = lazySchema(() =>
     z.object({ found: z.literal(false) }),
   ]),
 );
+
+/**
+ * `chat.locateRow@1.1`'s answer. Without `focused` in the request it is 1.0's.
+ * With it there are three answers:
+ *
+ * - The row is in the Focused index: `found: true` with `ordinal` and `epoch`
+ *   in the Focused index's own numbering and epoch, the row's `rowId`, and
+ *   `blockId`. `rowId` is present ONLY on an answer in Focused positions, so
+ *   an answer without it is never read as one. The 1.0 doc above argues
+ *   against a row id beside the epoch; here it has a reader: a Focused
+ *   numbering belongs to one host session, and a client refuses an answer when
+ *   it already holds an entry at that ordinal with another row id.
+ * - The row exists and Focused does not list it: `found: false` with
+ *   `hiddenInFocused`. Find drops such a hit without a load; a jump does
+ *   nothing, as before. `lastListedOrdinal` is the last listed row that
+ *   renders the same record, or `null`.
+ * - No such row, or the host holds no complete Focused index at that rule
+ *   version: plain `found: false`.
+ *
+ * `blockId` is the block a `sent-message`, `receipt`, `approval` or `block`
+ * target resolved to, `null` for a target that names no block. A reduced turn
+ * may have dropped that block, so the client can no longer find it by walking
+ * the row, and scrolls to the row that held it.
+ */
+export const chatLocateRowResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("found", [
+    z.object({
+      found: z.literal(true),
+      ordinal: z.number().int().nonnegative(),
+      epoch: z.number().int().nonnegative(),
+      rowId: z.string().optional(),
+      blockId: z.string().nullable().optional(),
+    }),
+    z.object({
+      found: z.literal(false),
+      hiddenInFocused: z
+        .object({
+          epoch: z.number().int().nonnegative(),
+          rowId: z.string(),
+          blockId: z.string().nullable(),
+          lastListedOrdinal: z.number().int().nonnegative().nullable(),
+        })
+        .optional(),
+    }),
+  ]),
+);
 export type ChatLocateRowResponse = z.infer<typeof chatLocateRowResponseSchema>;
 
 /**
@@ -484,8 +607,30 @@ export type ChatLocateRowResponse = z.infer<typeof chatLocateRowResponseSchema>;
 export const chatLocateRowV10 = defineRpcContract({
   method: "chat.locateRow",
   schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatLocateRowRequestSchemaV10,
+  responseSchema: chatLocateRowResponseSchemaV10,
+});
+
+/**
+ * `1.1`: an answer in the positions of Focused view's own index, see
+ * {@link chatLocateRowRequestSchema}. A 1.0 host answers in the whole index's
+ * positions and knows no `focused`, so a client sends the field only at 1.1.
+ */
+export const chatLocateRowV11 = defineRpcContract({
+  method: "chat.locateRow",
+  schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: chatLocateRowRequestSchema,
   responseSchema: chatLocateRowResponseSchema,
+});
+
+export const chatLocateRowUpgradeV10ToV11 = defineUpgradePath<
+  typeof chatLocateRowV10,
+  typeof chatLocateRowV11
+>({
+  from: chatLocateRowV10.schemaVersion,
+  to: chatLocateRowV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**
@@ -1009,6 +1154,13 @@ export const openChatTranscriptWindowSchemaPreDeferredTriggerProposal =
       messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
     }),
   );
+/** The tail `chat.subscribe@1.68` through `@1.70` ship. */
+export const openChatTranscriptWindowSchemaPreOutsideConversations = lazySchema(
+  () =>
+    openChatTranscriptWindowSchema.extend({
+      messages: z.array(openMessageSchemaPreOutsideConversations),
+    }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1176,7 +1328,13 @@ export const chatSkeletonChunkSchemaV153 = lazySchema(() =>
     entries: z.array(rowSkeletonEntrySchemaV153),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV153>;
+/** The chunk `chat.subscribe@1.72` ships: entries that may carry `focusedClass`. */
+export const chatSkeletonChunkSchemaV172 = lazySchema(() =>
+  chatSkeletonChunkSchema.extend({
+    entries: z.array(rowSkeletonEntrySchemaV172),
+  }),
+);
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV172>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1256,7 +1414,26 @@ export const chatIndexChangeSchemaV153 = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV153>;
+/** The index change `chat.subscribe@1.72` ships: entries that may carry `focusedClass`. */
+export const chatIndexChangeSchemaV172 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("appended"),
+      entries: z.array(rowSkeletonEntrySchemaV172),
+    }),
+    z.object({
+      type: z.literal("updated"),
+      entries: z.array(
+        z.object({
+          ordinal: z.number().int().nonnegative(),
+          entry: rowSkeletonEntrySchemaV172,
+        }),
+      ),
+    }),
+    z.object({ type: z.literal("reindexed") }),
+  ]),
+);
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV172>;
 
 /**
  * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client
@@ -1701,6 +1878,13 @@ export const openChatRangeResponseSchemaPreDeferredTriggerProposal = lazySchema(
   () =>
     openChatRangeResponseSchema.extend({
       messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
+    }),
+);
+/** The range response `chat.subscribe@1.68` through `@1.70` ship. */
+export const openChatRangeResponseSchemaPreOutsideConversations = lazySchema(
+  () =>
+    openChatRangeResponseSchema.extend({
+      messages: z.array(openMessageSchemaPreOutsideConversations),
     }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

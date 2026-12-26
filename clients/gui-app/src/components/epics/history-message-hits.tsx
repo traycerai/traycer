@@ -18,6 +18,7 @@
  * An agent's own title is searched here and nowhere above: the task list
  * matches a task's title and repos.
  */
+import { chatSearchOpenTarget } from "@/lib/chat-search/chat-search-results";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useCallback, useId, type KeyboardEvent, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -161,13 +162,7 @@ function HistoryMessageHitsSection(
           base={expansionBase}
           {...target}
           lead="chat"
-          onOpenMessage={({ messageId }) =>
-            openTarget({
-              epicId: target.epicId,
-              chatId: target.chatId,
-              messageId,
-            })
-          }
+          onOpenMessage={(hit) => openTarget(chatSearchOpenTarget(target, hit))}
         />
       ),
     [client, expansionBase, openTarget],

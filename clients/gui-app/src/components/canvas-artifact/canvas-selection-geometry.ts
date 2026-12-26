@@ -1,4 +1,5 @@
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import { shownArea } from "./shown-area";
 
 export interface CanvasFrameTransform {
   readonly x: number;
@@ -34,35 +35,52 @@ export function clipCanvasBox(
 
 /**
  * The window region a screenshot of the selected element covers: the box with
- * some page around it for context, in window coordinates, clipped to what is
- * actually on screen. `null` when none of it is.
+ * some page around it for context, in window coordinates, clipped to what of
+ * the board shows in its pane, so that nothing beside the pane, which can be
+ * another task's or another person's, gets into the picture. `null` when none
+ * of the element itself shows.
  */
 export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
-  if (frame.clientWidth === 0 || frame.clientHeight === 0) return null;
+  const { clientWidth, clientHeight } = frame;
+  const shown = shownArea(frame);
+  if (clientWidth === 0 || clientHeight === 0 || shown === null) return null;
   const bounds = frame.getBoundingClientRect();
-  const padded = clipCanvasBox(
-    {
-      x: box.x - 20,
-      y: box.y - 20,
-      width: box.width + 40,
-      height: box.height + 40,
-    },
-    { x: 0, y: 0, width: frame.clientWidth, height: frame.clientHeight },
-  );
-  return padded === null
-    ? null
-    : clipCanvasBox(
-        transformCanvasBox(padded, {
-          x: bounds.x,
-          y: bounds.y,
-          scaleX: bounds.width / frame.clientWidth,
-          scaleY: bounds.height / frame.clientHeight,
-        }),
-        { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
-      );
+  const shownPart = (part: CanvasBox): CanvasBox | null => {
+    const inPage = clipCanvasBox(part, {
+      x: 0,
+      y: 0,
+      width: clientWidth,
+      height: clientHeight,
+    });
+    return inPage === null
+      ? null
+      : clipCanvasBox(
+          transformCanvasBox(inPage, {
+            x: bounds.x,
+            y: bounds.y,
+            scaleX: bounds.width / clientWidth,
+            scaleY: bounds.height / clientHeight,
+          }),
+          shown,
+        );
+  };
+  // An element can have no width or height of its own, as one that only holds
+  // placed boxes. It counts as one pixel there, and would never show otherwise.
+  const element = {
+    ...box,
+    width: box.width === 0 ? 1 : box.width,
+    height: box.height === 0 ? 1 : box.height,
+  };
+  if (shownPart(element) === null) return null;
+  return shownPart({
+    x: box.x - 20,
+    y: box.y - 20,
+    width: box.width + 40,
+    height: box.height + 40,
+  });
 }
 
 /** Four transparent shields leave only the selected element available to text drag. */

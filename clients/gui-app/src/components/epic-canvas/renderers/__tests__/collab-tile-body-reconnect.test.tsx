@@ -10,7 +10,7 @@ import {
   render,
   renderHook,
   screen,
-  waitFor,
+  waitFor as waitForCondition,
   type RenderResult,
 } from "@testing-library/react";
 import { Editor as TiptapEditor } from "@tiptap/core";
@@ -167,6 +167,12 @@ function expectRetainedComposerText(args: {
   if (content === null || content === undefined)
     throw new Error("the hidden draft composer must retain its typed text");
   expect(JSON.stringify(content)).toContain("Unsent words survive handover");
+}
+
+// Worker replies and mock calls need not mutate the DOM. Recheck them
+// promptly instead of taking the default 50 ms poll for every handoff.
+function waitFor<T>(check: () => T | Promise<T>): Promise<T> {
+  return waitForCondition(check, { interval: 5 });
 }
 
 vi.mock("@tiptap/react", async (importOriginal) => {
@@ -3282,6 +3288,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         expect(images(m.editor)).toHaveLength(1);
       });
 
+      // While only server A has been called, comparing against server B
+      // makes Vitest build a diff of both clients and their RPC registries.
+      async function expectSuccessorCommit(
+        client: HostClient<HostRpcRegistry>,
+      ) {
+        await waitFor(() =>
+          expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+        );
+        expect(imageOperations.commit).toHaveBeenNthCalledWith(
+          2,
+          client,
+          NODE_A.id,
+          "op-server-b-2",
+          0,
+        );
+      }
+
       it("a move after insertion but before commit leaves the node in place and commits the same bytes on the new server", async () => {
         const m = await mountMovable(plainSeed());
         const heldCommit = deferred<unknown>();
@@ -3307,14 +3330,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           status: "unknown-operation",
         });
 
-        await waitFor(() =>
-          expect(imageOperations.commit).toHaveBeenCalledWith(
-            m.clientB,
-            NODE_A.id,
-            "op-server-b-2",
-            0,
-          ),
-        );
+        await expectSuccessorCommit(m.clientB);
         expect(m.prepares.map((p) => p.server)).toEqual([
           "server-a",
           "server-b",
@@ -3571,14 +3587,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       it("the tile unmounts while the image waits for the move; the move completes, the image is committed on the new server and stays", async () => {
         const m = await pasteThenLoseTheTile(() => undefined);
 
-        await waitFor(() =>
-          expect(imageOperations.commit).toHaveBeenCalledWith(
-            m.clientB,
-            NODE_A.id,
-            "op-server-b-2",
-            0,
-          ),
-        );
+        await expectSuccessorCommit(m.clientB);
         expect(m.prepares.map((p) => p.server)).toEqual([
           "server-a",
           "server-b",
@@ -3845,7 +3854,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
       const editor = latestBodyEditor();
       if (editor === undefined) throw new Error("Expected the mounted editor");
       // The in-process worker's frames move on timers of their own.
-      vi.useFakeTimers({ shouldAdvanceTime: true });
+      // Tick every millisecond so a zero-delay frame doesn't have to wait
+      // for the default 20 ms clock tick. The grace period is advanced below.
+      vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 1 });
       await rig.disconnect(NODE_A.id);
       expect(screen.getByRole("status").textContent).toBe(RECONNECTING);
       return { rig, editor };

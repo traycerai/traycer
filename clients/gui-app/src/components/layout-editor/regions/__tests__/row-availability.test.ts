@@ -31,6 +31,7 @@ function contextWith(values: LayoutFormContext["values"]): LayoutFormContext {
       soundtrackRecordingOffered: false,
       soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
     },
     facts: { voiceInputEnabled: true },
   };

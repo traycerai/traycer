@@ -20,6 +20,7 @@ import {
   type FakeDebugger,
   type RecordedCommand,
 } from "./browser-debug-session-test-support";
+import { plainJudgement } from "./zoomed-drag-answers";
 
 const ROOT_TARGET: BrowserCdpTarget = { kind: "root" };
 
@@ -562,6 +563,7 @@ const SECOND_FINGER_PLAN: DesktopTouchPlan = {
   recipient: { kind: "top" },
   sessionId: undefined,
   localPoints: null,
+  under: null,
   rootFrameId: null,
   outerFrames: [],
   numbers: new Map([
@@ -2906,6 +2908,11 @@ describe("DesktopTouchZoom on an embedded page", () => {
     readonly move: (
       xs: readonly [number, number],
     ) => Promise<DesktopTouchDispatchOutcome>;
+    /** As `move`, with both fingers at `y`, 400 where they landed. */
+    readonly moveAt: (
+      xs: readonly [number, number],
+      y: number,
+    ) => Promise<DesktopTouchDispatchOutcome>;
     /** What the debug session has done before a step. */
     readonly catchUp: (
       type: DesktopTouchInput["type"],
@@ -2919,6 +2926,8 @@ describe("DesktopTouchZoom on an embedded page", () => {
     readonly lift: () => Promise<unknown>;
     /** Keeps the tab page's answer to the next question about a pinch. */
     readonly holdQuestion: () => HeldQuestion;
+    /** Keeps the embedded page's answer to the lift's next question. */
+    readonly holdLiftQuestion: () => () => void;
   }
 
   interface PinchPolicyAnswer {
@@ -2940,6 +2949,7 @@ describe("DesktopTouchZoom on an embedded page", () => {
     const { commands, port, reportEmbed } = makeZoomPort();
     const page = { isFree: false, isKept: false };
     const heldQuestions: Array<() => Promise<unknown>> = [];
+    const heldLiftQuestions: Array<Promise<void>> = [];
     const zoom = new DesktopTouchZoom({
       ...port,
       now,
@@ -2951,6 +2961,10 @@ describe("DesktopTouchZoom on an embedded page", () => {
           const heldQuestion = heldQuestions.shift();
           if (heldQuestion !== undefined) return heldQuestion();
         }
+        if (params["expression"] === "0") {
+          const held = heldLiftQuestions.shift();
+          if (held !== undefined) return held.then(() => answer);
+        }
         return answer;
       },
     });
@@ -2960,6 +2974,18 @@ describe("DesktopTouchZoom on an embedded page", () => {
         reports.push([pageScaleFactor, ended]),
       tapSettled: () => undefined,
     });
+    const moveAt = (xs: readonly [number, number], y: number) =>
+      zoom.afterTouchDispatched(
+        {
+          type: "touchMove",
+          touchPoints: xs.map((x, index) => ({ id: index + 1, x, y })),
+        },
+        { ...ON_EMBED, previousContactCount: 2 },
+        1.01,
+        0.4,
+        1,
+        false,
+      );
     return {
       land: () => step(zoom, ON_EMBED, "touchStart", [150, 250], [0, 2], 1),
       lift: () => step(zoom, ON_EMBED, "touchEnd", [], [2, 0], 1.005),
@@ -2972,23 +2998,18 @@ describe("DesktopTouchZoom on an embedded page", () => {
         });
         return { asked: asked.promise, answer: answered.resolve };
       },
+      holdLiftQuestion: () => {
+        const answered = Promise.withResolvers<void>();
+        heldLiftQuestions.push(answered.promise);
+        return () => answered.resolve();
+      },
       commands,
       zoom,
       reports,
       page,
       catchUp: (type) => zoom.catchUpBefore(type, () => undefined),
-      move: (xs) =>
-        zoom.afterTouchDispatched(
-          {
-            type: "touchMove",
-            touchPoints: xs.map((x, index) => ({ id: index + 1, x, y: 400 })),
-          },
-          { ...ON_EMBED, previousContactCount: 2 },
-          1.01,
-          0.4,
-          1,
-          false,
-        ),
+      move: (xs) => moveAt(xs, 400),
+      moveAt,
       takes: () => {
         page.isFree = true;
         reportEmbed();
@@ -3254,6 +3275,155 @@ describe("DesktopTouchZoom on an embedded page", () => {
     tab.zoom.dispose();
   });
 
+  /** A lift that waits for a page whose answer to its question is out. */
+  async function waitingLift() {
+    vi.useFakeTimers();
+    const tab = await busyPinch(() => Date.now());
+    const answer = tab.holdLiftQuestion();
+    await tab.move(SPREAD);
+    const lift = { isDone: false };
+    const waiting = tab.catchUp("touchEnd").then(() => {
+      lift.isDone = true;
+    });
+    return { tab, answer, lift, waiting };
+  }
+
+  it("zooms when the page leaves the pinch while its answer to the lift's question is still out after 50 ms", async () => {
+    const { tab, lift, waiting } = await waitingLift();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(lift.isDone).toBe(false);
+
+    tab.takes();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(lift.isDone).toBe(true);
+    await waiting;
+    expect(appliedScales(tab.commands)).toEqual([2]);
+    tab.zoom.dispose();
+  });
+
+  it("lets a lift go 16 ms after a late answer when the page says nothing", async () => {
+    const { tab, answer, lift, waiting } = await waitingLift();
+    await vi.advanceTimersByTimeAsync(80);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(15);
+    expect(lift.isDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(lift.isDone).toBe(true);
+    await waiting;
+    tab.takes();
+    await tab.catchUp("touchEnd");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("lets a lift go after 500 ms when the page never answers", async () => {
+    const { tab, lift, waiting } = await waitingLift();
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(lift.isDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(lift.isDone).toBe(true);
+    await waiting;
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("lets a lift go at the page's answer when a newer move has replaced the step", async () => {
+    const { tab, answer, lift, waiting } = await waitingLift();
+    await tab.move([75, 325]);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(lift.isDone).toBe(false);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(lift.isDone).toBe(true);
+    await waiting;
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("asks the lift's question of the embedded page, not of the tab's", async () => {
+    const { tab, answer, waiting } = await waitingLift();
+
+    expect(
+      tab.commands
+        .filter(({ params }) => params["expression"] === "0")
+        .map(({ method, sessionId }) => ({ method, sessionId })),
+    ).toEqual([{ method: "Runtime.evaluate", sessionId: SESSION }]);
+
+    answer();
+    await vi.advanceTimersByTimeAsync(50);
+    await waiting;
+    tab.zoom.dispose();
+  });
+
+  it("lets a lift go at once when the gesture is cleared while its question is out, and a late answer changes nothing", async () => {
+    const { tab, answer, lift, waiting } = await waitingLift();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(lift.isDone).toBe(false);
+
+    tab.zoom.navigationStarted();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(lift.isDone).toBe(true);
+    await waiting;
+    const sent = tab.commands.length;
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(tab.commands).toHaveLength(sent);
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("asks nothing and lets a lift go 50 ms after the first move's answer when the fingers went further than their distance changed", async () => {
+    vi.useFakeTimers();
+    const tab = await busyPinch(() => Date.now());
+    tab.holdLiftQuestion();
+    // In the window, the middle goes 100 up and the distance grows by 20.
+    await tab.moveAt([125, 275], 150);
+    let isDone = false;
+    const waiting = tab.catchUp("touchEnd").then(() => {
+      isDone = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(49);
+    expect(isDone).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(isDone).toBe(true);
+    await waiting;
+    expect(
+      tab.commands.filter(({ params }) => params["expression"] === "0"),
+    ).toEqual([]);
+    tab.takes();
+    await tab.catchUp("touchEnd");
+    expect(appliedScales(tab.commands)).toEqual([]);
+    tab.zoom.dispose();
+  });
+
+  it("starts a fresh gesture with the landing after a lift that waited", async () => {
+    const { tab, waiting } = await waitingLift();
+    await vi.advanceTimersByTimeAsync(500);
+    await waiting;
+    await tab.lift();
+
+    await expect(tab.land()).resolves.toMatchObject({
+      suppressRawTouch: false,
+    });
+    await tab.move(SPREAD);
+    tab.takes();
+    await tab.catchUp("touchEnd");
+
+    expect(appliedScales(tab.commands)).toEqual([2]);
+    tab.zoom.dispose();
+  });
+
   it("lets a waiting lift go and ends the pinch for good when the tab's own page refuses after a move", async () => {
     vi.useFakeTimers();
     const tab = busyPage(() => Date.now());
@@ -3354,14 +3524,7 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       result: { value: refusesTheMove },
     });
     debug.responses.set("DOM.resolveNode", { object: { objectId: "under" } });
-    // One answer for both scripts: the list of hosts, and whose the drag is.
-    debug.responses.set("Runtime.callFunctionOn", {
-      result: {
-        value: { verdict: "top", isOnSlider: false, locked: null },
-        objectId: "hosts",
-      },
-    });
-    debug.responses.set("Runtime.getProperties", { result: [] });
+    debug.responses.set("Runtime.callFunctionOn", plainJudgement("top"));
     const lease = harness.session.acquire();
     await lease.ready();
     await harness.session.setTouchEmulation(true);
@@ -3391,6 +3554,26 @@ describe("one finger dragging a zoomed page a phone holds", () => {
       );
     return { harness, debug, step, sent, wheels };
   }
+
+  it("puts the script that hears its fingers in again after a lost connection that no renewal brought back", async () => {
+    const tab = await zoomedTab(false, 0.5);
+    const added = () =>
+      tab.debug.commands.filter(
+        ({ method, params }) =>
+          method === "Page.addScriptToEvaluateOnNewDocument" &&
+          params["worldName"] === "traycerDesktopZoomedDrag",
+      ).length;
+    await tab.step("touchStart", 300);
+    await tab.step("touchEnd", 300);
+    expect(added()).toBe(1);
+
+    tab.debug.emitDetach("external detach");
+    await tab.harness.session.acquire().ready();
+    await tab.harness.session.setTouchEmulation(true);
+    await tab.step("touchStart", 300);
+
+    expect(added()).toBe(2);
+  });
 
   it.each([{ zoom: 0.8 }, { zoom: 1.25 }])(
     "sends the page just past Chromium's slop as the window draws it, at window zoom $zoom",
@@ -3772,7 +3955,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
     expect(zoom.tabPinch(SPREAD_MOVE, MOVE_PLAN, 1)).toBe("waits");
   });
 
-  it("stores minScale from an embedded page's touchStart policy, waiting below 0.005 and taking at or above it", async () => {
+  it("stores minScale from an embedded page's touchStart policy, waiting below 0.005 and taking at or above it, or past the limit", async () => {
     const { zoom } = makePolicyZoom({
       allowed: true,
       isKept: false,
@@ -3805,7 +3988,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
     );
     await flushPolicy();
 
-    // Closing asks for 0.6, which clamps to minScale 1.
+    // Closing asks for 0.6, past minScale 1.
     expect(
       zoom.tabPinch(
         {
@@ -3818,7 +4001,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
         MOVE_PLAN,
         1,
       ),
-    ).toBe("waits");
+    ).toBe("takes");
     // Same span asks for 1.
     expect(
       zoom.tabPinch(
@@ -3863,7 +4046,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
     ).toBe("takes");
   });
 
-  it("stores maxScale from an embedded page's touchStart policy, waiting at maxScale and taking when closing", async () => {
+  it("stores maxScale from an embedded page's touchStart policy, waiting at maxScale and taking past it or when closing", async () => {
     const { zoom } = makePolicyZoom({
       allowed: true,
       isKept: false,
@@ -3900,7 +4083,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
     );
     await flushPolicy();
 
-    // Spreading asks for 4, which clamps to maxScale 2.
+    // Spreading asks for 4, past maxScale 2.
     expect(
       zoom.tabPinch(
         {
@@ -3913,7 +4096,7 @@ describe("DesktopTouchZoom.tabPinch", () => {
         movePlan,
         1,
       ),
-    ).toBe("waits");
+    ).toBe("takes");
     // Unchanged visual-viewport span at pageScale 2 stays at scale 2.
     expect(
       zoom.tabPinch(
@@ -4017,7 +4200,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
     // Calling tabPinch twice must not mutate FingerPair state.
     expect(zoom.tabPinch(driftStep, pairedMove, 0.5)).toBe("waits");
 
-    // Once the fingers spread apart cleanly, tabPinch says "takes".
+    // Once the fingers spread apart cleanly, the tab takes them, but not
+    // before its page has answered.
     const spreadStep: DesktopTouchInput = {
       type: "touchMove",
       touchPoints: [
@@ -4025,6 +4209,8 @@ describe("DesktopTouchZoom.tabPinch", () => {
         { id: 2, x: 270, y: 360 },
       ],
     };
+    expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("asks");
+    await flushPolicy();
     expect(zoom.tabPinch(spreadStep, pairedMove, 0.5)).toBe("takes");
     zoom.dispose();
   });

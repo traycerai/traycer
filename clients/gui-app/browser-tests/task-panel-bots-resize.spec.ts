@@ -91,9 +91,9 @@ interface LiveReturnFrame {
   readonly powers: string | null;
   readonly activity: string | null;
   readonly fit: string | null;
-  readonly chip: boolean;
-  readonly chipVisible: boolean;
-  readonly chipContained: boolean;
+  readonly ping: boolean;
+  readonly pingVisible: boolean;
+  readonly pingContained: boolean;
   readonly hits: ReadonlyArray<string | null>;
   readonly trustedWheel: boolean;
 }
@@ -156,32 +156,32 @@ test("a returning live bot and its successor keep their gutter after a failure c
         inner.bottom <= outer.bottom &&
         inner.left >= outer.left &&
         inner.right <= outer.right;
-      const chipState = (row: HTMLElement, rowBox: DOMRect) => {
+      const pingState = (row: HTMLElement, rowBox: DOMRect) => {
         const marks = row.querySelector<HTMLElement>(
           '[data-testid="bot-state-marks"]',
         );
         if (marks === null) throw new Error("no status line");
-        const chip = marks.querySelector<HTMLElement>(
-          '[data-testid="side-tab-failed-chip"]:not([inert] *)',
+        const ping = marks.querySelector<HTMLElement>(
+          '[data-testid="bot-failed-ping"]:not([inert] *)',
         );
-        if (chip === null)
+        if (ping === null)
           return {
             fit: marks.dataset.marksFit ?? null,
-            chip: false,
-            chipVisible: false,
-            chipContained: false,
+            ping: false,
+            pingVisible: false,
+            pingContained: false,
           };
-        const chipBox = chip.getBoundingClientRect();
+        const pingBox = ping.getBoundingClientRect();
         return {
           fit: marks.dataset.marksFit ?? null,
-          chip: true,
-          chipVisible: chip.checkVisibility({
+          ping: true,
+          pingVisible: ping.checkVisibility({
             checkOpacity: true,
             checkVisibilityCSS: true,
           }),
-          chipContained:
-            inside(chipBox, marks.getBoundingClientRect()) &&
-            inside(chipBox, rowBox),
+          pingContained:
+            inside(pingBox, marks.getBoundingClientRect()) &&
+            inside(pingBox, rowBox),
         };
       };
       const hitRow = (
@@ -238,7 +238,7 @@ test("a returning live bot and its successor keep their gutter after a failure c
           activity:
             first.querySelector('[data-testid="bot-activity-word"]')
               ?.textContent ?? null,
-          ...chipState(first, a),
+          ...pingState(first, a),
           hits: [
             hitRow(first, top, bottom, portBox),
             hitRow(second, top, bottom, portBox),
@@ -260,7 +260,7 @@ test("a returning live bot and its successor keep their gutter after a failure c
   expect(warm.powers).toBe("full");
   expect(warm.activity).toBe("Idle");
   expect(warm.fit).toBe("full");
-  expect(warm.chip).toBe(false);
+  expect(warm.ping).toBe(false);
   expect(warm.gap).toBeCloseTo(1, 0);
   expect(warm.hits).toEqual([targetId, successorId]);
   const returnTop = warm.scrollTop;
@@ -338,11 +338,11 @@ test("a returning live bot and its successor keep their gutter after a failure c
     for (const frame of frames) {
       expect(frame.trustedWheel).toBe(true);
       expect(frame.powers).toBe("full");
-      expect(frame.activity).toBe("Idle");
+      expect(frame.activity).toBe(failed ? null : "Idle");
       expect(frame.fit).toBe("full");
-      expect(frame.chip).toBe(failed);
-      expect(frame.chipVisible).toBe(failed);
-      expect(frame.chipContained).toBe(failed);
+      expect(frame.ping).toBe(failed);
+      expect(frame.pingVisible).toBe(failed);
+      expect(frame.pingContained).toBe(failed);
       expect(frame.targetHeight).toBeCloseTo(warm.targetHeight, 0);
       expect(frame.successorHeight).toBeCloseTo(warm.successorHeight, 0);
       expect(frame.gap).toBeCloseTo(warm.gap, 0);
@@ -2385,4 +2385,93 @@ test("widening at the near-bottom viewport edge keeps the final archived row vis
     "task-panel-resize-archived-089",
     "task-panel-resize-archived-089",
   ]);
+});
+
+test("the same scrolled bot is under the pointer in every picture on return", async ({
+  page,
+}) => {
+  const port = await open(page);
+  const bot = await scrollToBot(page, port, 40);
+  await alignBotBelowSearch(page, port, bot);
+  const box = await bot.boundingBox();
+  if (box === null) throw new Error("missing scroll anchor");
+  const id = await bot.getAttribute("data-chat-id");
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  expect(
+    await page.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest("[data-chat-id]")
+          ?.getAttribute("data-chat-id"),
+      point,
+    ),
+  ).toBe(id);
+  // Schedule the virtualizer’s idle read while visible, then keep it
+  // covered through that read even on a high refresh rate display.
+  await page.clock.install();
+  await port.evaluate((el) => {
+    el.dispatchEvent(new Event("scroll"));
+    el.style.display = "none";
+  });
+  await nextFrames(page, 5);
+  await page.clock.fastForward(200);
+  const pictures = await port.evaluate(async (el, { x, y }) => {
+    el.style.display = "";
+    const frames = [];
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      const row = document.elementFromPoint(x, y)?.closest("[data-chat-id]");
+      frames.push({
+        id: row?.getAttribute("data-chat-id"),
+        top: row?.getBoundingClientRect().top,
+      });
+    }
+    return frames;
+  }, point);
+  for (const picture of pictures) {
+    expect(picture.id, JSON.stringify(pictures)).toBe(id);
+    expect(picture.top).toBeCloseTo(box.y, 0);
+  }
+});
+
+test("hiding after an idle read keeps the compensated window until its scroll event", async ({
+  page,
+}) => {
+  const port = await open(page);
+  const bot = await scrollToBot(page, port, 40);
+  await alignBotBelowSearch(page, port, bot);
+  const mounted = () =>
+    port
+      .getByTestId("task-panel-archived-bot-row")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-chat-id")),
+      );
+  await page.clock.install();
+  const before = await mounted();
+  await port.evaluate((el) => {
+    // Start the idle timer. Model a compensation write and hold its native
+    // event so the idle reader is the first to report the new position.
+    el.dispatchEvent(new Event("scroll"));
+    el.addEventListener(
+      "scroll",
+      (event) => {
+        if (event.isTrusted) event.stopImmediatePropagation();
+      },
+      { capture: true, once: true },
+    );
+    el.scrollTop += 320;
+  });
+  await page.clock.fastForward(200);
+  await nextFrames(page, 2);
+  const compensated = await mounted();
+  expect(compensated).not.toEqual(before);
+  await port.evaluate((el) => {
+    el.style.display = "none";
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await nextFrames(page, 2);
+  expect(await mounted()).toEqual(compensated);
 });

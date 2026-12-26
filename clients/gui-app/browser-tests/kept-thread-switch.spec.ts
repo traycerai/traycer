@@ -443,6 +443,16 @@ async function giveLongAnswer(page: Page, name: ThreadName): Promise<void> {
   );
 }
 
+/**
+ * Every code block of both threads has its colours. They come after its text,
+ * and each block that gets them restyles the elements around it.
+ */
+async function codeColoured(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => document.querySelector(".traycer-md-shiki pre:not(.shiki)") === null,
+  );
+}
+
 /** What a round trip restyles: to the long thread, and back to the short one. */
 async function restyledByRoundTrip(
   page: Page,
@@ -450,6 +460,7 @@ async function restyledByRoundTrip(
 ): Promise<readonly [number, number]> {
   await switchTo(page, "long");
   await switchTo(page, "short");
+  await codeColoured(page);
   const toLong = await restyledDuring(cdp, () => clickSwitch(page, "long"));
   await settle(page);
   const toShort = await restyledDuring(cdp, () => clickSwitch(page, "short"));
@@ -494,6 +505,7 @@ test("a chat opened for the first time restyles next to nothing in the long chat
   const firstShow = async (leftIsEmpty: boolean): Promise<number> => {
     await loadShort(page, "&samePane");
     await giveLongAnswer(page, "short");
+    await codeColoured(page);
     if (leftIsEmpty) {
       await page.addStyleTag({
         content:

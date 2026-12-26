@@ -1,7 +1,9 @@
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { beforeEach, describe, expect, it } from "vitest";
 import { RETRY_IN_PROGRESS_ERROR_CODE } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { judgeInterviewAnswerability } from "@traycer/protocol/persistence/chat-transcript/interview-answerability";
 import {
   focusedRowClasses,
   type FocusedTurnModels,
@@ -32,7 +34,11 @@ import {
   subagent,
   SYSTEM_AGENT_SENDER,
   text,
+  toolCall,
   userMessage,
+  userMessageWith,
+  REACTION_STAMP,
+  type Block,
 } from "./support/focused-records";
 
 const PLAIN_TEXT_CONTENT = {
@@ -51,7 +57,7 @@ function classesByRowId(
   messages: readonly OpenMessage[],
   events: readonly OpenChatEvent[],
 ): ReadonlyMap<string, string> {
-  const { classes } = focusedRowClasses(rows, messages, events);
+  const { classes } = focusedRowClasses(rows, messages, events, null);
   return new Map(rows.map((row, index) => [row.rowId, classes[index]]));
 }
 
@@ -97,7 +103,7 @@ describe("focusedRowClasses", () => {
     const byId = classesByRowId(rows, [person, agent, answer, reaction], []);
 
     expect(byId.get("m-person")).toBe("drawn");
-    expect(byId.get("m-agent")).toBe("none");
+    expect(byId.get("m-agent")).toBe("exchange");
     expect(byId.get("request-answer:r1")).toBe("drawn");
     expect(byId.get("m-react")).toBe("decoration");
     expect(byId.get("m-missing")).toBe("full");
@@ -148,9 +154,12 @@ describe("focusedRowClasses", () => {
       events: readonly OpenChatEvent[],
       turnKey: string,
     ) {
-      const checked = focusedRowClasses(rows, messages, events).checked.get(
-        turnKey,
-      );
+      const checked = focusedRowClasses(
+        rows,
+        messages,
+        events,
+        null,
+      ).checked.get(turnKey);
       if (checked === undefined || checked === "unknown") {
         throw new Error(`expected a checked turn for ${turnKey}`);
       }
@@ -262,7 +271,7 @@ describe("focusedRowClasses", () => {
     const byId = classesByRowId(rows, allMessages, []);
 
     expect(byId.get("m-steer-person")).toBe("drawn");
-    expect(byId.get("m-steer-agent")).toBe("none");
+    expect(byId.get("m-steer-agent")).toBe("exchange");
     expect(byId.get("request-answer:q1")).toBe("drawn");
   });
 
@@ -298,7 +307,12 @@ describe("focusedRowClasses", () => {
     const rows = projectTranscriptRows(
       chat([personSteer, missingSteer, turn], []),
     );
-    const { classes, turns } = focusedRowClasses(rows, [personSteer, turn], []);
+    const { classes, turns } = focusedRowClasses(
+      rows,
+      [personSteer, turn],
+      [],
+      null,
+    );
 
     expect(classes.every((cls) => cls === "full")).toBe(true);
     expect(turns.get("t-steer-missing")).toBe("unknown");
@@ -343,8 +357,9 @@ describe("focusedRowClasses", () => {
     const byId = classesByRowId(rows, [turn], []);
 
     expect(byId.get("steer:q-person")).toBe("drawn");
-    expect(byId.get("steer:q-agent")).toBe("none");
-    expect(byId.get("steer:q-null")).toBe("full");
+    expect(byId.get("steer:q-agent")).toBe("exchange");
+    // An unsigned block with no record: the app draws a person's bubble.
+    expect(byId.get("steer:q-null")).toBe("drawn");
     expect(byId.get("steer:q-react")).toBe("decoration");
   });
 
@@ -381,7 +396,7 @@ describe("focusedRowClasses", () => {
     }
   });
 
-  it("classes notification anchor as drawn and stopped, forked, and setup rows as none", () => {
+  it("classes notification anchor as drawn, stopped and forked rows as none, and a running setup as pending", () => {
     const trigger = userMessage("m-trigger", PERSON_SENDER, PLAIN_TEXT_CONTENT);
     const anchor = eventOf("send.failed", {
       eventId: "e-anchor",
@@ -420,7 +435,7 @@ describe("focusedRowClasses", () => {
     expect(byKind.get("notification-anchor")).toBe("drawn");
     expect(byKind.get("stopped-turn")).toBe("none");
     expect(byKind.get("forked-chat-link")).toBe("none");
-    expect(byKind.get("setup-card")).toBe("none");
+    expect(byKind.get("setup-card")).toBe("pending");
   });
 
   describe("the worktree setup line", () => {
@@ -457,13 +472,28 @@ describe("focusedRowClasses", () => {
       ["a retry running after a failure", [failed, retried], "drawn"],
       ["a retry that succeeded", [failed, retried, succeeded], "none"],
       ["a failure then cancelled", [failed, cancelled], "none"],
-      ["a run after a cancelled failure", [failed, cancelled, retried], "none"],
+      [
+        "a run after a cancelled failure",
+        [failed, cancelled, retried],
+        "pending",
+      ],
+      ["a first run", [running], "pending"],
       [
         "one workspace's first run beside another's settled retry",
         [otherRunning, failed, retried, succeeded],
-        "none",
+        "pending",
       ],
       ["failed then closed", [failed, missing], "none"],
+      [
+        "a workspace still being created",
+        [setupEvent("setup.creating", "e-create", "repo-a")],
+        "pending",
+      ],
+      [
+        "a workspace created and now setting up",
+        [setupEvent("setup.creating", "e-create", "repo-a"), running],
+        "pending",
+      ],
     ])("classes %s", (_name, events, expected) => {
       expect(setupClasses(events, events)).toEqual([expected]);
     });
@@ -487,6 +517,34 @@ describe("focusedRowClasses", () => {
     });
   });
 
+  it("classes pending the row a waiting question under a subagent is answered on", () => {
+    const steered = userMessage("m-mid", PERSON_SENDER, PLAIN_TEXT_CONTENT);
+    const turn = assistantTurnWith(
+      [
+        subagent({ blockId: "sub" }),
+        steer({ blockId: "s-1", queueItemId: "q-1", messageId: "m-mid" }),
+        interview({
+          blockId: "iv",
+          status: "streaming",
+          parentBlockId: "sub",
+        }),
+      ],
+      "t-nested-question",
+      {},
+    );
+    const messages = [steered, turn];
+    const rows = projectTranscriptRows(chat(messages, []));
+    const blocksById = new Map(
+      turn.blocks.map((block) => [block.blockId, block]),
+    );
+
+    const [question] = judgeInterviewAnswerability(rows, blocksById, ["iv"]);
+    const { classes } = focusedRowClasses(rows, messages, [], null);
+
+    expect(classes).toEqual(["none", "drawn", "pending"]);
+    expect(question.ordinal).toBe(2);
+  });
+
   it("handles a turn made only of steers", () => {
     const personSteer = userMessage(
       "m-only-1",
@@ -508,10 +566,10 @@ describe("focusedRowClasses", () => {
 
     const messages = [personSteer, agentSteer, turn];
     const rows = projectTranscriptRows(chat(messages, []));
-    const { classes, turns } = focusedRowClasses(rows, messages, []);
+    const { classes, turns } = focusedRowClasses(rows, messages, [], null);
 
     expect(rows.map((row) => row.rowId)).toEqual(["m-only-1", "m-only-2"]);
-    expect(classes).toEqual(["drawn", "none"]);
+    expect(classes).toEqual(["drawn", "exchange"]);
     expect(turns.get("t-steers-only")).toEqual(new Map());
   });
 
@@ -578,7 +636,7 @@ describe("focusedRowClasses", () => {
     const wholeRows = sortedTranscriptFoldRows(folded.units).map(
       (row) => row.descriptor,
     );
-    const whole = focusedRowClasses(wholeRows, messages, events);
+    const whole = focusedRowClasses(wholeRows, messages, events, null);
     const wholeByRowId = new Map(
       wholeRows.map((row, index) => [row.rowId, whole.classes[index]]),
     );
@@ -591,6 +649,7 @@ describe("focusedRowClasses", () => {
         unitRows,
         unit.messages,
         unit.events,
+        null,
       );
       unitRows.forEach((row, index) => {
         unitByRowId.set(row.rowId, unitResult.classes[index]);
@@ -650,6 +709,7 @@ describe("focusedRowClasses", () => {
         duplicatedRows,
         messages,
         [],
+        null,
       );
       const sliceClasses = duplicatedRows.flatMap((row, index) =>
         row.source.kind === "assistant-slice" ? [classes[index]] : [],
@@ -672,6 +732,7 @@ describe("focusedRowClasses", () => {
         withoutFirstSlice,
         messages,
         [],
+        null,
       );
       const remainingSlice = withoutFirstSlice.find(
         (row) => row.source.kind === "assistant-slice",
@@ -688,7 +749,7 @@ describe("focusedRowClasses", () => {
 
     it("keeps normal non-full classes for the untouched two-slice turn", () => {
       const { messages, rows } = twoSliceTurn();
-      const { classes, turns } = focusedRowClasses(rows, messages, []);
+      const { classes, turns } = focusedRowClasses(rows, messages, [], null);
       const sliceClasses = rows.flatMap((row, index) =>
         row.source.kind === "assistant-slice" ? [classes[index]] : [],
       );
@@ -733,7 +794,7 @@ describe("focusedRowClasses", () => {
 
     const classify = (events: readonly OpenChatEvent[]) => {
       const rows = projectTranscriptRows(chat([codexTurn], events));
-      const { classes } = focusedRowClasses(rows, [codexTurn], events);
+      const { classes } = focusedRowClasses(rows, [codexTurn], events, null);
       const index = rows.findIndex(
         (row) => row.source.kind === "assistant-slice",
       );
@@ -792,7 +853,12 @@ describe("focusedRowClasses", () => {
           ? { ...row, source: { ...row.source, blockIds: [] } }
           : row,
       );
-      const { classes, turns } = focusedRowClasses(emptiedPart1, messages, []);
+      const { classes, turns } = focusedRowClasses(
+        emptiedPart1,
+        messages,
+        [],
+        null,
+      );
       expect(classes).toEqual(["full", "full", "full"]);
       expect(turns.get("t-base")).toBe("unknown");
     });
@@ -825,7 +891,7 @@ describe("focusedRowClasses", () => {
           },
         };
       });
-      const { classes, turns } = focusedRowClasses(swapped, messages, []);
+      const { classes, turns } = focusedRowClasses(swapped, messages, [], null);
       expect(classes).toEqual(["full", "full", "full"]);
       expect(turns.get("t-base")).toBe("unknown");
     });
@@ -845,9 +911,12 @@ describe("focusedRowClasses", () => {
             }
           : row,
       );
-      const { classes, turns } = focusedRowClasses(disagreeing, messages, [
-        done,
-      ]);
+      const { classes, turns } = focusedRowClasses(
+        disagreeing,
+        messages,
+        [done],
+        null,
+      );
       expect(classes).toEqual(["full", "full", "full"]);
       expect(turns.get("t-base")).toBe("unknown");
     });
@@ -858,7 +927,12 @@ describe("focusedRowClasses", () => {
         ...assistantTurn([text({ blockId: "other-b" })], "t-other"),
         messageId: "m-agent-steer",
       });
-      const { classes, turns } = focusedRowClasses(rows, [wrongRole, turn], []);
+      const { classes, turns } = focusedRowClasses(
+        rows,
+        [wrongRole, turn],
+        [],
+        null,
+      );
       expect(classes).toEqual(["full", "full", "full"]);
       expect(turns.get("t-base")).toBe("unknown");
     });
@@ -880,7 +954,12 @@ describe("focusedRowClasses", () => {
         "t-agent-steers-only",
       );
       const rows = projectTranscriptRows(chat([agentSteer, turn], []));
-      const { classes, turns } = focusedRowClasses(rows, [agentSteer], []);
+      const { classes, turns } = focusedRowClasses(
+        rows,
+        [agentSteer],
+        [],
+        null,
+      );
       expect(classes).toEqual(["full"]);
       expect(turns.get("t-agent-steers-only")).toBe("unknown");
     });
@@ -891,6 +970,7 @@ describe("focusedRowClasses", () => {
         rows,
         [agentSteer, turn, turn],
         [],
+        null,
       );
       expect(classes).toEqual(["full", "full", "full"]);
       expect(turns.get("t-base")).toBe("unknown");
@@ -900,7 +980,7 @@ describe("focusedRowClasses", () => {
       const { messages, rows } = homedBaseTurn([]);
       const fullT = classesByRowId(rows, messages, []);
       expect(fullT.get("assistant:t-base:part:0")).toBe("drawn");
-      expect(fullT.get("m-agent-steer")).toBe("none");
+      expect(fullT.get("m-agent-steer")).toBe("exchange");
       expect(fullT.get("assistant:t-base:part:1")).toBe("none");
 
       const personSteer = userMessage(
@@ -936,6 +1016,7 @@ describe("focusedRowClasses", () => {
         stoppedRows,
         [personSteer, stoppedTurn],
         [stoppedEvent],
+        null,
       );
       expect(stoppedClasses.classes).toEqual(["drawn", "drawn", "none"]);
 
@@ -961,6 +1042,7 @@ describe("focusedRowClasses", () => {
         onlyRows,
         [onlyPerson, steersOnlyPerson],
         [],
+        null,
       );
       expect(onlyResult.classes).toEqual(["drawn"]);
       expect(onlyResult.turns.get("t-person-steers-only")).toEqual(new Map());
@@ -978,6 +1060,7 @@ describe("focusedRowClasses", () => {
         rows,
         [agentSteer, turn, recordB],
         [],
+        null,
       );
       expect(withExtra.classes).toEqual(["full", "full", "full"]);
       expect(withExtra.turns.get("t-base")).toBe("unknown");
@@ -1020,11 +1103,12 @@ describe("focusedRowClasses", () => {
         rows,
         [codexTurn],
         [started, completed],
+        null,
       );
       expect(replayed.classes).toEqual(["full"]);
       expect(replayed.turns.get("t-codex-replay")).toBe("unknown");
 
-      const control = focusedRowClasses(rows, [codexTurn], [started]);
+      const control = focusedRowClasses(rows, [codexTurn], [started], null);
       expect(control.classes).toEqual(["none"]);
     });
 
@@ -1047,14 +1131,207 @@ describe("focusedRowClasses", () => {
       ]);
 
       expect(
-        focusedRowClasses(rows, [], [validAnchor, validAnchor]).classes,
+        focusedRowClasses(rows, [], [validAnchor, validAnchor], null).classes,
       ).toEqual(["full"]);
-      expect(focusedRowClasses(rows, [], [nonAnchorSameId]).classes).toEqual([
-        "full",
-      ]);
-      expect(focusedRowClasses(rows, [], [validAnchor]).classes).toEqual([
+      expect(
+        focusedRowClasses(rows, [], [nonAnchorSameId], null).classes,
+      ).toEqual(["full"]);
+      expect(focusedRowClasses(rows, [], [validAnchor], null).classes).toEqual([
         "drawn",
       ]);
     });
+  });
+});
+
+describe("focusedRowClasses exchange rows", () => {
+  const agent = (agentId: string): typeof AGENT_SENDER => ({
+    ...AGENT_SENDER,
+    agentId,
+  });
+  const sendTo = (
+    blockId: string,
+    receiverAgentId: string,
+    extra: Block,
+  ): Block =>
+    toolCall({
+      blockId,
+      toolName: "traycer_send_message",
+      agentMessageSend: {
+        receiverAgentId,
+        message: "note",
+        responseId: null,
+        expectReply: false,
+      },
+      ...extra,
+    });
+
+  function answersOf(
+    messages: readonly OpenMessage[],
+    events: readonly OpenChatEvent[],
+  ) {
+    const rows = projectTranscriptRows(chat(messages, events));
+    const { classes, exchangeAgentIds } = focusedRowClasses(
+      rows,
+      messages,
+      events,
+      null,
+    );
+    return new Map(
+      rows.map((row, index) => [
+        row.rowId,
+        { rowClass: classes[index], ids: exchangeAgentIds[index] },
+      ]),
+    );
+  }
+
+  it("names the sender of an agent's message and of Traycer's own", () => {
+    const answers = answersOf(
+      [
+        userMessage("m-agent", agent("bot-2"), PLAIN_TEXT_CONTENT),
+        userMessage("m-system", SYSTEM_AGENT_SENDER, PLAIN_TEXT_CONTENT),
+        userMessage("m-person", PERSON_SENDER, PLAIN_TEXT_CONTENT),
+      ],
+      [],
+    );
+
+    expect(answers.get("m-agent")).toEqual({
+      rowClass: "exchange",
+      ids: ["bot-2"],
+    });
+    expect(answers.get("m-system")).toEqual({
+      rowClass: "exchange",
+      ids: ["traycer:system"],
+    });
+    expect(answers.get("m-person")).toEqual({ rowClass: "drawn", ids: null });
+  });
+
+  it("keeps a new bot's greeting instruction whole", () => {
+    const greeting = userMessage(
+      botGreetingMessageId("chat-1"),
+      SYSTEM_AGENT_SENDER,
+      PLAIN_TEXT_CONTENT,
+    );
+
+    expect(
+      answersOf([greeting], []).get(botGreetingMessageId("chat-1"))?.rowClass,
+    ).toBe("full");
+  });
+
+  it("names each receiver of a slice's sends once, in order, by the receipt's id", () => {
+    const turn = assistantTurn(
+      [
+        sendTo("send-1", "bot-b", {}),
+        sendTo("send-2", "bot-a", {}),
+        sendTo("send-3", "bot-b", {}),
+        sendTo("send-4", "bot", {
+          agentMessageReceipt: {
+            receiverAgentId: "bot-full-id",
+            messageId: "received-4",
+          },
+        }),
+      ],
+      "t-sends",
+    );
+
+    expect(answersOf([turn], []).get("assistant:t-sends")).toEqual({
+      rowClass: "exchange",
+      ids: ["bot-b", "bot-a", "bot-full-id"],
+    });
+  });
+
+  it.each([
+    ["a refused send", { status: "errored", error: "refused" }, "exchange"],
+    [
+      "a delivery that expired",
+      {
+        status: "streaming",
+        agentMessageDelivery: {
+          targetHostId: "host-2",
+          eventId: "event-1",
+          state: "expired",
+        },
+      },
+      "exchange",
+    ],
+    ["a send still going out", { status: "streaming" }, "none"],
+  ])("classes %s", (_name, extra, expected) => {
+    const turn = assistantTurn([sendTo("send-1", "bot-2", extra)], "t-one");
+
+    expect(answersOf([turn], []).get("assistant:t-one")?.rowClass).toBe(
+      expected,
+    );
+  });
+
+  it("names the agents of a row drawn beside a reaction mark", () => {
+    const turn = assistantTurn(
+      [
+        toolCall({
+          blockId: "react",
+          toolName: "traycer_react",
+          personReaction: REACTION_STAMP,
+        }),
+        sendTo("send-1", "bot-2", {}),
+      ],
+      "t-mark",
+    );
+
+    expect(answersOf([turn], []).get("assistant:t-mark")).toEqual({
+      rowClass: "decoration",
+      ids: ["bot-2"],
+    });
+  });
+
+  it("keeps every row before the cut whole and unchecked, and classes the row at the cut as usual", () => {
+    const before = userMessageWith("m-old", PERSON_SENDER, PLAIN_TEXT_CONTENT, {
+      timestamp: 10,
+    });
+    const oldTurn = assistantTurnWith(
+      [sendToPerson({ blockId: "old-send" }), sendTo("old-bot", "bot-2", {})],
+      "t-old",
+      { startedAt: 20, timestamp: 30 },
+    );
+    const atCut = userMessageWith("m-cut", PERSON_SENDER, PLAIN_TEXT_CONTENT, {
+      timestamp: 100,
+    });
+    const messages = [before, oldTurn, atCut];
+    const rows = projectTranscriptRows(chat(messages, []));
+    const { classes, turns, checked, exchangeAgentIds } = focusedRowClasses(
+      rows,
+      messages,
+      [],
+      100,
+    );
+
+    expect(rows.map((row) => row.rowId)).toEqual([
+      "m-old",
+      "assistant:t-old",
+      "m-cut",
+    ]);
+    expect(classes).toEqual(["full", "full", "drawn"]);
+    expect(exchangeAgentIds).toEqual([null, null, null]);
+    expect(turns.get("t-old")).toBe("unknown");
+    expect(checked.get("t-old")).toBe("unknown");
+  });
+});
+
+describe("focusedRowClasses imported chat marker", () => {
+  it("keeps the marker whole", () => {
+    const events = [
+      eventOf("chat.imported", {
+        eventId: "e-imported",
+        metadata: {
+          sourceProvider: "claude",
+          nativeSessionId: "session-1",
+          importedAt: 5,
+          sourceCwd: "/work",
+        },
+      }),
+    ];
+    const rows = projectTranscriptRows(chat([], events));
+
+    expect(rows.map((row) => row.source.kind)).toEqual([
+      "imported-chat-marker",
+    ]);
+    expect(focusedRowClasses(rows, [], events, null).classes).toEqual(["full"]);
   });
 });

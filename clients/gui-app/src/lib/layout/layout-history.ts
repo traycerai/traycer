@@ -237,10 +237,20 @@ function rebaseArrangement(
       previous.taskTitleActions,
       next.taskTitleActions,
     ),
+    sideTabView: pick(
+      entry.sideTabView,
+      previous.sideTabView,
+      next.sideTabView,
+    ),
     taskTabLayout: pick(
       entry.taskTabLayout,
       previous.taskTabLayout,
       next.taskTabLayout,
+    ),
+    highlightUnread: pick(
+      entry.highlightUnread,
+      previous.highlightUnread,
+      next.highlightUnread,
     ),
     readingWidth: pick(
       entry.readingWidth,

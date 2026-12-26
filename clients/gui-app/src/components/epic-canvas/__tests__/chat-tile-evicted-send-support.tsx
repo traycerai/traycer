@@ -1,5 +1,3 @@
-import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect, onTestFinished } from "vitest";
@@ -115,19 +113,6 @@ export const CHAT_ARTIFACT = {
   hostId: HOST_ID,
 };
 const VIEW_TAB_ID = "tab-evicted-send";
-const RESTORED_DRAFT: BoundRestoredChatDraft = {
-  tile: {
-    epicId: EPIC_ID,
-    chatId: CHAT_ARTIFACT.id,
-    viewTabId: VIEW_TAB_ID,
-    tileInstanceId: CHAT_ARTIFACT.instanceId,
-  },
-  hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
-  mayKeep: () => true,
-};
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
@@ -165,6 +150,7 @@ export type ChatAccessFixture =
       readonly role: "viewer";
       readonly ownerUserId: string;
       readonly canAct: false;
+      readonly refusal: "not-owner" | "read-only-pool" | "agent";
     };
 
 export const ADMITTED_SAVED_CREATOR_ACCESS: ChatAccessFixture = {
@@ -176,11 +162,13 @@ export const POOL_VIEWER_ACCESS: ChatAccessFixture = {
   role: "viewer",
   ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
   canAct: false,
+  refusal: "not-owner",
 };
 export const HOST_VIEWER_ACCESS: ChatAccessFixture = {
   role: "viewer",
   ownerUserId: TEAM_ENVIRONMENT_OWNER_ID,
   canAct: false,
+  refusal: "not-owner",
 };
 export const HASH = "a".repeat(64);
 export const FIRST_TEXT = "fix the login bug";
@@ -200,6 +188,9 @@ const SETTINGS: ChatRunSettings = {
 export const hostChatSettings: { current: ChatRunSettings } = {
   current: SETTINGS,
 };
+
+/** When the list and every opened stream say the chat was archived. Reset for every test. */
+export const chatArchivedAt: { current: number | null } = { current: null };
 
 export function draftOf(text: string): JsonContent {
   return {
@@ -394,7 +385,7 @@ export function openStreamInTurn(
           title: CHAT_ARTIFACT.name,
           createdAt: 0,
           updatedAt: 0,
-          archivedAt: null,
+          archivedAt: chatArchivedAt.current,
           pinnedUserProviderHandle: null,
           isTitleEditedByUser: false,
           settings: hostChatSettings.current,
@@ -433,7 +424,7 @@ export function openStreamInTurn(
         chatRole: { kind: "bot" },
         accessVerdict: access.canAct
           ? { kind: "allowed" }
-          : { kind: "refused", code: "not-owner" },
+          : { kind: "refused", code: access.refusal },
         publication: { kind: "published" },
         queue: { status: "idle", items: [] },
         runStatus: turn === "streaming" ? "running" : "idle",
@@ -583,8 +574,8 @@ function chatStarterRecord(
     parentChatId: null,
     createdAt: 0,
     updatedAt: 0,
-    archived: false,
-    archivedAt: null,
+    archived: chatArchivedAt.current !== null,
+    archivedAt: chatArchivedAt.current,
     runSettingsSummary: null,
     revision: 1,
     visibility: "private",
@@ -706,38 +697,19 @@ function unframed(tile: ReactNode): ReactNode {
   return tile;
 }
 
-/**
- * `mountTaggedOnThePool` in a window started again, whose message box holds
- * the draft of this chat on this computer until the chat takes it. jsdom
- * measures that window's dock as tall as the pane, so the transcript draws no
- * rows. Answers the message box; the chat's copy has not come yet.
- */
 export async function mountRestoredOnThePool(
   source: ChatSourceFixture,
-): Promise<HTMLElement> {
+): Promise<void> {
   mountListedTile({
     source,
     tabHostId: HOST_ID,
     evicted: true,
     tagged: true,
-    frameTile: (tile) => (
-      <RestoredChatComposerOwner
-        binding={RESTORED_DRAFT}
-        showPending
-        liveRouteMatches
-        livePresented
-        maySettle
-        liveReadOnly={false}
-        composing={false}
-      >
-        {tile}
-      </RestoredChatComposerOwner>
-    ),
+    frameTile: unframed,
     ownComputer: null,
   });
-  const box = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(streams).toHaveLength(1));
-  return box;
+  expect(screen.queryByTestId("composer-editor")).toBeNull();
 }
 
 export function mountOnThePool(
@@ -835,6 +807,28 @@ export async function listSaysDropped(dropped: boolean): Promise<void> {
   expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(
     dropped,
   );
+}
+
+/** The list's row after a restore, which leaves the chat dropped by its host. */
+export async function applyRestoredOwnChatRecord(): Promise<void> {
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("expected the open task");
+  act(() => {
+    task.store.getState().applyChatRecords(
+      [
+        {
+          ...chatStarterRecord(SAVED_CREATOR_USER_ID, SAVED_CREATOR_USER_ID),
+          ownerEpoch: 0,
+          updatedAt: 2,
+          revision: 2,
+          evicted: true,
+        },
+      ],
+      null,
+    );
+  });
+  await settleLegendList();
+  expect(task.store.getState().evictedChatIds.has(CHAT_ARTIFACT.id)).toBe(true);
 }
 
 async function openFirstStream(
@@ -1097,6 +1091,7 @@ export function settleEvictedSendHostTier(): void {
 }
 
 export function resetEvictedSendFixture(): void {
+  chatArchivedAt.current = null;
   // The person made the fixture bot in this window, so it is open, and a
   // conversation, before its host states a kind.
   noteChatCreatedHere(CHAT_ARTIFACT.id);
@@ -1110,7 +1105,7 @@ export function resetEvictedSendFixture(): void {
   // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
   // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
-  publishEnvironmentArmScope(null, false);
+  publishEnvironmentArmScope(null, "ready");
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
@@ -1157,7 +1152,7 @@ export function resetEvictedSendFixture(): void {
 export function teardownEvictedSendFixture(): void {
   for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
   cleanup();
-  publishEnvironmentArmScope(null, false);
+  publishEnvironmentArmScope(null, "ready");
   toast.dismiss();
   __setChatStreamClientFactoryForTests(null);
   __getChatSessionRegistryForTests().disposeAll();

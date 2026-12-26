@@ -1,3 +1,4 @@
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import type {
   ProviderProfile,
   ProvidersListResponse,
@@ -35,10 +36,10 @@ export function useProfileEligibilityGate(
   active: boolean,
 ): ObservedProfileEligibilityGate {
   const providerId = guiHarnessIdToProviderId(harnessId);
-  const providersQuery = useProvidersListForClient(client, {
-    enabled: active,
-    subscribed: active,
-  });
+  const providersQuery = useProvidersListForClient(
+    client,
+    useListActivity(active),
+  );
   const provider = providersQuery.data?.providers.find(
     (candidate) => candidate.providerId === providerId,
   );

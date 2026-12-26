@@ -69,10 +69,11 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
  * skill not added yet, which nobody has. `trigger` names the button, where a
- * question asked after the panel closes returns the keyboard. `unavailable`,
- * in place of `disabled`, draws the button off and says why
- * (`unavailableAria`): it stays focusable so the tooltip shows, and opens
- * nothing.
+ * question asked after the panel closes returns the keyboard. `disabled`, while
+ * a write is on its way, and `unavailable`, which also says why
+ * (`unavailableAria`), draw the button off with `aria-disabled` and it opens
+ * nothing: the button gets the focus back from the panel whose choice was
+ * sent, and a native `disabled` would drop it to the dialog behind.
  */
 export function AppliesToPopover({
   trigger,
@@ -93,12 +94,13 @@ export function AppliesToPopover({
   const wordsId = useId();
   const { place } = props;
   const words = reachWords(placesOf(props.appliesTo), props.environment.name);
+  const off = props.disabled || props.unavailable !== null;
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
       <Popover
         open={props.unavailable === null && props.open}
         onOpenChange={(open) => {
-          if (!open || props.unavailable === null) props.onOpenChange(open);
+          if (!open || !off) props.onOpenChange(open);
         }}
       >
         <TooltipWrapper
@@ -113,7 +115,7 @@ export function AppliesToPopover({
               type="button"
               variant="outline"
               size={place === "header" ? "xs" : "sm"}
-              disabled={props.unavailable === null && props.disabled}
+              aria-disabled={off || undefined}
               {...unavailableAria(props.unavailable)}
               aria-labelledby={
                 place === "header"
@@ -147,7 +149,6 @@ export function AppliesToPopover({
             environment={props.environment}
             start={props.appliesTo}
             appliesNow={props.appliesNow}
-            disabled={props.disabled || props.unavailable !== null}
             onCancel={() => props.onOpenChange(false)}
             onApply={props.onApply}
           />
@@ -192,13 +193,14 @@ export function NewSkillAppliesTo(props: {
  * the skill applies, with nothing searched, and reads nothing while closed.
  * Those tasks and bots stand on top until it closes, since the list may load
  * them only pages later. One this person cannot open keeps the skill whatever
- * is applied, so its box is off.
+ * is applied, so its box is off. Apply is not turned off while the choice is
+ * written: the panel is closing then, and Apply still holds the focus the
+ * button is to get back.
  */
 function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
   readonly start: AppliesTo;
   readonly appliesNow: AppliesTo | null;
-  readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
@@ -275,7 +277,7 @@ function AppliesToPanel(props: {
         <Button
           type="button"
           size="sm"
-          disabled={selection === null || props.disabled}
+          disabled={selection === null}
           onClick={() => {
             if (selection !== null) props.onApply(selection);
           }}

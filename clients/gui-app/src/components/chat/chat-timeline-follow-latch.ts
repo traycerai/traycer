@@ -476,8 +476,10 @@ export interface ChatTimelineFollowLatch {
   /** Arms an explicit programmatic navigation to publish free-scrolling only
    *  if its live geometry actually leaves the strict bottom. */
   readonly beginOwnedFreeNavigation: () => void;
-  /** Releases a settled no-op free navigation that never left the strict end. */
-  readonly completeOwnedFreeNavigation: () => void;
+  /** Keep the block at this landing's reading line until the reader moves. */
+  readonly completeOwnedFreeNavigation: (
+    readingOffsetPx: number | undefined,
+  ) => void;
   /** Releases a free navigation cancelled with no landing to decide; whatever
    *  cancelled it decides the view. */
   readonly cancelOwnedFreeNavigation: () => void;
@@ -1884,16 +1886,13 @@ function readerAnchorReadingAt(
 function captureReaderAnchor(
   list: LegendListRef,
   generation: number,
-  landed: boolean,
+  landingOffset: number | null,
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
   const viewport = node.getBoundingClientRect();
   const readingY =
-    viewport.top +
-    (landed
-      ? Math.min(VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX, node.clientHeight - 1)
-      : 0);
+    viewport.top + Math.min(landingOffset ?? 0, node.clientHeight - 1);
   const state = list.getState();
   const rows: ChatTimelineReaderAnchorRow[] = [];
   let reading: ChatTimelineReaderAnchorReading | null = null;
@@ -1924,7 +1923,9 @@ function captureReaderAnchor(
       // survives loading even when the placeholder and every block in it go
       // away. A reader scrolling through the gap still gets the usual fallback.
       reading =
-        landed && item.kind === "placeholder" && row.screenTop >= 0
+        landingOffset !== null &&
+        item.kind === "placeholder" &&
+        row.screenTop >= 0
           ? {
               row,
               holdRowTop: true,
@@ -2376,7 +2377,7 @@ export function useChatTimelineFollowLatch(
   // The frame that checks whether a detached reader's view has settled, and
   // whether a report arrived since the last check.
   const readerAnchorRejectedGenerationRef = useRef<number | null>(null);
-  const readerAnchorLandedRef = useRef(false);
+  const readerLandingOffsetRef = useRef<number | null>(null);
   const readerAnchorSettleFrameRef = useRef<number | null>(null);
   const reportSinceSettleCheckRef = useRef(false);
   const concealedRef = useRef(false);
@@ -2418,7 +2419,7 @@ export function useChatTimelineFollowLatch(
   // that ends is retired there at once, with any command the list holds: a
   // pass between now and the next commit must not write the reader back.
   const moveOwnerGeneration = useCallback((): boolean => {
-    readerAnchorLandedRef.current = false;
+    readerLandingOffsetRef.current = null;
     const retired = ownerGenerationRef.current;
     ownerGenerationRef.current = retired + 1;
     heldReaderRef.current = null;
@@ -2458,7 +2459,7 @@ export function useChatTimelineFollowLatch(
     const capture = captureReaderAnchor(
       list,
       ownerGenerationRef.current,
-      readerAnchorLandedRef.current,
+      readerLandingOffsetRef.current,
     );
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
@@ -2539,10 +2540,10 @@ export function useChatTimelineFollowLatch(
   const retireReaderAnchorForMove = useCallback(
     (reason: "move" | "touch-contact"): boolean => {
       const keepLanding =
-        reason === "touch-contact" && readerAnchorLandedRef.current;
+        reason === "touch-contact" ? readerLandingOffsetRef.current : null;
       if (permissionRef.current) return false;
       const cancelled = hasCurrentReaderAnchor() && moveOwnerGeneration();
-      readerAnchorLandedRef.current = keepLanding;
+      readerLandingOffsetRef.current = keepLanding;
       noteReaderAnchorActivity();
       return cancelled;
     },
@@ -3702,41 +3703,45 @@ export function useChatTimelineFollowLatch(
   // correction off. A navigation that reader input abandoned no longer owns
   // the view, so completing it changes nothing: follow stays as that input
   // left it.
-  const completeOwnedFreeNavigation = useCallback((): void => {
-    if (!ownsFreeNavigationRef.current) return;
-    ownsFreeNavigationRef.current = false;
-    if (armedReaderDepartureRef.current?.source === "owned-navigation") {
-      armedReaderDepartureRef.current = null;
-    }
-    const node = listRef.current?.getScrollableNode();
-    const geometry = node ? readScrollGeometry(node) : null;
-    if (
-      geometry !== null &&
-      isChatTimelineGeometryMeasurable(geometry) &&
-      isChatTimelineAtStrictBottom(geometry)
-    ) {
-      reconcileStrictBottom(
-        geometry,
-        true,
-        "free-navigation-landed-at-end",
-        false,
-      );
-      return;
-    }
-    setFollowIntent(false);
-    oweDepartureAtView();
-    readerAnchorLandedRef.current = true;
-    captureReaderAnchorIfFree();
-    if (!hasCurrentReaderAnchor()) noteReaderAnchorActivity();
-  }, [
-    captureReaderAnchorIfFree,
-    hasCurrentReaderAnchor,
-    listRef,
-    noteReaderAnchorActivity,
-    oweDepartureAtView,
-    reconcileStrictBottom,
-    setFollowIntent,
-  ]);
+  const completeOwnedFreeNavigation = useCallback(
+    (readingOffsetPx: number | undefined): void => {
+      if (!ownsFreeNavigationRef.current) return;
+      ownsFreeNavigationRef.current = false;
+      if (armedReaderDepartureRef.current?.source === "owned-navigation") {
+        armedReaderDepartureRef.current = null;
+      }
+      const node = listRef.current?.getScrollableNode();
+      const geometry = node ? readScrollGeometry(node) : null;
+      if (
+        geometry !== null &&
+        isChatTimelineGeometryMeasurable(geometry) &&
+        isChatTimelineAtStrictBottom(geometry)
+      ) {
+        reconcileStrictBottom(
+          geometry,
+          true,
+          "free-navigation-landed-at-end",
+          false,
+        );
+        return;
+      }
+      setFollowIntent(false);
+      oweDepartureAtView();
+      readerLandingOffsetRef.current =
+        readingOffsetPx ?? VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX;
+      captureReaderAnchorIfFree();
+      if (!hasCurrentReaderAnchor()) noteReaderAnchorActivity();
+    },
+    [
+      captureReaderAnchorIfFree,
+      hasCurrentReaderAnchor,
+      listRef,
+      noteReaderAnchorActivity,
+      oweDepartureAtView,
+      reconcileStrictBottom,
+      setFollowIntent,
+    ],
+  );
 
   const cancelOwnedFreeNavigation = useCallback((): void => {
     if (!ownsFreeNavigationRef.current) return;
@@ -5177,7 +5182,7 @@ export function useChatTimelineFollowLatch(
       geometry: ChatTimelineScrollGeometry | null,
     ): void => {
       if (
-        readerAnchorLandedRef.current &&
+        readerLandingOffsetRef.current !== null &&
         !permissionRef.current &&
         departure?.source === "touch" &&
         geometry !== null &&
@@ -5614,7 +5619,7 @@ export function useChatTimelineFollowLatch(
       readerAnchorSettleFrameRef.current = null;
     }
     if (hasCurrentReaderAnchor()) return;
-    readerAnchorLandedRef.current = true;
+    readerLandingOffsetRef.current = VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX;
     if (listRef.current?.getState().readerAnchorCaptureBlocked) {
       noteReaderAnchorActivity();
     } else {

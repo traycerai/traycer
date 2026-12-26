@@ -1,3 +1,6 @@
+import { useSavedTileLabel } from "./use-saved-tile-label";
+import { ScopeContext } from "../first-chat-pending";
+
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
@@ -31,6 +34,8 @@ import {
   EyeClosed,
   GitPullRequest,
   Lock,
+  PanelLeft,
+  PanelRight,
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -54,6 +59,8 @@ import {
   ChatProgressIcon,
   type ChatProgressRollup,
 } from "@/components/chat/chat-progress-icon";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
@@ -67,7 +74,10 @@ import {
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
+import {
+  courierViewSwitchLabel,
+  useCourierViewSwitch,
+} from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
   useExistingChatSessionHandle,
@@ -185,6 +195,7 @@ import {
   useBrowserTabPresentation,
   type BrowserTabPresentation,
 } from "@/components/epic-canvas/canvas/browser-tab-presentation";
+import { useArrangementValue } from "@/lib/layout-overrides";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 
 /**
@@ -203,6 +214,14 @@ const EPIC_TAB_DROP_INDICATOR_TRANSITION = {
   ease: "easeOut",
 } as const;
 
+export interface MergedTabStripState {
+  readonly paneIdByInstanceId: ReadonlyMap<string, string>;
+  readonly indexInPaneByInstanceId: ReadonlyMap<string, number>;
+  readonly activeTabId: string | null;
+  readonly endPaneId: string;
+  readonly endPaneTabCount: number;
+}
+
 export interface TabStripProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -214,8 +233,11 @@ export interface TabStripProps {
   readonly onSelectTab: (groupId: string, tabId: string) => void;
   readonly onCloseTab: (groupId: string, tabId: string) => void;
   readonly onPromotePreview: (groupId: string) => void;
-  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  readonly onCloseGroup: (groupId: string) => void;
+  readonly onSplit:
+    | ((groupId: string, direction: SplitDirection) => void)
+    | null;
+  readonly onCloseGroup: ((groupId: string) => void) | null;
+  readonly onOpenTaskPanel?: (() => void) | null;
   readonly onOpenBlankTab: (groupId: string) => void;
   readonly canRenameTabs: boolean;
   /**
@@ -223,6 +245,11 @@ export interface TabStripProps {
    * button on the active tab. Absent on every other strip.
    */
   readonly taskPane?: boolean;
+  /**
+   * Present when this strip merges tabs from multiple underlying panes into
+   * one visual pane (desktop side-by-side view).
+   */
+  readonly merged?: MergedTabStripState;
   readonly menuHandlers: Pick<
     TabStripContextMenuProps,
     | "onClose"
@@ -284,8 +311,10 @@ export function TabStrip(props: TabStripProps) {
     onPromotePreview,
     onSplit,
     onCloseGroup,
+    onOpenTaskPanel,
     onOpenBlankTab,
     canRenameTabs,
+    merged,
     menuHandlers,
   } = props;
   const taskPane = props.taskPane === true;
@@ -296,28 +325,23 @@ export function TabStrip(props: TabStripProps) {
   });
   const handleWheel = useHorizontalWheelScroll();
   const { setTabRef, getTabElement } = useTabElementRegistry();
+  useStripPosition(stripRef, groupId, activeTabId, getTabElement);
+  const stripEndGroupId = merged?.endPaneId ?? groupId;
+  const stripEndIndex = merged?.endPaneTabCount ?? tabs.length;
   const stripEndDropData = useMemo<EpicCanvasDropTargetData>(
     () => ({
       kind: "artifact-tab-strip-end",
       viewTabId: tabId,
-      groupId,
-      index: tabs.length,
+      groupId: stripEndGroupId,
+      index: stripEndIndex,
     }),
-    [groupId, tabId, tabs.length],
+    [stripEndGroupId, stripEndIndex, tabId],
   );
   const { setNodeRef: stripEndDropRef } = useDroppable({
-    id: getArtifactTabStripEndDropId(groupId),
+    id: getArtifactTabStripEndDropId(stripEndGroupId),
     data: stripEndDropData,
     disabled: readOnly,
   });
-
-  // Auto-scroll active tab into view when it changes.
-  useEffect(() => {
-    if (activeTabId === null) return;
-    const el = getTabElement(activeTabId);
-    if (el === undefined) return;
-    el.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeTabId, getTabElement]);
 
   // Double-clicking the empty area after the tabs opens a blank tab in this
   // group (browser new-tab gesture). Guarded to the strip-end container itself
@@ -385,10 +409,7 @@ export function TabStrip(props: TabStripProps) {
         data-testid="tab-strip"
         data-group-id={groupId}
         data-view-tab-id={tabId}
-        className={cn(
-          "relative flex shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
-          taskPane ? "h-10" : "h-9",
-        )}
+        className={stripClass(taskPane)}
       >
         <div className="relative flex min-w-0 flex-1 items-stretch">
           <div
@@ -400,6 +421,14 @@ export function TabStrip(props: TabStripProps) {
           >
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
               {tabs.map((tab, index) => {
+                const owningGroupId =
+                  merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
+                const dropIndex =
+                  merged?.indexInPaneByInstanceId.get(tab.instanceId) ?? index;
+                const mergedSelected =
+                  merged === undefined
+                    ? null
+                    : merged.activeTabId === tab.instanceId;
                 return (
                   <TabItem
                     key={tab.instanceId}
@@ -407,9 +436,13 @@ export function TabStrip(props: TabStripProps) {
                     tab={tab}
                     epicId={epicId}
                     tabId={tabId}
-                    groupId={groupId}
+                    groupId={owningGroupId}
+                    dropIndex={dropIndex}
+                    mergedSelected={mergedSelected}
                     offsetX={tileOffsets.get(tab.instanceId) ?? 0}
-                    showDropIndicatorBefore={dndDropIndicator === index}
+                    showDropIndicatorBefore={
+                      merged === undefined && dndDropIndicator === index
+                    }
                     index={index}
                     onSelect={onSelectTab}
                     onClose={onCloseTab}
@@ -423,7 +456,9 @@ export function TabStrip(props: TabStripProps) {
               })}
               <TabStripEndDropIndicator
                 visible={
-                  dndDropIndicator !== null && dndDropIndicator >= tabs.length
+                  merged === undefined &&
+                  dndDropIndicator !== null &&
+                  dndDropIndicator >= tabs.length
                 }
               />
             </LayoutGroup>
@@ -442,6 +477,7 @@ export function TabStrip(props: TabStripProps) {
             groupId={groupId}
             onSplit={onSplit}
             onCloseGroup={onCloseGroup}
+            onOpenTaskPanel={onOpenTaskPanel ?? null}
           />
         </div>
       </div>
@@ -451,23 +487,71 @@ export function TabStrip(props: TabStripProps) {
 
 function TabStripTools(props: {
   readonly groupId: string;
-  readonly onSplit: (groupId: string, direction: SplitDirection) => void;
-  readonly onCloseGroup: (groupId: string) => void;
+  readonly onSplit:
+    | ((groupId: string, direction: SplitDirection) => void)
+    | null;
+  readonly onCloseGroup: ((groupId: string) => void) | null;
+  readonly onOpenTaskPanel: (() => void) | null | undefined;
 }): ReactNode {
   return (
     <>
-      <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        onClick={() => props.onCloseGroup(props.groupId)}
-        aria-label="Close group"
-        data-testid="tab-strip-close-group"
-      >
-        <X className="size-4" />
-      </Button>
+      {props.onOpenTaskPanel === null ? null : (
+        <OpenTaskPanelButton onOpen={props.onOpenTaskPanel} />
+      )}
+      {props.onSplit === null ? null : (
+        <SplitGroupButton groupId={props.groupId} onSplit={props.onSplit} />
+      )}
+      {props.onCloseGroup === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => props.onCloseGroup?.(props.groupId)}
+          aria-label="Close group"
+          data-testid="tab-strip-close-group"
+        >
+          <X className="size-4" />
+        </Button>
+      )}
     </>
+  );
+}
+
+export function OpenTaskPanelButton(props: {
+  readonly onOpen: (() => void) | undefined;
+}) {
+  const sidebarSide = useArrangementValue("sidebarSide");
+  const sidebarToggleBinding = useShownChord("app.sidebar.toggle");
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={props.onOpen}
+          disabled={props.onOpen === undefined}
+          aria-label="In this task"
+          data-testid="tab-strip-task-panel"
+        >
+          {sidebarSide === "left" ? (
+            <PanelLeft className="size-4" />
+          ) : (
+            <PanelRight className="size-4" />
+          )}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={4}>
+        <span className="flex items-center gap-2">
+          <span>In this task</span>
+          {sidebarToggleBinding === null ? null : (
+            <ShortcutHint>
+              <Kbd>{formatChordForDisplay(sidebarToggleBinding)}</Kbd>
+            </ShortcutHint>
+          )}
+        </span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -642,7 +726,7 @@ interface ActiveChatTile {
 /**
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor
- * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
+ * where the eye is hidden (`useCourierViewSwitch`), nor for a new
  * thread nothing has been written in yet. In a bot nothing has been written
  * in, the pick is also this device's default view.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
@@ -655,24 +739,30 @@ export function DetailedViewMenuItem(props: {
   readonly onSwitched: () => void;
 }): ReactNode {
   const { chatId } = props.chat;
-  const offered = useCourierViewSwitchOffered(chatId);
+  const viewSwitch = useCourierViewSwitch(chatId);
+  const disabled = viewSwitch === "disabled";
   const detailed = useCourierDetailedView(chatId);
   const blankThread = useIsBlankNewThread(props.chat);
   const emptyBot = useIsEmptyBotChat(props.chat);
   // Nothing to show yet is a reason not to go in, never one to stay.
-  if (!offered || (blankThread && !detailed)) return null;
+  if (viewSwitch === "hidden" || (blankThread && !detailed)) return null;
   return (
     <>
       <DropdownMenuSeparator />
       <DropdownMenuItem
-        onSelect={() => {
+        aria-disabled={disabled}
+        onSelect={(event) => {
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
           if (emptyBot) setUnwrittenBotDetailedView(chatId, !detailed);
           else setCourierDetailedView(chatId, !detailed);
           props.onSwitched();
         }}
       >
         {detailed ? <Eye aria-hidden /> : <EyeClosed aria-hidden />}
-        {detailed ? "Leave detailed view" : "Detailed view"}
+        {courierViewSwitchLabel({ disabled, detailed })}
       </DropdownMenuItem>
     </>
   );
@@ -745,6 +835,9 @@ interface TabItemProps {
   /** The view (canvas) tab id - scopes the per-tab activation selector. */
   readonly tabId: string;
   readonly groupId: string;
+  readonly dropIndex: number;
+  /** Non-null when rendered inside a merged side-by-side strip. */
+  readonly mergedSelected: boolean | null;
   readonly offsetX: number;
   readonly index: number;
   readonly showDropIndicatorBefore: boolean;
@@ -1027,6 +1120,43 @@ function useTabDropDisabled(isDragging: boolean): boolean {
   return isDragging || (presentation !== null && presentation.kind !== "ready");
 }
 
+function useTabItemResolvedState(args: {
+  readonly tabId: string;
+  readonly groupId: string;
+  readonly instanceId: string;
+  readonly dropIndex: number;
+  readonly mergedSelected: boolean | null;
+  readonly showDropIndicatorBefore: boolean;
+}) {
+  const {
+    tabId,
+    groupId,
+    instanceId,
+    dropIndex,
+    mergedSelected,
+    showDropIndicatorBefore,
+  } = args;
+  const activation = useTabActivation(tabId, groupId, instanceId);
+  const activePaneFlag = useIsActivePane(tabId, groupId);
+  const mergedDropIndex = useTabStripDropIndex(groupId);
+  if (mergedSelected !== null) {
+    return {
+      isActive: mergedSelected,
+      isPreview: activation.isPreview,
+      isGloballyActive: mergedSelected,
+      isActivePane: true,
+      showDropBefore: mergedDropIndex === dropIndex,
+    };
+  }
+  return {
+    isActive: activation.isActive,
+    isPreview: activation.isPreview,
+    isGloballyActive: activation.isGloballyActive,
+    isActivePane: activePaneFlag,
+    showDropBefore: showDropIndicatorBefore,
+  };
+}
+
 function TabItemBody(
   props: TabItemProps & {
     readonly terminalControl: TerminalTabControl | null;
@@ -1038,6 +1168,8 @@ function TabItemBody(
     epicId,
     tabId,
     groupId,
+    dropIndex,
+    mergedSelected,
     index,
     showDropIndicatorBefore,
     onSelect,
@@ -1049,13 +1181,21 @@ function TabItemBody(
     canCloseRight,
     setTabRef,
   } = props;
-  const { isActive, isPreview, isGloballyActive } = useTabActivation(
+  const {
+    isActive,
+    isPreview,
+    isGloballyActive,
+    isActivePane,
+    showDropBefore,
+  } = useTabItemResolvedState({
     tabId,
     groupId,
-    tab.instanceId,
-  );
+    instanceId: tab.instanceId,
+    dropIndex,
+    mergedSelected,
+    showDropIndicatorBefore,
+  });
   const stateMark = useChatTabMarkKind(tab);
-  const isActivePane = useIsActivePane(tabId, groupId);
   const leaderModifier = useCanvasTabLeaderModifierForIndex(
     index,
     isActivePane,
@@ -1087,9 +1227,9 @@ function TabItemBody(
       viewTabId: tabId,
       groupId,
       tabId: tab.instanceId,
-      index,
+      index: dropIndex,
     }),
-    [groupId, index, tab.instanceId, tabId],
+    [dropIndex, groupId, tab.instanceId, tabId],
   );
   const dropDisabled = useTabDropDisabled(isDragging);
   const { setNodeRef: dropRef } = useDroppable({
@@ -1179,7 +1319,7 @@ function TabItemBody(
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      if (rename.isEditing) return;
+      if (rename.isEditing || event.target !== event.currentTarget) return;
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         selectTab();
@@ -1240,23 +1380,14 @@ function TabItemBody(
             // overflow-y to auto, the wheel scrolled the whole strip up and
             // down by that pixel. `pt-px` keeps the icon and title on the
             // strip's full-height centre line.
-            className={cn(
-              "group relative flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-canvas-border/70 px-3 pt-px text-ui-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              "transition-[background-color,color] duration-300 ease-spring",
-              "active:scale-97",
-              // Foreground alphas, as the task list's rows: a task's ground is
-              // the card tone, which a token fill can equal in a palette.
-              isActive && "bg-foreground/8 text-canvas-foreground",
-              !isActive &&
-                "text-muted-foreground hover:bg-foreground/5 hover:text-foreground/90",
-            )}
+            className={tabItemClass(isActive)}
           >
-            <TabStripDropIndicator visible={showDropIndicatorBefore} />
+            <TabStripDropIndicator visible={showDropBefore} />
             {isGloballyActive ? (
               <DropLine
                 orientation="horizontal"
                 glow={false}
-                className="absolute inset-x-0 top-0 origin-left animate-in fade-in slide-in-from-left-2 duration-300 ease-spring"
+                className="absolute inset-x-0 top-0 origin-left"
                 testId="tab-active-accent"
               />
             ) : null}
@@ -1277,6 +1408,11 @@ function TabItemBody(
               leaderBadge={leaderBadge}
               pinClose={isActive}
               taskPane={taskPane}
+              bot={
+                stateMark === "bot"
+                  ? { epicId, chatId: tab.id, hostId: tab.hostId }
+                  : null
+              }
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1314,11 +1450,17 @@ interface CanvasLeaderBadge {
   readonly hint: string;
 }
 
+interface TabBot {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string | null;
+}
+
 interface TabItemLabelSlotProps {
   readonly displayTitle: string;
   readonly isArchived: boolean;
   readonly tooltipContent: ReactNode;
-  readonly inputProps: InlineRenameInputProps;
+  readonly inputProps: InlineRenameInputProps | null;
   readonly isActive: boolean;
   readonly isEditing: boolean;
   readonly isPreview: boolean;
@@ -1330,6 +1472,8 @@ interface TabItemLabelSlotProps {
    * the button never cuts the title, and take a longer title before cutting.
    */
   readonly taskPane: boolean;
+  /** The bot whose name the title is; `null` for a tab that is no bot's. */
+  readonly bot: TabBot | "saved" | null;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1366,12 +1510,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     leaderBadge,
     pinClose,
     taskPane,
+    bot,
     onClose,
     tabInstanceId,
     tabIndex,
     stateDot,
   } = props;
   const stateSlot = stateDot !== null;
+  const titleWeight = isActive ? "font-medium" : "font-normal";
 
   if (isEditing) {
     return (
@@ -1410,12 +1556,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
                 "inline-flex max-w-full min-w-0 items-center gap-1 pr-1 align-bottom group-focus-within:opacity-0 group-hover:opacity-0",
                 (leaderBadge !== null || pinClose) && "opacity-0",
                 isPreview && "italic",
-                isActive ? "font-medium" : "font-normal",
+                titleWeight,
               )}
             >
               <TabDisplayTitle
                 displayTitle={displayTitle}
                 isArchived={isArchived}
+                bot={bot}
+                keepsBoldWidth
               />
             </span>
           </TooltipTrigger>
@@ -1426,7 +1574,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
             shortenedTitleClass(pinClose, leaderBadge, stateSlot),
             isPreview && "italic",
-            isActive ? "font-medium" : "font-normal",
+            titleWeight,
           )}
         >
           <span
@@ -1436,6 +1584,8 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             <TabDisplayTitle
               displayTitle={displayTitle}
               isArchived={isArchived}
+              bot={bot}
+              keepsBoldWidth={false}
             />
           </span>
           {leaderBadge !== null ? (
@@ -1464,6 +1614,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
           type="button"
           onClick={onClose}
           aria-label={`Close ${displayTitle}`}
+          data-tab-close=""
           data-testid={`tab-close-${tabInstanceId}`}
           className={cn(
             "pointer-events-none absolute right-2 inline-flex size-4 items-center justify-center rounded-sm opacity-0 transition-[background-color,color,opacity] focus-visible:opacity-100",
@@ -1482,6 +1633,9 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
 function TabDisplayTitle(props: {
   readonly displayTitle: string;
   readonly isArchived: boolean;
+  readonly bot: TabBot | "saved" | null;
+  /** A bot's title is as wide as in bold, so its weight never moves the strip. */
+  readonly keepsBoldWidth: boolean;
 }): ReactNode {
   return (
     <>
@@ -1495,8 +1649,65 @@ function TabDisplayTitle(props: {
           </span>
         </>
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      {props.bot === null ? (
+        <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      ) : null}
+      {props.bot === "saved" ? (
+        <BotTitleText
+          displayTitle={props.displayTitle}
+          keepsBoldWidth={props.keepsBoldWidth}
+          unread={false}
+        />
+      ) : null}
+      {props.bot !== null && props.bot !== "saved" && (
+        <BotTabTitle
+          displayTitle={props.displayTitle}
+          bot={props.bot}
+          keepsBoldWidth={props.keepsBoldWidth}
+        />
+      )}
     </>
+  );
+}
+
+/**
+ * A bot's name in its tab, bold while the bot has a message for the person
+ * that they have not read. It reads that itself, so a message draws the name
+ * again and no tab.
+ */
+function BotTabTitle(props: {
+  readonly displayTitle: string;
+  readonly bot: TabBot;
+  readonly keepsBoldWidth: boolean;
+}): ReactNode {
+  const { epicId, chatId, hostId } = props.bot;
+  const unread = useUnreadReply({ epicId, chatId }, hostId);
+  return (
+    <BotTitleText
+      displayTitle={props.displayTitle}
+      keepsBoldWidth={props.keepsBoldWidth}
+      unread={unread}
+    />
+  );
+}
+function BotTitleText(props: {
+  readonly displayTitle: string;
+  readonly keepsBoldWidth: boolean;
+  readonly unread: boolean;
+}) {
+  const { unread } = props;
+  return (
+    <span
+      data-title={props.displayTitle}
+      className={cn(
+        "min-w-0 flex-1 truncate",
+        unread && UNREAD_NAME_CLASS,
+        props.keepsBoldWidth &&
+          "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
+      )}
+    >
+      {props.displayTitle}
+    </span>
   );
 }
 
@@ -2065,5 +2276,198 @@ function BrowserTabAttentionIcon(props: {
       isolated={props.presentation?.isolated ?? false}
       className="size-3.5"
     />
+  );
+}
+
+function tabItemClass(isActive: boolean) {
+  return cn(
+    "group relative flex shrink-0 cursor-pointer items-center gap-1.5 border-r border-canvas-border/70 px-3 pt-px text-ui-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+    "transition-[background-color,color] duration-300 ease-spring",
+    "active:scale-97",
+    // Foreground alphas, as the task list's rows: a task's ground is
+    // the card tone, which a token fill can equal in a palette.
+    isActive && "bg-foreground/8 text-canvas-foreground",
+    !isActive &&
+      "text-muted-foreground hover:bg-foreground/5 hover:text-foreground/90",
+  );
+}
+
+function stripClass(taskPane: boolean) {
+  return cn(
+    "relative flex shrink-0 items-stretch border-b border-canvas-border/70 bg-canvas",
+    taskPane ? "h-10" : "h-9",
+  );
+}
+
+// Both versions of the strip lay out before paint. On a handoff the user
+// may have scrolled away from the selection or focused a different tab.
+function useStripPosition(
+  root: { readonly current: HTMLDivElement | null },
+  id: string,
+  active: string | null,
+  element: (key: string) => HTMLElement | undefined,
+) {
+  const strips = useContext(ScopeContext)?.strips;
+  useLayoutEffect(() => {
+    const strip = root.current;
+    const row = strip?.querySelector('[data-testid="tab-strip-end"]');
+    if (!strip || !row) return;
+    const saved = strips?.get(id);
+    if (saved?.active === active) {
+      row.scrollLeft = saved.offset;
+      if (saved.focused && document.activeElement === document.body) {
+        const tab = element(saved.focused);
+        const control = saved.close
+          ? tab?.querySelector<HTMLButtonElement>("[data-tab-close]")
+          : tab;
+        control?.focus({ preventScroll: true });
+      }
+    } else if (active)
+      element(active)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return () => {
+      const focused = strip.contains(document.activeElement)
+        ? document.activeElement
+            ?.closest("[data-tab-id]")
+            ?.getAttribute("data-tab-id")
+        : null;
+      strips?.set(id, {
+        offset: row.scrollLeft,
+        active,
+        focused: focused ?? null,
+        close: document.activeElement?.hasAttribute("data-tab-close") === true,
+      });
+    };
+  }, [strips, id, active, element, root]);
+}
+
+interface SavedStripProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly groupId: string;
+  readonly taskPane: boolean;
+  readonly active: string | null;
+  readonly engaged: boolean;
+  readonly preview: string | null;
+  readonly tabs: readonly EpicCanvasTileRef[];
+  readonly onSelect: (id: string) => void;
+  readonly onClose: (id: string) => void;
+  readonly onSplit: TabStripProps["onSplit"];
+  readonly onCloseGroup: TabStripProps["onCloseGroup"];
+  readonly onOpenTaskPanel: (() => void) | null | undefined;
+}
+
+function SavedTab(props: {
+  readonly strip: SavedStripProps;
+  readonly tab: EpicCanvasTileRef;
+  readonly index: number;
+  readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
+}) {
+  const { strip, tab, index } = props;
+  const { icon, title, bot } = useSavedTileLabel(strip.epicId, tab);
+  const active = strip.active === tab.instanceId;
+  const select = () => strip.onSelect(tab.instanceId);
+  const close = () => strip.onClose(tab.instanceId);
+  return (
+    <div
+      ref={props.setTabRef(tab.instanceId)}
+      role="tab"
+      aria-selected={active}
+      tabIndex={active ? 0 : -1}
+      data-testid={`tab-item-${tab.instanceId}`}
+      data-tab-id={tab.instanceId}
+      data-active={active}
+      data-saved-tab=""
+      className={tabItemClass(active)}
+      onClick={select}
+      onKeyDown={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          (event.key === "Enter" || event.key === " ")
+        ) {
+          event.preventDefault();
+          select();
+        }
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1) close();
+      }}
+    >
+      {active && strip.engaged ? (
+        <DropLine
+          orientation="horizontal"
+          glow={false}
+          className="absolute inset-x-0 top-0 origin-left"
+          testId="tab-active-accent"
+        />
+      ) : null}
+      {icon ?? renderFixedTabIcon(tab, false)}
+      <TabItemLabelSlot
+        displayTitle={title}
+        isArchived={false}
+        tooltipContent={title}
+        inputProps={null}
+        isActive={active}
+        isEditing={false}
+        isPreview={strip.preview === tab.instanceId}
+        leaderBadge={null}
+        pinClose={active}
+        taskPane={strip.taskPane}
+        bot={bot ? "saved" : null}
+        onClose={(event) => {
+          event.stopPropagation();
+          close();
+        }}
+        tabInstanceId={tab.instanceId}
+        tabIndex={index}
+        stateDot={tab.type === "chat" ? <span /> : null}
+      />
+    </div>
+  );
+}
+
+/** A saved tab has no session, title writer or drag registrations. */
+export function SavedTabStrip(props: SavedStripProps) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const { setTabRef, getTabElement } = useTabElementRegistry();
+  useStripPosition(ref, props.groupId, props.active, getTabElement);
+  const wheel = useHorizontalWheelScroll();
+  return (
+    <div
+      ref={ref}
+      className={stripClass(props.taskPane)}
+      data-testid="tab-strip"
+      data-group-id={props.groupId}
+      data-view-tab-id={props.tabId}
+    >
+      <div className="relative flex min-w-0 flex-1 items-stretch">
+        <div
+          data-testid="tab-strip-end"
+          onWheel={wheel}
+          className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
+        >
+          {props.tabs.map((tab, index) => (
+            <div
+              key={tab.instanceId}
+              className="relative flex shrink-0 items-stretch"
+            >
+              <SavedTab
+                tab={tab}
+                index={index}
+                strip={props}
+                setTabRef={setTabRef}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5 bg-canvas px-1">
+        <TabStripTools
+          groupId={props.groupId}
+          onSplit={props.onSplit}
+          onCloseGroup={props.onCloseGroup}
+          onOpenTaskPanel={props.onOpenTaskPanel}
+        />
+      </div>
+    </div>
   );
 }

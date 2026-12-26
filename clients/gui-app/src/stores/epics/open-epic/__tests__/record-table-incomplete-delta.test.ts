@@ -73,6 +73,7 @@ let chatTable: ChatRecordTable;
 beforeEach(() => {
   chatTable = createChatRecordTable({
     getCurrentUserId: () => VIEWER_ID,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });

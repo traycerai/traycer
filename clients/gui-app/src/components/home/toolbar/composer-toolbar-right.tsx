@@ -11,8 +11,10 @@ import {
   type ComposerToolbarItemsProps,
 } from "@/components/home/toolbar/composer-toolbar-item";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
-interface ComposerToolbarRightProps extends ComposerToolbarItemsProps {
+interface ComposerToolbarSendProps {
+  readonly store: ComposerToolbarStore;
   readonly canSubmit: boolean;
   readonly attachmentPending: boolean;
   readonly onSubmit: () => void;
@@ -22,9 +24,11 @@ interface ComposerToolbarRightProps extends ComposerToolbarItemsProps {
   readonly composerDisabledHint: string | null;
 }
 
-function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
-  const order = useArrangementValue("toolbarRight");
-  const focusRow = use(ComposerFocusLayoutContext);
+type ComposerToolbarRightProps = ComposerToolbarItemsProps &
+  ComposerToolbarSendProps;
+
+/** Send (and Stop) at the end of the row, whatever the rest of it shows. */
+export function ComposerToolbarSend(props: ComposerToolbarSendProps) {
   // Block sending until the model slug resolves to a concrete value - an
   // empty slug is the transient "catalog still loading" marker and must never
   // reach the wire as `model: ""`. Gating HERE (instead of in the host
@@ -34,7 +38,24 @@ function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
     props.store,
     (s) => s.selection.modelSlug.length > 0,
   );
-  const canSubmitResolved = props.canSubmit ? modelResolved : false;
+  return (
+    <span className="contents" data-testid="toolbar-item-send">
+      <ComposerSendButton
+        canSubmit={props.canSubmit ? modelResolved : false}
+        attachmentPending={props.attachmentPending}
+        onSubmit={props.onSubmit}
+        activeTurnStatus={props.activeTurnStatus}
+        stopDisabled={props.stopDisabled}
+        onStopTurn={props.onStopTurn}
+        disabledHint={props.composerDisabledHint}
+      />
+    </span>
+  );
+}
+
+function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
+  const order = useArrangementValue("toolbarRight");
+  const focusRow = use(ComposerFocusLayoutContext);
 
   const cluster = (
     <div
@@ -51,25 +72,23 @@ function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
           {renderToolbarItem(id, props)}
         </span>
       ))}
-      <span className="contents" data-testid="toolbar-item-send">
-        <ComposerSendButton
-          canSubmit={canSubmitResolved}
-          attachmentPending={props.attachmentPending}
-          onSubmit={props.onSubmit}
-          activeTurnStatus={props.activeTurnStatus}
-          stopDisabled={props.stopDisabled}
-          onStopTurn={props.onStopTurn}
-          disabledHint={props.composerDisabledHint}
-        />
-      </span>
+      <ComposerToolbarSend
+        store={props.store}
+        canSubmit={props.canSubmit}
+        attachmentPending={props.attachmentPending}
+        onSubmit={props.onSubmit}
+        activeTurnStatus={props.activeTurnStatus}
+        stopDisabled={props.stopDisabled}
+        onStopTurn={props.onStopTurn}
+        composerDisabledHint={props.composerDisabledHint}
+      />
     </div>
   );
 
-  // One menu for the strip, naming whichever item the pointer was over;
-  // the send button is no region, so a right-click on it opens
-  // nothing. The presentation copy carries the menu too - it is the sample
-  // workspace's toolbar, which is the one the user right-clicks while
-  // customizing (L-129).
+  // One menu for the strip, naming whichever item the pointer was over; Send is
+  // no region, so a right-click on it opens nothing. The presentation copy
+  // carries the menu too - it is the sample workspace's toolbar, which is the
+  // one the user right-clicks while customizing (L-129).
   return <LayoutClusterContextMenu>{cluster}</LayoutClusterContextMenu>;
 }
 

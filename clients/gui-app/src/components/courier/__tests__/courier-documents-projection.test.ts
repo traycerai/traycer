@@ -5,6 +5,7 @@ import {
   computeStableTranscriptListRows,
   EMPTY_STABLE_TRANSCRIPT_LIST_ROWS_STATE,
 } from "@/components/chat/chat-stable-rows";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierDocumentsRows } from "@/components/courier/courier-documents-rows";
 import { courierDocumentChange } from "./courier-document-test-support";
@@ -202,7 +203,11 @@ describe("Focused document line projection", () => {
         bodyDigest: "neutral",
       })),
     };
-    const adjacent = courierRowsAdjacent([first, second], window);
+    const adjacent = courierRowsAdjacent(
+      [first, second],
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     expect(adjacent(first, second)).toBe(false);
     expect(joinCourierLinesAcrossRows([first, second], adjacent)).toHaveLength(
       2,
@@ -243,7 +248,11 @@ describe("Focused document line projection", () => {
       })),
     };
     const skeletonRows = [createA, createB, deleteB, deleteA];
-    const adjacent = courierRowsAdjacent(skeletonRows, window);
+    const adjacent = courierRowsAdjacent(
+      skeletonRows,
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     const unloaded = joinCourierLinesAcrossRows(skeletonRows, adjacent);
     expect(unloaded).not.toHaveLength(0);
     expect(unloaded.some((row) => row.id === createA.id)).toBe(true);
@@ -255,7 +264,11 @@ describe("Focused document line projection", () => {
         .map((document) => document.change),
     ).toEqual(["created", "deleted"]);
     const hydratedRows = [createA, bubbleRow, createB, deleteB, deleteA];
-    const hydratedAdjacent = courierRowsAdjacent(hydratedRows, window);
+    const hydratedAdjacent = courierRowsAdjacent(
+      hydratedRows,
+      window,
+      NO_EXCHANGE_PEERS,
+    );
     const hydrated = joinCourierLinesAcrossRows(hydratedRows, hydratedAdjacent);
     expect(hydrated).not.toHaveLength(0);
     expect(hydrated.some((row) => row.id === createA.id)).toBe(true);
@@ -328,10 +341,11 @@ describe("Focused document line projection", () => {
   });
 
   it("leaves unread and group author marks on the bubble row after a leading line", () => {
+    const sent = { ...bubble(), startedAt: BASE + 60_002 };
     const withLine = project([
-      turn(1, [operation("leading", "update", "ticket", BASE + 7), bubble()]),
+      turn(1, [operation("leading", "update", "ticket", BASE + 7), sent]),
     ]);
-    const withoutLine = project([turn(1, [bubble()])]);
+    const withoutLine = project([turn(1, [sent])]);
     const toRows = (messages: ReadonlyArray<ChatMessage>) =>
       transcriptListRows({
         window: null,
@@ -343,6 +357,7 @@ describe("Focused document line projection", () => {
       now: BASE,
       unseen: { after: BASE + 60_000 - 1, upTo: BASE + 60_000 + 5 },
       greetedAt: null,
+      teamChat: true,
       group: true,
       authors: null,
       viewerUserId: null,
@@ -351,6 +366,13 @@ describe("Focused document line projection", () => {
     const marked = courierThreadMarks(toRows(withLine), context);
     const control = courierThreadMarks(toRows(withoutLine), context);
     expect(marked.unreadFrom).toBe("message-1");
+    // An earlier send stays seen even if its row starts inside the window.
+    const earlier = courierThreadMarks(
+      toRows(project([turn(1, [bubble()])])),
+      context,
+    );
+    expect(earlier.unreadFrom).toBeNull();
+    expect(earlier.unreadCount).toBe(0);
     expect(marked.authorStart.has("message-1")).toBe(true);
     expect(marked.unreadFrom).toBe(control.unreadFrom);
     expect([...marked.authorStart]).toEqual([...control.authorStart]);

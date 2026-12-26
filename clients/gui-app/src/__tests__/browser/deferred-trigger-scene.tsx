@@ -119,6 +119,7 @@ export function DeferredTriggerScene({
           },
           hostId: HOST_ID,
           canEdit: true,
+          publishedCopy: false,
           waitingTriggers: run.waiting,
           connecting: false,
           connect: () => undefined,

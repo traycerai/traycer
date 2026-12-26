@@ -29,7 +29,7 @@ import type {
   BrowserViewPasskeyPickerChange,
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
-  BrowserViewGuestViewportRequested,
+  BrowserViewGuestViewportEvent,
   BrowserViewGuestViewportResult,
   BrowserViewReservedChord,
   BrowserViewSnapshotInvalidatedChange,
@@ -90,9 +90,9 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   private readonly agentFocusSignalHandlers = new Set<
     (signal: BrowserViewAgentFocusSignal) => void
   >();
-  private sessionsStreamEventHandler:
-    | ((envelope: BrowserSessionsStreamEventEnvelope) => void)
-    | null = null;
+  private readonly sessionsStreamEventHandlers = new Set<
+    (envelope: BrowserSessionsStreamEventEnvelope) => void
+  >();
   private readonly guestMountHandlers = new Set<
     (request: BrowserViewGuestMountRequested) => void
   >();
@@ -100,7 +100,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     (request: BrowserViewGuestReleaseRequested) => void
   >();
   private readonly guestViewportHandlers = new Set<
-    (request: BrowserViewGuestViewportRequested) => void
+    (request: BrowserViewGuestViewportEvent) => void
   >();
   private readonly snapshotInvalidationHandlers = new Set<
     (change: BrowserViewSnapshotInvalidatedChange) => void
@@ -221,19 +221,19 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   onSessionsStreamEvent(
     handler: (envelope: BrowserSessionsStreamEventEnvelope) => void,
   ): { dispose: () => void } {
-    this.sessionsStreamEventHandler = handler;
+    this.sessionsStreamEventHandlers.add(handler);
     return {
       dispose: () => {
-        if (this.sessionsStreamEventHandler === handler) {
-          this.sessionsStreamEventHandler = null;
-        }
+        this.sessionsStreamEventHandlers.delete(handler);
       },
     };
   }
 
-  /** Drives whatever suite is holding the coordinator's subscription. */
+  /** Drives every subscription the suite's coordinators hold. */
   emitSessionsStreamEvent(envelope: BrowserSessionsStreamEventEnvelope): void {
-    this.sessionsStreamEventHandler?.(envelope);
+    for (const handler of [...this.sessionsStreamEventHandlers]) {
+      handler(envelope);
+    }
   }
 
   clearSavedLoginSite(): Promise<boolean> {
@@ -417,7 +417,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
   }
 
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportRequested) => void,
+    handler: (request: BrowserViewGuestViewportEvent) => void,
   ): { dispose: () => void } {
     this.guestViewportHandlers.add(handler);
     return {
@@ -583,7 +583,7 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     for (const handler of this.guestReleaseHandlers) handler(request);
   }
 
-  emitGuestViewportRequested(request: BrowserViewGuestViewportRequested): void {
+  emitGuestViewportRequested(request: BrowserViewGuestViewportEvent): void {
     for (const handler of this.guestViewportHandlers) handler(request);
   }
 }

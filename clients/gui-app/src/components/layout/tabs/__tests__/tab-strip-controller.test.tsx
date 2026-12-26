@@ -8,7 +8,7 @@
  *    so a presentation that registered any of these ids itself would read two
  *    live registrations;
  *  - `isEmptyLanding`, read through a trivial list presentation, is true only
- *    with no tabs on route `/` (Home drawn is `tab-strip-home-placement`'s);
+ *    with no tabs on route `/`;
  *  - the dialogs are handed back as a node for the presentation to place.
  */
 import { isValidElement, type ReactNode } from "react";
@@ -251,13 +251,6 @@ function buildRouter(initialPath: string, presentation: ReactNode) {
     routeTree: rootRoute.addChildren([indexRoute, elsewhereRoute]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
-}
-
-function setHomeTabEnabled(enabled: boolean): void {
-  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  useLayoutStore
-    .getState()
-    .setRegionValues("homeTab", { shown: enabled ? "shown" : "hidden" });
 }
 
 function resetStores(): void {
@@ -679,7 +672,7 @@ describe("useTabStripController", () => {
     });
     registrations.live.clear();
     registrations.peak.clear();
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     resetStores();
   });
 
@@ -688,7 +681,7 @@ describe("useTabStripController", () => {
     queryClient.clear();
     sessions.__getOpenEpicRegistryForTests().disposeAll();
     resetNegotiatedManifests();
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     resetStores();
     if (runtimeBinding.current !== null) {
       runtimeBinding.current.runtime.dispose();
@@ -1267,8 +1260,7 @@ describe("useTabStripController", () => {
     }
   });
 
-  it("reports an empty landing only with Home and Tracy off, no tabs and route /", async () => {
-    useLayoutStore.getState().setRegionValues("tracyTab", { shown: "hidden" });
+  it("reports an empty landing only with Tracy off, no tabs and route /", async () => {
     const list = await renderAt("/");
     expect(list.getAttribute("data-empty-landing")).toBe("true");
   });

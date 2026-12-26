@@ -166,7 +166,6 @@ export class VoiceTrayItems {
 
 /** The one line the item says about the session. */
 function voiceTrayStateLabel(indicator: VoiceSessionIndicator): string {
-  if (indicator.pausedForDictation) return "Paused for dictation";
   return indicator.muted ? "Muted" : "Listening";
 }
 

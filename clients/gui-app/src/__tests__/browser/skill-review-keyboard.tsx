@@ -34,6 +34,10 @@ import { createPageQueryClient } from "./page-query-client";
  * is accepted only through "Replace & accept". The store settles whatever it is
  * asked to.
  *
+ * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Applies
+ * to", with one bot to narrow it to. After the window event `hold-writes`, a
+ * write is answered only once `answer-writes` is sent.
+ *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
  * the fixture's runner host accepts, and the runner host answers the store.
  */
@@ -113,6 +117,36 @@ function listedSkill(waiting: Waiting) {
   };
 }
 
+/** The one bot the search of places finds. */
+const RELEASE_BOT = {
+  kind: "bot",
+  taskId: "task-release",
+  chatId: "chat-release",
+  name: "Release bot",
+} as const;
+
+/** Where `runbook` applies, and the version that says so; a write moves both. */
+let runbookPlaces: readonly object[] = PLACES;
+let runbookVersion = "runbook-v1";
+
+function runbook() {
+  return {
+    skillId: "runbook",
+    owner: OWNER,
+    mode: "supervised",
+    reviewer: true,
+    shared: runbookVersion,
+    inUse: {
+      version: runbookVersion,
+      name: "runbook",
+      description: "What runbook does.",
+      places: runbookPlaces,
+      changedAt: NOW - 240 * MINUTE,
+    },
+    waiting: [],
+  };
+}
+
 const VERSIONS = new Map(
   WAITING.flatMap(({ name }) =>
     [`${name}-ours`, `${name}-next`].map(
@@ -130,8 +164,23 @@ function settle(operation: unknown): object {
   )
     throw new Error("A write names its skill.");
   const skillId = String(operation.skillId);
+  if ("appliesTo" in operation) return place(operation.appliesTo);
   settled.add(skillId);
   return { outcome: "live", skillId, version: `${skillId}-settled` };
+}
+
+/** Takes where `runbook` is to apply: everyone, or the one bot. */
+function place(appliesTo: unknown): object {
+  if (
+    typeof appliesTo !== "object" ||
+    appliesTo === null ||
+    !("kind" in appliesTo)
+  )
+    throw new Error("A place write says where the skill applies.");
+  runbookPlaces =
+    appliesTo.kind === "only" ? [RELEASE_BOT] : [{ kind: appliesTo.kind }];
+  runbookVersion = "runbook-v2";
+  return { outcome: "live", skillId: "runbook", version: runbookVersion };
 }
 
 function answerTo(route: SkillsRoute, body: object): object {
@@ -139,10 +188,19 @@ function answerTo(route: SkillsRoute, body: object): object {
     return {
       reviewer: true,
       newSkillsMode: "supervised",
-      skills: WAITING.map(listedSkill),
+      skills: [...WAITING.map(listedSkill), runbook()],
     };
-  if (route === "version" && "version" in body)
-    return VERSIONS.get(String(body.version)) ?? {};
+  if (route === "version" && "version" in body) {
+    const version = String(body.version);
+    return version.startsWith("runbook-")
+      ? versionOf(version, "runbook")
+      : (VERSIONS.get(version) ?? {});
+  }
+  if (route === "places")
+    return {
+      rows: [{ ...RELEASE_BOT, environment: ENVIRONMENT }],
+      nextCursor: null,
+    };
   if (route === "files" && "sha256" in body && Array.isArray(body.sha256))
     return {
       files: body.sha256.map((sha) => ({
@@ -163,6 +221,16 @@ const fixtureUser = createAuthenticatedUserFixture({
   user: { ...baseUser.user, id: VIEWER_ID },
 });
 
+/** While set, a write waits for it before it is answered. */
+let heldWrites: PromiseWithResolvers<void> | null = null;
+window.addEventListener("hold-writes", () => {
+  heldWrites = Promise.withResolvers<void>();
+});
+window.addEventListener("answer-writes", () => {
+  heldWrites?.resolve();
+  heldWrites = null;
+});
+
 /** A runner host that accepts the fixture's sign-in and serves the store. */
 class StoreRunnerHost extends MockRunnerHost {
   override validateAuthTokenIdentity(bearer: string) {
@@ -178,7 +246,8 @@ class StoreRunnerHost extends MockRunnerHost {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult> {
-    return Promise.resolve().then(() => ({
+    const held = route === "write" ? heldWrites?.promise : undefined;
+    return Promise.resolve(held).then(() => ({
       kind: "answered" as const,
       status: 200,
       text: JSON.stringify(answerTo(route, body)),

@@ -1,5 +1,8 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -79,6 +82,8 @@ export interface EpicRecordsReplicaSources {
    * the seam.
    */
   readonly getCurrentUserId: () => string | null;
+  /** The host this session reads its lists from. */
+  readonly servingHostId: () => string | null;
   /**
    * Whether any artifact room holds unsent or unacknowledged local state.
    *
@@ -165,6 +170,7 @@ export interface EpicRecordsReplica {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
@@ -191,11 +197,11 @@ export interface EpicRecordsReplica {
    */
   readPendingChatCreations(): readonly RetainedChatCreation[];
   /**
-   * Holds the chat rows a session this one replaced in place was showing,
-   * until this session's first list answer.
+   * Holds the chat rows a session this one replaced in place was showing, each
+   * until this session hears of that chat.
    */
   carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
-  /** Drops the provisional rows: the list read failed. */
+  /** The list read failed: drops the provisional rows no list has left. */
   retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
@@ -240,6 +246,7 @@ export function createEpicRecordsReplica(
     session,
     sink,
     getCurrentUserId,
+    servingHostId,
     divergentRoomIds,
     isDisposed,
     commandIdFactory,
@@ -323,6 +330,7 @@ export function createEpicRecordsReplica(
 
   const chatTable = createChatRecordTable({
     getCurrentUserId,
+    servingHostId,
     // Record provenance for any pending metadata mutation this table now backs,
     // at the ONE seam every chat-record write flows through.
     onBeforePublish: () => overlay.markRegistryBacked(),
@@ -1172,7 +1180,16 @@ export function createEpicRecordsReplica(
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
-        (publication) => ({ chatRecords: publication.chatRecords }),
+        chatRecordPatch,
+      );
+    },
+
+    applyUnlistedChatRows(change): void {
+      if (isDisposed()) return;
+      publishRecordApply(
+        chatTable,
+        () => chatTable.applyUnlistedRows(change),
+        chatRecordPatch,
       );
     },
 

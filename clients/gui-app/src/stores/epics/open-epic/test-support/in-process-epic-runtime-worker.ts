@@ -22,6 +22,7 @@
  */
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import type { FakeBridgeDelivery } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
+import type { RuntimeWorkerBootstrap } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { BridgeMessageEventLike } from "@traycer-clients/shared/replica-runtime/worker/bridge-transports";
 import { createFakeWorkerTarget } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-worker-target";
 import type { RuntimeWorkerLike } from "../runtime/worker/spawn-epic-runtime-worker";
@@ -99,7 +100,10 @@ export function createProxiedInProcessEpicRuntimeWorker(): InProcessEpicRuntimeW
 }
 
 function createInProcessWorker(
-  buildFactories: (host: EpicRuntimeWorkerHost) => EpicRuntimeStreamFactories,
+  buildFactories: (
+    host: EpicRuntimeWorkerHost,
+    facts: RuntimeWorkerBootstrap,
+  ) => EpicRuntimeStreamFactories,
 ): InProcessEpicRuntimeWorker {
   // ALWAYS `"sync"` here: composition happens inside the caller's
   // `spawnEpicRuntimeWorker`, over this pipe, so a pair queued from birth

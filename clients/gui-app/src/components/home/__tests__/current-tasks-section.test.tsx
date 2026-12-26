@@ -1953,6 +1953,7 @@ describe("<CurrentTasksSection />", () => {
           pendingInterview: true,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       renderSection();
@@ -1961,6 +1962,7 @@ describe("<CurrentTasksSection />", () => {
       const busyFactoryStatus = within(busyFactoryRow).getByTestId(
         "epics-list-row-activity-epic-busy-factory",
       );
+      expect(busyFactoryStatus.getAttribute("data-status-dot")).toBe("running");
       const busyFactoryBadge = requireFactoryBadge(busyFactoryRow);
       const busyFactoryTitle = within(busyFactoryRow).getByText(
         "Triage Sentry issues",

@@ -87,10 +87,12 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/canvas/store")>();
   const canvasStore = {
     renameTab: () => undefined,
-    applyNestedRouteFocus: () => undefined,
+    applyNestedRouteFocus: () => true,
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},
+    selfDeletedArtifactIds: new Set<string>(),
+    unmarkArtifactSelfDeleted: vi.fn(),
     pendingCreateArtifactIds: new Set<string>(),
     canvasByTabId: {},
   };
@@ -142,6 +144,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
               null,
             onChange: () => ({ dispose: () => undefined }),
             hasConcludedDiscovery: () => true,
+            awaitsFirstListing: () => false,
             hasFailedDiscovery: () => false,
           },
         },

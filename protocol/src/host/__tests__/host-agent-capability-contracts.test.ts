@@ -18,6 +18,7 @@ import {
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
+  hostFileTransferReadV10,
   hostOneOffShellRunV10,
   hostResolveRepoPathsV10,
   browserReplReleaseRealmV10,
@@ -48,6 +49,7 @@ const NEW_METHODS = [
   hostFileTransferEnumerateV10.method,
   hostFileTransferOpenV10.method,
   hostFileTransferReadChunkV10.method,
+  hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
   hostAgentCreateFromRemoteSenderV13.method,
   browserReplRunCellV10.method,
@@ -336,6 +338,67 @@ describe("host-agent capability contracts", () => {
         eof: false,
       }).success,
     ).toBe(false);
+  });
+
+  describe("host.fileTransfer.read@1.0", () => {
+    const { requestSchema, responseSchema } =
+      hostRpcRegistry["host.fileTransfer.read"][1].versions[0].contract;
+    const source = { epicId: "epic", sourcePath: "/source" };
+    const read = { relativePath: "file", offset: 0, length: 4 * 1024 };
+
+    it("accepts one range and a 64-range batch totaling 256 KiB", () => {
+      for (const count of [1, 64]) {
+        const request = {
+          ...source,
+          reads: Array.from({ length: count }, () => read),
+        };
+        expect(requestSchema.parse(request)).toEqual(request);
+      }
+    });
+
+    it.each([0, 65])("rejects a batch of %i reads", (count) => {
+      const reads = Array.from({ length: count }, () => ({
+        ...read,
+        length: 1,
+      }));
+      expect(requestSchema.safeParse({ ...source, reads }).success).toBe(false);
+    });
+
+    it("rejects a batch that exceeds 256 KiB by one byte", () => {
+      const reads = [
+        { ...read, length: 256 * 1024 },
+        { ...read, length: 1 },
+      ];
+      expect(requestSchema.safeParse({ ...source, reads }).success).toBe(false);
+    });
+
+    it.each([
+      { ...read, offset: -1 },
+      { ...read, length: 0 },
+    ])("rejects an invalid range $offset:$length", (range) => {
+      expect(
+        requestSchema.safeParse({ ...source, reads: [range] }).success,
+      ).toBe(false);
+    });
+
+    it("accepts a response with an empty file and a failed read", () => {
+      const response = {
+        results: [
+          { ok: true, sizeBytes: 0, pin: "identity", bytesBase64: "" },
+          { ok: false, operation: "read", message: "File changed" },
+        ],
+      };
+      expect(responseSchema.parse(response)).toEqual(response);
+    });
+
+    it.each([0, 65])("rejects a response with %i results", (count) => {
+      const results = Array.from({ length: count }, () => ({
+        ok: false,
+        operation: "open",
+        message: "File unavailable",
+      }));
+      expect(responseSchema.safeParse({ results }).success).toBe(false);
+    });
   });
 
   it("rejects manifests whose counts disagree with sampled items", () => {

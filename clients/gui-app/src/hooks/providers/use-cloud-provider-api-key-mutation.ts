@@ -5,9 +5,11 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   ProviderKeyProviderId,
+  ProviderKeyRecord,
   ProviderKeyRecordClient,
   ProviderKeyRecordChangeResult,
 } from "@traycer-clients/shared/host-client/provider-api-key-change";
+import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useEnvironmentHandOver } from "@/hooks/environment/use-environment-cloud";
 import type { CloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
@@ -39,16 +41,38 @@ function abandonedKeyChange(
   });
 }
 
+/** The list as a change's answer leaves it: its provider's live key, or none. */
+function withKeyRecord(
+  list: EnvironmentProfileRecords,
+  record: ProviderKeyRecord,
+): EnvironmentProfileRecords {
+  const others = list.providerKeys.filter(
+    (held) => held.providerId !== record.providerId,
+  );
+  return {
+    ...list,
+    providerKeys:
+      record.state === "live"
+        ? [...others, { ...record, removedAt: null }]
+        : others,
+  };
+}
+
+interface KeyListUpdates {
+  readonly show: (record: ProviderKeyRecord) => void;
+  readonly reread: () => Promise<void>;
+}
+
 /**
- * A captured change owns its secret consumption and settlement reread. A key
- * record it changed is handed over: this page reads the cloud's list, and a
- * computer runs from its own copy.
+ * A captured change owns its secret consumption and what the page reads after
+ * it. A key record it changed is handed over: this page reads the cloud's list,
+ * and a computer runs from its own copy.
  */
 async function executeCloudProviderKeyChange(
   client: ProviderKeyRecordClient,
   captured: CapturedKeyChange,
   handOver: EnvironmentHandOver,
-  reread: () => Promise<void>,
+  list: KeyListUpdates,
 ): Promise<ProviderKeyRecordChangeResult> {
   if (!captured.onOriginSignIn()) throw abandonedKeyChange(false);
   let apiKey = "";
@@ -61,6 +85,7 @@ async function executeCloudProviderKeyChange(
   }
   // No await between the captured-person check and the verified-bearer leaf.
   if (!captured.onOriginSignIn()) throw abandonedKeyChange(false);
+  let shown = false;
   try {
     const result = await client.changeProviderKeyRecord(
       // The page names its environment; no computer's placement chose it.
@@ -86,12 +111,21 @@ async function executeCloudProviderKeyChange(
     }
     // The key is spent; it is not held while a computer reads.
     apiKey = "";
-    if (result.kind === "record") handOver(captured.environmentId);
+    if (result.kind === "record") {
+      handOver(captured.environmentId);
+      list.show(result.record);
+      shown = true;
+    }
     return result;
   } finally {
     apiKey = "";
-    // A lost reply may still have applied. Keep Save pending through this reread.
-    if (captured.onOriginSignIn()) await reread();
+    if (captured.onOriginSignIn()) {
+      // In the same tick as the write above, so a read that began before the
+      // change is replaced and cannot put the old key back.
+      const read = list.reread();
+      // A lost reply may still have applied: Save stays pending through its reread.
+      if (!shown) await read;
+    }
   }
 }
 
@@ -152,9 +186,17 @@ export function useCloudProviderApiKeyMutation(
       },
       retry: false,
       mutationFn: (_variables, captured) =>
-        executeCloudProviderKeyChange(auth, captured, handOver, () =>
-          queries.invalidateQueries({ queryKey: recordsKey, exact: true }),
-        ),
+        executeCloudProviderKeyChange(auth, captured, handOver, {
+          show: (record) => {
+            queries.setQueryData<EnvironmentProfileRecords>(
+              recordsKey,
+              (list) =>
+                list === undefined ? undefined : withKeyRecord(list, record),
+            );
+          },
+          reread: () =>
+            queries.invalidateQueries({ queryKey: recordsKey, exact: true }),
+        }),
       onError: (error, variables) =>
         toastFromHostError(
           error,

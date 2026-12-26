@@ -169,8 +169,13 @@ export async function settledBubble(
     await bubble.scrollIntoViewIfNeeded();
     const before = await boxOf(bubble);
     await nextFrames(page, 20);
-    expect((await boxOf(bubble)).top).toBe(before.top);
-    await expect(bubble).toBeInViewport({ timeout: 1 });
+    const after = await boxOf(bubble);
+    expect(after.top).toBe(before.top);
+    // All of it, or as much as the view holds: a sliver under the header is in
+    // the viewport too, and a tap on it can reach the header.
+    const viewHeight = await scroller.evaluate((el) => el.clientHeight);
+    const most = Math.min(1, viewHeight / (after.bottom - after.top));
+    await expect(bubble).toBeInViewport({ ratio: most * 0.99, timeout: 1 });
   }).toPass();
   return { group, bubble };
 }

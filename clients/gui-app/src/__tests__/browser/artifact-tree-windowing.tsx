@@ -75,6 +75,8 @@ import { createPageQueryClient } from "./page-query-client";
 interface ArtifactTreeProbe {
   readonly ready: true;
   readonly indexWatches: () => IndexWatch[];
+  readonly answerTotal: () => void;
+  readonly answerIndex: () => void;
   readonly indexPins: () => number;
   readonly reconnect: () => void;
   readonly sourceId: string;
@@ -202,7 +204,12 @@ const SURFACE: ArtifactTreeSurface | null = new URLSearchParams(
 const ARTIFACTS = INDEX
   ? []
   : seedArtifacts(countParam("files", DEFAULT_FILE_COUNT));
-const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+const lane = new FakeEpicIndexLane({
+  autoConnect: true,
+  mode: new URLSearchParams(window.location.search).has("held")
+    ? "queued"
+    : "sync",
+});
 if (INDEX)
   lane.upsert([
     ...rootEntries(24_000),
@@ -286,6 +293,23 @@ export function Toolbar(): ReactNode {
     window.__artifactTreeProbe = {
       ready: true,
       indexWatches,
+      answerTotal: () => {
+        const watch = lane.session.sentOfKind("watch").at(-1);
+        if (watch === undefined) throw new Error("no index watch");
+        lane.session.deliver({
+          kind: "levelsChanged",
+          hasBinaryPayload: false,
+          authorityEpoch: lane.authorityEpoch,
+          generation: watch.generation,
+          levels: watch.levels.map(({ levelId }) => ({
+            levelId,
+            revision: "before-page",
+            total: 24001,
+            folders: 1,
+          })),
+        });
+      },
+      answerIndex: () => lane.flush(),
       indexPins: () => lane.session.sentOfKind("pin").length,
       reconnect: () => lane.session.requestReconnect(),
       sourceId: SOURCE_ID,

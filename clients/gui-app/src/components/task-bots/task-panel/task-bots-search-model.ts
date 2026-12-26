@@ -49,6 +49,8 @@ export type TaskSearchSubject =
       readonly chatId: string;
       readonly title: string;
       readonly titleKind: ChatTitleKind;
+      /** A nested chat of the task that no computer has stated a kind for. */
+      readonly unstatedNested: boolean;
     };
 
 /**
@@ -69,6 +71,8 @@ export interface TaskSearchMessageHit {
 export interface TaskSearchResult {
   readonly key: string;
   readonly subject: TaskSearchSubject;
+  /** Whether the current query matched this chat's title. */
+  readonly titleMatched: boolean;
   /** Its matching messages, when its message text matched. */
   readonly message: TaskSearchMessageHit | null;
 }
@@ -160,6 +164,7 @@ export function taskSearchResults(
     results.push({
       key,
       subject,
+      titleMatched: true,
       message: ownChat ? (hits.get(key) ?? null) : null,
     });
     if (ownChat) listed.add(key);
@@ -168,16 +173,18 @@ export function taskSearchResults(
     if (listed.has(chatId)) continue;
     results.push({
       key: chatId,
+      titleMatched: false,
       subject: subjects.get(chatId) ?? {
         kind: "other",
         chatId,
         title: hit.match.title,
         titleKind: "chat",
+        unstatedNested: false,
       },
       message: hit,
     });
   }
-  const found = results.filter((result) => isBotOrThread(result.subject));
+  const found = results.filter((result) => isSearchable(result.subject));
   return {
     inBots: found.filter((result) => result.subject.kind !== "other"),
     other: found.filter((result) => result.subject.kind === "other"),
@@ -185,10 +192,13 @@ export function taskSearchResults(
 }
 
 /**
- * Whether a result is a bot or a thread, the person's or a teammate's: the
- * panel lists no worker, so its search finds none, by title or by message.
+ * Whether the search shows a result: a bot or a thread, the person's or a
+ * teammate's, and a nested chat no computer has stated a kind for. The panel
+ * lists no worker, so its search finds none, by title or by message. A nested
+ * chat with no stated kind reads as a worker by its position alone, yet a
+ * person may have written it, and the search can be its only way in.
  */
-function isBotOrThread(subject: TaskSearchSubject): boolean {
+function isSearchable(subject: TaskSearchSubject): boolean {
   switch (subject.kind) {
     case "bot":
     case "thread":
@@ -196,9 +206,13 @@ function isBotOrThread(subject: TaskSearchSubject): boolean {
     case "teammate-thread":
       return true;
     case "agent":
-      return false;
+      return subject.chat.chatKind === null;
     case "other":
-      return subject.titleKind === "bot" || subject.titleKind === "thread";
+      return (
+        subject.unstatedNested ||
+        subject.titleKind === "bot" ||
+        subject.titleKind === "thread"
+      );
   }
 }
 
@@ -319,10 +333,15 @@ function taskSearchSubjects(input: {
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
-  const placed = input.chats.map((chat) => ({
-    chat,
-    role: classifyTaskChat(classifiableChat(chat), census),
-  }));
+  const placed = input.chats.map((chat) => {
+    const record = classifiableChat(chat);
+    // Search waits for the parent kind before treating this chat or its
+    // descendants as part of a bot's group, even when the panel knows the parent.
+    const role = awaitsParentKind(record)
+      ? null
+      : classifyTaskChat(record, census);
+    return { chat, role };
+  });
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
   const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
   const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
@@ -353,7 +372,7 @@ function taskSearchSubjects(input: {
 
 function subjectOf(
   chat: TaskChatRow,
-  role: TaskChatRole,
+  role: TaskChatRole | null,
   bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
@@ -371,9 +390,7 @@ function subjectOf(
     kind: "other",
     chatId: chat.id,
     title: chat.title,
-    // A chat whose parent's kind is not confirmed yet is no bot to name.
-    titleKind: awaitsParentKind(classifiableChat(chat))
-      ? "chat"
-      : TITLE_KIND_OF_ROLE[role],
+    unstatedNested: role === "agent" && chat.chatKind === null,
+    titleKind: role === null ? "chat" : TITLE_KIND_OF_ROLE[role],
   };
 }

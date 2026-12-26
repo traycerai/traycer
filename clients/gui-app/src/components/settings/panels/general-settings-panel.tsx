@@ -1,10 +1,14 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { EnumSelect } from "@/components/settings/settings-enum-select";
-import { VoiceSettingsSection } from "@/components/settings/voice-settings-section";
+import {
+  CallVoiceSettingsRow,
+  VoiceSettingsSection,
+} from "@/components/settings/voice-settings-section";
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
@@ -73,6 +77,8 @@ export function GeneralSettingsPanel() {
   const setAskBeforeEndingTurn = useSettingsStore(
     (s) => s.setAskBeforeEndingTurn,
   );
+  const tracyEnabled = useSettingsStore((s) => s.tracyEnabled);
+  const setTracyEnabled = useSettingsStore((s) => s.setTracyEnabled);
   const defaultDetailedView = useDefaultDetailedView();
   const compact = useSettingsDensity() === "compact";
   const featureSettings = useRunnerFeatureSettingsQuery();
@@ -115,6 +121,7 @@ export function GeneralSettingsPanel() {
             }
           />
           <VoiceSettingsSection />
+          <CallVoiceSettingsRow />
           {availability.mobileApp ? (
             <SettingsRow
               row={GENERAL.definitions.mobileSwipeHistory}
@@ -206,6 +213,30 @@ export function GeneralSettingsPanel() {
             />
           ) : null}
           <ChatAutoArchiveSettingsRow />
+          <AskBeforeBotLeavesRow window="archive" />
+          <AskBeforeBotLeavesRow window="delete" />
+        </SettingsGroup>
+
+        <SettingsGroup
+          group={GENERAL.definitions.beta}
+          showTitle
+          tone="default"
+          dataTestId={undefined}
+          fill={false}
+        >
+          <SettingsRow
+            row={GENERAL.definitions.tracy}
+            control={
+              <Switch
+                checked={tracyEnabled}
+                onCheckedChange={(value) => {
+                  trackGeneralSetting("tracyEnabled");
+                  setTracyEnabled(value);
+                }}
+                aria-label="Tracy"
+              />
+            }
+          />
         </SettingsGroup>
 
         <DangerZoneSection />

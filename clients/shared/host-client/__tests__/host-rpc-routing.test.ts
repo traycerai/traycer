@@ -37,6 +37,24 @@ import {
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
 
+it.each([poolEntry, personalRemoteEntry])(
+  "sends Find to the peer serving the open chat ($hostId)",
+  (peer) => {
+    expect(
+      decideHostRpcDispatch(
+        "chat.find",
+        HOST_UNARY_RPC_ROUTES["chat.find"],
+        peer,
+        null,
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toEqual({ kind: "dispatch", entry: peer });
+  },
+);
+
 describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
   // Every route, keyed so that a new route fails to compile until it is placed.
   const ROUTES: Record<HostRpcRoute, HostRpcRoute> = {
@@ -249,6 +267,7 @@ const POOL_TASK_READ_UNARY = [
   "browser.catalog.read",
   "simulator.catalog.read",
   "epic.fetchArtifactAttachment",
+  "epic.getArtifactShare",
   "epic.index.canExportSelection",
   "epic.listChatRecords",
   "epic.listCollaborators",
@@ -318,7 +337,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the five pool-only streams, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
+  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -334,6 +353,7 @@ describe("host RPC routing table", () => {
       "drafts.saveForHost",
       "drafts.subscribeChanges",
       "environment.chats.subscribe",
+      "environment.communicationGraph.readPage",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
       "environment.configuration.guide.reset",
@@ -345,7 +365,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(49);
+    ).toHaveLength(50);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -389,7 +409,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
-    expect(accountWideMethods).toHaveLength(49);
+    expect(accountWideMethods).toHaveLength(50);
     expect(
       fixtures.map(
         (fixture) =>
@@ -708,6 +728,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.editComment",
       "epic.fetchArtifactAttachment",
       "epic.finishArtifactImage",
+      "epic.getArtifactShare",
       "epic.getTaskContexts",
       "epic.grantAccess",
       "epic.index.canExportSelection",
@@ -731,8 +752,10 @@ describe("decideHostRpcDispatch", () => {
       "epic.revokeCollaborator",
       "epic.setCommentThreadResolved",
       "epic.setPinned",
+      "epic.updateArtifactShare",
       "epic.updateArtifactStatus",
       "epic.updateTitle",
+      "host.communicationGraph.readPage",
       "host.communicationGraph.readPairPage",
       "host.factory.dashboard.edit",
       "host.factory.dashboard.get",

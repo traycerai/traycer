@@ -84,6 +84,7 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 
 import {
   createMessageSessionHarness,
@@ -98,7 +99,10 @@ import {
   useKeptPicksStore,
 } from "@/stores/composer/kept-picks-store";
 
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  type RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   CHAT_NOT_CHECKED_CODE,
   type ChatQueuedPromptItem,
@@ -195,6 +199,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -202,6 +207,9 @@ import {
   useHostBinding,
   type HostRpcRegistry,
 } from "@/lib/host";
+import * as harnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
+import * as providersListQuery from "@/hooks/providers/use-providers-list-query";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
@@ -230,9 +238,12 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type PendingSandboxSend,
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import type { ListGuiHarnessesResponse } from "@traycer/protocol/host/index";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 
 import {
   composerSurfaceKey,
@@ -263,6 +274,7 @@ import {
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
@@ -288,6 +300,158 @@ import {
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
+
+async function mountWithCodexCatalog(
+  send: Partial<PendingSandboxSend>,
+  listHarnesses: () =>
+    | Promise<ListGuiHarnessesResponse>
+    | ListGuiHarnessesResponse,
+  listProviders: (
+    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+): Promise<MockHostMessenger<HostRpcRegistry>> {
+  seed({ ...SEEDED, send });
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const invalidationClient = new QueryClient();
+  onTestFinished(() => invalidationClient.clear());
+  let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestId += 1;
+      return `held-read-${String(requestId)}`;
+    },
+    handlers: {
+      "agent.gui.listHarnesses": listHarnesses,
+      "providers.list": listProviders,
+    },
+  });
+  const endpoint = { ...mockLocalHostEntry, hostId: SANDBOX_HOST };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(invalidationClient),
+    findHostById: (hostId) => (hostId === SANDBOX_HOST ? endpoint : null),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      identity: { userId: "user-1", username: "user-1", providerHandle: null },
+      origin: "renderer",
+      bearerToken: "synthetic",
+    }),
+  );
+  const client = spine.createRequester(endpoint);
+  const resolveClient = hostClients.useHostClientForHostId;
+  const byHost = vi
+    .spyOn(hostClients, "useHostClientForHostId")
+    .mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? client : resolveClient(hostId),
+    );
+  onTestFinished(() => byHost.mockRestore());
+  const actual = await vi.importActual<typeof harnessCatalog>(
+    "@/hooks/harnesses/use-gui-harness-catalog",
+  );
+  const harnessQuery = vi
+    .spyOn(harnessCatalog, "useGuiHarnessesQueryForClient")
+    .mockImplementation(function useCatalog(original, activity) {
+      return actual.useGuiHarnessesQueryForClient(
+        original === null ? null : client,
+        activity,
+      );
+    });
+  onTestFinished(() => harnessQuery.mockRestore());
+  const actualProviders = await vi.importActual<typeof providersListQuery>(
+    "@/hooks/providers/use-providers-list-query",
+  );
+  const providerQuery = vi
+    .spyOn(providersListQuery, "useProvidersListForClient")
+    .mockImplementation(function useProviders(_original, activity) {
+      return actualProviders.useProvidersListForClient(client, activity);
+    });
+  onTestFinished(() => providerQuery.mockRestore());
+  mount();
+  await advanceReadinessClock(0);
+  return messenger;
+}
+
+async function advanceReadinessClock(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function codexProviders(installed: boolean): ProvidersListResponse {
+  return {
+    providers: [
+      providerRow(
+        "codex",
+        installed
+          ? { status: "installed" }
+          : { status: "downloading", percent: 40 },
+      ),
+    ],
+    native: null,
+  };
+}
+
+function codexCatalog(ready: boolean): ListGuiHarnessesResponse {
+  return {
+    harnesses: [
+      harnessRow("codex", {
+        available: ready,
+        availabilityPending: !ready,
+      }),
+      harnessRow("claude", { available: true }),
+    ],
+  };
+}
+
+const FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE: Partial<PendingSandboxSend> = {
+  accountFollowsDefault: true,
+  settings: { ...PICKED_SETTINGS, profileId: "source-only" },
+};
+
+const WORK_PROFILE = pinProfile({
+  profileId: "work",
+  label: "Work",
+  kind: "managed",
+  enabled: true,
+  authStatus: "authenticated",
+  aliases: [],
+  personNotice: null,
+  terminalOnThisComputer: false,
+  otherNames: [],
+});
+
+function codexOnlyAccounts(
+  authPending: boolean,
+  folderPending: boolean,
+): ProvidersListResponse {
+  const profile = folderPending
+    ? {
+        ...WORK_PROFILE,
+        auth: { ...WORK_PROFILE.auth, status: "unknown" as const },
+        presence: { kind: "no-home" as const },
+      }
+    : WORK_PROFILE;
+  return {
+    native: null,
+    providers: [
+      {
+        ...providerRow("codex", { status: "installed" }),
+        auth: {
+          status: authPending ? "unknown" : "unauthenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+        authPending,
+        profiles: [profile],
+      },
+    ],
+  };
+}
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1071,6 +1235,386 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     });
 
     await waitForCreateChats(1);
+  });
+
+  it("stops fast pending-Codex refreshes at the 45-second window", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      // A regular poll at 44 s can still schedule a 500 ms follow-up.
+      // Its answer cannot schedule another one at the 45 s cutoff.
+      await advanceReadinessClock(44_001);
+      await advanceReadinessClock(500);
+      await advanceReadinessClock(1_500);
+      expect(requestTimes.filter((time) => time > 44_000)).toEqual([
+        44_500, 46_000,
+      ]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not run the pending-Codex fast read after the document becomes hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      await advanceReadinessClock(150);
+
+      expect(requestTimes).toEqual([0]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      act(() => __setBrowserDocumentHiddenForTests(false));
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a failed pending-Codex read to ordinary polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const failRefresh = deferred<void>();
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        async () => {
+          requestTimes.push(Date.now() - startedAt);
+          if (requestTimes.length === 2) {
+            await failRefresh.promise;
+            throw new Error("catalog read failed");
+          }
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      await advanceReadinessClock(251);
+      await act(async () => {
+        failRefresh.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      await advanceReadinessClock(500);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a slow pending Codex read alive across the two-second held-send poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const slowRead = deferred<ListGuiHarnessesResponse>();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now());
+          return requestTimes.length === 2
+            ? slowRead.promise
+            : codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(2_000);
+      expect(createChatCalls()).toEqual([]);
+      const refreshAt = requestTimes.at(1);
+      if (refreshAt === undefined)
+        throw new Error("expected a catalog refresh");
+      await advanceReadinessClock(refreshAt + 3_000 - Date.now());
+      await act(async () => {
+        slowRead.resolve(codexCatalog(true));
+        await slowRead.promise;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+      expect(requestTimes).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks pending Codex after 250 ms when it became ready after 100 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const requestTimes: number[] = [];
+      let ready = false;
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - start);
+          return codexCatalog(ready);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      ready = true;
+      await advanceReadinessClock(700);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks only providers.list while the selected Codex pack is downloading", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const harnessTimes: number[] = [];
+      const providerTimes: number[] = [];
+      let installed = false;
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          harnessTimes.push(Date.now() - start);
+          return codexCatalog(true);
+        },
+        () => {
+          providerTimes.push(Date.now() - start);
+          return codexProviders(installed);
+        },
+      );
+      await advanceReadinessClock(100);
+      expect(createChatCalls()).toEqual([]);
+      installed = true;
+      await advanceReadinessClock(200);
+      expect(providerTimes).toEqual([0, 250]);
+      expect(harnessTimes).toEqual([0]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses Codex's filtered provider row without waiting for the full list", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 23 },
+      });
+      const fullList = deferred<ProvidersListResponse>();
+      let fullListReads = 0;
+      const messenger = await mountWithCodexCatalog(
+        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        (params) => {
+          if ("onlyProvider" in params && params.onlyProvider === "codex")
+            return codexOnlyAccounts(false, false);
+          fullListReads += 1;
+          return fullList.promise;
+        },
+      );
+      await advanceReadinessClock(100);
+
+      expect(fullListReads).toBeGreaterThan(0);
+      expect(messenger.calls).toContainEqual(
+        expect.objectContaining({
+          method: "providers.list",
+          params: { native: null, onlyProvider: "codex" },
+        }),
+      );
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+            initialMessage: {
+              settings: { ...PICKED_SETTINGS, profileId: "work" },
+            },
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["a named default waiting for its folder", true, "work"],
+    ["a local default", true, null],
+    ["an explicit profile", false, "work"],
+  ] as const)(
+    "sends only the applicable install hint at handoff on 10.24 for %s",
+    async (_label, accountFollowsDefault, profileId) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const fullList = deferred<ProvidersListResponse>();
+        const scoped: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
+        await mountWithCodexCatalog(
+          {
+            ...(accountFollowsDefault
+              ? { accountFollowsDefault: true as const }
+              : {}),
+            settings: { ...PICKED_SETTINGS, profileId },
+          },
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              scoped.push(params);
+              return codexOnlyAccounts(false, true);
+            }
+            return fullList.promise;
+          },
+        );
+        await advanceReadinessClock(100);
+        if (accountFollowsDefault) {
+          expect(createChatCalls()).toEqual([]);
+          await advanceReadinessClock(2_000);
+          expect(scoped.length).toBeGreaterThan(1);
+          const filtered = { native: null, onlyProvider: "codex" };
+          expect(scoped[0]).toEqual(
+            profileId === null
+              ? filtered
+              : { ...filtered, waitingProfileId: profileId },
+          );
+          for (const poll of scoped.slice(1)) expect(poll).toEqual(filtered);
+        } else {
+          expect(scoped).toEqual([]);
+        }
+        fullList.resolve(codexOnlyAccounts(false, false));
+        await advanceReadinessClock(100);
+        const settings = { ...PICKED_SETTINGS, profileId: "work" };
+        expect(createChatCalls()).toMatchObject([
+          { input: { settings, initialMessage: { settings } } },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["auth", true, false],
+    ["folder", false, true],
+  ] as const)(
+    "does not choose the work profile while its %s evidence is pending",
+    async (_label, authPending, folderPending) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 23 },
+        });
+        const fullList = deferred<ProvidersListResponse>();
+        const messenger = await mountWithCodexCatalog(
+          FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) =>
+            "onlyProvider" in params && params.onlyProvider === "codex"
+              ? codexOnlyAccounts(authPending, folderPending)
+              : fullList.promise,
+        );
+        await advanceReadinessClock(100);
+
+        expect(messenger.calls).toContainEqual(
+          expect.objectContaining({
+            method: "providers.list",
+            params: { native: null, onlyProvider: "codex" },
+          }),
+        );
+        expect(createChatCalls()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("uses the full provider list on a 10.22 host", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 22 },
+      });
+      const fullList = deferred<ProvidersListResponse>();
+      const messenger = await mountWithCodexCatalog(
+        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        () => fullList.promise,
+      );
+      await advanceReadinessClock(0);
+      expect(createChatCalls()).toEqual([]);
+      fullList.resolve(codexOnlyAccounts(false, false));
+      await advanceReadinessClock(0);
+
+      expect(messenger.calls).toContainEqual(
+        expect.objectContaining({
+          method: "providers.list",
+          params: { native: null },
+        }),
+      );
+      expect(
+        messenger.calls.some(
+          (call) =>
+            call.method === "providers.list" &&
+            typeof call.params === "object" &&
+            call.params !== null &&
+            "onlyProvider" in call.params,
+        ),
+      ).toBe(false);
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -2853,12 +3397,12 @@ describe("a send whose task may not exist yet", () => {
       ).toBeDefined();
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
+      // The row must be seen before it disappears. A ready row can already
+      // deliver the message before the next listing.
       const row = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
-        state: "awake",
-        guestConfigured: true,
-        phase: "ready",
+        state: "creating",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;

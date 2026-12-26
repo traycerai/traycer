@@ -1341,8 +1341,8 @@ export class PerWindowState {
 
   /** A retired source is never evidence that an unissued send may resume.
    * Only the operation named by the ledger and its saved lineage can finish.
-   * `busy-file` lets an active retirement or confirmation prove it while an
-   * unrelated window write runs; recovery keeps `settled-file`. */
+   * `busy-file` lets an active retirement, confirmation or driver proof hold
+   * while an unrelated window write runs; recovery keeps `settled-file`. */
   stagedLandingSourceRetired(
     requesterWindowId: string,
     accountId: string,

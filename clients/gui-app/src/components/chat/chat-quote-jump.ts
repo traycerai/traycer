@@ -161,18 +161,18 @@ export function useReplyQuotePersonAuthor(
 }
 
 /**
- * Who settled the request the person's answer `messageId` answers, while the
- * rows hold the answer: `null` where the request is not loaded. `undefined`
+ * How the request the person's answer `messageId` answers was settled, while
+ * the rows hold the answer: `null` where the request is not loaded. `undefined`
  * outside a bot's chat, for no message, and for any other message.
  */
-export function useReplyQuoteAnsweredBy(
+export function useReplyQuoteSettlement(
   quoteJump: ChatQuoteJump | null,
   messageId: string | null,
-): ChatRequestSettlement["by"] | null | undefined {
+): ChatRequestSettlement | null | undefined {
   return useSyncExternalStore(quoteJump?.subscribe ?? subscribeToNothing, () =>
     quoteJump === null || messageId === null
       ? undefined
-      : quoteJump.index().answeredBy.get(messageId),
+      : quoteJump.index().settlements.get(messageId),
   );
 }
 

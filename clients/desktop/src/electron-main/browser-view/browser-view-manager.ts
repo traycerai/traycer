@@ -3,18 +3,24 @@ import {
   CONNECTOR_GUEST_REFUSAL,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import {
+  compareNativePicture,
+  type NativeTouchProof,
+} from "./manager/native-picture";
+import { observeEmbedResize, resizeTarget } from "./manager/resized-embeds";
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
+  BrowserResizedEmbeds,
   BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
   BrowserViewportGeometry,
 } from "@traycer/protocol/host/browser/contracts";
 import type { NativeCaptureDrawSignal } from "./capture/cdp-screencast-source";
-import { dispatchLongPressContextClick } from "./manager/long-press-context-click";
+import { dispatchPageClick } from "./manager/long-press-context-click";
 import type { NativeCaptureSource } from "./capture/native-capture-source";
 import type { RelayedDialog } from "./capture/native-dialog-relay";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
@@ -37,6 +43,7 @@ import type {
   PipCaptureStartInput,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
 import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
@@ -61,12 +68,14 @@ import type {
   BrowserViewGuestAttachRequest,
   BrowserViewGuestAttachResult,
   BrowserViewDevToolsWindow,
+  BrowserViewNativeTabReading,
   BrowserViewNativeTabTransfer,
   BrowserViewNavigationHistory,
   BrowserViewOrphanTabRelease,
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWebContents,
   BrowserViewPopupWindow,
+  BrowserViewTypedAddressLogins,
   BrowserViewWebContents,
   BrowserViewWindow,
 } from "./browser-view-port";
@@ -96,6 +105,8 @@ import {
   BrowserViewUserActivation,
   cdpCommandDrivesGuest,
 } from "./manager/browser-view-user-activation";
+import { BrowserViewPageUse } from "./manager/browser-view-page-use";
+import { noteSiteUsed } from "./storage/site-use";
 import {
   BrowserViewEntryRegistry,
   browserViewSurfaceKey as entryKeyId,
@@ -120,12 +131,14 @@ import {
 } from "./remote-network/remote-networks";
 import {
   BrowserViewNativeCapture,
+  type BrowserViewDesktopInput,
   type BrowserViewNativeDialogEvent,
   type BrowserViewNativeTakeover,
 } from "./manager/browser-view-native-capture";
 import { BrowserViewPopups } from "./manager/browser-view-popups";
 import { BrowserViewProvisioning } from "./manager/browser-view-provisioning";
 import { BrowserViewWindowAttachment } from "./manager/browser-view-window-attachment";
+import type { BrowserDebugSession } from "./debug/browser-debug-session";
 import { BrowserViewDebugSessions } from "./manager/debug-session-for";
 import { BrowserViewViewport } from "./manager/browser-view-viewport";
 
@@ -277,10 +290,14 @@ interface BrowserViewManagerOptions {
    * Answers the part of the seed the JAR does not hold - the localStorage the
    * caller may install as a document script - narrowed to what survived that
    * validation, or `null` when nothing may be seeded at all.
+   *
+   * `isWanted` is asked as the write's turn in the jar comes: the person can
+   * have left the page the seed is for while it queued.
    */
   readonly seedStorageState: (
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
+    isWanted: () => boolean,
   ) => Promise<BrowserStorageState | null>;
   /**
    * Whether the seed's site was removed from the tab's jar after the seed was
@@ -392,15 +409,24 @@ export class BrowserViewManager {
   private readonly offPasskeyRequest: () => void;
   private readonly entries = new BrowserViewEntryRegistry<BrowserViewEntry>();
   private readonly nativeTabStatusListeners = new Set<
-    (change: BrowserViewNativeTabStatusChange) => void
+    (reading: BrowserViewNativeTabReading) => void
   >();
   private readonly nativeTabTransferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  /** The attempt of each tab whose typed address waits for its logins. */
+  private readonly attemptsAwaitingLogins = new WeakMap<
+    BrowserViewEntry,
+    number
+  >();
+  private readonly typedAddressLoginSources =
+    new Set<BrowserViewTypedAddressLogins>();
+  private readonly seedStorageState: BrowserViewManagerOptions["seedStorageState"];
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
   private readonly userActivation: BrowserViewUserActivation;
+  private readonly pageUse: BrowserViewPageUse;
   private readonly provisioning: BrowserViewProvisioning;
   // Collaborators are part of the manager's public surface: the IPC layer
   // calls them directly (`manager.find.find(...)`) rather than through
@@ -424,6 +450,9 @@ export class BrowserViewManager {
       () => performance.now(),
       options.isRemoteDebuggingOn,
     );
+    this.pageUse = new BrowserViewPageUse((entry) => {
+      this.emitStatus(entry);
+    });
     this.createDevToolsWindow = options.createDevToolsWindow;
     this.send = options.send;
     this.releaseRendererGuest = options.releaseRendererGuest;
@@ -462,6 +491,7 @@ export class BrowserViewManager {
     this.pagePrompts = new BrowserViewPagePrompts(options.send);
     this.passkeyPickers = new BrowserViewPasskeyPickers(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
+      attachPhoneFit: (entry) => this.viewport.attachPhoneFit(entry),
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
@@ -516,23 +546,15 @@ export class BrowserViewManager {
         };
         entry.webContents.on("context-menu", suppressNativePopup);
         try {
-          await this.userActivation.whileDriven(entry, "command", async () => {
-            await dispatchLongPressContextClick(
-              (command, issuedAt, refusal) =>
-                this.agentFocus.dispatchInput(
-                  entry,
-                  debugSession,
-                  { kind: "root" },
-                  command,
-                  issuedAt,
-                  refusal,
-                ),
-              issuedAt,
-              refusal,
-              clientX,
-              clientY,
-            );
-          });
+          await this.clickPage(
+            entry,
+            debugSession,
+            "right",
+            clientX,
+            clientY,
+            issuedAt,
+            refusal,
+          );
         } finally {
           if (!entry.webContents.isDestroyed()) {
             entry.webContents.off("context-menu", suppressNativePopup);
@@ -579,8 +601,8 @@ export class BrowserViewManager {
         this.nativeCapture.observeLayoutLost(entry);
       },
       onPressDropped: (entry) => {
-        this.nativeCapture.observeDesktopInput(entry, "press");
-        this.nativeCapture.observeDesktopInput(entry, "release");
+        this.observePersonInput(entry, "press");
+        this.observePersonInput(entry, "release");
       },
     });
     this.viewport.attachDebugSessions(this.debugSessions);
@@ -703,18 +725,22 @@ export class BrowserViewManager {
         });
       },
       observeDesktopInput: (entry, trigger) => {
-        this.nativeCapture.observeDesktopInput(entry, trigger);
+        this.observePersonInput(entry, trigger);
       },
+      observeGuestTouch: (entry, type) =>
+        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
+        this.viewport.abandonReadingPlace(entry);
         this.nativeCapture.observeNavigation(entry, event);
         if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
       userActivation: this.userActivation,
     });
+    this.seedStorageState = options.seedStorageState;
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
       windows: this.windows,
@@ -750,7 +776,7 @@ export class BrowserViewManager {
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);
       },
-      navigate: (entry, url) => this.navigate(entry, url),
+      navigate: (entry, url) => this.navigate(entry, url, null),
       emitStatus: (entry) => {
         this.emitStatus(entry);
       },
@@ -1029,11 +1055,17 @@ export class BrowserViewManager {
         // refusal of the address.
         this.assertNavigable(entry, action.url);
         this.controlNavigates(entry, input.origin);
-        this.navigate(entry, action.url).catch(() => undefined);
+        this.navigate(
+          entry,
+          action.url,
+          input.origin === "tileChrome"
+            ? this.typedAddressLogins(entry, action.url)
+            : null,
+        ).catch(() => undefined);
         return true;
       case "reload":
         this.controlNavigates(entry, input.origin);
-        this.reloadEntry(entry);
+        this.reloadGuest(entry, false);
         return true;
       case "stop":
         this.stopEntry(entry);
@@ -1066,13 +1098,21 @@ export class BrowserViewManager {
   }
 
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
+    const landed = observeEmbedResize(
+      entry,
+      input.revision,
+      input.reportResize,
+    );
     return this.userActivation.whileDriven(entry, "viewport", () =>
-      this.viewport.apply(entry, input).then((applied) => {
+      this.viewport.apply(entry, input).then(async (applied) => {
+        if (landed) await landed().catch(() => {});
         this.emitStatus(entry);
         return applied;
       }),
@@ -1107,7 +1147,7 @@ export class BrowserViewManager {
       return;
     }
     entry.certificateError = null;
-    this.reloadEntry(entry);
+    this.reloadGuest(entry, false);
   }
 
   async startPipCapture(
@@ -1321,6 +1361,59 @@ export class BrowserViewManager {
     return closing.map(nativeCapabilityOf);
   }
 
+  private readonly comparingPictures = new WeakSet<BrowserViewEntry>();
+
+  async checkNativePicture(
+    input: BrowserViewNativeTabCapability,
+    proof: NativeTouchProof,
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null> {
+    const entry = this.findExactNativeEntry(input);
+    if (!entry || this.comparingPictures.has(entry)) return null;
+    const guest = entry.webContents;
+    const root = guest.mainFrame;
+    const scale = this.viewport.effectiveSurfaceScale(entry);
+    const size = this.viewport.landedSize(entry);
+    const debug = entry.debugSession;
+    const reset = debug?.inputResetCount();
+    const childRevision = entry.pictureChildRevision;
+    const target =
+      proof.resizeRevision !== undefined
+        ? resizeTarget(entry, proof.resizeRevision, proof.x, proof.y)
+        : null;
+    const current = (): boolean => {
+      if (
+        this.findExactNativeEntry(input) !== entry ||
+        guest.isDestroyed() ||
+        !root ||
+        root.detached ||
+        guest.mainFrame !== root ||
+        entry.pictureChildRevision !== childRevision ||
+        (target !== null && !target()) ||
+        this.viewport.isRescaling(entry) ||
+        this.viewport.effectiveSurfaceScale(entry) !== scale ||
+        this.viewport.landedSize(entry) !== size ||
+        entry.debugSession !== debug ||
+        debug?.inputResetCount() !== reset
+      )
+        return false;
+      return true;
+    };
+    if (!current()) return null;
+    this.comparingPictures.add(entry);
+    try {
+      return (await compareNativePicture(
+        proof,
+        () => guest.capturePage(undefined, { stayHidden: true }),
+        signal,
+      )) && current()
+        ? current
+        : null;
+    } finally {
+      this.comparingPictures.delete(entry);
+    }
+  }
+
   async dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult> {
@@ -1373,15 +1466,27 @@ export class BrowserViewManager {
       };
     }
     const command = input.command;
+    if (isBrowserCdpInputCommand(command))
+      this.viewport.abandonReadingPlace(entry);
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    let inputRefusal = input.refusal;
     // Also before it: a busy page holds a step back long after the finger moved.
     if (
       command.kind === "cdpDispatchTouchEvent" &&
       input.target.kind === "root"
     ) {
+      if (command.type === "touchStart") {
+        const touchDocument = this.nativeCapture.touchDocument(entry);
+        inputRefusal = () =>
+          touchDocument === null ||
+          this.nativeCapture.touchDocument(entry) !== touchDocument
+            ? NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
+            : input.refusal();
+        inheritInputDeadline(input.refusal, inputRefusal);
+      }
       debugSession.touchArrived(command, input.sendsFingerPairs);
     }
     if (
@@ -1432,10 +1537,10 @@ export class BrowserViewManager {
       };
     }
     if (isBrowserCdpInputCommand(command)) {
-      const dispatch = (
+      const dispatch = async (
         refusal: () => string | null,
-      ): Promise<BrowserCdpResult> =>
-        this.agentFocus.dispatchInput(
+      ): Promise<BrowserCdpResult> => {
+        const result = await this.agentFocus.dispatchInput(
           entry,
           debugSession,
           input.target,
@@ -1443,7 +1548,28 @@ export class BrowserViewManager {
           issuedAt,
           refusal,
         );
-      if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
+        // Once that input's turn is over, and answered only after the click:
+        // the host then reads which field the tap left focused.
+        const tap =
+          command.kind === "cdpDispatchTouchEvent"
+            ? debugSession.takeRefusedTap()
+            : null;
+        if (tap !== null) {
+          const clickRefusal = (): string | null => tap.refusal() ?? refusal();
+          inheritInputDeadline(tap.refusal, clickRefusal);
+          await this.clickPage(
+            entry,
+            debugSession,
+            "left",
+            tap.x,
+            tap.y,
+            tap.issuedAt,
+            clickRefusal,
+          );
+        }
+        return result;
+      };
+      if (!waitsForGuestFrame(command)) return dispatch(inputRefusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
       return this.guestDrawing.drawWhile(entry, (drawing) => {
@@ -1455,6 +1581,35 @@ export class BrowserViewManager {
       });
     }
     return debugSession.dispatch(input.target, command);
+  }
+
+  private clickPage(
+    entry: BrowserViewEntry,
+    debugSession: BrowserDebugSession,
+    button: "left" | "right",
+    x: number,
+    y: number,
+    issuedAt: number,
+    refusal: () => string | null,
+  ): Promise<void> {
+    return this.userActivation.whileDriven(entry, "command", () =>
+      dispatchPageClick(
+        (command, issuedAt, refusal) =>
+          this.agentFocus.dispatchInput(
+            entry,
+            debugSession,
+            { kind: "root" },
+            command,
+            issuedAt,
+            refusal,
+          ),
+        issuedAt,
+        refusal,
+        x,
+        y,
+        button,
+      ),
+    );
   }
 
   /**
@@ -1676,7 +1831,56 @@ export class BrowserViewManager {
     );
   }
 
-  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+  /**
+   * The saved logins to wait for before `url` loads, asked of the stream
+   * holding the tab. Not for the site the tab is on: that page has the cookies
+   * it was opened with, or none when a link led there.
+   */
+  private typedAddressLogins(
+    entry: BrowserViewEntry,
+    url: string,
+  ): Promise<BrowserViewEnsureTab | null> | null {
+    const site = registrableDomainForUrl(url);
+    if (site === null || site === registrableDomainForUrl(entry.currentUrl)) {
+      return null;
+    }
+    const tab = nativeCapabilityOf(entry);
+    for (const source of this.typedAddressLoginSources) {
+      const logins = source(tab, url);
+      if (logins !== null) return logins;
+    }
+    return null;
+  }
+
+  /** Never rejects: a page without its login still loads. */
+  private async landLogins(
+    entry: BrowserViewEntry,
+    logins: Promise<BrowserViewEnsureTab | null>,
+    attempt: number,
+  ): Promise<void> {
+    try {
+      const input = await logins;
+      if (input === null || !this.isLatestAttempt(entry, attempt)) return;
+      await this.seedStorageState(input, entry.webContents, () =>
+        this.isLatestAttempt(entry, attempt),
+      );
+    } catch (error) {
+      log.warn("[browser-view] a typed address loads without its saved login", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  /** Whether neither a stop, a newer navigation nor a close ended `attempt`. */
+  private isLatestAttempt(entry: BrowserViewEntry, attempt: number): boolean {
+    return this.entries.isCurrent(entry) && entry.navigationAttempt === attempt;
+  }
+
+  private async navigate(
+    entry: BrowserViewEntry,
+    url: string,
+    logins: Promise<BrowserViewEnsureTab | null> | null,
+  ): Promise<void> {
     this.assertNavigable(entry, url);
     this.annotations.end(entry, "navigation");
     entry.requestedUrl = url;
@@ -1686,6 +1890,17 @@ export class BrowserViewManager {
     entry.statusReason = null;
     entry.certificateError = null;
     this.emitStatus(entry);
+    if (logins !== null) {
+      this.attemptsAwaitingLogins.set(entry, attempt);
+      this.userActivation.hold(entry);
+      await this.landLogins(entry, logins, attempt);
+      if (!this.isLatestAttempt(entry, attempt)) return;
+      this.attemptsAwaitingLogins.delete(entry);
+      // The page still shown can have committed a navigation of its own.
+      entry.requestedUrl = url;
+      this.setStatus(entry, "loading", null);
+      this.userActivation.release(entry);
+    }
     try {
       await entry.webContents.loadURL(url);
     } catch {
@@ -1699,20 +1914,11 @@ export class BrowserViewManager {
       // error's `dead`, which its card is shown for, an error page's reason,
       // a crash - says more than "Navigation failed", which took the card
       // down, as `handleFailedLoad` already holds for a page's own loads.
-      if (
-        this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt &&
-        entry.status === "loading"
-      ) {
+      if (this.isLatestAttempt(entry, attempt) && entry.status === "loading") {
         this.setStatus(entry, "ready", "Navigation failed");
       }
       throw new Error("Navigation failed");
     }
-  }
-
-  private reloadEntry(entry: BrowserViewEntry): void {
-    this.startNavigationAttempt(entry);
-    this.reloadGuest(entry, false);
   }
 
   /**
@@ -1728,9 +1934,10 @@ export class BrowserViewManager {
 
   /**
    * Every reload, the tile's and the menu's: it discards any address still
-   * loading, as Stop does.
+   * loading or waiting for its logins, as Stop does.
    */
   private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    this.startNavigationAttempt(entry);
     entry.requestedUrl = entry.currentUrl;
     this.debugSessions
       .ensure(entry)
@@ -1997,6 +2204,15 @@ export class BrowserViewManager {
     reason: string | null,
   ): void {
     if (!this.entries.isCurrent(entry)) return;
+    // The page still shown settled a navigation of its own. The address that
+    // waits is still to load, so the tab goes on loading and Stop still acts.
+    if (
+      status === "ready" &&
+      this.attemptsAwaitingLogins.get(entry) === entry.navigationAttempt
+    ) {
+      this.emitStatus(entry);
+      return;
+    }
     if (entry.status === status && entry.statusReason === reason) return;
     // Any move out of "ready" (reload/back/forward, cert error, renderer gone)
     // invalidates the isolated world the overlay runs in.
@@ -2010,6 +2226,15 @@ export class BrowserViewManager {
 
   private emitStatus(entry: BrowserViewEntry): void {
     this.publishStatus(entry, "reading");
+  }
+
+  private observePersonInput(
+    entry: BrowserViewEntry,
+    trigger: BrowserViewDesktopInput,
+  ): void {
+    noteSiteUsed(entry.partition, entry.currentUrl);
+    this.pageUse.note(entry);
+    this.nativeCapture.observeDesktopInput(entry, trigger);
   }
 
   private publishStatus(
@@ -2058,7 +2283,8 @@ export class BrowserViewManager {
     if (kind === "connector-refusal") return;
     // The same reading, to the process that owns the host stream. It becomes
     // `electronTabState` there (H10); the renderer's copy above is tile chrome.
-    for (const listener of this.nativeTabStatusListeners) listener(change);
+    const reading = { ...change, inUse: this.pageUse.isInUse(entry) };
+    for (const listener of this.nativeTabStatusListeners) listener(reading);
   }
 
   /**
@@ -2067,7 +2293,7 @@ export class BrowserViewManager {
    * touching another stream's subscription.
    */
   onNativeTabStatusChange(
-    listener: (change: BrowserViewNativeTabStatusChange) => void,
+    listener: (reading: BrowserViewNativeTabReading) => void,
   ): () => void {
     this.nativeTabStatusListeners.add(listener);
     return () => {
@@ -2093,6 +2319,14 @@ export class BrowserViewManager {
     this.nativeTabTransferListeners.add(listener);
     return () => {
       this.nativeTabTransferListeners.delete(listener);
+    };
+  }
+
+  /** Registers a stream that answers for the addresses typed in its tabs. */
+  onTypedAddress(source: BrowserViewTypedAddressLogins): () => void {
+    this.typedAddressLoginSources.add(source);
+    return () => {
+      this.typedAddressLoginSources.delete(source);
     };
   }
 
@@ -2189,6 +2423,7 @@ export class BrowserViewManager {
     step("passkey-pickers", () => this.passkeyPickers.forget(entry));
     step("guest-throttling", () => this.guestThrottling.forget(entry));
     step("agent-focus", () => this.agentFocus.forget(entry));
+    step("page-use", () => this.pageUse.forget(entry));
     // Disposing the session ends every lease this guest handed out; the fields
     // go with it so nothing can release into the next incarnation's session.
     entry.seedLease = null;

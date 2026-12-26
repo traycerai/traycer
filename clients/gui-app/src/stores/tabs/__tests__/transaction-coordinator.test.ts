@@ -15,6 +15,7 @@ import {
   expect,
   it,
   onTestFinished,
+  vi,
 } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -27,6 +28,10 @@ import {
   resetBrowserTabIdentityForTesting,
 } from "@/lib/browser-tab-identity";
 import { setMobileApp } from "@/lib/mobile-app";
+import {
+  readFocusedHostNotificationPresenceEntity,
+  subscribeHostNotificationPresence,
+} from "@/lib/notifications/notification-presence";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
@@ -1102,6 +1107,31 @@ describe("tab command coordinator transactions", () => {
     );
     expectFinalizedOnce(session);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("closing the active tab never focuses an adjacent task on the way to the previous one", () => {
+    const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    onTestFinished(() => focusSpy.mockRestore());
+    const a = openEpicSource("epic-a", "A");
+    const b = openEpicSource("epic-b", "B");
+    const c = openEpicSource("epic-c", "C");
+    expect(useTabsStore.getState().stripOrder).toEqual([a.ref, b.ref, c.ref]);
+    tabCommandCoordinator.activateTab({ kind: "ref", ref: c.ref });
+    tabCommandCoordinator.activateTab({ kind: "ref", ref: b.ref });
+    expect(readFocusedHostNotificationPresenceEntity()).toEqual({
+      epicId: "epic-b",
+    });
+
+    const focusedEpicIds = new Set<string>();
+    const unsubscribe = subscribeHostNotificationPresence(() => {
+      const entity = readFocusedHostNotificationPresenceEntity();
+      if (entity?.epicId !== undefined) focusedEpicIds.add(entity.epicId);
+    });
+    onTestFinished(unsubscribe);
+
+    expect(tabCommandCoordinator.closeRefAfterConfirmed(b.ref)).toBe(true);
+
+    expect(focusedEpicIds).toEqual(new Set(["epic-c"]));
   });
 
   it("createSourceRefAtStripIndex rolls back the source createSource() minted when placement fails", () => {

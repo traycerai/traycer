@@ -506,6 +506,10 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
 }));
 
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
@@ -567,7 +571,11 @@ vi.mock(
         typeof import("@/components/composer/use-staged-sandbox-send")
       >();
     return {
-      useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+      useStagedSandboxSend: () => ({
+        intercept: () => false,
+        preparation: null,
+        line: null,
+      }),
       useStagedSandboxHandoff: () => undefined,
       useOpenLandingStagedTerminal: () => vi.fn(),
       stagedHandoffRetryBusy: actual.stagedHandoffRetryBusy,

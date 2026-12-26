@@ -24,7 +24,11 @@ import {
   providerCliIdForHarness,
   providerDisplayName,
 } from "@/lib/provider-ordering";
-import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import {
+  useFollowedAccounts,
+  useProvidersListForClient,
+  type FollowedAccounts,
+} from "@/hooks/providers/use-providers-list-query";
 import {
   removedProfilesForProvider,
   resolvedProfileRow,
@@ -49,7 +53,9 @@ import type { HostRpcRegistry } from "@/lib/host";
  */
 const PROFILE_ID_PREFIX_LENGTH = 8;
 
-type ProvidersList = ResponseOfMethod<HostRpcRegistry, "providers.list">;
+/** What names an account: a whole `providers.list` has it too. */
+type AccountsList = Pick<FollowedAccounts, "providers"> &
+  Partial<Pick<FollowedAccounts, "removedProfiles">>;
 
 /**
  * The label map for one providers read, as a pure function.
@@ -62,13 +68,13 @@ type ProvidersList = ResponseOfMethod<HostRpcRegistry, "providers.list">;
  * one id read as two different accounts.
  */
 export function buildFallbackProfileLabels(
-  list: ProvidersList,
+  list: AccountsList,
 ): ReadonlyMap<string, string> {
   return withAliasLabels(list, rowLabels(list.providers));
 }
 
 function rowLabels(
-  providers: ProvidersList["providers"],
+  providers: AccountsList["providers"],
 ): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const provider of providers) {
@@ -243,7 +249,20 @@ export function useFallbackProfileLabels(
     enabled,
     subscribed: enabled,
   });
-  const data = providers.data;
+  return useProfileLabelResolver(providers.data);
+}
+
+/** {@link useFallbackProfileLabels}, on a list another reader asks for. */
+export function useFollowedFallbackProfileLabels(
+  client: HostClient<HostRpcRegistry> | null,
+  follows: boolean,
+): FallbackProfileLabelResolver {
+  return useProfileLabelResolver(useFollowedAccounts(client, follows));
+}
+
+function useProfileLabelResolver(
+  data: AccountsList | undefined,
+): FallbackProfileLabelResolver {
   // Built once per providers read rather than per chip: a menu resolves one
   // label per row, and re-walking every provider's profile array for each of
   // them is the accidental O(rows x profiles) the memo exists to avoid.
@@ -270,7 +289,7 @@ export function useFallbackProfileLabels(
  * resolves to no row and keeps the prefix.
  */
 function withAliasLabels(
-  list: ProvidersList,
+  list: AccountsList,
   labels: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, string> {
   const named = new Map(labels);

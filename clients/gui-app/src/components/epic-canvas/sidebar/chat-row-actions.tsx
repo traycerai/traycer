@@ -570,7 +570,7 @@ interface ChatRowManageEntriesProps {
  * its busy arm.
  */
 function chatWriteBlockedTooltip(
-  props: ChatRowManageEntriesProps,
+  props: Pick<ChatRowManageEntriesProps, "canMutate">,
   route: ChatWriteRoute,
 ): string | null {
   if (!props.canMutate) return null;
@@ -584,8 +584,11 @@ function chatWriteBlockedTooltip(
  *
  * The label is the ACTION, not the state: an archived row offers "Unarchive".
  */
-function archiveMenuEntries(
-  props: ChatRowManageEntriesProps,
+export function archiveMenuEntries(
+  props: Pick<
+    ChatRowManageEntriesProps,
+    "nodeId" | "canMutate" | "archiveEntry" | "onToggleArchive"
+  > & { readonly writeRoutes: Pick<ChatRowWriteRoutes, "archive"> },
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { archiveEntry } = props;
   if (archiveEntry === null) return [];

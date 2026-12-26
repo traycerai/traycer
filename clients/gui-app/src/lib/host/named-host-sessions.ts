@@ -7,18 +7,24 @@ export interface NamedHostSession {
   readonly taskId: string | null;
   readonly sessionId: string;
   readonly kind: "chat" | "terminal-agent" | "terminal";
+  /** In a turn now. A terminal is never marked: the host sends no such fact. */
+  readonly working: boolean;
 }
 
 /**
  * The named sessions in a host's own list. A chat in another member's task has
  * no name and is not one; the count and the pills hold it. A terminal agent
- * not renamed is `Terminal agent`.
+ * not renamed is `Terminal agent`. The agents in a turn come first, so a
+ * list cut short still shows them.
  */
 export function namedHostSessions(
   sessions: HostStatusSessions,
 ): readonly NamedHostSession[] {
   return [
-    ...sessions.agents.flatMap((agent): NamedHostSession[] => {
+    ...[
+      ...sessions.agents.filter((agent) => agent.working),
+      ...sessions.agents.filter((agent) => !agent.working),
+    ].flatMap((agent): NamedHostSession[] => {
       const name = sandboxAgentSessionName(agent);
       return name === null
         ? []
@@ -29,6 +35,7 @@ export function namedHostSessions(
               taskId: agent.taskId,
               sessionId: agent.sessionId,
               kind: agent.kind,
+              working: agent.working,
             },
           ];
     }),
@@ -42,6 +49,7 @@ export function namedHostSessions(
               taskId: terminal.taskId,
               sessionId: terminal.sessionId,
               kind: "terminal",
+              working: false,
             },
           ],
     ),

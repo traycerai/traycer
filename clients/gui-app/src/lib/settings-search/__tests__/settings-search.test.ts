@@ -49,6 +49,7 @@ const DESKTOP: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** The installed mobile app: no desktop bridges, push permission present. */
@@ -72,6 +73,7 @@ const MOBILE: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
@@ -119,6 +121,17 @@ describe("settings search", () => {
     expect(searchSettings("   ", DESKTOP)).toEqual([]);
   });
 
+  it("finds both bot questions by the words of the box that switches them off", () => {
+    for (const query of ["don't ask again", "ask before"]) {
+      expect(labelsFor(query, DESKTOP), query).toEqual(
+        expect.arrayContaining([
+          "Ask before archiving a bot",
+          "Ask before deleting a bot",
+        ]),
+      );
+    }
+  });
+
   it("describes the Variables and shells page by what Personal shares", () => {
     const shell = searchSettings("Variables and shells", DESKTOP).find(
       (result) =>
@@ -155,6 +168,9 @@ describe("settings search", () => {
       "general#general-prevent-sleep",
     );
     expect(labelsFor("dictation", DESKTOP)).toContain("Voice input");
+    // Voice for calls is drawn only while voices are offered, so its words
+    // land on its group.
+    expect(labelsFor("speaker", DESKTOP)).toContain("Messages & composer");
     expect(labelsFor("proxy", DESKTOP)).toContain("Variables & shells");
   });
 
@@ -349,11 +365,11 @@ describe("settings search", () => {
   });
 
   it.each(["github", "unlink"])(
-    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    "finds Connectors for %s, where the person's GitHub user is unlinked",
     (query) => {
       expect(
         searchSettings(query, DESKTOP).map((result) => result.entry.section),
-      ).toContain("devices");
+      ).toContain("mcp-servers");
     },
   );
 
@@ -402,7 +418,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -449,8 +465,10 @@ describe("settings search", () => {
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
+      for (const query of ["call", "phone", "voice", "talk"]) {
+        expect(regionsFor(query, DESKTOP), query).toContain("call");
+      }
       // The old names reach the same regions through the registry's keywords,
       // which is what keeps a reader who learned the previous page's wording
       // from landing nowhere.
@@ -485,13 +503,14 @@ describe("settings search", () => {
       for (const [query, region] of cases) {
         expect(regionsFor(query, MOBILE), query).toContain(region);
       }
+      expect(regionsFor("call", MOBILE)).toContain("call");
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("finds the page by appearance, a word its name does not carry", () => {
-      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    it("finds the Appearance page by its previous name", () => {
+      expect(labelsFor("customization", DESKTOP)).toContain("Appearance");
     });
 
     it("answers layout with Layout presets, before the rows that share the word", () => {
@@ -525,6 +544,17 @@ describe("settings search", () => {
         expect(labelsFor(query, { ...DESKTOP, phoneLayout: true })[0]).toBe(
           narrow,
         );
+      },
+    );
+
+    it.each(["unread", "bold"])(
+      "finds Highlight unread messages by %s, in the installed app too",
+      (query) => {
+        for (const context of [DESKTOP, MOBILE]) {
+          expect(labelsFor(query, context)).toContain(
+            "Highlight unread messages",
+          );
+        }
       },
     );
 
@@ -676,6 +706,13 @@ describe("settings search", () => {
         expect(anchorOf({ ...musicOn, soundtrackOffered: false })).toEqual([]);
       },
     );
+
+    it.each(["tracy", "beta"])("finds the Tracy row under %s", (query) => {
+      const hit = searchSettings(query, DESKTOP).find(
+        (result) => result.entry.anchor === "general-tracy",
+      );
+      expect(hit?.entry.section).toBe("general");
+    });
 
     it("offers the phone's push row on mobile and withholds it on desktop", () => {
       expect(labelsFor("push notifications", MOBILE)).toContain(

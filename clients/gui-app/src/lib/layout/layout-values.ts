@@ -209,7 +209,6 @@ export interface ModelValues {
 }
 
 export interface LayoutValues {
-  readonly homeTab: ShownValues;
   readonly tracyTab: ShownValues;
   readonly usageLimits: UsageLimitsValues;
   readonly resourceMonitor: ResourceMonitorValues;
@@ -230,6 +229,7 @@ export interface LayoutValues {
   readonly access: AccessValues;
   readonly model: ModelValues;
   readonly mic: ShownValues;
+  readonly call: ShownValues;
   readonly railBots: ShownValues;
   readonly railTerminals: ShownValues;
   readonly railBrowsers: ShownValues;

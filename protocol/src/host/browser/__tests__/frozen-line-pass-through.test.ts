@@ -9,6 +9,8 @@ import type {
   BrowserSessionsClientFrameV27,
   BrowserSessionsClientFrameV28,
   BrowserSessionsClientFrameV29,
+  BrowserSessionsClientFrameV212,
+  BrowserSessionsClientFrameV214,
   BrowserSessionsServerFrame,
   BrowserSessionsServerFrameV21,
   BrowserSessionsServerFrameV23,
@@ -31,10 +33,27 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsClientFrame,
+      BrowserSessionsClientFrameV214,
+      BrowserSessionsClientFrameV214["kind"]
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV214,
+      BrowserSessionsClientFrameV212,
+      Exclude<
+        BrowserSessionsClientFrameV214["kind"],
+        | "electronTabState"
+        | "primaryProfileDelta"
+        | "remotePartitionCookiesDelta"
+        | "primaryProfileCaptured"
+        | "electronTabLifecycleReadyOnDemand"
+      >
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV212,
       BrowserSessionsClientFrameV29,
       Exclude<
         Extract<
-          BrowserSessionsClientFrame["kind"],
+          BrowserSessionsClientFrameV212["kind"],
           BrowserSessionsClientFrameV29["kind"]
         >,
         "cdpResult" | "electronViewportResult"

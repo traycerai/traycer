@@ -62,12 +62,12 @@ describe("A service that takes only a key", () => {
     expect(await screen.findByText("Square connected")).toBeTruthy();
     expect(fake.saves().map(({ method, path }) => [method, path])).toEqual([
       ["POST", `${BASE}/mcp-servers`],
-      ["PUT", `${BASE}/items/mcp_server`],
     ]);
     expect(fake.saves()[0]?.body).toMatchObject({
       name: "square",
       url: SQUARE_URL,
       pat: KEY,
+      item: { key: "square" },
     });
   });
 
@@ -151,7 +151,7 @@ describe("A service that takes only a key", () => {
       await waitFor(() =>
         expect(fake.harness.queryClient.isFetching()).toBe(0),
       );
-      fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
       await screen.findByRole("dialog");
       type(field("API key"), KEY);
       press("Add");
@@ -212,6 +212,7 @@ describe("A service that takes only a key", () => {
           visit={{
             catalogueId: "square",
             environmentId: "env-a",
+            claimStart: () => false,
             onReturn: () => undefined,
           }}
         />,

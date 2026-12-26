@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import type { AutoJudgeNoticeMarker } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
@@ -70,6 +71,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type {
+  AnswersEvent,
+  ConnectorLine,
+  ConnectorPostStamp,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ParsedTaskTodo } from "@traycer/protocol/host/agent/gui/task-todo-tools";
 
 export type {
@@ -255,8 +261,18 @@ export interface ToolSegment {
   readonly connectorProposal?: ConnectorProposalStamp;
   readonly triggerProposal?: TriggerProposalStamp;
   readonly deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // A webhook the bot added, showed or asked for. Absent for every other call.
+  readonly webhook?: WebhookStamp;
+  // A message the call posted into a service: drawn as the message, with what
+  // became of it under it.
+  readonly connectorPost?: ConnectorPostStamp;
+  // The one quiet line the call leaves in the conversation.
+  readonly connectorLine?: ConnectorLine;
+  // The outside message this call answers, which it folds with.
+  readonly answersEvent?: AnswersEvent;
   // The question or secret request this call raised for a person
-  // (`chat.subscribe@1.54`); its `input` or its `secret` is never null here.
+  // (`chat.subscribe@1.54`), or its request to hear more in a place: one of
+  // `input`, `secret` and `listening` is always there.
   // Absent for every other call and from an older host.
   readonly request?: ChatRequestStamp;
   // A sandbox the agent created, on the block the host writes for it beside
@@ -460,6 +476,9 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
+  // How the change this prompt asked about ended (`chat.subscribe@1.74`).
+  // Absent until it has, for every other prompt and from an older host.
+  readonly connectorLine?: ConnectorLine;
 }
 
 export interface PlanSegmentModel {
@@ -540,6 +559,10 @@ export type MessageSegment =
       kind: "text";
       markdown: string;
       externalReply?: ExternalReplyStamp;
+      /** Set on a message the bot posted into a service, drawn from its call. */
+      connectorPost?: ConnectorPostStamp;
+      /** The outside message it is about, which it folds with. */
+      answersEvent?: AnswersEvent;
       /**
        * The messages the person can send back with one click, on a bot's
        * message to the person the Focused view draws from its send. Absent
@@ -727,6 +750,8 @@ export interface InterviewSegment {
    * "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
+  /** The outside message it is asked for, which it folds with. */
+  answersEvent?: AnswersEvent;
 }
 
 /**
@@ -899,6 +924,11 @@ export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
   role: ChatMessageRole;
+  /**
+   * The row's words as plain text. Empty on another agent's message whose
+   * text the focused view was not sent: `structuredContent` says so
+   * (`isTextLeftOut`).
+   */
   content: string;
   segments: ReadonlyArray<MessageSegment>;
   /**
@@ -925,8 +955,23 @@ export interface ChatMessage {
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
-    "sender" | "replyable" | "late" | "occurredAt"
+    | "sender"
+    | "replyable"
+    | "late"
+    | "occurredAt"
+    | "fromCreator"
+    | "place"
+    | "note"
+    | "event"
+    | "ended"
+    | "webhook"
   >;
+  /**
+   * The key of the turn that took in this webhook request, once that turn has
+   * ended by itself. Absent while the turn runs or is not loaded, when it was
+   * stopped, interrupted or failed, and on every other row.
+   */
+  finishedInTurn?: string;
   /**
    * The announcement this assistant row is, on a bot channel (Tracy Bots):
    * its kind and the one thing it points at. Absent on every other row.
@@ -969,7 +1014,8 @@ export interface ChatMessage {
   /**
    * The member who wrote this user row, in a bot conversation: what the
    * row's picture is hashed from when it has none, as everywhere else the
-   * member is drawn. Absent on every other row.
+   * member is drawn. For a message from outside, a key of its writer's own
+   * (`outside:`), never a member's id. Absent on every other row.
    */
   senderUserId?: string;
   structuredContent: JsonContent | null;

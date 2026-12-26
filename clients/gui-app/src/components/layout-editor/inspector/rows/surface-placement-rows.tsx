@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import {
   Cpu,
   Ellipsis,
+  Layers,
+  Highlighter,
   MoveHorizontal,
   Paintbrush,
   PanelLeft,
@@ -13,6 +15,9 @@ import {
 } from "lucide-react";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { LayoutFormRow } from "@/components/layout-editor/inspector/rows/layout-form-row";
+import { PicturedOptions } from "@/components/layout-editor/inspector/pictured-options";
+import { AppFrameStripTaskRows } from "@/components/layout-editor/inspector/app-frame-chrome";
+import { SIDE_STRIP_DEFAULT_WIDTH_PX } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { StyleRow } from "@/components/layout-editor/inspector/rows/style-row";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import { Button } from "@/components/ui/button";
@@ -30,7 +35,9 @@ import {
 import { TOOLBAR_STYLE_EXAMPLES } from "@/components/layout-editor/regions/composer-regions";
 import {
   EDGE_SIDE_OPTIONS,
+  HIGHLIGHT_UNREAD_OPTIONS,
   READING_WIDTH_OPTIONS,
+  SIDE_TAB_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SurfaceGroupId,
@@ -76,8 +83,8 @@ import {
  * sit and how they overflow; which side of the
  * task canvas the sidebar takes, whether a new task tab opens with it
  * collapsed, which buttons show by the task title and whether agent rows carry
- * resource readings; the reading width; the composer toolbar's style; and the
- * small-screen status bar.
+ * resource readings; the reading width; which unread messages stand out; the
+ * composer toolbar's style; and the small-screen status bar.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads
@@ -90,12 +97,14 @@ import {
 
 const TAB_STRIP_PLACEMENT_ROW = APPEARANCE.definitions.tabStripPlacement;
 const TAB_OVERFLOW_ROW = APPEARANCE.definitions.taskTabLayout;
+const SIDE_TAB_VIEW_ROW = APPEARANCE.definitions.sideTabView;
 const SIDEBAR_SIDE_ROW = APPEARANCE.definitions.sidebarSide;
 const SIDEBAR_START_COLLAPSED_ROW =
   APPEARANCE.definitions.sidebarStartCollapsed;
 const TASK_TITLE_ACTIONS_ROW = APPEARANCE.definitions.taskTitleActions;
 const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
 const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
+const HIGHLIGHT_UNREAD_ROW = APPEARANCE.definitions.highlightUnread;
 const TOOLBAR_STYLE_ROW = APPEARANCE.definitions.toolbarStyle;
 const MOBILE_FOOTER_ROW = APPEARANCE.definitions.mobileFooter;
 
@@ -144,6 +153,8 @@ function AreaRowView(
       return <TabOverflowRow {...placement} />;
     case "sidebarSide":
       return <SidebarSideRow {...placement} />;
+    case "sideTabView":
+      return <SideTabViewRow {...placement} />;
     case "sidebarStartCollapsed":
       return <SidebarStartCollapsedRow {...placement} />;
     case "taskTitleActions":
@@ -154,6 +165,8 @@ function AreaRowView(
       return <ReadingWidthRow {...placement} />;
     case "wideReadingWidth":
       return <WideReadingWidthRow {...placement} />;
+    case "highlightUnread":
+      return <HighlightUnreadRow {...placement} />;
     case "toolbarStyle":
       return <ToolbarStyleRow {...placement} context={context} />;
     case "mobileFooter":
@@ -225,6 +238,64 @@ export function TabStripPositionRow(props: AreaRowPlacement): ReactNode {
             if (option === undefined) return;
             writeArrangementField("tabStripPlacement", option.value);
           }}
+        />
+      }
+    />
+  );
+}
+
+/**
+ * What a task's row lists in a side strip, each value drawn as the list
+ * itself: the sample task's row and the one below it, with its live bots
+ * between them in Tabs, bots and threads. On a wide window it only means
+ * something while the tabs are at an edge, so at the top the pictures are
+ * disabled and the row says why; the stored value is kept for the way back.
+ */
+export function SideTabViewRow(props: AreaRowPlacement): ReactNode {
+  const sideTabView = useLayoutStore((state) => state.arrangement.sideTabView);
+  return (
+    <PlacementRow
+      {...props}
+      row={SIDE_TAB_VIEW_ROW}
+      icon={Layers}
+      onRevert={
+        sideTabView === DEFAULT_ARRANGEMENT.sideTabView
+          ? null
+          : () => {
+              writeArrangementField(
+                "sideTabView",
+                DEFAULT_ARRANGEMENT.sideTabView,
+              );
+            }
+      }
+      revertLabel="Reset side tab view to default: Tabs only"
+      description={SIDE_TAB_VIEW_ROW.description}
+      stacked
+      control={
+        <PicturedOptions
+          label="Side tab view"
+          value={sideTabView}
+          disabled={props.availability.kind === "disabled"}
+          labelPlacement="above"
+          onChange={(next) => {
+            const option = SIDE_TAB_VIEW_OPTIONS.find(
+              (candidate) => candidate.value === next,
+            );
+            if (option === undefined) return;
+            writeArrangementField("sideTabView", option.value);
+          }}
+          options={SIDE_TAB_VIEW_OPTIONS.map((option) => ({
+            id: option.value,
+            label: option.label,
+            picture: (
+              <div
+                className="flex w-full flex-col gap-0.5"
+                style={{ maxWidth: SIDE_STRIP_DEFAULT_WIDTH_PX }}
+              >
+                <AppFrameStripTaskRows bots={option.value === "bots"} />
+              </div>
+            ),
+          }))}
         />
       }
     />
@@ -503,6 +574,44 @@ export function TabOverflowRow(props: AreaRowPlacement): ReactNode {
           onChange={(next) => {
             if (next !== "scroll" && next !== "shrink") return;
             writeArrangementField("taskTabLayout", next);
+          }}
+        />
+      }
+    />
+  );
+}
+
+/** Which unread messages make a task, a bot and the bot's tab stand out. */
+function HighlightUnreadRow(props: AreaRowPlacement): ReactNode {
+  const highlightUnread = useLayoutStore(
+    (state) => state.arrangement.highlightUnread,
+  );
+  return (
+    <PlacementRow
+      {...props}
+      row={HIGHLIGHT_UNREAD_ROW}
+      icon={Highlighter}
+      onRevert={
+        highlightUnread === DEFAULT_ARRANGEMENT.highlightUnread
+          ? null
+          : () => {
+              writeArrangementField(
+                "highlightUnread",
+                DEFAULT_ARRANGEMENT.highlightUnread,
+              );
+            }
+      }
+      revertLabel="Reset highlight unread messages to default: All updates"
+      description={HIGHLIGHT_UNREAD_ROW.description}
+      stacked={false}
+      control={
+        <SegmentedControl
+          ariaLabel="Highlight unread messages"
+          options={HIGHLIGHT_UNREAD_OPTIONS}
+          value={highlightUnread}
+          onChange={(next) => {
+            if (next !== "all" && next !== "worth-reading") return;
+            writeArrangementField("highlightUnread", next);
           }}
         />
       }

@@ -134,7 +134,8 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: state.auth }),
 }));
 
-vi.mock("@/stores/auth/auth-store", () => ({
+vi.mock("@/stores/auth/auth-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/auth/auth-store")>()),
   useAuthStore: Object.assign(
     (
       selector: (value: {

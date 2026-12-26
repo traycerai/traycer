@@ -294,6 +294,7 @@ const EMPTY_WIRE_STATE: HostNotificationsIndicatorState = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 /** Serializes the flags so an assertion names the exact indicator the
@@ -1006,6 +1007,7 @@ describe("mixed-plane notification indicators", () => {
           unreadFailure: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
       },
       complete: true,
@@ -1044,6 +1046,7 @@ describe("mixed-plane notification indicators", () => {
                 unreadFailure: false,
                 unreadDone: false,
                 unreadCount: 0,
+                unreadWorthReading: false,
               },
             },
             complete: true,
@@ -1113,6 +1116,7 @@ describe("local-mode notification indicators", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       },
     });
@@ -1154,6 +1158,7 @@ describe("local-mode notification indicators", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
       },
     });
@@ -1198,6 +1203,7 @@ describe("local-mode notification indicators", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
       },
     });
@@ -1226,6 +1232,7 @@ const EPIC_ANSWER: HostNotificationsIndicatorStateResponse = {
       pendingInterview: false,
       unreadDone: true,
       unreadCount: 1,
+      unreadWorthReading: true,
     },
   },
   chats: {},

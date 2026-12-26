@@ -21,6 +21,7 @@ import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { UNRESOLVED_MEMBERS } from "@/lib/identity/member-directory";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
@@ -265,6 +266,8 @@ export function scene(
     epicId: EPIC_ID,
     chatId: BOT,
     hostId: HOST,
+    windowedHostId: null,
+    onFindReadOrdinalChange: () => undefined,
     oldHistory,
     messages,
     workerSkillChanges: NO_WORKER_CHANGES,
@@ -273,10 +276,13 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    teamChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
+    members: UNRESOLVED_MEMBERS,
     onVisibleOrdinalRangeChange: noViewportReport,
+    onRowsDrawn: null,
   };
 }
 

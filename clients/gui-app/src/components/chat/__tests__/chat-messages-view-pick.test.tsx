@@ -24,6 +24,15 @@ import {
   advanceLegendListFrames,
   setLegendListMessageRowHeightOverrides,
 } from "./legend-list-test-environment";
+import {
+  focused,
+  windowFrom,
+} from "@/stores/chats/__tests__/background-transcript-fixtures";
+import {
+  skeletonEntry,
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 
 /** The place the real list leaves for the view the person picks. */
 
@@ -90,6 +99,11 @@ async function pickDetailedView(chatId: string): Promise<void> {
   await settle();
 }
 
+async function pickFocusedView(): Promise<void> {
+  act(() => setCourierDetailedView(BOT, false));
+  await settle();
+}
+
 describe("picking the chat's other view", () => {
   it("leaves the Detailed view a place at the row being read", async () => {
     await openFocusedView();
@@ -103,6 +117,109 @@ describe("picking the chat's other view", () => {
       mode: "free-scrolling",
       anchorMessageId: "message-9",
     });
+  });
+
+  it("does not send a reader among rows Focused hides to the newest rows held", async () => {
+    // The Detailed view holds rows 5 on. Those up to 14 are another agent's
+    // messages, which Focused does not draw, so only rows 15 on are in both.
+    const held = Array.from({ length: 25 }, (_unused, at) => {
+      const index = at + 5;
+      return {
+        ...userRow(index, `Question ${String(index)}`, 100 + index),
+        id: `row-${String(index)}`,
+        agentSenderInfo:
+          index < 15
+            ? {
+                agentId: "another-agent",
+                senderTitle: "Other agent",
+                expectReply: false,
+                responseId: null,
+              }
+            : null,
+      };
+    });
+    setLegendListMessageRowHeightOverrides(
+      new Map(held.map((row) => [row.id, 200])),
+    );
+    setCourierDetailedView(BOT, true);
+    mount({
+      ...scene(null, held),
+      courierSkin: false,
+      transcriptWindow: windowFrom({
+        rowCount: 30,
+        heldFrom: 5,
+        byteLength: 0,
+      }),
+    });
+    await settle();
+    await scrollUpTo(800);
+
+    await pickFocusedView();
+
+    // A windowed transcript with no computer bound keeps its places under none.
+    const handed = peekSavedChatTabState(sceneIdentity(null));
+    // The reader is in one of the other agent's messages: the one that stood
+    // there at the estimated heights, which measuring the rows above keeps.
+    expect(handed?.anchorRowKey).toBe("row-7");
+    // The rows above, the ones never loaded among them, stand in for it.
+    expect(handed?.standIns?.slice(0, 4)).toEqual([
+      "row-6",
+      "row-5",
+      "row-4",
+      "row-3",
+    ]);
+  });
+
+  it("opens Focused at the row drawn above a handed-over reader it does not draw", async () => {
+    // Rows 11 to 29 are another agent's messages; rows 0 to 10 and the last
+    // ten are loaded.
+    const skeleton = Array.from({ length: 40 }, (_unused, at) => ({
+      ...skeletonEntry(`row-${String(at)}`),
+      role: "user" as const,
+      sentByAgent: at > 10 && at < 30,
+      focusedClass:
+        at > 10 && at < 30 ? ("exchange" as const) : ("drawn" as const),
+    }));
+    const ids = skeleton.map((entry) => entry.rowId);
+    const tailFrom = ids.indexOf("row-30");
+    const loaded = [...ids.slice(0, 11), ...ids.slice(tailFrom)].map(
+      (id, index) => ({
+        ...userRow(index, `Question ${id}`, 100 + index),
+        id,
+      }),
+    );
+    setLegendListMessageRowHeightOverrides(
+      new Map(loaded.map((row) => [row.id, 200])),
+    );
+    saveChatTabState({
+      identity: sceneIdentity(null),
+      mode: "free-scrolling",
+      anchorMessageId: "row-25",
+      anchorRowKey: "row-25",
+      anchorIndex: 25,
+      offset: 24,
+      standIns: ids.slice(0, ids.indexOf("row-24") + 1).reverse(),
+    });
+
+    mount({
+      ...scene(null, loaded),
+      transcriptWindow: focused(
+        windowOf({
+          rowCount: ids.length,
+          spans: [
+            span(0, ids.slice(0, 11)),
+            span(tailFrom, ids.slice(tailFrom)),
+          ],
+          skeleton,
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+      ),
+    });
+    await settle();
+
+    // Row 10 at the top, under the list's header: ten rows of 200 px above.
+    expect(screen.getByTestId("chat-messages-scroll").scrollTop).toBe(2_040);
   });
 
   it("sends the Detailed view to the end for a reader at the end, over its old place", async () => {

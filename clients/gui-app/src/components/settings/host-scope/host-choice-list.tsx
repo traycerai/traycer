@@ -219,8 +219,10 @@ function HostChoiceHeading(props: {
   return (
     <div
       className={cn(
-        props.heading && props.hasRefresh ? "pe-16" : "pe-9",
-        "flex shrink-0 items-center gap-1 py-1.5",
+        props.heading && props.hasRefresh
+          ? "pe-16 pointer-coarse:pe-[92px]"
+          : "pe-9 pointer-coarse:pe-[48px]",
+        "flex shrink-0 items-center gap-1 py-1.5 pointer-coarse:min-h-[44px]",
         // The title, or the back arrow's glyph, starts on the rows' icon column.
         props.expanded ? "ps-1.75" : "ps-3",
       )}
@@ -270,6 +272,7 @@ function HostChoiceEndControls(props: {
       aria-label="Close picker"
       variant="ghost"
       size="icon-xs"
+      className="pointer-coarse:size-[44px]"
       onClick={props.onDismiss}
     >
       <X aria-hidden />
@@ -280,7 +283,7 @@ function HostChoiceEndControls(props: {
     return (
       <div
         data-slot="host-choice-end-controls"
-        className="absolute end-1 top-1 flex items-center gap-1"
+        className="absolute end-1 top-1 flex items-center gap-1 pointer-coarse:end-0 pointer-coarse:top-0 pointer-coarse:gap-0"
       >
         {props.refreshControl}
         {close}

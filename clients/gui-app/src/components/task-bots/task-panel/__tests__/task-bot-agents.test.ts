@@ -219,7 +219,6 @@ describe("taskBotAgents: whose agent a chat is", () => {
         }),
       ],
       uncheckedChatIds: [],
-      archived: false,
     });
 
     expect(group.threads.map((entry) => entry.id)).toEqual([

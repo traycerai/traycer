@@ -1,5 +1,12 @@
-import type { ServedMajorsByMethod } from "@traycer/protocol/framework/capability-manifest";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  offeredStreamVersion,
+  type ServedMajorsByMethod,
+} from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import {
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 
 /**
  * The stream majors THIS CLIENT can actually serve, per method.
@@ -49,3 +56,11 @@ export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
 } satisfies Partial<
   Readonly<Record<keyof HostStreamRpcRegistry, readonly number[]>>
 >;
+
+const stateStreamOffer = buildStreamManifest(
+  hostStreamRpcRegistry,
+  CLIENT_SERVED_STREAM_MAJORS,
+)["epic.state.subscribe"];
+
+export const TASK_STATE_SELECTION_SUPPORTED =
+  offeredStreamVersion(stateStreamOffer, 2) !== null;

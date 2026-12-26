@@ -18,6 +18,7 @@ import type {
 } from "../browser-sessions-owner";
 import type { BrowserPrimaryUnansweredRemoval } from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
+import type { BrowserViewNativeTabReading } from "../../browser-view/browser-view-port";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
   ML_DSA_65_PUBLIC_KEY_BYTES,
@@ -32,6 +33,7 @@ import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewTypedAddressLogins,
   BrowserViewPrimaryJarGate,
 } from "../../browser-view/browser-view-port";
 
@@ -79,6 +81,7 @@ export interface JarRecorder {
   emitObservedDelta: (
     delta: BrowserPrimaryProfileDelta,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ) => void;
   readonly port: BrowserSessionsJarPort;
   /**
@@ -123,6 +126,7 @@ export function createJarRecorder(): JarRecorder {
       delta: BrowserPrimaryProfileDelta,
       userId: string,
       sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+      justUsed: boolean,
     ) => void
   >();
   const pendingCaptures: Array<() => void> = [];
@@ -185,11 +189,11 @@ export function createJarRecorder(): JarRecorder {
       for (const listener of ledgerListeners) listener();
     },
     emitDelta: (delta) => {
-      recorder.emitObservedDelta(delta, []);
+      recorder.emitObservedDelta(delta, [], false);
     },
-    emitObservedDelta: (delta, sessionCookieRemovals) => {
+    emitObservedDelta: (delta, sessionCookieRemovals, justUsed) => {
       for (const listener of deltaListeners) {
-        listener(delta, recorder.jarAccount, sessionCookieRemovals);
+        listener(delta, recorder.jarAccount, sessionCookieRemovals, justUsed);
       }
     },
     port: {
@@ -367,16 +371,19 @@ export interface TabRecorder {
   }>;
   emitStatus: (change: BrowserViewNativeTabStatusChange) => void;
   emitTransferred: (transfer: BrowserViewNativeTabTransfer) => void;
+  /** The person types `url` in `tab`: the first stream that answers for it. */
+  typeAddress: BrowserViewTypedAddressLogins;
   readonly port: BrowserSessionsTabPort;
 }
 
 export function createTabRecorder(): TabRecorder {
   const statusListeners = new Set<
-    (change: BrowserViewNativeTabStatusChange) => void
+    (reading: BrowserViewNativeTabReading) => void
   >();
   const transferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  const typedAddressSources = new Set<BrowserViewTypedAddressLogins>();
   const recorder: TabRecorder = {
     ensured: [],
     accepted: [],
@@ -385,10 +392,19 @@ export function createTabRecorder(): TabRecorder {
     orphanAnswer: null,
     cdp: [],
     emitStatus: (change) => {
-      for (const listener of statusListeners) listener(change);
+      for (const listener of statusListeners) {
+        listener({ ...change, inUse: false });
+      }
     },
     emitTransferred: (transfer) => {
       for (const listener of transferListeners) listener(transfer);
+    },
+    typeAddress: (tab, url) => {
+      for (const source of typedAddressSources) {
+        const logins = source(tab, url);
+        if (logins !== null) return logins;
+      }
+      return null;
     },
     port: {
       ensureTab: (windowId, input) => {
@@ -435,6 +451,12 @@ export function createTabRecorder(): TabRecorder {
         transferListeners.add(listener);
         return () => {
           transferListeners.delete(listener);
+        };
+      },
+      onTypedAddress: (source) => {
+        typedAddressSources.add(source);
+        return () => {
+          typedAddressSources.delete(source);
         };
       },
     },

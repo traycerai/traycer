@@ -3,6 +3,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useState,
   type EffectCallback,
 } from "react";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,38 @@ export const PaneSurfaceActivityContext = createContext<PaneSurfaceActivity>({
   visible: true,
   focused: true,
 });
+
+/**
+ * Whether the pane had the focus while its surface was last on screen: the
+ * live value there, and the last one while the surface waits behind the
+ * screen. A reader is not drawn when its task leaves or returns; what it must
+ * stop doing behind the screen follows `SurfacePresenceContext` instead.
+ * `null` where nobody holds one.
+ */
+export const HeldPaneFocusContext = createContext<boolean | null>(null);
+
+/**
+ * What {@link HeldPaneFocusContext} provides: `focused` while the pane is on
+ * screen, and its last value there after.
+ */
+export function useProvidedHeldPaneFocus(
+  visible: boolean,
+  focused: boolean,
+): boolean {
+  const [held, setHeld] = useState(false);
+  if (!visible) return held;
+  // Kept in the draw that shows it: the first frame of a chat that comes back
+  // as the unfocused half of a split is already right.
+  if (held !== focused) setHeld(focused);
+  return focused;
+}
+
+/** {@link HeldPaneFocusContext}, or the live focus where none is held. */
+export function useHeldPaneFocused(): boolean {
+  const held = use(HeldPaneFocusContext);
+  if (held !== null) return held;
+  return use(PaneSurfaceActivityContext).focused && use(PaneVisibilityContext);
+}
 
 /**
  * The DOM node every pane-local, kept-mounted portal (comment composer,

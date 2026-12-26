@@ -11,6 +11,13 @@ export interface ChatTileActivationQueryPolicy {
   readonly discoverActionSlashCommands: boolean;
 }
 
+/** Whether the tile's own controls act on the host that serves it. */
+export function actsOnServingHost(
+  input: Pick<ChatTileActivationQueryPolicyInput, "isCopy" | "readOnlyNotice">,
+): boolean {
+  return !input.isCopy && input.readOnlyNotice === null;
+}
+
 /**
  * Copies cannot act on the serving host's workspace or command catalog, even
  * when their resting sandbox accepts a message. Ordinary unlocked surfaces,
@@ -19,7 +26,7 @@ export interface ChatTileActivationQueryPolicy {
 export function chatTileActivationQueryPolicy(
   input: ChatTileActivationQueryPolicyInput,
 ): ChatTileActivationQueryPolicy {
-  const liveSurface = !input.isCopy && input.readOnlyNotice === null;
+  const liveSurface = actsOnServingHost(input);
   return {
     refreshMissingWorktreePaths:
       liveSurface && input.surfaceVisible && input.hasWorktreeBinding,

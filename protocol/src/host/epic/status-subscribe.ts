@@ -362,7 +362,7 @@ export type EpicDeletionStatus = z.infer<typeof epicDeletionStatusSchema>;
  * needed one" and "finished". Adding a terminal success state would create a
  * value every snapshot would have to carry forever with nothing to say.
  */
-export const epicMigrationStatusSchema = lazySchema(() =>
+const epicMigrationStatusSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("state", [
     z.object({
       state: z.literal("running"),
@@ -383,6 +383,26 @@ export const epicMigrationStatusSchema = lazySchema(() =>
     }),
   ]),
 );
+// A wait explains an unchanged step. Older peers and unknown reasons leave
+// the ordinary progress line in place.
+const migrationWaitFields = {
+  waitingFor: lazySchema(() =>
+    z.literal("removal").optional().catch(undefined),
+  ),
+};
+
+export const epicMigrationStatusSchema = lazySchema(() => {
+  const [running, ...others] = epicMigrationStatusSchemaV10.options;
+  return z.discriminatedUnion("state", [
+    running.extend({
+      progress: running.shape.progress
+        .unwrap()
+        .extend(migrationWaitFields)
+        .nullable(),
+    }),
+    ...others,
+  ]);
+});
 export type EpicMigrationStatus = z.infer<typeof epicMigrationStatusSchema>;
 
 /**
@@ -504,7 +524,7 @@ const epicStatusSubscribeSnapshotFrameSchemaV10 = lazySchema(() =>
      * room is open. This is in fact the reason a pre-open snapshot has to exist at
      * all - see the module doc.
      */
-    migration: epicMigrationStatusSchema.nullable(),
+    migration: epicMigrationStatusSchemaV10.nullable(),
     /**
      * Whether the epic has been deleted - `unknown` / `none` / `deleted`, never a
      * bare nullable. See {@link epicDeletionStatusSchema} for why this fact needs
@@ -976,6 +996,7 @@ const epicStatusNativeSyncFields = {
 
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStatusSubscribeSnapshotFrameSchemaV12.extend({
+    migration: epicMigrationStatusSchema.nullable(),
     chatMigrationGeneration: z.string().min(1).optional(),
     ...epicStatusNativeSyncFields,
   }),
@@ -989,12 +1010,17 @@ const epicStatusSubscribeCloudSyncStatusFrameSchemaV13 = lazySchema(() =>
 
 /** `@1.3` server frames: `@1.2` with the `@1.3` snapshot/status fields and `chatMigrationResult`. */
 export const epicStatusSubscribeServerFrameSchemaV13 = lazySchema(() => {
-  const [, , ...epicStatusSubscribeSharedFrameSchemasV12] =
+  const [, , permission, dirty, deleted, started, progress, ...rest] =
     epicStatusSubscribeServerFrameSchemaV12.options;
   return z.discriminatedUnion("kind", [
     epicStatusSubscribeSnapshotFrameSchemaV13,
     epicStatusSubscribeCloudSyncStatusFrameSchemaV13,
-    ...epicStatusSubscribeSharedFrameSchemasV12,
+    permission,
+    dirty,
+    deleted,
+    started,
+    progress.extend(migrationWaitFields),
+    ...rest,
     epicStatusSubscribeChatMigrationResultFrameSchemaV13,
   ]);
 });
@@ -1111,7 +1137,78 @@ export type EpicStatusSubscribeServerFrameV14 = z.infer<
 >;
 
 /**
- * The downgrade bridge for a peer below {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
+ * The minor from which `snapshot` and `cloudSyncStatus` carry `conversionLoss`.
+ */
+export const EPIC_STATUS_CONVERSION_LOSS_MINOR = 5;
+
+export const epicConversionLossItemSchema = lazySchema(() =>
+  z.object({
+    name: z.string(),
+    kind: z.enum(["document", "canvas", "file"]),
+    why: z.enum(["older", "partial", "lost"]),
+  }),
+);
+export type EpicConversionLossItem = z.infer<
+  typeof epicConversionLossItemSchema
+>;
+
+export const epicConversionLossSchema = lazySchema(() =>
+  z.object({
+    items: z.array(epicConversionLossItemSchema),
+    more: z.number().int().nonnegative(),
+  }),
+);
+export type EpicConversionLoss = z.infer<typeof epicConversionLossSchema>;
+
+const epicStatusSubscribeSnapshotFrameSchemaV15 = lazySchema(() =>
+  epicStatusSubscribeSnapshotFrameSchemaV13
+    .extend({
+      artifactPair: z
+        .union([epicArtifactPairSchema, z.literal("none")])
+        .nullable(),
+      conversionLoss: epicConversionLossSchema.optional(),
+    })
+    .superRefine(refineNoPairExactlyWhenDeleted),
+);
+
+const epicStatusSubscribeCloudSyncStatusFrameSchemaV15 = lazySchema(() =>
+  epicStatusSubscribeCloudSyncStatusFrameSchemaV13.extend({
+    conversionLoss: epicConversionLossSchema.optional(),
+  }),
+);
+
+/**
+ * `@1.5` server frames: `@1.4` plus optional `conversionLoss` on `snapshot`
+ * and `cloudSyncStatus`.
+ */
+export const epicStatusSubscribeServerFrameSchemaV15 = lazySchema(() => {
+  const [, , ...epicStatusSubscribeSharedFrameSchemasV13] =
+    epicStatusSubscribeServerFrameSchemaV13.options;
+  return z.discriminatedUnion("kind", [
+    epicStatusSubscribeSnapshotFrameSchemaV15,
+    epicStatusSubscribeCloudSyncStatusFrameSchemaV15,
+    ...epicStatusSubscribeSharedFrameSchemasV13,
+    epicStatusSubscribeArtifactPairSelectedFrameSchemaV14,
+  ]);
+});
+export type EpicStatusSubscribeServerFrameV15 = z.infer<
+  typeof epicStatusSubscribeServerFrameSchemaV15
+>;
+
+function stripConversionLoss<
+  Frame extends Extract<
+    EpicStatusSubscribeServerFrameV15,
+    { readonly kind: "snapshot" | "cloudSyncStatus" }
+  >,
+>(frame: Frame): Omit<Frame, "conversionLoss"> {
+  if (!("conversionLoss" in frame)) return frame;
+  const { conversionLoss: _conversionLoss, ...rest } = frame;
+  return rest;
+}
+
+/**
+ * The downgrade bridge for a peer below {@link EPIC_STATUS_CONVERSION_LOSS_MINOR},
+ * {@link EPIC_STATUS_ARTIFACT_PAIR_MINOR},
  * {@link EPIC_STATUS_CHAT_MIGRATION_MINOR},
  * {@link EPIC_STATUS_ARTIFACT_SYNC_MINOR} or
  * {@link EPIC_STATUS_DURABILITY_LEGS_MINOR}: the frame as that peer's minor
@@ -1131,19 +1228,32 @@ export type EpicStatusSubscribeServerFrameV14 = z.infer<
  * chat behaviour, and the host's own refusals still apply to it.
  */
 export function epicStatusFrameForNegotiatedMinor(
-  frame: EpicStatusSubscribeServerFrameV14,
+  frame: EpicStatusSubscribeServerFrameV15,
   negotiatedMinor: number,
 ):
+  | EpicStatusSubscribeServerFrameV15
   | EpicStatusSubscribeServerFrameV14
   | EpicStatusSubscribeServerFrameV13
   | null {
-  if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR) return frame;
-  if (frame.kind === "artifactPairSelected") return null;
-  if (frame.kind === "snapshot") {
-    const { artifactPair: _artifactPair, ...belowArtifactPair } = frame;
+  if (negotiatedMinor >= EPIC_STATUS_CONVERSION_LOSS_MINOR) return frame;
+  const withoutConversionLoss: EpicStatusSubscribeServerFrameV14 =
+    frame.kind === "snapshot"
+      ? stripConversionLoss(frame)
+      : frame.kind === "cloudSyncStatus"
+        ? stripConversionLoss(frame)
+        : frame;
+  if (negotiatedMinor >= EPIC_STATUS_ARTIFACT_PAIR_MINOR)
+    return withoutConversionLoss;
+  if (withoutConversionLoss.kind === "artifactPairSelected") return null;
+  if (withoutConversionLoss.kind === "snapshot") {
+    const { artifactPair: _artifactPair, ...belowArtifactPair } =
+      withoutConversionLoss;
     return epicStatusFrameBelowArtifactPair(belowArtifactPair, negotiatedMinor);
   }
-  return epicStatusFrameBelowArtifactPair(frame, negotiatedMinor);
+  return epicStatusFrameBelowArtifactPair(
+    withoutConversionLoss,
+    negotiatedMinor,
+  );
 }
 
 /**
@@ -1160,6 +1270,10 @@ export function epicStatusFrameBelowArtifactPair(
 ): EpicStatusSubscribeServerFrameV13 | null {
   if (negotiatedMinor >= EPIC_STATUS_CHAT_MIGRATION_MINOR) return frame;
   if (frame.kind === "chatMigrationResult") return null;
+  if (frame.kind === "migrationProgress") {
+    const { waitingFor: _waitingFor, ...progress } = frame;
+    return progress;
+  }
   if (frame.kind === "snapshot") {
     const {
       chatMigrationGeneration: _chatMigrationGeneration,
@@ -1168,6 +1282,11 @@ export function epicStatusFrameBelowArtifactPair(
       refusedChanges: _refusedChanges,
       ...projected
     } = frame;
+    const { migration } = projected;
+    if (migration?.state === "running" && migration.progress !== null) {
+      const { waitingFor: _waitingFor, ...progress } = migration.progress;
+      projected.migration = { state: "running", progress };
+    }
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
   }
   if (frame.kind === "cloudSyncStatus") {
@@ -1284,5 +1403,14 @@ export const epicStatusSubscribeV14 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 4 } as const,
   openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStatusSubscribeServerFrameSchemaV14,
+  clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
+});
+
+/** Additive minor: optional `conversionLoss` on `snapshot` and `cloudSyncStatus`. */
+export const epicStatusSubscribeV15 = defineStreamRpcContract({
+  method: "epic.status.subscribe",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  openRequestSchema: epicStatusSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStatusSubscribeServerFrameSchemaV15,
   clientFrameSchema: epicStatusSubscribeClientFrameSchemaV10,
 });

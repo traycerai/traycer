@@ -30,9 +30,11 @@ import {
   DOCK_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
+  HIGHLIGHT_UNREAD_OPTIONS,
   READING_WIDTH_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   SIDE_ROW_ID,
+  SIDE_TAB_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   type SegmentOption,
@@ -1383,7 +1385,12 @@ function providerEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
 
 // ── The rows that belong to an area, not to a region ────────────────────────
 
-type SegmentFieldKey = "tabStripPlacement" | "taskTabLayout" | "readingWidth";
+type SegmentFieldKey =
+  | "tabStripPlacement"
+  | "sideTabView"
+  | "taskTabLayout"
+  | "readingWidth"
+  | "highlightUnread";
 
 interface SegmentFieldSpec<K extends SegmentFieldKey> {
   readonly key: K;
@@ -1618,6 +1625,14 @@ function areaRowEntries(
         current: arrangement.taskTabLayout,
         given,
       });
+    case "sideTabView":
+      return segmentFieldEntries({
+        key: "sideTabView",
+        label: "Side tab view",
+        options: SIDE_TAB_VIEW_OPTIONS,
+        current: arrangement.sideTabView,
+        given,
+      });
     case "sidebarSide":
       return sidebarSideEntries(arrangement, given);
     case "sidebarStartCollapsed":
@@ -1636,6 +1651,14 @@ function areaRowEntries(
       });
     case "wideReadingWidth":
       return wideReadingWidthEntries(given);
+    case "highlightUnread":
+      return segmentFieldEntries({
+        key: "highlightUnread",
+        label: "Highlight unread messages",
+        options: HIGHLIGHT_UNREAD_OPTIONS,
+        current: arrangement.highlightUnread,
+        given,
+      });
     case "toolbarStyle":
       return toolbarStyleEntries(context, given);
     case "mobileFooter":

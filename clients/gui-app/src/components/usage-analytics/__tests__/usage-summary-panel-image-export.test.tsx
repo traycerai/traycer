@@ -124,9 +124,10 @@ const EXPECTED_DATE_RANGE = formatDateRangeLabel(
   ),
 );
 
-// The metric is part of the subheading because its toggle is outside the
-// capture region. The separator and the metric wording are asserted literally
-// - this is the text a reader of the exported PNG sees.
+// The metric is part of the subheading because the activity calendar in the
+// image follows it with no toggle beside it. The separator and the metric
+// wording are asserted literally - this is the text a reader of the exported PNG
+// sees.
 const EXPECTED_SUBHEADING = `${EXPECTED_DATE_RANGE} · Cost`;
 
 function usageSummaryResponse(): UsageSummaryResponse {

@@ -133,6 +133,8 @@ function pageSourcesFor(
  */
 interface CommentFrameSizing {
   readonly height: number | null;
+  /** See `ArtifactPagesFrame`. */
+  readonly onCutPress?: () => void;
   readonly className: string;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
@@ -187,6 +189,7 @@ export function HtmlArtifactCommentSurface(
         title={props.artifactTitle}
         caption={props.caption}
         height={props.height}
+        onCutPress={props.onCutPress}
         className={props.className}
         onSize={props.onSize}
         onStatus={props.onStatus}
@@ -467,6 +470,7 @@ function HtmlArtifactCommentFrame(
         title={props.title}
         className={props.className}
         height={props.height}
+        onCutPress={props.onCutPress}
         commenting={commenting}
         onCommentPage={setBoard}
         onSize={props.onSize}

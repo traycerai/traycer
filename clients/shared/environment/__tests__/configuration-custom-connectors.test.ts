@@ -132,30 +132,42 @@ describe("What the custom connector form asks authn", () => {
 });
 
 describe("Saving a custom connector", () => {
-  it("creates the row, then the item that puts it on computers", async () => {
-    const { cloud, writes } = authn({});
+  it("creates the row with the item that puts it on computers in one request", async () => {
+    const { cloud, sent } = authn({});
     expect(await saveCustomConnector(cloud, CREATE)).toEqual({
       outcome: "saved",
       reason: null,
       server: { id: "server-1", updatedAt: 1_000 },
       switchedOn: null,
     });
-    expect(writes()).toEqual([
+    expect(sent).toEqual([
       {
         route: `POST ${SERVERS}`,
-        body: { ...DEFINITION_BODY, ...CREATE.credential },
-      },
-      {
-        route: `PUT ${ITEM}`,
         body: {
-          key: "docs",
-          os: null,
-          value: { mcpServerId: "server-1", toolToggles: {} },
-          revision: null,
-          upload: null,
+          ...DEFINITION_BODY,
+          ...CREATE.credential,
+          item: {
+            key: "docs",
+            value: { toolToggles: {} },
+            revision: null,
+            retire: null,
+          },
         },
       },
     ]);
+  });
+
+  it("sends nothing more after a refused create", async () => {
+    const { cloud, sent } = authn({
+      [`POST ${SERVERS}`]: refusal(409, "name_taken"),
+    });
+    expect(await saveCustomConnector(cloud, CREATE)).toEqual({
+      outcome: "refused",
+      reason: "name_taken",
+      server: null,
+      switchedOn: null,
+    });
+    expect(sent.map(({ route }) => route)).toEqual([`POST ${SERVERS}`]);
   });
 
   it("writes no item for one that waits for its browser sign-in, and hands back its id and stamp only", async () => {
@@ -237,8 +249,10 @@ describe("Saving a custom connector", () => {
     });
     expect(saved).toMatchObject({ outcome: "saved" });
     expect(writes()).toMatchObject([
-      { route: `POST ${SERVERS}`, body: { name: "Acme mcp" } },
-      { route: `PUT ${ITEM}`, body: { key: "Acme-mcp" } },
+      {
+        route: `POST ${SERVERS}`,
+        body: { name: "Acme mcp", item: { key: "Acme-mcp" } },
+      },
     ]);
   });
 
@@ -307,7 +321,7 @@ describe("Saving a custom connector", () => {
     { name: "Acme mcp", heldKey: "Acme-mcp" },
     { name: "Acme mcp", heldKey: "Acme mcp" },
   ])(
-    "refuses $name while another connector's item is keyed $heldKey",
+    "refuses a rename to $name while another connector's item is keyed $heldKey",
     async ({ name, heldKey }) => {
       const { cloud, writes } = authn({
         [`GET ${BASE}/items`]: () => ({
@@ -330,7 +344,9 @@ describe("Saving a custom connector", () => {
       expect(
         await saveCustomConnector(cloud, {
           ...CREATE,
+          serverId: "server-1",
           definition: { ...CREATE.definition, name },
+          credential: { customHeaders: null, pat: KEY },
         }),
       ).toMatchObject({ outcome: "refused", reason: "name_taken" });
       expect(writes()).toEqual([]);

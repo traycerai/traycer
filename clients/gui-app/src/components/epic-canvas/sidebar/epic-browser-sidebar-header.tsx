@@ -35,6 +35,7 @@ import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-p
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
 import { useTaskHasBrowsers } from "./use-browser-list-model";
+import { useOpenPanelSearch } from "./use-open-panel-search";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import {
   HOST_PICKER_ACTION_ICON,
@@ -84,7 +85,7 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
-  const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  const openSearch = useOpenPanelSearch(props.tabId, BROWSERS_PANEL_ID);
   // Search waits for something to search. The filter stays: it also holds
   // where links from this task open, which matters before the first browser.
   const hasBrowsers = useTaskHasBrowsers(props.epicId);
@@ -99,7 +100,7 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           retainEnabledAppearance={opening}
           aria-label="Search browsers"
           data-testid="epic-browsers-panel-search"
-          onClick={() => openSearch(props.tabId, BROWSERS_PANEL_ID, "")}
+          onClick={openSearch}
         >
           <Search className="size-4" aria-hidden />
         </Button>

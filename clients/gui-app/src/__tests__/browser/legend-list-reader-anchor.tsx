@@ -67,6 +67,9 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * `__makePlaceholder` swaps a content's row for an empty block of a height and
  * `__loadRow` swaps it back, each in one commit under the same list key.
  * `__rowTop` is a content's row, either way, down from the scroller's top.
+ * `__prependRowsAndLoad` adds 35 rows above and swaps a placeholder back in
+ * that same commit, as a chat does when its older messages arrive; given a
+ * `last` row, it also drops the rows below that one.
  *
  * `__armUnderLock` appends a row with no anchor supplied, a structural commit
  * that arms the list's anchor lock, and resizes a block, so the list leaves
@@ -239,6 +242,7 @@ declare global {
       readonly endBuffered: number;
     };
     __prependRows?: () => void;
+    __prependRowsAndLoad?: (contentId: string, last: string | null) => void;
     __frame?: number;
     /** One-shot: what the page does about the next wheel. */
     __wheelPlan?: WheelPlan | null;
@@ -736,12 +740,25 @@ export function Harness() {
         });
       });
     };
-    window.__prependRows = () => {
+    const prependRows = (change: (rows: readonly Row[]) => Row[]): void => {
       flushSync(() => {
         setView((current) => ({
           ...current,
-          rows: [...rowsFor(1).slice(0, 35), ...current.rows],
+          rows: [...rowsFor(1).slice(0, 35), ...change(current.rows)],
         }));
+      });
+    };
+    window.__prependRows = () => {
+      prependRows((rows) => [...rows]);
+    };
+    window.__prependRowsAndLoad = (contentId, last) => {
+      prependRows((rows) => {
+        const end = rows.findIndex((row) => row.contentId === last);
+        return rows
+          .slice(0, end === -1 ? rows.length : end + 1)
+          .map((row) =>
+            row.contentId === contentId ? { ...row, placeholder: null } : row,
+          );
       });
     };
     window.__reindex = () => {

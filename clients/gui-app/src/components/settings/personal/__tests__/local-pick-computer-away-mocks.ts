@@ -87,6 +87,7 @@ export function registeredStatusesModule(
 ): RegisteredStatusesModule {
   return {
     ...actual,
+    useRegisteredHostEnvironmentAnswers: () => new Map(),
     useRegisteredHostEnvironmentStatuses: () => ({
       statuses: new Map(),
       failedHostIds: new Set<string>(),

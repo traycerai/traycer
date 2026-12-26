@@ -5,6 +5,7 @@ import {
   resolveForegroundStartMode,
 } from "../host/foreground-console";
 import { findHostStartAdoptionNonce } from "../host/host-start-adoption";
+import { startsOutsideSandboxService } from "../host/sandbox-service-cgroup";
 import { addRunnerFlags, extractRunnerFlags } from "../runner/commander-flags";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import { createOutput } from "../runner/output";
@@ -40,11 +41,11 @@ export function registerHostStartCommand(
     host
       .command("start")
       .description(
-        "Run the host in the foreground and supervise it until it exits (this is also the entrypoint launchd / systemd / Scheduled Tasks invoke). Blocks; press Ctrl-C to stop. To start the background service and return, use 'traycer host service start'.",
+        "Run the host in the foreground and supervise it until it exits (this is also the entrypoint launchd / systemd / Scheduled Tasks invoke). Blocks; press Ctrl-C to stop. To start the background service and return, use 'traycer host service start'. On a Linux sandbox, a start typed in a terminal does that too.",
       )
       .option(
         "--cwd <path>",
-        "Working directory for the host (defaults to the host home directory)",
+        "Working directory for the host (defaults to the host home directory; no effect where this starts the service)",
       )
       // Identity binding for journal-authorised reclaim probes. Existing
       // registrations remain valid without these options; a probe requires
@@ -136,6 +137,23 @@ export function registerHostStartCommand(
       typeof opts.transitionId === "string" ? opts.transitionId : null;
     const probeNonce =
       typeof opts.probeNonce === "string" ? opts.probeNonce : null;
+    if (
+      serviceLabel === null &&
+      transitionId === null &&
+      probeNonce === null &&
+      typeof opts.adoptionNonce !== "string" &&
+      startsOutsideSandboxService()
+    ) {
+      // Late: only a start by hand on a sandbox comes here, and the supervisor
+      // would otherwise hold this program text for the host's whole life.
+      const { buildServiceStartCommand } = await import("./service-start");
+      const { runCommand } = await import("../runner/runner");
+      await runCommand(
+        buildServiceStartCommand({ lifecycleOrigin: "terminal" }),
+        extractRunnerFlags(opts),
+      );
+      return;
+    }
     const adoptionNonce =
       typeof opts.adoptionNonce === "string"
         ? opts.adoptionNonce

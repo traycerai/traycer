@@ -298,7 +298,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
   },
 }));
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    preparation: null,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/hooks/composer/use-composer-mirror-line", () => ({

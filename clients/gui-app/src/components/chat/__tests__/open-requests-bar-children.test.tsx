@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -79,7 +80,11 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
 
-import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
+import {
+  ChatSurfaceAttentionContext,
+  createChatSurfaceAttention,
+  type ChatSurfaceAttention,
+} from "@/components/chat/chat-surface-attention-context";
 import { ChildRequestStack } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
@@ -134,9 +139,7 @@ function Surface(): ReactNode {
   );
 }
 
-function surfaceTree(
-  attention: { readonly surfaceId: string; readonly attending: boolean } | null,
-): ReactNode {
+function surfaceTree(attention: ChatSurfaceAttention | null): ReactNode {
   return (
     <ResolvedThemeContext.Provider
       value={{ resolvedTheme: "light", themePreset: DEFAULT_THEME_PRESET }}
@@ -359,10 +362,23 @@ describe("OpenRequestsReader with a child agent's request", () => {
     ]);
     mocks.handles.set("child", child);
     const attend = vi.spyOn(child, "setSurfaceAttending");
-    const view = render(surfaceTree({ surfaceId: "tab-1", attending: false }));
+    const attention = createChatSurfaceAttention("tab-1");
+    const view = render(surfaceTree(attention));
     expect(attend).not.toHaveBeenCalled();
 
-    view.rerender(surfaceTree({ surfaceId: "tab-1", attending: true }));
+    act(() => {
+      attention.setAttending(true);
+    });
+    expect(attend).toHaveBeenLastCalledWith("child-requests:tab-1", true);
+
+    act(() => {
+      attention.setAttending(false);
+    });
+    expect(attend).toHaveBeenLastCalledWith("child-requests:tab-1", false);
+
+    act(() => {
+      attention.setAttending(true);
+    });
     expect(attend).toHaveBeenLastCalledWith("child-requests:tab-1", true);
 
     view.unmount();

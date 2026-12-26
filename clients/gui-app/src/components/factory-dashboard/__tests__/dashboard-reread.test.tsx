@@ -20,6 +20,7 @@ import {
   openDashboard,
 } from "@/components/factory-dashboard/__tests__/dashboard-page";
 import { resetTaskDashboard } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import type { HostRpcRegistry } from "@/lib/host";
 
 const FIGURE_READS = [
@@ -107,6 +108,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetTaskDashboard();
+  __setBrowserDocumentHiddenForTests(false);
   Reflect.deleteProperty(HTMLElement.prototype, "scrollTo");
 });
 
@@ -369,4 +371,46 @@ describe("coming back to a tab", () => {
     await cardsSay("14", "4", "$328.76*");
     await tableSays("14", "4", "$328.76");
   });
+});
+
+it("figures that count no lag are read again each minute in place, and not while hidden", async () => {
+  computer.lagging = false;
+  const { settled, user } = await openDashboard({
+    surface: { kind: "dialog", initialTabId: "work" },
+    overrides,
+    staleTime: 60_000,
+  });
+  // Overview's beat starts as it opens, so on the clock the test moves.
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    now: DASHBOARD_NOW,
+  });
+  await user.click(screen.getByRole("tab", { name: "Overview" }));
+  await cardsSay("13", "3", "$300.00*");
+  await tableSays("12", "2", "$200.00");
+  await settled();
+  const control = screen.getByRole("button", { name: "Open Work" });
+  act(() => control.focus());
+  screen.getByRole("tabpanel").scrollTop = 120;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  computer.answering = promise;
+  computer.behind = false;
+
+  await beat();
+  await beat();
+
+  await cardsSay("13", "3", "$300.00*");
+  expect(screen.queryByTestId("dashboard-loading")).toBeNull();
+  resolve();
+  await cardsSay("14", "4", "$328.76*");
+  await tableSays("14", "4", "$328.76");
+  expect(document.activeElement).toBe(control);
+  expect(screen.getByRole("tabpanel").scrollTop).toBe(120);
+
+  await settled();
+  const before = new Map(computer.asked);
+  act(() => __setBrowserDocumentHiddenForTests(true));
+  await beat();
+  await beat();
+  expect(askedSince(before).filter(({ times }) => times !== 0)).toEqual([]);
 });

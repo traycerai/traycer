@@ -22,7 +22,8 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+vi.mock("@traycer-clients/shared/host-transport/served-stream-majors", () => ({
+  CLIENT_SERVED_STREAM_MAJORS: {},
   TASK_STATE_SELECTION_SUPPORTED: true,
 }));
 

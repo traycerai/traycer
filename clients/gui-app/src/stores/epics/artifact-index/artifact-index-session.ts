@@ -52,7 +52,7 @@ import {
   type EpicIndexRange,
   type EpicIndexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import {
@@ -73,6 +73,7 @@ import {
   removeIndexPin,
   setIndexLevelCoverage,
   setIndexPinGrade,
+  beginIndexPin,
   unconfirmIndex,
   unconfirmIndexLevel,
   voidIndexForEpoch,
@@ -130,6 +131,7 @@ const RECENT_PIN_ANSWERS = 512;
 const LEVEL_REFUSAL_RETRIES = 1;
 
 const COVERED: IndexLevelCoverage = { state: "covered" };
+const ACQUIRING: IndexLevelCoverage = { state: "uncovered", acquiring: true };
 const UNCOVERED: IndexLevelCoverage = { state: "uncovered" };
 
 /** Offsets a reader draws in a level, end exclusive. */
@@ -799,8 +801,8 @@ export function createArtifactIndexSession(
           level.levelId = null;
           level.sentRanges = [];
           awaitedPages.delete(canonicalKey);
-          uncovered.push(canonicalKey);
         }
+        uncovered.push(canonicalKey);
         if (level.windows.size === 0) {
           holds.delete(canonicalKey);
           released.push(canonicalKey);
@@ -875,7 +877,13 @@ export function createArtifactIndexSession(
     }
     level.windows.set(token, NO_HOLDER_WINDOW);
     protectionChanged();
-    update((state) => ensureIndexLevel(state, key, now()));
+    const acquiring = level.levelId === null;
+    update((state) => {
+      const next = ensureIndexLevel(state, key, now());
+      return acquiring
+        ? setIndexLevelCoverage(next, canonicalKey, ACQUIRING)
+        : next;
+    });
     scheduleFlush();
     let released = false;
     return {
@@ -1053,9 +1061,7 @@ export function createArtifactIndexSession(
     if (grade === "content") holders.content += 1;
     else holders.row += 1;
     update((state) =>
-      indexPinOf(state, artifactId) !== null
-        ? state
-        : setIndexPinGrade(state, artifactId, null, recentAnswer(artifactId)),
+      beginIndexPin(state, artifactId, recentAnswer(artifactId)),
     );
     scheduleFlush();
     let released = false;
@@ -1193,10 +1199,13 @@ export function createArtifactIndexSession(
       level.sentRanges = [];
       awaitedPages.delete(canonicalKey);
     }
-    uncoverLevels([canonicalKey], []);
-    if (level === undefined) return;
-    if (level.refusals >= LEVEL_REFUSAL_RETRIES) return;
+    if (level === undefined || level.refusals >= LEVEL_REFUSAL_RETRIES) {
+      uncoverLevels([canonicalKey], []);
+      return;
+    }
     level.refusals += 1;
+    protectionChanged();
+    update((state) => setIndexLevelCoverage(state, canonicalKey, ACQUIRING));
     scheduleFlush();
   }
 

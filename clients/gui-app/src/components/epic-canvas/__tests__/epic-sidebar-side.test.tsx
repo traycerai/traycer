@@ -68,6 +68,7 @@ vi.mock("@/lib/epic-selectors", () => ({
 // `epic-surface.test.tsx` does: this suite is about which side the column
 // renders on, not about session bootstrap or browser-session plumbing.
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: () => false,
   useMatch: () => undefined,
 }));
 

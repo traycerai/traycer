@@ -616,7 +616,7 @@ describe("sandboxSuspendKeepsLine", () => {
 describe("sandboxGuestConfigFailure", () => {
   it("is null before any report and when the guest is configured", () => {
     expect(
-      sandboxGuestConfigFailure(summaryOf({ guestConfigured: null })),
+      sandboxGuestConfigFailure(summaryOf({ guestConfigured: null }), false),
     ).toBeNull();
     expect(
       sandboxGuestConfigFailure(
@@ -624,6 +624,7 @@ describe("sandboxGuestConfigFailure", () => {
           guestConfigured: true,
           guestConfigFailureReason: "stale reason",
         }),
+        false,
       ),
     ).toBeNull();
   });
@@ -634,11 +635,13 @@ describe("sandboxGuestConfigFailure", () => {
     expect(
       sandboxGuestConfigFailure(
         summaryOf({ guestConfigured: false, guestConfigFailureReason: null }),
+        false,
       ),
     ).toBe(generic);
     expect(
       sandboxGuestConfigFailure(
         summaryOf({ guestConfigured: false, guestConfigFailureReason: "  \n" }),
+        false,
       ),
     ).toBe(generic);
   });
@@ -650,6 +653,7 @@ describe("sandboxGuestConfigFailure", () => {
           guestConfigured: false,
           guestConfigFailureReason: "broker unreachable",
         }),
+        false,
       ),
     ).toBe("Settings did not apply. Agents can't start here until they do.");
   });

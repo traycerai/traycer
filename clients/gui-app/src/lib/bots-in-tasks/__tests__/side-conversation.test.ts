@@ -54,28 +54,40 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("a worker is forked in an ordinary task and refused in the assistant task, by /btw and by Fork", async () => {
-    const app = await boot();
-    const { forkDestinationOf } =
-      await import("@/lib/bots-in-tasks/start-thread");
-    app.putRows([
-      (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
-    ]);
-    const destinations = () => [
-      app.sideConversationOf("agent-1", app.taskHostId),
-      forkDestinationOf(TASK_ID, "agent-1", app.taskHostId),
-    ];
+  it.each(["bot", "thread", "agent"] as const)(
+    "refuses a %s in the assistant task, by /btw and by Fork, and not in an ordinary task",
+    async (chatKind) => {
+      const app = await boot();
+      const { forkDestinationOf } =
+        await import("@/lib/bots-in-tasks/start-thread");
+      app.putRows([
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        (hostId) =>
+          chatRow(
+            THREAD_ID,
+            { chatKind: "thread", threadOf: BOT_ID, parentChatId: BOT_ID },
+            hostId,
+          ),
+        (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
+      ]);
+      const chatId = { bot: BOT_ID, thread: THREAD_ID, agent: "agent-1" }[
+        chatKind
+      ];
+      const destinations = () => [
+        app.sideConversationOf(chatId, app.taskHostId),
+        forkDestinationOf(TASK_ID, chatId, app.taskHostId),
+      ];
+      const refused = {
+        kind: "refused",
+        message: "Tracy has one chat and can't have threads.",
+      };
 
-    expect(destinations()).toEqual([{ kind: "fork" }, { kind: "fork" }]);
-    assistant.task = true;
+      expect(destinations()).not.toContainEqual(refused);
+      assistant.task = true;
 
-    const refused = {
-      kind: "refused",
-      message:
-        "This bot or its computer is unavailable. Reopen the bot and try again.",
-    };
-    expect(destinations()).toEqual([refused, refused]);
-  });
+      expect(destinations()).toEqual([refused, refused]);
+    },
+  );
 
   it("a chat not in the task is forked", async () => {
     const app = await boot();

@@ -598,16 +598,16 @@ describe("sandbox setup Settings boundary", () => {
       client.clear();
     });
 
-    it("shows the card head after a failed settings check, then the card when settings answers on", async () => {
+    it("shows the card head after a settings check refused with 400, asked once, then the card when settings answers on", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
       });
       state.accountResponses.set("settings", {
-        status: 500,
-        body: { statusCode: 500 },
+        status: 400,
+        body: { statusCode: 400 },
       });
-      const client = queryClient();
+      const client = appClientOnFakeTime();
       const settingsKey = sandboxSetupQueryKeys.settings(
         state.auth,
         "setup-user",
@@ -616,21 +616,16 @@ describe("sandbox setup Settings boundary", () => {
           os: "linux",
         },
       );
-      client.setQueryDefaults(settingsKey, {
-        refetchOnMount: false,
-        retryOnMount: false,
-      });
-      const failed = cacheReaches(client, () => {
-        const query = client.getQueryState(settingsKey);
-        return query?.status === "error" && query.fetchStatus === "idle";
-      });
-      notifyInline();
+      const settingsReads = () =>
+        state.accountCalls.filter((call) => call.operation === "settings")
+          .length;
       renderAssistantTool(client, stampedProposeTool);
-      await act(() => failed);
 
+      // The card this failure draws reads the settings too.
+      expect(await requestSeconds(settingsReads, 0, 10)).toEqual([0]);
       expect(client.getQueryState(settingsKey)?.status).toBe("error");
       expect(client.getQueryData(settingsKey)).toBeUndefined();
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
       expect(stampedDrawing()).toBe("card");
 
       state.accountResponses.set("settings", {
@@ -1883,6 +1878,47 @@ describe("sandbox setup Settings through failed checks", () => {
     expect(screen.getByRole("button", { name: /Image: queued/ })).toBeTruthy();
     client.clear();
   });
+
+  it.each([
+    { failure: "a 400", status: 400, offline: false, sentAt: [0], onFocus: 0 },
+    {
+      failure: "a 500",
+      status: 500,
+      offline: false,
+      sentAt: [0, 1, 6, 7, 17, 18, 38, 39],
+      onFocus: 1,
+    },
+    {
+      failure: "a lost connection",
+      status: 500,
+      offline: true,
+      sentAt: [0, 1, 6, 7, 17, 18, 38, 39],
+      onFocus: 1,
+    },
+  ])(
+    "reads a stamped call's version, never answered, at $sentAt after $failure, and $onFocus more on focus",
+    async ({ status, offline, sentAt, onFocus }) => {
+      state.offline = offline;
+      state.accountResponses.set("version", {
+        status,
+        body: { statusCode: status },
+      });
+      const client = appClientOnFakeTime();
+      renderStampedProposal(client);
+      const versionReads = () =>
+        state.accountCalls.filter((call) => call.operation === "version")
+          .length;
+      expect(await requestSeconds(versionReads, 0, 70)).toEqual(sentAt);
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await settle();
+      expect(versionReads()).toBe(sentAt.length + onFocus);
+      client.clear();
+    },
+  );
 
   it("shows the setup offer on the next poll once its failed first decline read recovers, with no focus and no refetch", async () => {
     state.fixOpenerAvailable = true;

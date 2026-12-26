@@ -1,3 +1,7 @@
+import {
+  isReplyBubble,
+  isUnreadReply,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
@@ -7,10 +11,15 @@ import {
   courierItemTime,
   courierLineOpensRun,
   courierLocalDay,
+  courierReplyTime,
   courierRowTime,
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
+import {
+  drawsExternalEvent,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
@@ -19,7 +28,11 @@ import {
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import type {
+  BotSend,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 import { shallow } from "zustand/shallow";
 
@@ -33,9 +46,9 @@ import { shallow } from "zustand/shallow";
  * the bot's and the person's, carries its own time; a run that ends on a card
  * rather than a bubble shows its time under that card.
  *
- * In a chat where another person wrote too, each person's messages are their
- * own run, and every run of the bot or of another person opens with that
- * author's face.
+ * In a team environment's chat where another person wrote too, each person's
+ * messages are their own run, and every run of the bot or of another person
+ * opens with that author's face.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
@@ -51,8 +64,9 @@ export interface CourierThreadMarks {
    */
   readonly afterRunEnd: ReadonlySet<string>;
   /**
-   * Whether another person wrote in the chat: a member other than the viewer,
-   * or someone in Slack. Only then does a run show who wrote it.
+   * Whether the chat is a team environment's and another person wrote in it: a
+   * member other than the viewer, or someone in Slack. Only then, or in a
+   * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
@@ -60,7 +74,8 @@ export interface CourierThreadMarks {
   /**
    * List key of each message another person wrote, in a group chat, with
    * their member id: `null` for someone the chat cannot name, a Slack author
-   * with no linked member or a member who answered one of the bot's requests.
+   * with no linked member, or a member who answered one of the bot's requests
+   * whose record does not say which.
    */
   readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
@@ -74,12 +89,14 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+  /** That first bubble itself, which keeps its name wherever it is drawn. */
+  readonly unreadReply: BotSend | null;
   /** How many bubbles the person had not seen, of those in rows that are
    *  loaded. */
   readonly unreadCount: number;
   /**
-   * Rows that are not loaded stand after everything known to be seen, so
-   * they may hold more that is new: `unreadCount` is then a floor.
+   * An unloaded row may hold a later send even when a row below it is
+   * already seen. The loaded count then gives only a lower bound.
    */
   readonly unreadMore: boolean;
 }
@@ -104,6 +121,7 @@ const MARK_UNCHANGED: {
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
   unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
+  unreadReply: (a, b) => shallow(a.unreadReply, b.unreadReply),
   unreadCount: (a, b) => a.unreadCount === b.unreadCount,
   unreadMore: (a, b) => a.unreadMore === b.unreadMore,
 };
@@ -138,6 +156,11 @@ export interface CourierMarksContext {
   readonly unseen: CourierUnseen | null;
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
+  /**
+   * Whether a team environment owns the chat. A personal fork keeps the
+   * members' messages it copied, without showing them as a group.
+   */
+  readonly teamChat: boolean;
   /**
    * Whether this chat already showed another person's message, which may no
    * longer be among the rows the list holds.
@@ -203,8 +226,9 @@ interface MutableMarks {
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
+  unreadReply: BotSend | null;
   unreadCount: number;
-  /** A row not loaded has been passed since the last thing known seen. */
+  /** Even a later, seen row cannot rule out a send in a gap. */
   unreadMore: boolean;
 }
 
@@ -217,7 +241,8 @@ export function courierSegmentKey(
 
 /**
  * The items a bot's turn draws with a time of their own: a request the
- * agent raised, in its shell's header or its outcome line. An interview, an
+ * agent raised, in its shell's header or its outcome line, and a failed turn,
+ * beside its name. An interview, an
  * approval that raised no request and an unchecked-command line carry no
  * time, so the run keeps its own.
  */
@@ -227,14 +252,29 @@ function isRequestItem(segment: MessageSegment): boolean {
     case "file_change":
     case "approval":
       return segment.request !== undefined;
+    case "error":
+      return true;
     default:
       return false;
   }
 }
 
-/** The text blocks a bot's turn draws as bubbles. */
-function isBubble(segment: MessageSegment): boolean {
-  return segment.kind === "text" && segment.browserSession === undefined;
+/**
+ * Whether `segment` has no time of its own: a line, or routing's notice that
+ * its error's card says, whichever of the two the host wrote last.
+ */
+function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
+  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
+}
+
+/** Whether the row is a post's line alone, with no bubble to hold a time. */
+export function isBarePost(segment: MessageSegment): boolean {
+  return (
+    segment.kind === "text" &&
+    segment.connectorPost !== undefined &&
+    segment.markdown.length === 0 &&
+    segment.connectorPost.files.length === 0
+  );
 }
 
 /**
@@ -276,6 +316,9 @@ function rowsAfter(
   keys: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const after = new Set<string>();
+  const first = rows.at(0);
+  if (first?.kind === "hydrated" && first.heldStart?.afterRunEnd)
+    after.add(first.key);
   for (let at = 1; at < rows.length; at += 1) {
     if (keys.has(rows[at - 1].key)) after.add(rows[at].key);
   }
@@ -329,12 +372,13 @@ interface Authorship {
  * Who wrote a person's row: another person, by the member id the row names
  * only for someone other than the viewer, or by the Slack author, a member
  * when their Slack account is linked to one; else the viewer. An agent's
- * message is no person's.
+ * message and a trigger's event are no person's.
  */
 function personSide(message: ChatMessage, authorship: Authorship): Side {
   const requestId = requestIdOfAnswerMessage(message.id);
   if (requestId !== null) return answerSide(requestId, authorship);
   if (message.agentSenderInfo !== null) return "you";
+  if (drawsExternalEvent(message)) return "you";
   const slack = message.slackMessage;
   if (slack !== undefined) {
     const member = slack.author.traycerUserId;
@@ -346,35 +390,39 @@ function personSide(message: ChatMessage, authorship: Authorship): Side {
     : `member:${message.senderUserId}`;
 }
 
-/**
- * Who gave the answer to request `requestId` the host delivered: the
- * settlement names only the answerer's role, so it is another person's only
- * where the viewer's own role rules the viewer out, the owner's when the
- * viewer is not the owner, a member's, unnamed, when the viewer is. Any other
- * answer is drawn as the viewer's, as before.
- */
+/** Who gave the answer to request `requestId` the host delivered. */
 function answerSide(requestId: string, authorship: Authorship): Side {
-  const answerer = otherAnswererOf(
-    authorship.settlements.get(requestId)?.by ?? null,
-    authorship,
-  );
+  const settlement = authorship.settlements.get(requestId);
+  const answerer =
+    settlement === undefined ? null : otherAnswererOf(settlement, authorship);
   return answerer === null ? "you" : `member:${answerer}`;
 }
 
 /**
- * The member id of whoever answered a request settled `by` a role, when that
- * is someone other than the viewer: empty for a member the chat cannot name,
- * and `null` where the answer reads as the viewer's.
+ * The member id of whoever settled a request, when that is someone other than
+ * the viewer: empty for a member the chat cannot name, and `null` where the
+ * answer reads as the viewer's.
+ *
+ * A record without the account id names only a role, so the answer is another
+ * person's only where the viewer's own role rules the viewer out. A chat on a
+ * team's computer belongs to the environment (`env_`), where each member
+ * answers as the owner, so that role rules no viewer out.
  */
 export function otherAnswererOf(
-  by: ChatRequestSettlement["by"] | null,
+  settlement: Pick<ChatRequestSettlement, "by" | "byUserId">,
   people: {
     readonly viewerUserId: string | null;
     readonly ownerUserId: string | null;
   },
 ): string | null {
+  const { by, byUserId } = settlement;
   const { viewerUserId, ownerUserId } = people;
-  if (ownerUserId === null || viewerUserId === null) return null;
+  if (viewerUserId === null) return null;
+  if (byUserId !== undefined) {
+    return byUserId === viewerUserId ? null : byUserId;
+  }
+  if (ownerUserId === null) return null;
+  if (ownerUserId.startsWith("env_")) return null;
   if (by === "owner" && ownerUserId !== viewerUserId) return ownerUserId;
   return by === "member" && ownerUserId === viewerUserId ? "" : null;
 }
@@ -409,14 +457,24 @@ function rowSettlements(
   return settlements;
 }
 
-/** Whether a row the list holds is another person's message. */
-function isOtherPersonRow(
+/**
+ * Whether a row the list holds is another person's message, or the divider of
+ * a fold that holds one. A line saying what happened in a place outside is
+ * nobody's.
+ */
+function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
+  teamChat: boolean,
 ): boolean {
+  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
+  if (row.outsideFold?.head?.written === true) return true;
+  // A fork can carry its source's members. A message from a connected service
+  // still has an outside author, even on a personal computer.
+  if (!teamChat && row.model.externalMessage === undefined) return false;
   return (
-    row.kind === "hydrated" &&
-    row.model.role === "user" &&
+    !isExternalNoteLine(row.model) &&
+    row.model.externalMessage?.webhook === undefined &&
     personSide(row.model, authorship) !== "you"
   );
 }
@@ -424,18 +482,20 @@ function isOtherPersonRow(
 /**
  * Walks one bot turn's segments in order, in the bot's run, from `floor`, the
  * latest time shown before it. Each shown message is its own send, so each
- * bubble takes its own time.
+ * bubble takes its own time. Only the `drawn` ones are marked, `null` for all:
+ * folds take others elsewhere.
  */
 function walkTurn(
   walk: Walk,
   row: {
     readonly key: string;
     readonly message: ChatMessage;
+    readonly drawn: ReadonlySet<MessageSegment> | null;
     readonly floor: number;
   },
   marks: MutableMarks,
 ): void {
-  const { key: rowKey, message } = row;
+  const { key: rowKey, message, drawn } = row;
   let floor = laterTime(courierRowTime(message), row.floor);
   // A turn drawn as nothing but lines naming the chats the bot messaged or
   // the documents it changed stands between runs as a day does: it opens
@@ -459,41 +519,46 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
-    // A line has no time and ends no run.
-    if (isCourierLine(segment)) continue;
+    if (endsNoRun(segment, message)) continue;
     const at = courierItemTime(segment, floor);
     floor = at;
+    if (drawn?.has(segment) === false) continue;
     run.time = at;
-    run.endsOnBubble = isBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
-    if (isBubble(segment)) {
-      placeTime(
-        marks.botBubbleTime,
-        courierSegmentKey(message.id, segment.id),
-        at,
-      );
-      if (isUnseen(walk.unseen, at)) {
-        marks.unreadFrom ??= rowKey;
-        marks.unreadCount += 1;
-      } else if (isSeen(walk.unseen, at)) {
-        marks.unreadMore = false;
-      }
+    if (!isReplyBubble(segment)) {
+      run.endsOnBubble = false;
+      continue;
     }
+    run.endsOnBubble = !isBarePost(segment);
+    placeTime(
+      marks.botBubbleTime,
+      courierSegmentKey(message.id, segment.id),
+      at,
+    );
+    const sentAt = courierReplyTime(segment, message);
+    if (sentAt !== null)
+      markUnread(
+        walk.unseen,
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
+        marks,
+      );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
 }
 
-/** Whether a bubble sent at `at` is one the person had not seen. */
-function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at > unseen.after && at <= unseen.upTo;
-}
-
-/** Sent by the time the person last saw the conversation: so was everything
- *  before it. */
-function isSeen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at <= unseen.after;
+/** Counts a bubble of the bot's, drawn in or folded into the row `rowKey` names. */
+function markUnread(
+  unseen: CourierUnseen | null,
+  { rowKey, send }: { readonly rowKey: string; readonly send: BotSend },
+  marks: MutableMarks,
+): void {
+  if (isUnreadReply(unseen, send.at)) {
+    marks.unreadFrom ??= rowKey;
+    marks.unreadReply ??= send;
+    marks.unreadCount += 1;
+  }
 }
 
 /**
@@ -532,8 +597,9 @@ function walkPersonRow(
 }
 
 /**
- * Whether the rows are drawn as a group chat: shown as one before, a
- * conversation between two chats, or with another person's message here.
+ * Whether the rows are drawn as a group chat: a conversation between two
+ * chats, or a team environment's chat with another person's message, here or
+ * shown before.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -541,10 +607,112 @@ function isGroupChat(
   authorship: Authorship,
 ): boolean {
   return (
-    context.group ||
     context.authors !== null ||
-    rows.some((row) => isOtherPersonRow(row, authorship))
+    (context.teamChat && context.group) ||
+    rows.some((row) =>
+      holdsOtherPersonMessage(row, authorship, context.teamChat),
+    )
   );
+}
+
+type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
+
+function endRun(walk: Walk, marks: MutableMarks): void {
+  closeRun(walk.run, marks);
+  walk.run = null;
+}
+
+/**
+ * Whether `row` is the divider of a closed fold, which draws no bubble. A
+ * divider, closed or open, stands between runs as a day does.
+ */
+function atClosedFold(
+  walk: Walk,
+  row: HydratedRow,
+  marks: MutableMarks,
+): boolean {
+  const head = row.outsideFold?.head ?? null;
+  if (head === null) return false;
+  endRun(walk, marks);
+  if (head.open) return false;
+  for (const send of head.sends) {
+    markUnread(walk.unseen, { rowKey: row.key, send }, marks);
+  }
+  return true;
+}
+
+/**
+ * What the items of `first`'s message draw from `rows[index]`, where it stands,
+ * to the next other item or the end of a fold; `null` for a row drawn whole.
+ */
+function drawnSegments(
+  first: HydratedRow,
+  rows: ReadonlyArray<TranscriptListRow>,
+  index: number,
+): ReadonlySet<MessageSegment> | null {
+  if (first.part === null) return null;
+  const drawn = new Set<MessageSegment>();
+  for (let at = index; at < rows.length; at += 1) {
+    const row = rows[at];
+    if (row.kind !== "hydrated" || row.model.id !== first.model.id) break;
+    for (const segment of assistantTurnPartSegments(
+      row.model.segments,
+      row.part,
+    )) {
+      drawn.add(segment);
+    }
+    if (row.outsideFold?.end === true) break;
+  }
+  return drawn;
+}
+
+function walkMessage(
+  walk: Walk,
+  input: {
+    readonly row: HydratedRow;
+    readonly drawn: ReadonlySet<MessageSegment> | null;
+    readonly floor: number;
+    readonly authorship: Authorship;
+  },
+  marks: MutableMarks,
+): void {
+  const { row, drawn, floor, authorship } = input;
+  const message = row.model;
+  if (message.role === "assistant") {
+    walkTurn(walk, { key: row.key, message, drawn, floor }, marks);
+    return;
+  }
+  // A line naming the chats that wrote to the bot, or what happened in a
+  // place outside, stands between runs as a day does: no time, no face, no
+  // bubble.
+  if (courierExchangeOf(message) !== null || isExternalNoteLine(message)) {
+    endRun(walk, marks);
+    return;
+  }
+  const at = courierRowTime(message);
+  if (message.role !== "user") {
+    endRun(walk, marks);
+    marks.runEnd.add(row.key);
+    return;
+  }
+  if (message.externalMessage?.webhook !== undefined) {
+    endRun(walk, marks);
+    return;
+  }
+  const side = marks.group ? personSide(message, authorship) : "you";
+  walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
+  if (isPersonBubble(message)) {
+    placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
+  }
+}
+
+// Keep the break, but let the label age and advance the day walk even
+// when the first row continues the day of a message outside the picture.
+function dayAbove(days: CourierDayWalk, row: HydratedRow, index: number) {
+  const edge = index === 0 ? row.heldStart : undefined;
+  if (edge?.opensDay) days.day = null;
+  const opened = courierDayOpened(days, row.model);
+  return edge?.opensDay === false ? null : opened;
 }
 
 /**
@@ -576,6 +744,7 @@ export function courierThreadMarks(
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadReply: null,
     unreadCount: 0,
     unreadMore: false,
   };
@@ -591,11 +760,16 @@ export function courierThreadMarks(
   };
   const now = context.now;
   let previousMessageId: string | null = null;
+  let afterFold = false;
 
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
+    if (afterFold) {
+      endRun(walk, marks);
+      previousMessageId = null;
+    }
+    afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
     if (row.kind !== "hydrated") {
-      closeRun(walk.run, marks);
-      walk.run = null;
+      endRun(walk, marks);
       previousMessageId = null;
       marks.unreadMore = true;
       continue;
@@ -608,41 +782,14 @@ export function courierThreadMarks(
     }
     previousMessageId = message.id;
     const floor = walk.days.floor;
-    const opened = courierDayOpened(walk.days, message);
+    const opened = dayAbove(walk.days, row, index);
     if (opened !== null) {
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
-      closeRun(walk.run, marks);
-      walk.run = null;
+      endRun(walk, marks);
     }
-
-    if (message.role === "assistant") {
-      walkTurn(walk, { key: row.key, message, floor }, marks);
-      continue;
-    }
-    // A line naming the chats that wrote to the bot stands between runs as a
-    // day does: no time, no face, no bubble.
-    if (courierExchangeOf(message) !== null) {
-      closeRun(walk.run, marks);
-      walk.run = null;
-      continue;
-    }
-    const at = courierRowTime(message);
-    if (message.role !== "user") {
-      closeRun(walk.run, marks);
-      walk.run = null;
-      marks.runEnd.add(row.key);
-      continue;
-    }
-    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
-    const side = marks.group ? personSide(message, authorship) : "you";
-    walkPersonRow(
-      walk,
-      { key: row.key, at, messageId: message.id, side },
-      marks,
-    );
-    if (isPersonBubble(message)) {
-      placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
-    }
+    if (atClosedFold(walk, row, marks)) continue;
+    const drawn = drawnSegments(row, rows, index);
+    walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }
   closeRun(walk.run, marks);
   return {
@@ -655,6 +802,7 @@ export function courierThreadMarks(
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
     unreadFrom: marks.unreadFrom,
+    unreadReply: marks.unreadReply,
     unreadCount: marks.unreadCount,
     unreadMore: marks.unreadMore,
   };

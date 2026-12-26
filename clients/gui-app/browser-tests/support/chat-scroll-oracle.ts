@@ -16,7 +16,9 @@ export interface ChatScrollProbe {
     readonly frames: number;
     readonly emptyHydratedRows: readonly string[];
     readonly followWithZeroRows: readonly string[];
+    readonly followAwayFromEnd: readonly string[];
   };
+  readonly listHoldsLastRow?: () => boolean;
   readonly grow: () => void;
   readonly startStream: (intervalMs: number) => void;
   /** Grows the last reply by a whole paragraph each tick. */

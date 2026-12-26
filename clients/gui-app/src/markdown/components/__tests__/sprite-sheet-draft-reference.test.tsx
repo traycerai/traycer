@@ -3,6 +3,13 @@
  * render path (`AgentReferenceMarkdown` over `TraycerMarkdown`), and the menu
  * beside it against a computer that keeps the environment's sheets.
  */
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { createFakeEnvironmentCloudTransport } from "../../../../__tests__/create-fake-runner-host";
+import { useCanEditEnvironment } from "@/hooks/environment/use-can-edit-environment";
+import { SpriteSheetDraftReference } from "../sprite-sheet-draft-reference";
 import { useMemo, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +36,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
+import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
 import { useSpriteSheetDraftMenu } from "@/components/task-bots/use-sprite-sheet-draft-menu";
 import {
   useEnvironmentSpriteSheet,
@@ -45,6 +53,11 @@ import {
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import type {
+  ArtifactManifest,
+  ArtifactManifestEntry,
+  ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving";
 import { clearSpriteSheetImages } from "@/lib/task-bots/sprite-sheet-images";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -115,10 +128,11 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-can-edit-environment", () => ({
-  useCanEditEnvironment: () => bound.canEdit,
+  useCanEditEnvironment: vi.fn(() => bound.canEdit),
 }));
 
 interface Mounted {
+  readonly queryClient: QueryClient;
   readonly signIn: RealSignInBinding;
   readonly added: AddRequest[];
   readonly defaults: SetDefaultRequest[];
@@ -241,6 +255,7 @@ async function mountTask(options: {
     </QueryClientProvider>
   );
   return {
+    queryClient,
     signIn,
     added,
     defaults,
@@ -273,6 +288,16 @@ async function renderReply(options: {
   return { ...task, removeReply: reply.unmount };
 }
 
+async function openSheetMenu(action: "Add" | "Replace"): Promise<void> {
+  fireEvent.keyDown(
+    await screen.findByRole("button", {
+      name: `${action} avatar sheet Space Crew`,
+    }),
+    { key: "Enter" },
+  );
+  await screen.findAllByRole("menuitem");
+}
+
 /** The reply naming the drafted sheet in a link, with its menu open. */
 async function openCrewMenu(options: {
   readonly held: readonly string[];
@@ -284,13 +309,7 @@ async function openCrewMenu(options: {
     markdown: `I drew [the crew sheet](<${CREW_PATH}>).`,
   });
   const action = options.held.includes(CREW) ? "Replace" : "Add";
-  fireEvent.keyDown(
-    await screen.findByRole("button", {
-      name: `${action} avatar sheet Space Crew`,
-    }),
-    { key: "Enter" },
-  );
-  await screen.findAllByRole("menuitem");
+  await openSheetMenu(action);
   return reply;
 }
 
@@ -325,6 +344,7 @@ afterEach(() => {
   bound.binding = null;
   bound.source = null;
   bound.canEdit = true;
+  vi.mocked(useCanEditEnvironment).mockReset();
   pace.content = () => Promise.resolve(CONTENT);
   pace.additionAnswered = Promise.resolve();
   useTaskMoveDialogStore.setState(
@@ -500,6 +520,86 @@ describe("a drafted sheet's menu", () => {
     expect(held.added).toEqual([]);
   });
 
+  it("re-enables the drafted sheet actions when the environment list recovers in the open menu", async () => {
+    const real = await vi.importActual<
+      typeof import("@/hooks/environment/use-can-edit-environment")
+    >("@/hooks/environment/use-can-edit-environment");
+    vi.mocked(useCanEditEnvironment).mockImplementation(
+      real.useCanEditEnvironment,
+    );
+    mounted = await mountTask({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const auth = mounted.signIn.auth;
+    const environments = [
+      {
+        environmentId: ENVIRONMENT_ID,
+        label: "Personal",
+        ownerId: "user-a",
+        ownerKind: "user" as const,
+        roomId: "room-a",
+        kind: "personal" as const,
+        effectiveRole: "owner" as const,
+        hostCount: 1,
+        providerHandle: null,
+      },
+    ];
+    const reads = vi
+      .spyOn(auth, "listEnvironments")
+      .mockResolvedValueOnce({ kind: "no_response" })
+      .mockResolvedValue({ kind: "ok", list: { environments } });
+    const cloud = auth.environmentCloud();
+    vi.spyOn(auth, "environmentCloud").mockReturnValue({
+      ...cloud,
+      transport: createFakeEnvironmentCloudTransport({
+        environments: () => environments,
+      }),
+    });
+    startEnvironmentListClock();
+    render(
+      <SpriteSheetDraftReference
+        taskId={TASK_ID}
+        draft={{ fileName: CREW, title: "Space Crew" }}
+        file={() => null}
+      >
+        Sheet
+      </SpriteSheetDraftReference>,
+      { wrapper: mounted.wrapper },
+    );
+    await advanceEnvironmentTime(1_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    const trigger = () =>
+      screen.getByRole("button", { name: "Add avatar sheet Space Crew" });
+    const add = () =>
+      screen.getByRole("menuitem", { name: "Add as an avatar sheet" });
+    fireEvent.keyDown(trigger(), { key: "Enter" });
+    expect(add().getAttribute("aria-disabled")).toBe("true");
+    // Losing the sheet list removes the open menu without a close event.
+    const { queryClient } = mounted;
+    const sheetList = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((query) => query.queryKey.includes(LIST));
+    if (!sheetList) throw new Error("Expected the task’s sheet list");
+    const listed = sheetList.state.data;
+    queryClient.setQueryData(sheetList.queryKey, { outcome: "not_served" });
+    await advanceEnvironmentTime(1_000);
+    expect(
+      screen.queryByRole("button", { name: "Add avatar sheet Space Crew" }),
+    ).toBeNull();
+    queryClient.setQueryData(sheetList.queryKey, listed);
+    await advanceEnvironmentTime(30_000);
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(reads).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(trigger(), { key: "Enter" });
+    expect(add().getAttribute("aria-disabled")).toBe("true");
+    await advanceEnvironmentTime(1_000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(add().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
   it("is shown, with nothing to press, to a person who cannot change the environment", async () => {
     bound.canEdit = false;
     mounted = await openCrewMenu({
@@ -665,4 +765,170 @@ describe("a drafted sheet's menu", () => {
       expect(held.defaults).toEqual([]);
     },
   );
+});
+
+/** A file of an artifact page, holding {@link CONTENT}'s size under `sha256`. */
+function pageFile(sha256: string): ArtifactManifestEntry {
+  return { sha256, byteLength: CONTENT.length, mediaType: "image/png" };
+}
+
+const indexPage = { ...pageFile("1".repeat(64)), mediaType: "text/html" };
+
+/** The page's object reader, serving {@link CONTENT} for whichever SHA. */
+function contentReader() {
+  return vi.fn<ArtifactReadSpan>(() =>
+    Promise.resolve({
+      bytes: new TextEncoder().encode(CONTENT),
+      totalBytes: CONTENT.length,
+      mediaType: "image/png",
+    }),
+  );
+}
+
+/** The action on the page previewing the drafted sheet, its image at `sha256`. */
+function CrewPreview(props: {
+  readonly sha256: string;
+  readonly readSpan: ArtifactReadSpan;
+}): ReactNode {
+  return (
+    <SpriteSheetPreviewAction
+      taskId={TASK_ID}
+      source={{
+        treePath: "sprite-sheets/Space Crew",
+        entryPath: "index.html",
+        manifest: {
+          files: {
+            "index.html": indexPage,
+            [CREW]: pageFile(props.sha256),
+          },
+        },
+        readSpan: props.readSpan,
+      }}
+    />
+  );
+}
+
+describe("a drafted sheet's preview page", () => {
+  it("reads only the sheet's object, at the press, and adds its bytes", async () => {
+    mounted = await mountTask({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const held = mounted;
+    const readSpan = contentReader();
+    const imageSha = "2".repeat(64);
+    render(<CrewPreview sha256={imageSha} readSpan={readSpan} />, {
+      wrapper: held.wrapper,
+    });
+    await openSheetMenu("Add");
+    expect(readSpan).not.toHaveBeenCalled();
+
+    choose("Add as an avatar sheet");
+
+    await waitFor(() =>
+      expect(held.added).toEqual([{ ...CREW_ADDITION, replace: false }]),
+    );
+    expect(
+      readSpan.mock.calls.map(([sha256, offset, length]) => [
+        sha256,
+        offset,
+        length,
+      ]),
+    ).toEqual([[imageSha, 0, CONTENT.length]]);
+    expect(held.filesAsked).toEqual([]);
+  });
+
+  it("drops an open Replace confirmation once the image changes", async () => {
+    mounted = await mountTask({
+      held: [CREW],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const held = mounted;
+    const readSpan = contentReader();
+    const page = render(
+      <CrewPreview sha256={"2".repeat(64)} readSpan={readSpan} />,
+      { wrapper: held.wrapper },
+    );
+    await openSheetMenu("Replace");
+    choose("Replace the avatar sheet");
+    await screen.findByRole("dialog");
+
+    page.rerender(<CrewPreview sha256={"3".repeat(64)} readSpan={readSpan} />);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(readSpan).not.toHaveBeenCalled();
+    expect(held.added).toEqual([]);
+  });
+
+  it("offers nothing for two sheets, a page outside the drafts folder, another title's sheet, or a page other than the index", async () => {
+    mounted = await mountTask({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const readSpan = contentReader();
+    const image = pageFile("2".repeat(64));
+    const rejected: {
+      treePath: string;
+      entryPath: string;
+      files: ArtifactManifest["files"];
+    }[] = [
+      {
+        treePath: "sprite-sheets/robots",
+        entryPath: "index.html",
+        files: {
+          "robots.avatars-4x2.png": image,
+          "robots.avatars-4x4.png": image,
+        },
+      },
+      {
+        treePath: "designs/robots",
+        entryPath: "index.html",
+        files: { "robots.avatars-4x2.png": image },
+      },
+      {
+        treePath: "sprite-sheets/machines",
+        entryPath: "index.html",
+        files: { "robots.avatars-4x2.png": image },
+      },
+      {
+        treePath: "sprite-sheets/aliens",
+        entryPath: "notes.html",
+        files: {
+          "notes.html": indexPage,
+          "aliens.avatars-4x2.png": image,
+        },
+      },
+    ];
+    render(
+      <>
+        {rejected.map(({ treePath, entryPath, files }) => (
+          <SpriteSheetPreviewAction
+            key={treePath}
+            taskId={TASK_ID}
+            source={{
+              treePath,
+              entryPath,
+              manifest: { files: { "index.html": indexPage, ...files } },
+              readSpan,
+            }}
+          />
+        ))}
+        <CrewPreview sha256={image.sha256} readSpan={readSpan} />
+      </>,
+      { wrapper: mounted.wrapper },
+    );
+
+    // The valid page beside them shows the sheets have been listed.
+    await screen.findByRole("button", {
+      name: "Add avatar sheet Space Crew",
+    });
+    expect(
+      screen
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Add avatar sheet Space Crew"]);
+  });
 });

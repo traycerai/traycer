@@ -115,6 +115,7 @@ vi.mock("@/lib/browser-view/sessions/browser-sessions-session", () => ({
     sessionsHarness.openedKeys.push(args.key);
     sessionsHarness.callbacks.push(args.callbacks);
     return {
+      askMainAgain: () => undefined,
       send: (frame) => {
         sessionsHarness.sentFrames.push({
           hostId: args.key.hostId,

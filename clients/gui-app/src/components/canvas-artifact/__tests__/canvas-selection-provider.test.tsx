@@ -1492,6 +1492,23 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     );
   }
 
+  /** The view shows the board in comment mode, so a pick there opens a box. */
+  function readyToComment(provider: MountedProvider): void {
+    vi.spyOn(provider.host, "describeElement").mockResolvedValue(null);
+    act(() => {
+      provider.events().onFrame?.(BOARD, document.createElement("iframe"));
+    });
+    reportCommentingView(provider, true, vi.fn<(enabled: boolean) => void>());
+  }
+
+  async function pickIn(
+    provider: MountedProvider,
+    picked: CanvasElement,
+  ): Promise<void> {
+    await answer(provider.pick(), picked);
+    await settle();
+  }
+
   it.each([
     { active: "tile-first", left: [true, false] },
     { active: "tile-second", left: [false, true] },
@@ -1516,6 +1533,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
   describe("with a comment half written on a drawn item", () => {
     function writingInFirstPane(): {
+      readonly first: MountedProvider;
       readonly second: MountedProvider;
       readonly draftId: string;
     } {
@@ -1523,8 +1541,21 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { first, second } = twoPanes();
       pressCanvas(first, ITEM);
       typeInOpenBox();
-      return { second, draftId: openDraft().draftId };
+      return { first, second, draftId: openDraft().draftId };
     }
+
+    it("leaves nothing selected after Cancel to a pick of a board element", async () => {
+      vi.useFakeTimers();
+      const { first, draftId } = writingInFirstPane();
+      readyToComment(first);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+      await pickIn(first, element("div.b"));
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      expect(selectedSelector()).toBeNull();
+    });
 
     it("moves it, with its words, to the other pane on a press on the same item, without asking", () => {
       const { second, draftId } = writingInFirstPane();
@@ -1576,7 +1607,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
   describe("with a comment half written on a board element", () => {
     /** A comment on an element, open in the first pane with words typed. */
-    async function writingOnElement(): Promise<{
+    async function writingOnElement(commented: CanvasElement): Promise<{
       readonly first: MountedProvider;
       readonly second: MountedProvider;
       readonly draftId: string;
@@ -1584,29 +1615,10 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       vi.useFakeTimers();
       commentsFlag.enabled = true;
       const { first, second } = twoPanes();
-      for (const provider of [first, second]) {
-        vi.spyOn(provider.host, "describeElement").mockResolvedValue(null);
-        act(() => {
-          provider.events().onFrame?.(BOARD, document.createElement("iframe"));
-        });
-        reportCommentingView(
-          provider,
-          true,
-          vi.fn<(enabled: boolean) => void>(),
-        );
-      }
-      await answer(first.pick(), element("div.a"));
-      await settle();
+      for (const provider of [first, second]) readyToComment(provider);
+      await pickIn(first, commented);
       typeInOpenBox();
       return { first, second, draftId: openDraft().draftId };
-    }
-
-    async function pickIn(
-      provider: MountedProvider,
-      picked: CanvasElement,
-    ): Promise<void> {
-      await answer(provider.pick(), picked);
-      await settle();
     }
 
     /** The view is shown the page as someone else's change left it. */
@@ -1616,7 +1628,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
     // The element has no id, so after a change its place may hold another.
     it("asks before a pick at its place in the other pane takes it, once something else changed the page", async () => {
-      const { second, draftId } = await writingOnElement();
+      const { second, draftId } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       serveChangedPage(second);
 
@@ -1631,7 +1643,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     });
 
     it("keeps it, without asking, on a pick at its place in its own pane after such a change", async () => {
-      const { first, draftId } = await writingOnElement();
+      const { first, draftId } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       serveChangedPage(first);
 
@@ -1647,7 +1659,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     });
 
     it("moves it, with its words, to the other pane on a pick of the same element, without asking", async () => {
-      const { second, draftId } = await writingOnElement();
+      const { second, draftId } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
       await pickIn(second, element("div.a"));
@@ -1660,22 +1672,108 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       });
     });
 
-    it("asks before a pick of another element in the other pane drops it", async () => {
-      const { second, draftId } = await writingOnElement();
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    it.each(["first", "second"] as const)(
+      "asks before a pick of another element in the %s pane drops it, and Cancel selects the commented one again",
+      async (pane) => {
+        const panes = await writingOnElement(element("div.a"));
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
 
-      await pickIn(second, { ...element("div.b"), marker: 2 });
+        await pickIn(panes[pane], { ...element("div.b"), marker: 2 });
+
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(openDraft()).toMatchObject({
+          draftId: panes.draftId,
+          tileId: "tile-first",
+          content: WORDS,
+        });
+        expect(selectedSelector()).toBe("div.a");
+      },
+    );
+
+    // Only an element's own id says it is the same one after such a change.
+    it.each([
+      { commented: "with its own id", tid: "t-a", selected: "div.a" },
+      { commented: "without an id", tid: null, selected: null },
+    ])(
+      "selects $selected after Cancel once the page changed, for a comment on an element $commented",
+      async ({ tid, selected }) => {
+        const { first } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        vi.spyOn(window, "confirm").mockReturnValue(false);
+        serveChangedPage(first);
+
+        await pickIn(first, { ...element("div.b"), marker: 2 });
+
+        expect(selectedSelector()).toBe(selected);
+      },
+    );
+
+    // Another artifact's view cannot tell whether someone changed the page the
+    // comment is on, so only an id says which element it was. The commented
+    // page is asked to target nothing it may no longer hold.
+    it.each([
+      { commented: "without an id", tid: null, selected: null, targets: [] },
+      {
+        commented: "with its own id",
+        tid: "t-a",
+        selected: "div.a",
+        targets: [{ tid: "t-a" }],
+      },
+    ])(
+      "selects $selected after Cancel to a pick in another artifact's view, for a comment on an element $commented",
+      async ({ tid, selected, targets }) => {
+        const { first, draftId } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        const otherArtifact = mountProvider("artifact-b");
+        readyToComment(otherArtifact);
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        serveChangedPage(first);
+        const target = vi.spyOn(first.host, "setTextSelectionTarget");
+
+        await pickIn(otherArtifact, { ...element("div.b"), marker: 2 });
+
+        expect(confirm).toHaveBeenCalledOnce();
+        // `null` lets go of the page's target.
+        expect(
+          target.mock.calls.flatMap(([asked]) =>
+            asked === null ? [] : [asked],
+          ),
+        ).toEqual(targets);
+        expect(selectedSelector()).toBe(selected);
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
+
+    // A board out of view lets its page go, and with it what the view knows of
+    // the page's revision.
+    it("selects nothing after Cancel to a pick on another board while the commented board has no page", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      act(() => {
+        first.events().onServedSource?.(BOARD, null);
+        first.events().onBridge(BOARD, null);
+        first.events().onBridge(OTHER_BOARD, first.host);
+        first.events().onServedSource?.(OTHER_BOARD, SHA);
+        first.events().onFrame?.(OTHER_BOARD, document.createElement("iframe"));
+      });
+
+      await answer(first.pickOn(OTHER_BOARD), {
+        ...element("div.b"),
+        marker: 2,
+      });
+      await settle();
 
       expect(confirm).toHaveBeenCalledOnce();
-      expect(openDraft()).toMatchObject({
-        draftId,
-        tileId: "tile-first",
-        content: WORDS,
-      });
+      expect(selectedSelector()).toBeNull();
+      expect(openDraft()).toMatchObject({ draftId, content: WORDS });
     });
 
     it("answers a request to select the element again with a pick in the other pane", async () => {
-      const { second, draftId } = await writingOnElement();
+      const { second, draftId } = await writingOnElement(element("div.a"));
       // What a failed save leaves on the box.
       act(() =>
         useAnchoredDraftStore

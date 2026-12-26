@@ -60,7 +60,7 @@ function nodeProps(
   data: CommGraphLocalAgentNodeData | CommGraphPeerTaskNodeData,
 ): NodeProps<CommGraphAgentFlowNode> {
   return {
-    id: data.agentId,
+    id: data.variant === "agent" ? data.agentId : data.nodeId,
     data,
     type: COMM_GRAPH_AGENT_NODE_TYPE,
     dragging: false,
@@ -126,7 +126,7 @@ describe("a graph node of a chat agent", () => {
   it("leaves the peer-task stand-in with its caption and no mark", () => {
     const root = renderNode({
       variant: "peer-task",
-      agentId: "foreign-agent",
+      nodeId: "foreign-agent",
       peerEpicId: "epic-peer-123456789",
       name: "Task epic-pee",
       searchMatched: false,

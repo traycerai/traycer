@@ -415,7 +415,15 @@ export function SandboxHeaderNotices(props: {
           />
           <SandboxWithdrawalNotice summary={summary} />
           <SandboxLowDiskNotice summary={summary} />
-          <SandboxGuestConfigFailure summary={summary} />
+          <SandboxGuestConfigFailure
+            summary={summary}
+            canStop={sandboxCardActions(
+              state,
+              frozen,
+              summary.kind,
+              teamOwned,
+            ).includes("stop")}
+          />
         </>
       )}
     </div>
@@ -902,13 +910,14 @@ function SandboxLowDiskNotice(props: {
 }
 
 function SandboxGuestConfigFailure(props: {
+  readonly canStop: boolean;
   readonly summary: SandboxSummary;
 }): ReactNode {
   const { summary } = useSetupSummary(
     props.summary,
     useSandboxList(false).isError,
   );
-  const failure = sandboxGuestConfigFailure(summary);
+  const failure = sandboxGuestConfigFailure(summary, props.canStop);
   if (failure === null) return null;
   return (
     <p
@@ -1486,6 +1495,7 @@ function SandboxEgressEventRow(props: {
  * and refetches it. Offered only on a host that serves the verb.
  */
 function SandboxRepairAction(props: {
+  readonly canStop: boolean;
   readonly hostId: string;
   readonly guestConfigured: boolean | null | undefined;
 }): ReactNode {
@@ -1513,7 +1523,7 @@ function SandboxRepairAction(props: {
                   toast.success("Sandbox setup repaired");
                 } else {
                   toast.warning(
-                    `Sandbox setup is still failing. ${sandboxGuestConfigFailureReason(result.guestConfigFailureReason)}`,
+                    `Sandbox setup is still failing. ${sandboxGuestConfigFailureReason(result.guestConfigFailureReason, props.canStop)}`,
                   );
                 }
                 void list.refetch();
@@ -1609,6 +1619,7 @@ function headerPendingVerb(
 }
 
 function buildSandboxPrimaryControl(input: {
+  readonly canStop: boolean;
   readonly repair: boolean;
   readonly summary: SandboxSummary;
   readonly primary: SandboxRowVerb | null;
@@ -1619,6 +1630,7 @@ function buildSandboxPrimaryControl(input: {
   if (input.repair) {
     return (
       <SandboxRepairAction
+        canStop={input.canStop}
         hostId={input.summary.hostId}
         guestConfigured={input.summary.guestConfigured}
       />
@@ -1793,6 +1805,7 @@ function SandboxHeaderActionSet(props: {
     });
   };
   const primaryControl = buildSandboxPrimaryControl({
+    canStop: actions.includes("stop"),
     repair,
     summary,
     primary,

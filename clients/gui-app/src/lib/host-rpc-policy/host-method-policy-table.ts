@@ -22,6 +22,7 @@ import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-polic
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
 import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
+import { COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/communication-graph-page-response-timeout";
 import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
 import { SIMULATOR_OPEN_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/simulator-open-response-timeout";
@@ -65,6 +66,7 @@ type HostMethodPollPolicy<Method extends keyof HostRpcRegistry & string> =
       readonly intervalMs: number;
       readonly requiresWindowAttention?: true;
     }
+  | { readonly kind: "after-error"; readonly intervalMs: number }
   | ErasedConditionPollPolicy<Method>;
 
 type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
@@ -553,6 +555,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // One page of a task's graph feed. Never polled: new rows reach an open graph
+  // through the live feed, resumed from its first page.
+  "host.communicationGraph.readPage": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
+  "environment.communicationGraph.readPage": {
+    ...LATEST_SCHEDULING,
+    joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+    poll: null,
+  },
   // One page of a pair's messages. Never polled: new messages reach an open
   // conversation through the feed the first page resumes.
   "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
@@ -759,6 +773,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // supersedes an older one - and never polled: the answer is a position in a
   // transcript the live subscription is already reporting changes to.
   "chat.locateRow": { ...LATEST_SCHEDULING, poll: null },
+  "chat.unreadReplies": { ...LATEST_SCHEDULING, poll: null },
   // Search as you type: a newer query supersedes an older one, and never
   // polled - the caller asks again when the query changes.
   "chat.find": { ...LATEST_SCHEDULING, poll: null },
@@ -1076,6 +1091,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.fileTransfer.read": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.fileTransfer.readChunk": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1297,18 +1317,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  "epic.keptFiles.list": { ...LATEST_SCHEDULING, poll: null },
-  "epic.keptFiles.read": { ...LATEST_SCHEDULING, poll: null },
-  "epic.keptFiles.restore": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
-  "epic.keptFiles.remove": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
-  },
   "epic.artifactVersionSettings.get": { ...LATEST_SCHEDULING, poll: null },
   "epic.artifactVersionSettings.setEnabled": {
     mode: "fifo",
@@ -1518,6 +1526,14 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Read when an artifact, its menu or its share settings open.
+  "epic.getArtifactShare": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a share can replace its link and send invitation emails.
+  "epic.updateArtifactShare": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Creating a comment persists a new collaboration annotation.
   "epic.createCommentThread": {
     mode: "fifo",
@@ -1612,6 +1628,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  // Each answer costs the cloud one whole chat list, so it is asked as often as
+  // a computer reads that list itself, and only while a chat needs it.
+  "epic.readDeletedChats": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 2 * MINUTE_MS },
+  },
   // A sandbox's permanent end remains here after it leaves the live list.
   // A mounted task refreshes that fact even when no host can notify it.
   "epic.listTaskHosts": {
@@ -1666,6 +1688,11 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "chat.mcpApp.updateModelContext": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "chat.connectorPost": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -2960,9 +2987,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The user's team environments, cached by the host for the signed-in
-  // session; no GUI reads them yet.
-  "environment.list": { ...LATEST_SCHEDULING, poll: null },
+  // Some open cards have no Retry. Only those readers opt in, and a
+  // successful list needs no further reads on a timer.
+  "environment.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "after-error", intervalMs: 30 * SECOND_MS },
+  },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   // Marks drawn from a sheet follow the hash its list gives it.
   "environment.configuration.spriteSheets.list": {

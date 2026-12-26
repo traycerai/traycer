@@ -59,7 +59,7 @@ const censusRows: ReadonlyArray<{
         evidence: "onSetPinned(item.epicId, !item.isPinned);",
       },
       {
-        name: "Home Current tasks Pin",
+        name: "Start Page Current tasks Pin",
         source: "src/components/home/current-tasks-section.tsx",
         evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
       },
@@ -412,13 +412,13 @@ const censusRows: ReadonlyArray<{
         name: "Document stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n    expires: number | null,\n  ): void | false {",
       },
       {
         name: "Canvas stream update",
         source: "../shared/host-transport/artifact-stream-client.ts",
         evidence:
-          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n  ): void {",
+          "applyUpdate(\n    docGuid: string,\n    updateBytes: Uint8Array,\n    placed: ArtifactPlacing | null,\n    expires: number | null,\n  ): void | false {",
       },
     ],
   },
@@ -562,6 +562,7 @@ const t7WriteMethods = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.setPinned",
+  "epic.updateArtifactShare",
   "epic.updateArtifactStatus",
   "epic.updateTitle",
 ] as const;
@@ -597,6 +598,11 @@ const methodCensus: readonly (readonly [
       "epic.batchUpdateRoles": 1,
       "epic.revokeCollaborator": 1,
     },
+  ],
+  [
+    "src/hooks/epic/use-epic-update-artifact-share-mutation.ts",
+    "Task session artifact sharing",
+    { "epic.updateArtifactShare": 2 },
   ],
   [
     "src/stores/epics/open-epic/store.ts",
@@ -706,6 +712,12 @@ const methodCensus: readonly (readonly [
     "Mention: reads negotiated version",
     { "epic.setPinned": 1 },
     [pinVersionProbe],
+  ],
+  [
+    "src/hooks/epic/use-epic-artifact-share-query.ts",
+    "Mention: reads negotiated support",
+    { "epic.updateArtifactShare": 1 },
+    ['useHostSupportsMethod(hostId, "epic.updateArtifactShare")'],
   ],
   [
     "src/hooks/comments/use-frame-comments-enabled.ts",

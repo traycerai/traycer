@@ -13,7 +13,12 @@
  */
 
 /** The composer toolbar's movable elements. Send is not one - it renders last. */
-export type ToolbarRegionId = "attachImage" | "access" | "model" | "mic";
+export type ToolbarRegionId =
+  | "attachImage"
+  | "access"
+  | "model"
+  | "mic"
+  | "call";
 
 /**
  * The six rows above the message box, which share one order.
@@ -64,7 +69,6 @@ export type AutoRailRegionId =
   | "railComments";
 
 export type RegionId =
-  | "homeTab"
   | "tracyTab"
   | "usageLimits"
   | "resourceMonitor"

@@ -1048,6 +1048,219 @@ describe("host answers a windowed client cannot derive", () => {
   });
 });
 
+/**
+ * A question's settled card and its lifecycle frame reach the client apart: the
+ * block delta settles the card, and the frame follows once the host has stored
+ * the answer. When storing is slow, a snapshot built in between goes out first
+ * and still lists the question, on no row. The chat then says it waits on a
+ * question it can't show, until something takes that entry off again.
+ */
+describe.each(["answered", "errored"] as const)(
+  "a question whose card settled before its %s frame",
+  (outcome) => {
+    const blockId = "ask-1";
+    const askedAt = 10;
+    const settledAt = 20;
+    const delta = {
+      kind: "blockDelta" as const,
+      hasBinaryPayload: false as const,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+    };
+
+    function settleCard(callbacks: ChatStreamCallbacks): void {
+      callbacks.onBlockDelta({
+        ...delta,
+        event:
+          outcome === "answered"
+            ? {
+                type: "interview.resolved",
+                blockId,
+                timestamp: settledAt,
+                answers: [],
+              }
+            : {
+                type: "interview.errored",
+                blockId,
+                timestamp: settledAt,
+                error: "The question was withdrawn",
+              },
+      });
+    }
+
+    function sendLifecycleFrame(
+      callbacks: ChatStreamCallbacks,
+      settlementId: string,
+      resolvedAt: number,
+    ): void {
+      const meta = {
+        hasBinaryPayload: false as const,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId,
+        settlementId,
+        settlementSource: "runtime" as const,
+        resolvedAt,
+        delivery: null,
+      };
+      if (outcome === "answered") {
+        callbacks.onInterviewAnswered({
+          ...meta,
+          kind: "interviewAnswered",
+          answers: [],
+        });
+        return;
+      }
+      callbacks.onInterviewErrored({
+        ...meta,
+        kind: "interviewErrored",
+        reason: "The question was withdrawn",
+        outcome: "failed",
+        draftAnswers: [],
+      });
+    }
+
+    function runningSnapshot(
+      input: Parameters<typeof windowedSnapshot>[0],
+      question: Parameters<typeof withPendingQuestion>[1],
+    ): WindowedSnapshotFrame {
+      const frame = withPendingQuestion(windowedSnapshot(input), question);
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          runStatus: "running",
+          activeTurn: runningTurn("t-1"),
+        },
+      };
+    }
+
+    /** The frames up to the late one, in the order a slow host sends them. */
+    function openWithSettledCard(): {
+      readonly harness: WindowedHarness;
+      readonly settlementId: string;
+    } {
+      const harness = createWindowedHarness();
+      const callbacks = harness.callbacks();
+      callbacks.onWindowedSnapshot(
+        windowedSnapshot({
+          epoch: 1,
+          rowCount: 1,
+          tailFromOrdinal: 0,
+          tailMessages: [userMessage("m-1", 1)],
+          accumulatedFileChangeCount: 0,
+        }),
+      );
+      raiseActiveTurn(callbacks, "t-1");
+      callbacks.onBlockDelta({
+        ...delta,
+        event: {
+          type: "interview.requested",
+          blockId,
+          timestamp: askedAt,
+          toolName: "ask_user",
+          questions: [],
+        },
+      });
+      callbacks.onInterviewRequested({
+        kind: "interviewRequested",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId,
+        requestedAt: askedAt,
+      });
+      settleCard(callbacks);
+      // The client holds every row already, so the tail is empty.
+      callbacks.onWindowedSnapshot(
+        runningSnapshot(
+          {
+            epoch: 1,
+            rowCount: 1,
+            tailFromOrdinal: 1,
+            tailMessages: [],
+            accumulatedFileChangeCount: 0,
+          },
+          {
+            pendingInterviews: [{ blockId, requestedAt: askedAt }],
+            interviewAnswerability: [{ blockId, ordinal: null }],
+          },
+        ),
+      );
+
+      const state = harness.handle.store.getState();
+      const card = state.liveAssistantMessage?.blocks.find(
+        (block) => block.blockId === blockId,
+      );
+      if (card?.type !== "interview" || card.settlement === null)
+        throw new Error("Expected the settled card");
+      expect(state.pendingInterviews).toEqual([
+        { blockId, requestedAt: askedAt },
+      ]);
+      expect(state.transcriptDerived?.interviewAnswerability).toEqual([
+        { blockId, ordinal: null },
+      ]);
+      return { harness, settlementId: card.settlement.settlementId };
+    }
+
+    it("is no longer pending once the frame arrives", () => {
+      const { harness, settlementId } = openWithSettledCard();
+      try {
+        sendLifecycleFrame(harness.callbacks(), settlementId, settledAt);
+        expect(harness.handle.store.getState().pendingInterviews).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
+    it.each([
+      { chat: "that holds the old card", open: openWithSettledCard },
+      {
+        chat: "opened later, without the old card",
+        open: () => ({
+          harness: createWindowedHarness(),
+          settlementId: "first-settlement",
+        }),
+      },
+    ])(
+      "stays pending when asked again under its id, in a chat $chat",
+      (row) => {
+        const { harness, settlementId } = row.open();
+        try {
+          const callbacks = harness.callbacks();
+          const pending = () =>
+            harness.handle.store.getState().pendingInterviews;
+          // The new card is on row 1, which the window does not hold.
+          callbacks.onWindowedSnapshot(
+            runningSnapshot(
+              {
+                epoch: 1,
+                rowCount: 3,
+                tailFromOrdinal: 2,
+                tailMessages: [userMessage("m-3", 32)],
+                accumulatedFileChangeCount: 0,
+              },
+              {
+                pendingInterviews: [{ blockId, requestedAt: 30 }],
+                interviewAnswerability: [{ blockId, ordinal: 1 }],
+              },
+            ),
+          );
+          expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
+          // The host sends a settlement again when its delivery changes.
+          sendLifecycleFrame(callbacks, settlementId, settledAt);
+          expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
+
+          sendLifecycleFrame(callbacks, "second-settlement", 40);
+          expect(pending()).toEqual([]);
+        } finally {
+          harness.handle.dispose();
+        }
+      },
+    );
+  },
+);
+
 describe("windowed snapshot whose tail arrived empty", () => {
   it("does NOT run the fold, and asks for the tail instead", () => {
     // The host's tail walks backwards under a hard ceiling with no

@@ -47,7 +47,7 @@ function renderPage(): void {
 }
 
 function topTab(name: string): HTMLElement {
-  return within(sectionList("Customization")).getByRole("tab", { name });
+  return within(sectionList("Appearance")).getByRole("tab", { name });
 }
 
 function sectionList(name: string): HTMLElement {
@@ -213,9 +213,10 @@ const TABS = [
     line: "Presets and each part of the window",
     sections: [
       ["Layout presets", "How much shows at once"],
-      ["Task tabs", "Where tabs\u00a0sit, Home tab"],
+      ["Task tabs", "Where tabs\u00a0sit"],
       ["Sidebar", "Side, panels, their order"],
       ["Conversation", "Width, minimap, message details"],
+      ["Agent", "When a bot’s message stands out"],
       ["Composer", "Toolbar, chips above the box"],
       ["Usage and resources", "Limits and monitor readings"],
     ],
@@ -232,7 +233,7 @@ const TABS = [
   },
 ] as const;
 
-describe("Customization sections", () => {
+describe("Appearance sections", () => {
   beforeEach(() => {
     resetSettingsPage();
     letLandingsEnd();

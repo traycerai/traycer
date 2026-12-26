@@ -45,6 +45,8 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
   paused: false,
+  /** The computer has a dashboard, which its Usage is a tab of. */
+  hasDashboard: true,
   exportMutate: vi.fn(),
 }));
 
@@ -113,16 +115,17 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
     TaskDashboardAction: (props: {
       readonly surface: TaskActionSurface;
       readonly onSelect: () => void;
-    }) => (
-      <TaskActionControl
-        id="dashboard"
-        surface={props.surface}
-        menuTestId="task-dashboard-menu-item"
-        disabled={false}
-        count={0}
-        onSelect={props.onSelect}
-      />
-    ),
+    }) =>
+      state.hasDashboard ? (
+        <TaskActionControl
+          id="dashboard"
+          surface={props.surface}
+          menuTestId="task-dashboard-menu-item"
+          disabled={false}
+          count={0}
+          onSelect={props.onSelect}
+        />
+      ) : null,
     TaskDashboardMenuDialog: (props: {
       readonly onOpenChange: (open: boolean) => void;
     }) => (
@@ -132,14 +135,15 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
         </DialogContent>
       </Dialog>
     ),
-    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="epic-usage-menu-item"
-        onSelect={props.onSelect}
-      >
-        Usage
-      </DropdownMenuItem>
-    ),
+    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) =>
+      state.hasDashboard ? null : (
+        <DropdownMenuItem
+          data-testid="epic-usage-menu-item"
+          onSelect={props.onSelect}
+        >
+          Usage
+        </DropdownMenuItem>
+      ),
     EpicUsageMenuDialog: (props: {
       readonly open: boolean;
       readonly onOpenChange: (open: boolean) => void;
@@ -266,6 +270,7 @@ async function openMenu(): Promise<HTMLElement> {
 beforeEach(() => {
   state.severity = "steady";
   state.paused = false;
+  state.hasDashboard = true;
   state.exportMutate.mockReset();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
@@ -277,7 +282,7 @@ afterEach(() => {
 });
 
 describe("the task menu in the desktop column's header", () => {
-  it("offers the status line, then Dashboard, Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
+  it("offers the status line, then Dashboard and Clean up worktrees, then the music, and none of the removed entries", async () => {
     renderMenu(false);
     const menu = await openMenu();
 
@@ -285,7 +290,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-connection-status",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -313,7 +317,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-durability-export-menu-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -370,6 +373,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("opens Usage asynchronously and starts the cleanup flow from Clean up worktrees", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     await openMenu();
     const user = userEvent.setup();
@@ -412,6 +416,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("returns focus to More after the Usage dialog closes", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     const user = userEvent.setup();
     await openMenu();
@@ -626,7 +631,7 @@ describe("the dot on the menu's button", () => {
 });
 
 describe("the phone drawer's menu", () => {
-  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Usage, Clean up worktrees and the music", async () => {
+  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Clean up worktrees and the music", async () => {
     holdWrites(makeWrite("write-1", "pending"));
     state.paused = true;
     renderMenu(true);
@@ -639,7 +644,6 @@ describe("the phone drawer's menu", () => {
       "front-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",

@@ -22,7 +22,7 @@ declare global {
   }
 }
 
-// Settings > Customization, as the browser lays it out: what fits in its
+// Settings > Appearance, as the browser lays it out: what fits in its
 // tab row at each window and text size, and what its narrow select shows.
 //
 // Drives `src/__tests__/browser/settings-modal-only.html`: the dialog, and the
@@ -121,7 +121,7 @@ async function setWindow(
 
 async function pickTab(page: Page, name: string): Promise<void> {
   await page
-    .getByRole("tablist", { name: "Customization" })
+    .getByRole("tablist", { name: "Appearance" })
     .getByRole("tab", { name, exact: true })
     .click();
 }
@@ -156,6 +156,7 @@ const SECTION_LABELS = {
   topBar: "Task tabs",
   sidebar: "Sidebar",
   chat: "Conversation",
+  agent: "Agent",
   composer: "Composer",
   statusBar: "Usage and resources",
   startPage: "Start page",
@@ -411,7 +412,7 @@ test.describe("in the dialog", () => {
     await setWindow(page, 1200, 864, 15);
     const name = page
       .getByTestId("settings-sidebar-item-appearance")
-      .getByText("Customization", { exact: true });
+      .getByText("Appearance", { exact: true });
     expect(
       await name.evaluate((node) => node.scrollWidth - node.clientWidth),
     ).toBe(0);
@@ -457,9 +458,7 @@ test.describe("in the dialog", () => {
     );
     const words = page.getByText("Open in another window.");
     const reason = await boxOf(words);
-    const list = await boxOf(
-      page.getByRole("tablist", { name: "Customization" }),
-    );
+    const list = await boxOf(page.getByRole("tablist", { name: "Appearance" }));
     const card = await boxOf(page.locator("[data-settings-panel-body]"));
     expect(reason.y).toBeGreaterThanOrEqual(list.y + list.height);
     expect(await endOfWords(words)).toBeCloseTo(card.x + card.width, 0);
@@ -614,7 +613,7 @@ test.describe("on a phone", () => {
     const select = page.getByRole("combobox", { name: "Layout section" });
     await select.click();
     const options = page.getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(7);
     // The list grows as it opens, and every box below is read on its own.
     await settled(page.getByRole("listbox"));
     const presets = options.filter({ hasText: "Layout presets" });
@@ -729,8 +728,20 @@ test.describe("the theme tiles", () => {
   }
 
   /** Every colour in both pictures, a line for each element and pseudo-element. */
-  function everyColor(page: Page): Promise<string[]> {
-    return page.locator("[data-theme-scope]").evaluateAll((scopes) =>
+  async function everyColor(page: Page): Promise<string[]> {
+    const pictures = page.locator("[data-theme-scope]");
+    // A colour still on its way is neither the old one nor the new one.
+    await expect
+      .poll(() =>
+        pictures.evaluateAll(
+          (scopes) =>
+            scopes
+              .flatMap((scope) => scope.getAnimations({ subtree: true }))
+              .filter((run) => run instanceof CSSTransition).length,
+        ),
+      )
+      .toBe(0);
+    return pictures.evaluateAll((scopes) =>
       scopes
         .flatMap((scope) => [scope, ...scope.querySelectorAll("*")])
         .flatMap((node) =>
@@ -1450,7 +1461,7 @@ test.describe("landing, focus and fit", () => {
     await setWindow(page, 1280, 800, 15);
     await openSection(page, "themes");
     await page
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab", { name: "Look", exact: true })
       .focus();
     await page.keyboard.press("Tab");
@@ -1703,7 +1714,7 @@ test.describe("the Layout tab's names and the page's tabs", () => {
       () => window.__settingsModalOnly?.ready === true,
     );
     const tabs = phone
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab");
     await expect(tabs).toHaveCount(3);
     const heights = await tabs.evaluateAll((nodes) =>

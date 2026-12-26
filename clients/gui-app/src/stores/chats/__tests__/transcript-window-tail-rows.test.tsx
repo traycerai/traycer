@@ -36,10 +36,12 @@ import {
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import {
+  heldOrdinalLookup,
   transcriptListRows,
   transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const BINDING = {
@@ -877,6 +879,303 @@ describe("the bots view during a void", () => {
       skeleton: [skelAssistant("t:part:0", 999, 128), ...win.skeleton.slice(1)],
     };
     expect(plan(botsRows(otherAnchor, true))).toContain("placeholder:" + key);
+  });
+
+  // A steer whose own message record is gone: its words, sender and time are
+  // in the turn's steer block alone, and the index names it by queue item.
+  function recordlessSteerReply() {
+    const { first, continuation } = splitRecords();
+    const reply = {
+      ...continuation,
+      blocks: continuation.blocks.map((block) =>
+        block.type === "steer"
+          ? { ...block, sender: agentSender("worker-1") }
+          : block,
+      ),
+    };
+    const only = (fromOrdinal: number, rowId: string) =>
+      windowOf({
+        rowCount: 3,
+        skeletonComplete: true,
+        invalidated: false,
+        skeleton: [
+          skelAssistant("t:part:0", 1000, 128),
+          skelUser("steer:q", 1000, "Steer", 128),
+          skelAssistant("t:part:1", 1000, 128),
+        ],
+        spans: [{ fromOrdinal, rowIds: [rowId], messages: [first, reply] }],
+      });
+    return {
+      fromSibling: only(2, "assistant:t:part:1"),
+      fromOwnRange: only(1, "steer:q"),
+    };
+  }
+
+  // The chat's own list: the bots view hides a message another agent sent.
+  function steerRow(window: TranscriptWindow): TranscriptListRow | undefined {
+    return transcriptListRows({
+      window,
+      rendered: renderedOf(window),
+      splitLongTurns: true,
+      oldHistory: null,
+    }).find((row) => row.key === "steer:q");
+  }
+
+  it("draws a steer without a message record from its held turn as its own range draws it", () => {
+    const { fromSibling, fromOwnRange } = recordlessSteerReply();
+
+    const drawn = steerRow(fromSibling);
+    expect(drawn).toMatchObject({
+      kind: "hydrated",
+      ordinal: 1,
+      model: {
+        content: "Steer",
+        senderLabel: "Worker worker-1",
+        sentAt: 2000,
+        createdAt: 1000,
+      },
+    });
+    expect(drawn).toEqual(steerRow(fromOwnRange));
+    // Its own range is still asked for.
+    expect(
+      planTranscriptHydration(
+        fromSibling,
+        { fromOrdinal: 1, toOrdinal: 2 },
+        [],
+      ),
+    ).toEqual({ fromOrdinal: 1, toOrdinal: 2 });
+  });
+
+  it("keeps a steer without a message record drawn while its turn is updated or the index replaced", () => {
+    const { fromSibling: win } = recordlessSteerReply();
+    const drawn = steerRow(win);
+
+    expect(steerRow({ ...win, staleSpans: win.spans, spans: [] })).toEqual(
+      drawn,
+    );
+    expect(steerRow(reindexedAt(win, 2, 3))).toEqual(drawn);
+  });
+
+  it("leaves a steer without a message record a placeholder when it is refused or its turn is not held whole", () => {
+    const { fromSibling: win } = recordlessSteerReply();
+    const [served] = win.spans;
+
+    for (const other of [
+      { ...win, unavailableRowIds: ["steer:q"] },
+      { ...win, unavailableRowOrdinals: [1] },
+      { ...win, spans: [{ ...served, messageIds: ["b"] }] },
+      {
+        ...win,
+        skeleton: [
+          win.skeleton[0],
+          skelUser("steer:q", 999, "Steer", 128),
+          win.skeleton[2],
+        ],
+      },
+    ]) {
+      expect(steerRow(other)?.kind).toBe("placeholder");
+    }
+  });
+
+  type ReplyBlock = Extract<Message, { role: "assistant" }>["blocks"][number];
+
+  function textBlock(
+    blockId: string,
+    text: string,
+    parentBlockId: string | null,
+  ): ReplyBlock {
+    return {
+      blockId,
+      type: "text",
+      status: "completed",
+      timestamp: 1000,
+      text,
+      providerNotice: null,
+      parentBlockId,
+    };
+  }
+
+  /**
+   * Only the newest slice of a running turn is served, under a row of an
+   * earlier turn. Above it are three steers with a slice before each: a
+   * person's, an agent's, and one whose message record is gone. The first slice
+   * is a card, and `middle` is the second.
+   */
+  function newestRowOfTurn(middle: readonly ReplyBlock[]) {
+    const steer = (name: string): ReplyBlock => ({
+      type: "steer",
+      blockId: `block-${name}`,
+      status: "completed",
+      timestamp: 2000,
+      queueItemId: name,
+      messageId: name,
+      content: doc(name),
+      mode: "safe_point",
+      sender: null,
+    });
+    const reply = {
+      ...hiddenAssistantMsg("a", "t", "", 1000),
+      blocks: [
+        {
+          type: "subagent" as const,
+          blockId: "card",
+          status: "completed" as const,
+          timestamp: 1000,
+          name: "Helper",
+          agentType: null,
+          task: "Help",
+          progressUpdates: [],
+          result: "Done",
+          startedAt: null,
+          spawnToolCallId: null,
+          stopped: false,
+          workflowMeta: null,
+        },
+        steer("person"),
+        ...middle,
+        steer("agent"),
+        textBlock("third", "Third", null),
+        steer("gone"),
+        textBlock("last", "Last", null),
+      ],
+    };
+    const messages = [
+      reply,
+      personMsg("person", "person", 2000),
+      agentSentMsg("agent", "worker-1", "agent", 2000),
+    ];
+    const window = windowOf({
+      rowCount: 8,
+      skeletonComplete: true,
+      invalidated: false,
+      skeleton: [
+        skelUser("before", 500, "Before", 128),
+        skelAssistant("t:part:0", 1000, 128),
+        skelUser("person", 1000, "person", 128),
+        skelAssistant("t:part:1", 1000, 128),
+        skelAgent("agent", 1000, 128),
+        skelAssistant("t:part:2", 1000, 128),
+        skelUser("steer:gone", 1000, "gone", 128),
+        skelAssistant("t:part:3", 1000, 128),
+      ],
+      spans: [{ fromOrdinal: 7, rowIds: ["assistant:t:part:3"], messages }],
+    });
+    return { window, reply };
+  }
+
+  /** The ordinals the chat's list draws a body at, and those the lookup names. */
+  function drawnAndHeld(window: TranscriptWindow) {
+    const drawn = transcriptListRows({
+      window,
+      rendered: buildPinnedTodoRenderState(renderedOf(window), {
+        kind: "derive",
+      }).messages,
+      splitLongTurns: true,
+      oldHistory: null,
+    }).flatMap((row) =>
+      row.kind === "hydrated" && row.ordinal !== null ? [row.ordinal] : [],
+    );
+    const holds = heldOrdinalLookup(window);
+    return {
+      drawn: [...new Set(drawn)],
+      held: window.skeleton.flatMap((_, ordinal) =>
+        holds(ordinal) ? [ordinal] : [],
+      ),
+    };
+  }
+
+  it("names every row the list draws from the turn of a served row, and no row before it", () => {
+    const { window, reply } = newestRowOfTurn([
+      textBlock("second", "Second", null),
+    ]);
+    const whole = [1, 2, 3, 4, 5, 6, 7];
+
+    expect(drawnAndHeld(window)).toEqual({ drawn: whole, held: whole });
+    // While an update has demoted the serving span.
+    expect(
+      drawnAndHeld({ ...window, staleSpans: window.spans, spans: [] }),
+    ).toEqual({ drawn: whole, held: whole });
+    // The turn's newest record is still a live copy, which no span references.
+    // A steer without a record is then not drawn, so it is not named either.
+    const withLive = {
+      ...window,
+      liveMessages: [
+        {
+          ...reply,
+          messageId: "b",
+          blocks: [textBlock("live", "Live", null)],
+        },
+      ],
+    };
+    const allButGone = whole.filter((ordinal) => ordinal !== 6);
+    expect(drawnAndHeld(withLive)).toEqual({
+      drawn: allButGone,
+      held: allButGone,
+    });
+  });
+
+  it("names no row the list leaves a placeholder", () => {
+    const { window } = newestRowOfTurn([textBlock("second", "Second", null)]);
+    // The span of a voided index draws its own row, and none beside it.
+    expect(
+      drawnAndHeld({
+        ...window,
+        invalidated: true,
+        staleSpans: window.spans,
+        spans: [],
+      }),
+    ).toEqual({ drawn: [7], held: [] });
+    const [served] = window.spans;
+    const refused = {
+      ...window,
+      unavailableRowIds: ["steer:gone"],
+      unavailableRowOrdinals: [3],
+    };
+    expect(drawnAndHeld(refused)).toEqual({
+      drawn: [1, 2, 4, 5, 7],
+      held: [1, 2, 4, 5, 7],
+    });
+    const otherTime = {
+      ...window,
+      skeleton: window.skeleton.map((entry) =>
+        entry?.rowId === "assistant:t:part:1" || entry?.rowId === "steer:gone"
+          ? { ...entry, createdAt: 999 }
+          : entry,
+      ),
+    };
+    expect(drawnAndHeld(otherTime)).toEqual({
+      drawn: [1, 2, 4, 5, 7],
+      held: [1, 2, 4, 5, 7],
+    });
+    // The list seats the served row itself; the lookup answers for the others.
+    const notWhole = {
+      ...window,
+      spans: [{ ...served, messageIds: ["person", "agent"] }],
+      staleSpans: [{ ...served, rowIds: ["other"] }],
+    };
+    expect(drawnAndHeld(notWhole)).toEqual({ drawn: [2, 4, 7], held: [2, 4] });
+  });
+
+  it.each([
+    ["has no text", [textBlock("empty", "", null)]],
+    ["belongs to a card above", [textBlock("child", "Child", "card")]],
+    [
+      "holds only a todo list",
+      [
+        {
+          type: "todo" as const,
+          blockId: "todo",
+          status: "completed" as const,
+          timestamp: 1000,
+          items: [],
+        },
+      ],
+    ],
+  ])("names no slice that %s", (_, middle) => {
+    expect(drawnAndHeld(newestRowOfTurn(middle).window)).toEqual({
+      drawn: [1, 2, 4, 5, 6, 7],
+      held: [1, 2, 4, 5, 6, 7],
+    });
   });
 
   it.each(["sibling", "inline"])(

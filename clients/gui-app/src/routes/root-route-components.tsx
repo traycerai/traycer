@@ -1,9 +1,10 @@
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
+import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
@@ -12,6 +13,7 @@ import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
+import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
@@ -29,13 +31,16 @@ import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
+import { BotOverSettings } from "@/components/settings/environment/bot-over-settings";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialog-host";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
+import { ConnectorAppLinkHost } from "@/components/connector-app-link-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { TracyTabCloser } from "@/components/layout/bridges/tracy-tab-closer";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
@@ -57,6 +62,18 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
+import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
+
+/** Keep one quit listener through startup, sign-in and host changes. A
+ * restored tab may have unsaved typing before any host has answered. */
+export function RootHostGate({ children }: { readonly children: ReactNode }) {
+  return (
+    <>
+      <QuitInterceptBridge />
+      <HostReadyGate>{children}</HostReadyGate>
+    </>
+  );
+}
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -167,7 +184,15 @@ export function RootComponent() {
           requires opening an epic that fails to load. Signed-in only, like its
           neighbour; an unadmitted shell has no create to refuse. */}
       {admission.admitted ? <LocalStoreRepairDialogHost /> : null}
+      {/* Signed-in and past onboarding only: a link that comes earlier stays
+          in the shell until the app can read the ticket or open Settings.
+          Beside the gate, because neither place it opens needs a computer. */}
+      {authStatus === "signed-in" && !showOnboarding && !isOnboardingRoute ? (
+        <ConnectorAppLinkHost />
+      ) : null}
       <ChatSessionWakeRetryController />
+      {/* Outside the gate: a call can end while the gate covers the page. */}
+      {admission.admitted ? <CallOutcomeNotice /> : null}
       {/* Everything host-dependent stays BEHIND the gate, preserving the exact
           mount timing it had when the gate wrapped the whole RouterProvider -
           these bridges + the page only mount once the host is reachable (or the
@@ -176,9 +201,10 @@ export function RootComponent() {
           top-level host are always mounted, and host-dependent bridges opt
           into their declared default-host scope rather than each creating its
           own route gate. */}
-      <HostReadyGate>
+      <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />
             <SoundtrackSignalsBridge />
@@ -203,7 +229,9 @@ export function RootComponent() {
             />
             {isStandalone ? null : (
               <>
+                <TracyTabCloser />
                 <SystemTabModalHost />
+                <BotOverSettings />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
                 <A2aReviewQueueDialogHost />
@@ -220,7 +248,7 @@ export function RootComponent() {
             )}
           </DiffWorkerPoolProvider>
         </OrganizationProvider>
-      </HostReadyGate>
+      </RootHostGate>
     </>
   );
 }
@@ -260,14 +288,11 @@ export function RootSurface(props: {
    */
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
-  // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and keeping a single bridge mounted across
-  // shell transitions preserves its lifecycle readiness and snapshot state
-  // while answering from the live registry (empty when signed out, and
-  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
+  // Here and not in the root, which is also drawn while `HostReadyGate` still
+  // holds the tabs back.
+  useEffect(releaseTaskPageWarmUp, []);
   return (
     <>
-      <QuitInterceptBridge />
       {props.isStandalone ? (
         // Sign-in and the onboarding tour render without AppShell, so they lose
         // the Windows/Linux title bar the app header provides. Give them the

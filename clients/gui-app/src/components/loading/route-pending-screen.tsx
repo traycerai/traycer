@@ -1,11 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 
-/**
- * How long a pending chunk load stays invisible before its loading screen
- * paints. A warm chunk resolves well inside it, so the screen never flashes;
- * only a genuinely cold fetch shows the spinner.
- */
+/** How long a pending chunk load stays invisible before its screen paints. */
 export const ROUTE_PENDING_MS = 200;
 
 /**
@@ -20,8 +16,7 @@ export const ROUTE_PENDING_MS = 200;
  * so it can paint during exactly that window. It is deliberately neutral and
  * does not mirror `EpicShell`'s layout: replicating that frame would drag the
  * heavy epic-canvas graph into startup and be a maintenance burden as the shell
- * evolves. Once the chunk lands, the real shell (with its own in-place loading
- * body) takes over.
+ * evolves.
  */
 export function RoutePendingScreen() {
   return (

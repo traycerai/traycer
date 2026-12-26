@@ -12,6 +12,7 @@ import {
 import { act, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   MOCK_HOST_CLIENT,
   SAVED_CREATOR_USER_ID,
@@ -25,7 +26,11 @@ import {
   POOL_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
   TEAM_ENVIRONMENT_LIST_RESPONSE,
+  CHAT_ARTIFACT,
+  EPIC_ID,
+  applyRestoredOwnChatRecord,
   answerHydrate,
+  chatArchivedAt,
   clickSend,
   draftOf,
   hydrates,
@@ -52,7 +57,89 @@ beforeEach(resetEvictedSendFixture);
 
 afterEach(teardownEvictedSendFixture);
 
+/** The person's own chat, archived until its host dropped it, then restored. */
+async function restoreOwnDroppedChat(
+  kind: "bot" | "agent",
+  refusal: "read-only-pool" | "agent",
+): Promise<void> {
+  const access = {
+    ...POOL_VIEWER_ACCESS,
+    ownerUserId: SAVED_CREATOR_USER_ID,
+    refusal,
+  };
+  const copyAnswers = (): void => {
+    openStreamWith(
+      streams[0],
+      { chatRole: { kind } },
+      access,
+      SAVED_CREATOR_USER_ID,
+    );
+  };
+  chatArchivedAt.current = 100;
+  await mountOnThePool(access, {
+    ownerUserId: SAVED_CREATOR_USER_ID,
+    starterUserId: SAVED_CREATOR_USER_ID,
+  });
+  copyAnswers();
+  const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (task === null) throw new Error("expected the open task");
+  const listedArchivedAt = () =>
+    task.store.getState().chats.byId[CHAT_ARTIFACT.id].archivedAt;
+  expect(listedArchivedAt()).toBe(100);
+
+  chatArchivedAt.current = null;
+  copyAnswers();
+  await applyRestoredOwnChatRecord();
+  expect(listedArchivedAt()).toBeNull();
+}
+
 describe("a message sent to a chat the pool serves because its host dropped the records", () => {
+  it("has Send on for the person's own dropped bot once it is restored, and sends once", async () => {
+    await restoreOwnDroppedChat("bot", "read-only-pool");
+    putInComposer(FIRST_TEXT);
+    await settleLegendList();
+
+    expect(screen.queryByTestId("composer-editor")).not.toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).not.toBe("true");
+    clickSend();
+    await waitFor(() => {
+      expect(hydrates).toHaveLength(1);
+    });
+    await answerHydrate(0);
+    await waitFor(() => {
+      expect(streams).toHaveLength(2);
+    });
+    openStream(
+      streams[1],
+      { role: "owner", ownerUserId: SAVED_CREATOR_USER_ID, canAct: true },
+      undefined,
+      SAVED_CREATOR_USER_ID,
+    );
+    await waitFor(() => {
+      expect(sendFramesOf(streams[1])).toHaveLength(1);
+    });
+    await settleLegendList();
+    expect(textInContent(sendFramesOf(streams[1])[0].content)).toBe(FIRST_TEXT);
+    expect(streams.flatMap(sendFramesOf)).toHaveLength(1);
+    expect(hydrates).toHaveLength(1);
+  });
+
+  it("has no box for the person's own dropped agent chat once it is restored", async () => {
+    await restoreOwnDroppedChat("agent", "agent");
+    putInComposer(FIRST_TEXT);
+    await settleLegendList();
+
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(hydrates).toEqual([]);
+    expect(streams.flatMap(sendFramesOf)).toEqual([]);
+  });
+
   it.each([
     {
       cause: "a team the viewer is not in",

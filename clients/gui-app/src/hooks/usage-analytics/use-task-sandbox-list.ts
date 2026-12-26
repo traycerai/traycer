@@ -3,7 +3,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { SandboxUsagePaging } from "@/components/usage-analytics/sandbox-usage-summary";
 import type { TaskSandboxRows } from "@/hooks/sandboxes/use-task-sandbox-rows";
-import { useTaskSandboxUsage } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
+import { useSandboxUsagePages } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /** Whether the task's sandbox charges may be read, and for which hosts. */
@@ -49,28 +49,22 @@ export function useTaskSandboxList(input: {
   const { reporting } = input;
   // Read under a sandbox's detail too, so its row is there to take the focus,
   // and the pages read so far are still listed, when the detail closes.
-  const query = useTaskSandboxUsage({
+  const { query, unread, paging } = useSandboxUsagePages({
     client: input.client,
-    epicId: input.epicId,
+    scope: { epicId: input.epicId, owner: null },
     windowDays: input.windowDays,
     sortBy: input.sortBy,
     pageRows: input.pageRows,
     enabled: input.enabled && reporting.enabled,
     membershipKey: reporting.membershipKey,
   });
-  const { isEnabled, isFetchingNextPage, isFetchNextPageError } = query;
-  const reloading = query.isFetching && !isFetchingNextPage;
-  const unread = query.isError && !isFetchNextPageError;
+  const { isEnabled } = query;
+  const reloading = query.isFetching && !paging.loadingMore;
   return {
     summary: isEnabled && !reloading && !unread ? (query.data ?? null) : null,
     loading: reporting.membershipPending || (isEnabled && reloading),
     retry: isEnabled && unread && !reloading ? query.refetch : null,
-    paging: {
-      hasMore: isEnabled && query.hasNextPage,
-      loadingMore: isFetchingNextPage,
-      failed: isFetchNextPageError,
-      onMore: () => void query.fetchNextPage(),
-    },
+    paging,
   };
 }
 

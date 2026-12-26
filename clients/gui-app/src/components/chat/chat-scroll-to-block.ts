@@ -1,4 +1,4 @@
-import { createContext, use } from "react";
+import { createContext, use, useEffect } from "react";
 
 /**
  * Which collapsible open-store a scroll target lives in, so landing on the card
@@ -30,4 +30,24 @@ export const ChatScrollToBlockContext = createContext<ScrollToChatBlock | null>(
  */
 export function useScrollToChatBlock(): ScrollToChatBlock | null {
   return use(ChatScrollToBlockContext);
+}
+
+/**
+ * Loads a transcript row in the Detailed view while another view is on screen,
+ * and keeps it until the returned release, so that a switch which lands on the
+ * row finds it there.
+ */
+export type HoldDetailedRow = (rowId: string) => () => void;
+
+export const ChatHoldDetailedRowContext = createContext<HoldDetailedRow | null>(
+  null,
+);
+
+/** Holds `rowId` while the caller is mounted; `null` holds nothing. */
+export function useHoldDetailedRow(rowId: string | null): void {
+  const holdRow = use(ChatHoldDetailedRowContext);
+  useEffect(
+    () => (rowId === null ? undefined : holdRow?.(rowId)),
+    [holdRow, rowId],
+  );
 }

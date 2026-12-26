@@ -1,6 +1,7 @@
 import type {
   BrowserWindowConstructorOptions,
   KeyboardInputEvent,
+  NativeImage,
   MouseInputEvent,
   WebContents,
   WebFrameMain,
@@ -14,8 +15,15 @@ import type {
 import type {
   BrowserViewNativeTabCapability,
   BrowserViewNativeTabKey,
+  BrowserViewNativeTabStatusChange,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserStorageSession } from "./storage/browser-storage-state";
+
+/** A tab's status as main's own streams hear it. */
+export interface BrowserViewNativeTabReading extends BrowserViewNativeTabStatusChange {
+  /** The person gave the page input in the last minute (`electronTabState`). */
+  readonly inUse: boolean;
+}
 
 /**
  * One `createElectronTab` frame on its way into the native manager.
@@ -52,6 +60,16 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    */
   readonly connectionId: string | null;
 }
+
+/**
+ * Asks the stream that holds `tab` for the saved logins of an address the
+ * person typed in it. `null` when it is not that stream's tab, or its home
+ * gives none this way; the promise answers `null` when nothing came.
+ */
+export type BrowserViewTypedAddressLogins = (
+  tab: BrowserViewNativeTabCapability,
+  url: string,
+) => Promise<BrowserViewEnsureTab | null> | null;
 
 /**
  * A home's sign-ins for one tab, and the forget-ledger revision the
@@ -262,6 +280,7 @@ export interface BrowserViewCaptureOptions {
 }
 
 export interface BrowserViewCapturedImage {
+  resize?: NativeImage["resize"];
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
   toDataURL(): string;

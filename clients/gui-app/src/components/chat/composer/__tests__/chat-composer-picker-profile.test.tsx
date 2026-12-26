@@ -124,9 +124,6 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => mentionRoots,
 }));
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
-vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
-  usePaneFocused: () => true,
-}));
 vi.mock("@/components/epic-canvas/canvas/tab-body-selected-context", () => ({
   useTabBodySelected: () => true,
 }));

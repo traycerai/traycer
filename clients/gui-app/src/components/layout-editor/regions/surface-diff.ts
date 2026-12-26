@@ -120,6 +120,7 @@ const SURFACE_FIELDS_CHANGED: Readonly<
 > = {
   topBar: (arrangement) =>
     tabStripPlacementChanged(arrangement, DEFAULT_ARRANGEMENT) ||
+    arrangement.sideTabView !== DEFAULT_ARRANGEMENT.sideTabView ||
     arrangement.taskTabLayout !== DEFAULT_ARRANGEMENT.taskTabLayout,
   sidebar: (arrangement) =>
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||
@@ -131,6 +132,8 @@ const SURFACE_FIELDS_CHANGED: Readonly<
     arrangement.readingWidth !== DEFAULT_ARRANGEMENT.readingWidth ||
     arrangement.wideReadingWidthPx !== DEFAULT_ARRANGEMENT.wideReadingWidthPx ||
     pinnedFieldOrderChanged(arrangement, DEFAULT_ARRANGEMENT),
+  agent: (arrangement) =>
+    arrangement.highlightUnread !== DEFAULT_ARRANGEMENT.highlightUnread,
   composer: () => false,
   statusBar: (arrangement) =>
     usageProvidersChanged(arrangement) || mobileFooterChanged(arrangement),

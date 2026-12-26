@@ -8,6 +8,7 @@ import {
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { atRest, dragFinger } from "./support/phone-artifact.ts";
 
 // An artifact card in a task chat is a row of a virtualized list, and its
 // comment surface can be raised over the task. What the reader has typed in a
@@ -35,6 +36,8 @@ interface ChatCardProbe {
   readonly holdBlocker: () => void;
   readonly releaseBlocker: () => void;
   readonly failNextCreate: () => void;
+  readonly openedArtifacts: () => readonly string[];
+  readonly revealThread: (artifactId: string) => boolean;
 }
 interface ProbeWindow extends Window {
   __chatCardProbe?: ChatCardProbe;
@@ -742,40 +745,302 @@ test("an inline preview's controls stay at the transcript's top until the previe
   );
 });
 
-// A phone's card is a preview: one button over its corner, and no row.
-test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
-  page,
-}) => {
-  const viewport = { width: 390, height: 700 };
-  await page.setViewportSize(viewport);
-  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+function openedArtifacts(page: Page): Promise<readonly string[] | undefined> {
+  return page.evaluate(() =>
+    (window as ProbeWindow).__chatCardProbe?.openedArtifacts(),
+  );
+}
+
+/** What card A's page has had happen to it: a followed link, its own scroll. */
+function pageState(page: Page) {
+  return pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate((body) => ({
+      followed: body.dataset.followed ?? null,
+      scrolled: window.scrollY,
+    }));
+}
+
+/** Card A's long preview with a link, its top `offset` under the transcript's. */
+async function openCutCard(page: Page, offset: number): Promise<void> {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall&controls`);
   await bringIntoView(page, CARD_A);
-  const preview = card(page, CARD_A);
-  const frame = page.locator(`iframe[title="${CARD_A}"]`);
-  const open = preview.getByRole("button", { name: `Open ${CARD_A}` });
-  const scroller = page.locator(transcriptNode());
-  await expectTallFrame(page, viewport.height * 2);
+  await expectFrameHeight(page, 240);
+  await scrollEdgeTo(page, card(page, CARD_A), "top", offset);
+}
 
-  await scrollEdgeTo(page, preview, "top", 40);
-  await expect(preview.getByRole("toolbar")).toHaveCount(0);
-  // It takes no room from the page.
-  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(
-    (await boxOf(frame)).top,
+async function expectFrameHeight(page: Page, height: number): Promise<void> {
+  await expect
+    .poll(async () => (await boxOf(previewA(page).frame)).height)
+    .toBeCloseTo(height, 0);
+}
+
+interface CardSamplesWindow extends Window {
+  __cardSamples?: number[];
+}
+
+/**
+ * Opens a chat whose last message is card A, with every page's bytes held back,
+ * and records where the message above the card stands, once a frame, from when
+ * the chat has opened until the check. Resolves to the pages' release.
+ */
+async function watchAboveLastCard(
+  page: Page,
+  query: string,
+): Promise<() => void> {
+  await serveArtifactFromPage(page);
+  const held = Promise.withResolvers<void>();
+  let asked = false;
+  await page.route(
+    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
+    async (route) => {
+      asked = true;
+      await held.promise;
+      await route.fallback();
+    },
   );
+  await page.goto(`${fixture("chat-artifact-card")}?${query}`);
+  await expect.poll(() => asked).toBe(true);
+  const above = page.locator('[data-message-id="message-78"]');
+  await expect(above).toBeVisible();
+  // The list still measures its rows for a few frames after it first shows.
+  await atRest(above);
+  await above.evaluate((element) => {
+    const samples: number[] = [];
+    (window as CardSamplesWindow).__cardSamples = samples;
+    const sample = (): void => {
+      samples.push(element.getBoundingClientRect().top);
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  return held.resolve;
+}
 
-  await scrollEdgeTo(page, preview, "top", -viewport.height);
-  const scrollportTop = (await boxOf(scroller)).top;
-  expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
-  expect((await boxOf(open)).top).toBeGreaterThanOrEqual(scrollportTop);
-  expect((await boxOf(open)).top - scrollportTop).toBeLessThan(16);
-  await open.click({ trial: true });
-
-  // It leaves with the preview's end rather than staying over what follows.
-  await scrollEdgeTo(page, preview, "bottom", 10);
-  expect((await boxOf(open)).top).toBeLessThan((await boxOf(scroller)).top);
-  expect((await boxOf(open)).bottom).toBeLessThanOrEqual(
-    (await boxOf(preview)).bottom,
+async function expectNoMove(page: Page): Promise<void> {
+  const tops = await page.evaluate(
+    () => (window as CardSamplesWindow).__cardSamples ?? [],
   );
+  expect(tops.length).toBeGreaterThan(12);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1);
+}
+
+// A phone's card is a preview: the top of the page, under one button.
+test.describe("on a phone", () => {
+  test.use({
+    viewport: { width: 390, height: 700 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  for (const { held, viewport, height } of [
+    { held: "upright", viewport: { width: 390, height: 700 }, height: 240 },
+    { held: "sideways", viewport: { width: 740, height: 390 }, height: 140 },
+  ]) {
+    test(`a long page is cut at ${String(height)} px ${held}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+      await bringIntoView(page, CARD_A);
+
+      await expectFrameHeight(page, height);
+    });
+  }
+
+  test("a swipe that starts on a preview's link scrolls the chat and not the page", async ({
+    page,
+  }) => {
+    await openCutCard(page, 200);
+    const scroller = page.locator(transcriptNode());
+    const before = await scroller.evaluate((node) => node.scrollTop);
+    const from = await elementCenter(page, CARD_A, "#link");
+
+    await dragFinger(page, from, { x: from.x, y: from.y - 150 });
+
+    await expect
+      .poll(() => scroller.evaluate((node) => node.scrollTop))
+      .toBeGreaterThan(before + 100);
+    await nextFrames(page, 8);
+    expect(await pageState(page)).toEqual({ followed: null, scrolled: 0 });
+    expect(await openedArtifacts(page)).toEqual([]);
+  });
+
+  test("a tap on a link in a preview opens the artifact instead", async ({
+    page,
+  }) => {
+    await openCutCard(page, 200);
+    const link = await elementCenter(page, CARD_A, "#link");
+    expect(await openedArtifacts(page)).toEqual([]);
+
+    await page.touchscreen.tap(link.x, link.y);
+
+    await expect.poll(() => openedArtifacts(page)).toEqual(["report-a"]);
+    await nextFrames(page, 8);
+    expect(await pageState(page)).toEqual({ followed: null, scrolled: 0 });
+  });
+
+  test("a page that fits is shown whole and its own controls work", async ({
+    page,
+  }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+    await bringIntoView(page, CARD_A);
+    const content = () =>
+      pageFrame(page, CARD_A)
+        .locator("html")
+        .evaluate((html) => html.getBoundingClientRect().height);
+    await expect
+      .poll(
+        async () =>
+          (await boxOf(previewA(page).frame)).height - (await content()),
+      )
+      .toBeCloseTo(0, 0);
+    expect(await content()).toBeLessThan(240);
+
+    // A `click`: Playwright's `tap` never follows through inside a
+    // cross-origin frame.
+    await pageFrame(page, CARD_A).locator("summary").click();
+
+    await expect(pageFrame(page, CARD_A).locator("#more")).toHaveAttribute(
+      "open",
+      "",
+    );
+    expect(await openedArtifacts(page)).toEqual([]);
+  });
+
+  test("the chat stays still while a preview at its end loads", async ({
+    page,
+  }) => {
+    const release = await watchAboveLastCard(page, "tall&last");
+
+    release();
+    await expect(pageFrame(page, CARD_A).locator("#known")).toBeVisible();
+    await expectFrameHeight(page, 240);
+    await nextFrames(page, 12);
+
+    await expectNoMove(page);
+  });
+
+  test("a line above a cut page does not make the card taller", async ({
+    page,
+  }) => {
+    const release = await watchAboveLastCard(page, "tall&last&gone");
+
+    release();
+    await expect(card(page, CARD_A).getByText("Showing latest")).toBeVisible();
+    await expectFrameHeight(page, 240);
+    await nextFrames(page, 12);
+
+    expect((await boxOf(card(page, CARD_A))).height).toBeCloseTo(240, 0);
+    await expectNoMove(page);
+  });
+
+  test("the chat stays still while a page draws itself after its load", async ({
+    page,
+  }) => {
+    const release = await watchAboveLastCard(page, "late&last");
+
+    release();
+    await expect(
+      pageFrame(page, CARD_A).getByText("Drawn later"),
+    ).toBeAttached();
+    await expectFrameHeight(page, 240);
+    await nextFrames(page, 12);
+
+    await expectNoMove(page);
+  });
+
+  test("a short preview scrolled back to has its height at once", async ({
+    page,
+  }) => {
+    await open(page);
+    await bringIntoView(page, CARD_A);
+    const preview = card(page, CARD_A);
+    await expect
+      .poll(async () => (await boxOf(preview)).height)
+      .toBeLessThan(200);
+    const height = (await boxOf(preview)).height;
+    await scrollDownThrough(page);
+    await expect(preview).toHaveCount(0);
+    await page.evaluate((title) => {
+      const samples: number[] = [];
+      (window as CardSamplesWindow).__cardSamples = samples;
+      const sample = (): void => {
+        const row = document.querySelector(`[aria-label="Artifact: ${title}"]`);
+        if (row !== null) samples.push(row.getBoundingClientRect().height);
+        requestAnimationFrame(sample);
+      };
+      sample();
+    }, CARD_A);
+
+    await bringIntoView(page, CARD_A);
+    await nextFrames(page, 8);
+
+    const heights = await page.evaluate(
+      () => (window as CardSamplesWindow).__cardSamples ?? [],
+    );
+    expect(heights.length).toBeGreaterThan(8);
+    expect(Math.max(...heights)).toBeCloseTo(height, 0);
+    expect(Math.min(...heights)).toBeCloseTo(height, 0);
+  });
+
+  test("a preview read further down while raised shows its top again", async ({
+    page,
+  }) => {
+    await openCutCard(page, 200);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          (window as ProbeWindow).__chatCardProbe?.revealThread("report-a"),
+        ),
+      )
+      .toBe(true);
+    await expect(raisedCard(page, CARD_A)).toBeVisible();
+    await pageFrame(page, CARD_A)
+      .locator("body")
+      .evaluate(() => window.scrollTo(0, 600));
+    await expect.poll(async () => (await pageState(page)).scrolled).toBe(600);
+
+    await closeButton(page, CARD_A).tap();
+
+    await expect(raisedCard(page, CARD_A)).toHaveCount(0);
+    await expectFrameHeight(page, 240);
+    await expect.poll(async () => (await pageState(page)).scrolled).toBe(0);
+  });
+
+  test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
+    page,
+  }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+    await bringIntoView(page, CARD_A);
+    const preview = card(page, CARD_A);
+    const frame = previewA(page).frame;
+    const open = preview.getByRole("button", { name: `Open ${CARD_A}` });
+    const scroller = page.locator(transcriptNode());
+    await expectFrameHeight(page, 240);
+
+    await scrollEdgeTo(page, preview, "top", 40);
+    await expect(preview.getByRole("toolbar")).toHaveCount(0);
+    // It takes no room from the page.
+    expect((await boxOf(open)).top).toBeGreaterThanOrEqual(
+      (await boxOf(frame)).top,
+    );
+
+    await scrollEdgeTo(page, preview, "top", -120);
+    const scrollportTop = (await boxOf(scroller)).top;
+    expect((await boxOf(frame)).top).toBeLessThan(scrollportTop);
+    expect((await boxOf(open)).top).toBeGreaterThanOrEqual(scrollportTop);
+    expect((await boxOf(open)).top - scrollportTop).toBeLessThan(16);
+    // It stays above what covers the cut page.
+    await open.click({ trial: true });
+
+    // It leaves with the preview's end rather than staying over what follows.
+    await scrollEdgeTo(page, preview, "bottom", 10);
+    expect((await boxOf(open)).top).toBeLessThan((await boxOf(scroller)).top);
+    expect((await boxOf(open)).bottom).toBeLessThanOrEqual(
+      (await boxOf(preview)).bottom,
+    );
+  });
 });
 
 test("a blocker that lowers a raised card keeps its draft, its row and the approval", async ({

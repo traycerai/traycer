@@ -1,5 +1,8 @@
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -8,6 +11,37 @@ interface CachedChatAddress {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+}
+
+/** A real session whose stream sends nothing; `streams` takes its callbacks. */
+export function createFixtureChatSession(
+  address: CachedChatAddress,
+  streams: ChatStreamCallbacks[],
+): ChatSessionStoreHandle {
+  const { epicId, chatId, hostId } = address;
+  return createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    epicId,
+    chatId,
+    hostId,
+    userId: "user-1",
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, callbacks) => {
+      streams.push(callbacks);
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => true,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        heldRecordsLine: () => null,
+        close: () => undefined,
+      };
+    },
+  });
 }
 
 /**
@@ -24,30 +58,7 @@ export function cacheChatSession(
   const registry = getChatSessionRegistry();
   registry.acquire(
     { epicId, chatId, hostId, scopeKey: "cached-session-fixture" },
-    () =>
-      createChatSessionStore({
-        environment: CHAT_STORE_TEST_ENVIRONMENT,
-        epicId,
-        chatId,
-        hostId,
-        userId: "user-1",
-        onAuthError: null,
-        onProviderAuthError: null,
-        wakeTransport: null,
-        streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-        streamClientFactory: (_epicId, _chatId, callbacks) => {
-          streams.push(callbacks);
-          return {
-            sendAction: () => undefined,
-            sameTurnSteeringProtocolSupported: () => true,
-            draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: () => undefined,
-            requestResnapshot: () => undefined,
-            heldRecordsLine: () => null,
-            close: () => undefined,
-          };
-        },
-      }),
+    () => createFixtureChatSession(address, streams),
   );
   if (fatalCode !== null) {
     streams.at(-1)?.onConnectionStatus(

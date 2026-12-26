@@ -2475,11 +2475,7 @@ export type ReturnedSandboxPick =
    * wakes or creates it. `clientRequestId` is a create the server may have accepted,
    * kept so that Send names it again rather than billing a second sandbox.
    */
-  | {
-      readonly kind: "stage";
-      readonly target: StagedSandboxTarget;
-      readonly clientRequestId: string | null;
-    }
+  | ({ readonly kind: "stage" } & ReturnedSandbox)
   /**
    * Awake: recorded, and the task composer's host. `target` names the
    * sandbox; the composer showing the draft decides whether to stage it.
@@ -2488,6 +2484,19 @@ export type ReturnedSandboxPick =
       readonly kind: "host";
       readonly target: Extract<StagedSandboxTarget, { kind: "existing" }>;
     };
+
+/** Only an unanswered create carries its original task back to Drafts. */
+export function returnedDestination(
+  pick: ReturnedSandboxPick,
+): ReturnedSandbox {
+  return {
+    target: pick.target,
+    clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
+    ...(pick.kind === "stage" && pick.createTaskId !== undefined
+      ? { createTaskId: pick.createTaskId }
+      : {}),
+  };
+}
 
 /**
  * `returnPendingSandboxSend`, keeping the message on the sandbox it was sent
@@ -2506,10 +2515,7 @@ export function returnPendingSandboxSendToSandbox(
   const returned = returnPendingMessage(
     id,
     anotherSandboxStaged(sends[id].epicId, pick),
-    {
-      target: pick.target,
-      clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    },
+    returnedDestination(pick),
   );
   // The task draft holds the destination; its composer stages it when shown
   // (`useReturnedSandboxStage`). An awake sandbox is also the host chosen for
@@ -2584,14 +2590,19 @@ export function stagedSandboxDestination(
   stage: StagedSandbox,
 ): ReturnedSandbox {
   const { createdSandboxId, createdHostId, target } = stage;
-  if (createdSandboxId === null || createdHostId === null)
+  if (createdSandboxId === null || createdHostId === null) {
+    const clientRequestId =
+      target.kind === "existing" || stagedCreateNeedsFreshKey(stage)
+        ? null
+        : stage.clientRequestId;
     return {
       target,
-      clientRequestId:
-        target.kind === "existing" || stagedCreateNeedsFreshKey(stage)
-          ? null
-          : stage.clientRequestId,
+      clientRequestId,
+      ...(clientRequestId !== null && stage.createTaskId !== undefined
+        ? { createTaskId: stage.createTaskId }
+        : {}),
     };
+  }
   return {
     target: {
       kind: "existing",

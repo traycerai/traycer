@@ -114,7 +114,7 @@ export async function mountSideChatTile(
   kind: TileChatKind,
   createChatMinor: number,
   classicSkin: boolean,
-): Promise<() => void> {
+): Promise<void> {
   chatHarness.teardown();
   // The queue panel the load waits for is the classic skin's; a bot's own
   // skin draws a waiting message in its transcript. The skin the case asks
@@ -123,7 +123,7 @@ export async function mountSideChatTile(
   chatHarness.install("owner", [
     queuedPromptItem("queue-untouched", QUEUED_CONTENT),
   ]);
-  const { rerender } = renderChatTile();
+  renderChatTile();
   await waitForChatTileLoaded();
   negotiateCreateChat(createChatMinor);
   chatIsClassic(classicSkin);
@@ -131,7 +131,6 @@ export async function mountSideChatTile(
   await waitFor(() => {
     expect(submitCapture.onSideChat).not.toBeNull();
   });
-  return rerender;
 }
 
 /** A paragraph document. */

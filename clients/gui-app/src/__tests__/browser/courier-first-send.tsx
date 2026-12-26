@@ -1,4 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { SandboxDeliveringLine } from "@/components/composer/sandbox-setup-line";
+import { OpeningChatView } from "@/components/epic-canvas/renderers/opening-chat-view";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -58,10 +62,15 @@ import {
   registerInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import {
+  setCourierDetailedView,
+  setDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -80,6 +89,7 @@ import { createPageQueryClient } from "./page-query-client";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
+ * - `?view=focused`: this chat stays in Focused view when the record arrives.
  * - `?view=detailed`: this device's default view is Detailed.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
@@ -88,6 +98,11 @@ import { createPageQueryClient } from "./page-query-client";
  * - `&handle=early` (with `surface=1`): the slot has the task's session from
  *   its first frame; the chat's own session still waits for the create's
  *   acknowledgement.
+ * - `?sandbox=1`: the first message waits for a sandbox until the task opens.
+ * - `?call=1`: the server offers voice, and a driver that only moves the voice
+ *   store stands in for the call; `dropCall()` ends one as unreachable.
+ * - `?botName=…`: the bot's name (default `Release bot`).
+ * - `?chat=worker` (with `call=1`): the chat is a worker of another bot.
  */
 
 interface FirstSendFrameSample {
@@ -114,6 +129,7 @@ interface FirstSendProbe {
   readonly startRecording: () => void;
   readonly stopRecording: () => ReadonlyArray<FirstSendFrameSample>;
   readonly sample: () => FirstSendFrameSample;
+  readonly dropCall: () => void;
 }
 
 declare global {
@@ -150,10 +166,15 @@ const HANDOFF = PARAMS.get("handoff") === "1";
 // session handle reaches the slot only when the page calls `deliverEpicHandle`.
 const SURFACE = PARAMS.get("surface") === "1";
 const HANDLE_EARLY = PARAMS.get("handle") === "early";
+const SANDBOX = PARAMS.has("sandbox");
+const CALL = PARAMS.get("call") === "1";
+const WORKER = PARAMS.get("chat") === "worker";
+const BOT_NAME = PARAMS.get("botName") ?? "Release bot";
+const PARENT_BOT_ID = "chat-courier-first-send-parent";
 const PROMPT_TEXT = LONG_PROMPT
   ? [
       PROMPT_FIRST_LINE,
-      "Verify that every pending migration has landed cleanly.",
+      "Investigate https://example.com/archives/engineering/releases/2026/december/weekly-build-status",
       "Confirm the changelog entries match the tagged commits.",
       "Review the desktop and mobile packaging steps for regressions.",
       "Check the signing certificates and notarization queue status.",
@@ -258,7 +279,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, running: boolean): void {
         parentId: null,
         userId: OWNER_ID,
         hostId: HOST_ID,
-        title: "Release bot",
+        title: BOT_NAME,
         createdAt: CREATED_AT,
         updatedAt: CREATED_AT,
         isTitleEditedByUser: false,
@@ -331,6 +352,8 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
+    // Call is offered only on a connection that takes messages marked spoken.
+    spokenSendProtocolSupported: () => CALL,
     requestTranscriptRange: () => undefined,
     requestResnapshot: () => undefined,
     heldRecordsLine: () => null,
@@ -357,7 +380,7 @@ function applyBotRecord(): void {
     chatId: CHAT_ID,
     ownerUserId: OWNER_ID,
     originHostId: HOST_ID,
-    title: "Release bot",
+    title: BOT_NAME,
     isTitleEditedByUser: false,
     parentChatId: null,
     createdAt: CREATED_AT,
@@ -374,8 +397,16 @@ function applyBotRecord(): void {
     pendingMove: false,
     ownerEpoch: 0,
   };
-  SESSION.store.getState().applyChatRecords([{ ...record, ...BOT_KIND }], null);
+  const rows = WORKER
+    ? [
+        { ...record, chatId: PARENT_BOT_ID, ...BOT_KIND },
+        { ...record, parentChatId: PARENT_BOT_ID, chatKind: "agent" as const },
+      ]
+    : [{ ...record, ...BOT_KIND }];
+  SESSION.store.getState().applyChatRecords(rows, null);
 }
+
+if (CALL) enableTestCalls();
 
 const HANDOFF_SCOPE = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
 
@@ -393,6 +424,7 @@ function acknowledgeCreate(): void {
 // `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
   setDefaultDetailedView(PARAMS.get("view") === "detailed");
+  if (PARAMS.get("view") === "focused") setCourierDetailedView(CHAT_ID, false);
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
@@ -616,7 +648,7 @@ const CHAT_TILE: EpicCanvasTileRef = {
   id: CHAT_ID,
   instanceId: TILE_INSTANCE_ID,
   type: "chat",
-  name: "Release bot",
+  name: BOT_NAME,
   hostId: HOST_ID,
 };
 const SURFACE_PANE_ID = "pane-courier-first-send";
@@ -650,28 +682,77 @@ if (SURFACE) {
 
 let deliverEpicHandle: () => void = () => undefined;
 
+function recordSandboxDelivery(): void {
+  usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+      content: docOf(PROMPT_TEXT),
+      delivery: {
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+        sandboxId: "sandbox-first",
+        readySeconds: 36,
+      },
+    }),
+  );
+}
+
+if (SANDBOX && !SURFACE) recordSandboxDelivery();
+
 function SurfaceChat(): ReactNode {
   const [handle, setHandle] = useState<typeof SESSION | null>(
     HANDLE_EARLY ? SESSION : null,
   );
   useEffect(() => {
     deliverEpicHandle = () => {
+      if (SANDBOX) recordSandboxDelivery();
       setHandle(SESSION);
     };
   }, []);
   return (
     <div className="relative h-safe-dvh w-full bg-canvas text-foreground">
-      <EpicSessionContext value={handle}>
-        <TileSurfaceSlot
-          node={CHAT_TILE}
-          epicId={EPIC_ID}
-          paneId={SURFACE_PANE_ID}
+      {SANDBOX && handle === null ? (
+        <OpeningChatView
+          chat={{ ...HANDOFF_SCOPE, chatId: CHAT_ID }}
           viewTabId={VIEW_TAB_ID}
-          tabSelected
-          canvasPaneActive
+          instanceId={TILE_INSTANCE_ID}
+          isActive
+          message={{
+            messageId: PROMPT_ID,
+            content: docOf(PROMPT_TEXT),
+            annotations: [],
+            settings: RUN_SETTINGS,
+            createdAt: BASE_AT,
+          }}
+          status={<SandboxDeliveringLine />}
+          notices={null}
+          computer={null}
+          nextMessage={{
+            read: () => null,
+            hold: () => {},
+            holdSelection: () => {},
+          }}
+          stillGoesOut
+          testId="chat-opening-tile"
         />
-      </EpicSessionContext>
-      <StableTileSurfaceHost renderRecordBody={renderHostedChatSurfaceBody} />
+      ) : (
+        <>
+          <EpicSessionContext value={handle}>
+            <TileSurfaceSlot
+              node={CHAT_TILE}
+              epicId={EPIC_ID}
+              paneId={SURFACE_PANE_ID}
+              viewTabId={VIEW_TAB_ID}
+              tabSelected
+              canvasPaneActive
+            />
+          </EpicSessionContext>
+          <StableTileSurfaceHost
+            renderRecordBody={renderHostedChatSurfaceBody}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -753,9 +834,10 @@ window.__firstSendProbe = {
       { length: lineCount },
       (_unused, index) => `Reply line ${String(index + 1)}`,
     ).join("\n");
+    const reply = CALL ? measuredReply : bubbleReply;
     transcript = [
       userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
-      bubbleReply(REPLY_ID, lines, BASE_AT + 10),
+      reply(REPLY_ID, lines, BASE_AT + 10),
     ];
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, lineCount < 3);
   },
@@ -793,4 +875,7 @@ window.__firstSendProbe = {
     return [...recordedFrames];
   },
   sample: () => readSample(),
+  dropCall: () => {
+    useVoiceSessionStore.getState().sessionEnded("unreachable");
+  },
 };

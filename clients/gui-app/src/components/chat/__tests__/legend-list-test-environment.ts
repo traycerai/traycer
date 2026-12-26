@@ -3,7 +3,7 @@ import { onTestFinished, vi } from "vitest";
 
 const VIEWPORT_HEIGHT_PX = 700;
 const VIEWPORT_WIDTH_PX = 800;
-const ITEM_HEIGHT_PX = 90;
+export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
 const LARGE_CONTENT_ROW_COUNT = 400;
 const BROWSER_FRAME_MS = 16;

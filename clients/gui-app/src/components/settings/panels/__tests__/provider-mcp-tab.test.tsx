@@ -8,9 +8,12 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 import { useProvidersWorkspaceSelectionStore } from "@/stores/settings/providers-workspace-selection-store";
 import {
@@ -58,7 +61,6 @@ const mcpMocks = vi.hoisted(() => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }>,
 }));
 
@@ -107,6 +109,10 @@ const folderActionMocks = vi.hoisted(() => ({
 // thing on screen - so the failure is reported as a toast. Captured here
 // because the real helper reaches a sonner instance this suite does not mount.
 const toastMocks = vi.hoisted(() => ({ errors: [] as string[] }));
+const hostMocks = vi.hoisted(() => ({
+  activeHostId: "host-1",
+  localHostId: "host-1",
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => {
@@ -116,18 +122,22 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => "host-1",
+  useAddressableHostId: () => hostMocks.activeHostId,
 }));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({
-    getActiveHostId: () => "host-1",
+    getActiveHostId: () => hostMocks.activeHostId,
   }),
   useHostBinding: () => ({
     hostClient: {
-      getActiveHostId: () => "host-1",
+      getActiveHostId: () => hostMocks.activeHostId,
     },
   }),
+}));
+
+vi.mock("@/lib/host/local-host-id-snapshot", () => ({
+  readLocalHostIdSnapshot: () => hostMocks.localHostId,
 }));
 
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
@@ -186,7 +196,6 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
     scope: string;
     workspaceRoot: string | null;
     enabled: boolean;
-    pollWhilePending: boolean;
   }) => {
     mcpMocks.listCalls.push(args);
     if (!args.enabled) {
@@ -209,6 +218,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
 vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
   useProvidersMcpMutate: () => ({
     mutate: mcpMocks.mutate,
+    reset: vi.fn(),
     mutateAsync: mcpMocks.mutateAsync,
     isPending: mcpMocks.mutateIsPending,
   }),
@@ -410,6 +420,8 @@ function chooseScopeOption(name: RegExp): void {
 
 describe("<ProviderMcpTab />", () => {
   beforeEach(() => {
+    hostMocks.activeHostId = "host-1";
+    hostMocks.localHostId = "host-1";
     // Same factory as the initial value, so a reset can never re-narrow what
     // the mock is able to represent.
     mcpMocks.listResult = emptyListQueryMock();
@@ -1294,6 +1306,71 @@ describe("<ProviderMcpTab />", () => {
     expect(mcpMocks.mutate).not.toHaveBeenCalled();
   });
 
+  it("offers Sign in after adding remote OAuth config without starting auth", async () => {
+    hostMocks.activeHostId = "remote-host";
+    const remoteMcpLogin = vi.fn(() => Promise.resolve("done" as const));
+    const runnerHost = Object.assign(
+      new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "https://authn.traycer.invalid",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      }),
+      { remoteMcpLogin },
+    );
+    mcpMocks.mutate.mockImplementation(
+      (_variables: unknown, options: { onSuccess: () => void }) => {
+        mcpMocks.listResult.data = {
+          servers: [
+            connectedServer({
+              name: "remote-oauth",
+              status: "config_only",
+              configOnly: true,
+              tools: [],
+              transport: {
+                type: "http",
+                url: "https://oauth.example.test/mcp",
+                auth: null,
+              },
+            }),
+          ],
+        };
+        options.onSuccess();
+      },
+    );
+    render(
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <ProviderMcpTab
+          providerId="codex"
+          capabilities={FULL_CAPS}
+          providerLabel="codex"
+          cliBinaryResolved
+        />
+      </RunnerHostProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add MCP server/ }));
+    const dialog = screen.getByTestId("provider-mcp-add-dialog");
+    fireEvent.change(within(dialog).getByPlaceholderText("context7"), {
+      target: { value: "remote-oauth" },
+    });
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("https://mcp.example.com"),
+      { target: { value: "https://oauth.example.test/mcp" } },
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "OAuth" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add server/ }));
+
+    await waitFor(() => expect(mcpMocks.mutate).toHaveBeenCalledTimes(1));
+    expect(mcpMocks.authMutate).not.toHaveBeenCalled();
+    expect(remoteMcpLogin).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("provider-mcp-add-dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
+  });
+
   it("offers Sign in and Re-authenticate for a server that needs authentication", () => {
     mcpMocks.listResult.data = {
       servers: [
@@ -1313,197 +1390,6 @@ describe("<ProviderMcpTab />", () => {
     expect(
       screen.getByRole("button", { name: "Re-authenticate" }),
     ).toBeDefined();
-  });
-
-  it("starts auth login and opens authorizationUrl via openLink", () => {
-    mcpMocks.listResult.data = {
-      servers: [
-        connectedServer({
-          status: "needs_auth",
-          tools: [],
-        }),
-      ],
-    };
-    mcpMocks.authMutate.mockImplementation(
-      (
-        _vars: unknown,
-        opts: {
-          onSuccess: (data: {
-            result: { kind: "authorizationUrl"; authorizationUrl: string };
-          }) => void;
-          onSettled: () => void;
-        },
-      ) => {
-        opts.onSuccess({
-          result: {
-            kind: "authorizationUrl",
-            authorizationUrl: "https://auth.example.com/oauth",
-          },
-        });
-        opts.onSettled();
-      },
-    );
-    renderTab(FULL_CAPS, "codex");
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(mcpMocks.authMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        auth: { action: "login", serverName: "context7", code: undefined },
-      }),
-      expect.anything(),
-    );
-    expect(mcpMocks.openLink).toHaveBeenCalledWith(
-      "https://auth.example.com/oauth",
-      "auth",
-      null,
-    );
-    const entry = useMcpPendingAuthStore.getState().get({
-      providerId: "codex",
-      scope: "global",
-      workspaceRoot: null,
-      serverName: "context7",
-    });
-    expect(entry).not.toBeNull();
-    expect(entry?.authorizationUrl).toBe("https://auth.example.com/oauth");
-  });
-
-  it("resumes pending auth polling from store on remount", () => {
-    useMcpPendingAuthStore.getState().upsert({
-      key: {
-        providerId: "codex",
-        scope: "global",
-        workspaceRoot: null,
-        serverName: "context7",
-      },
-      hostId: "host-1",
-      startedAt: Date.now(),
-      authorizationUrl: "https://auth.example.com/oauth",
-      instruction: null,
-    });
-    mcpMocks.listResult.data = {
-      servers: [
-        connectedServer({
-          status: "needs_auth",
-          tools: [],
-        }),
-      ],
-    };
-    renderTab(FULL_CAPS, "codex");
-
-    const pollingCall = mcpMocks.listCalls.find(
-      (c) => c.scope === "global" && c.enabled && c.pollWhilePending,
-    );
-    expect(pollingCall).toBeDefined();
-  });
-
-  it("keeps resumed auth polling alive before the first list response", () => {
-    // The sibling resume test hands the component list data synchronously, so
-    // it never sees the window a real mount goes through: the query starts with
-    // `data === undefined`, and `servers` falls back to empty there.
-    //
-    // That window is reachable, not hypothetical. `useResumeOauthPolling` runs
-    // during render, so the resumed name is in `authAwaitingNames` by the end of
-    // the first pass — and the second pass prunes it against the empty
-    // fallback, reading "no such server" as "settled". Polling would then be
-    // switched off before the list that decides it ever arrives, and it is the
-    // only thing that would notice the OAuth completing: `needs_auth` on its
-    // own does not drive the poll cadence.
-    useMcpPendingAuthStore.getState().upsert({
-      key: {
-        providerId: "codex",
-        scope: "global",
-        workspaceRoot: null,
-        serverName: "context7",
-      },
-      hostId: "host-1",
-      startedAt: Date.now(),
-      authorizationUrl: "https://auth.example.com/oauth",
-      instruction: null,
-    });
-    // The list request is in flight: no data yet, exactly as on a cold mount.
-    mcpMocks.listResult = {
-      data: undefined,
-      isPending: true,
-      isError: false,
-      error: null,
-      isFetching: true,
-    };
-    renderTab(FULL_CAPS, "codex");
-
-    // Asserted on the LAST call, not on any call: the point is that the prune
-    // never retired the resumed name, so the newest render still asks to poll.
-    const globalCalls = mcpMocks.listCalls.filter(
-      (c) => c.scope === "global" && c.enabled,
-    );
-    expect(globalCalls.length).toBeGreaterThan(0);
-    expect(globalCalls[globalCalls.length - 1]?.pollWhilePending).toBe(true);
-  });
-
-  it("drops the pending-auth store entry once the server settles", () => {
-    // The prune that retires a settled name happens during render, but the
-    // store write it triggers is deferred to an effect. That split is easy to
-    // get wrong in a way nothing else here would catch: the render-phase
-    // `setAuthAwaitingNames` re-renders immediately with an empty diff, so an
-    // implementation that recomputes the settled names for the effect instead
-    // of carrying them in state flushes an empty list and leaks the entry
-    // forever. This asserts the entry is actually gone.
-    const key = {
-      providerId: "codex",
-      scope: "global",
-      workspaceRoot: null,
-      serverName: "context7",
-    } as const;
-    useMcpPendingAuthStore.getState().upsert({
-      key,
-      hostId: "host-1",
-      startedAt: Date.now(),
-      authorizationUrl: "https://auth.example.com/oauth",
-      instruction: null,
-    });
-    // Settled: neither "connecting" nor "needs_auth", so the prune retires it.
-    mcpMocks.listResult.data = {
-      servers: [connectedServer({ status: "connected" })],
-    };
-
-    renderTab(FULL_CAPS, "codex");
-
-    expect(useMcpPendingAuthStore.getState().get(key)).toBeNull();
-  });
-
-  it("redacts secrets in pendingInstruction auth text", () => {
-    mcpMocks.listResult.data = {
-      servers: [
-        connectedServer({
-          status: "needs_auth",
-          tools: [],
-        }),
-      ],
-    };
-    mcpMocks.authMutate.mockImplementation(
-      (
-        _vars: unknown,
-        opts: {
-          onSuccess: (data: {
-            result: { kind: "pendingInstruction"; instruction: string };
-          }) => void;
-          onSettled: () => void;
-        },
-      ) => {
-        opts.onSuccess({
-          result: {
-            kind: "pendingInstruction",
-            instruction:
-              "Visit https://tok@example.com/oauth with OPENAI_API_KEY=sk-secret",
-          },
-        });
-        opts.onSettled();
-      },
-    );
-    renderTab(FULL_CAPS, "codex");
-    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(screen.queryByText(/sk-secret/)).toBeNull();
-    expect(screen.queryByText(/tok@/)).toBeNull();
-    expect(screen.getByText(/<redacted>/)).toBeDefined();
   });
 
   /*

@@ -297,7 +297,11 @@ function SandboxStateReceipt(props: {
     sandboxLine = (
       <>
         {line.place === "footer" ? (
-          <ChatSandboxFooter line={line} typingStarts={false} />
+          <ChatSandboxFooter
+            line={line}
+            typingStarts={false}
+            changeHost={null}
+          />
         ) : null}
         {slot === null || inDrafts ? null : (
           <>

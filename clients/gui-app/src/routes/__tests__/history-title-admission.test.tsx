@@ -91,6 +91,7 @@ const indicators: SurfaceNotificationIndicators = {
       ...EMPTY_NOTIFICATION_INDICATOR_STATE,
       pendingFork: false,
       unreadCount: 0,
+      unreadWorthReading: false,
     },
   },
   chats: {},

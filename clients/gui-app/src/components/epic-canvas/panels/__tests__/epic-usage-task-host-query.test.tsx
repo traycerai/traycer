@@ -19,7 +19,7 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -143,7 +143,7 @@ it("holds one real task-host query across overview, selected detail and return",
       handlers: {
         "epic.listTaskHosts": hostCalls,
         "host.usage.sandboxSummary": (request: SandboxUsageRequest) =>
-          taskSandboxUsageAnswer(request, {
+          sandboxUsageAnswer(request, {
             window: { fromAtMs: 0, toAtMs: 1 },
             coverage: "partial",
             sandboxes: [],
@@ -312,7 +312,7 @@ it.each(["authorized", "denied"] as const)(
       expect(screen.queryByText("Sandbox usage unavailable.")).toBeNull();
       await act(async () => {
         report.resolve(
-          taskSandboxUsageAnswer(FIRST_PAGE, {
+          sandboxUsageAnswer(FIRST_PAGE, {
             window: { fromAtMs: 0, toAtMs: 1 },
             coverage: "complete",
             sandboxes: [],

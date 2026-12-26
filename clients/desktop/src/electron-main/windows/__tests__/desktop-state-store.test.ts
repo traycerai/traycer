@@ -3848,7 +3848,7 @@ describe("landing drafts while the import ledger cannot be read", () => {
       store.bindClearFence(ledger);
       const windows = new PerWindowState(store);
       expect(windows.get("window-a").landingDrafts).toEqual([]);
-      await afterBatch(windows.update("window-a", { activeRoute: "/home" }));
+      await afterBatch(windows.update("window-a", { activeRoute: "/epics" }));
       expect(await readFile(filePath, "utf8")).toContain('"held"');
       // No generation can be given to a draft written now: it lands, but is
       // not answered as saved.

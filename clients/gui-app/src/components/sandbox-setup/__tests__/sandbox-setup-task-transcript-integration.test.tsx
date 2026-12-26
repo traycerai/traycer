@@ -106,6 +106,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
@@ -192,7 +193,11 @@ const state = vi.hoisted(() => ({
         value: { builds: SandboxSetupBuild[] };
       }>;
     };
-    readonly directory: { findById: (hostId: string) => object | null };
+    readonly directory: {
+      findById: (hostId: string) => object | null;
+      getLocalEntry: () => null;
+      onChange: () => { readonly dispose: () => void };
+    };
     readonly hostClient: {
       createRequesterForHostId: (hostId: string) => object;
     };
@@ -683,16 +688,17 @@ function transcriptTreeOf(
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <TabHostContext.Provider value="task-host">
-          <SandboxSetupTaskTranscript
-            hostId="task-host"
-            epicId={sandboxSetupEpicId}
-            chatId={chatId}
-            visible={state.visible}
-            canAct={canAct}
-            worktreeBinding={null}
-          >
-            {children}
-          </SandboxSetupTaskTranscript>
+          <PaneVisibilityContext value={state.visible}>
+            <SandboxSetupTaskTranscript
+              hostId="task-host"
+              epicId={sandboxSetupEpicId}
+              chatId={chatId}
+              canAct={canAct}
+              worktreeBinding={null}
+            >
+              {children}
+            </SandboxSetupTaskTranscript>
+          </PaneVisibilityContext>
         </TabHostContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>
@@ -779,7 +785,11 @@ beforeEach(() => {
   state.catalogue = budgetCatalogue(480_000);
   state.hostBinding = {
     auth: makeSetupAuth(),
-    directory: { findById: () => ({ hostId: "task-host" }) },
+    directory: {
+      findById: () => ({ hostId: "task-host" }),
+      getLocalEntry: () => null,
+      onChange: () => ({ dispose: () => undefined }),
+    },
     hostClient: { createRequesterForHostId: hostRequester },
   };
   localStorage.removeItem(LANDING_DRAFT_PERSIST_KEY);

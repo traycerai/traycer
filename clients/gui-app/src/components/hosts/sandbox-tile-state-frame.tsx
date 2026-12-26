@@ -353,7 +353,7 @@ export function SandboxTileWakeButton(props: {
   readonly summary: SandboxSummary;
   readonly verb: SandboxLifecycleVerb;
   readonly label: string;
-  readonly variant: "default" | "ghost";
+  readonly variant: "default" | "outline";
 }): ReactNode {
   const verb = useSandboxVerb(props.summary);
   const operation = useSandboxOperation(props.summary.id);

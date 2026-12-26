@@ -29,6 +29,7 @@ const SHOTS_DIR = process.env.THREAD_MENU_SHOTS_DIR;
 const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
 const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
+const ARCHIVED_ENTRIES = ["Rename", "Unarchive", "Share with task", "Delete"];
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -59,12 +60,17 @@ function opacityOf(target: Locator): Promise<number> {
   return target.evaluate((node) => Number(getComputedStyle(node).opacity));
 }
 
-async function menuLabels(page: Page): Promise<ReadonlyArray<string>> {
+async function expectMenuNames(
+  page: Page,
+  names: ReadonlyArray<string>,
+): Promise<void> {
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
-  return (await menu.getByRole("menuitem").allInnerTexts()).map((text) =>
-    text.trim(),
-  );
+  const items = menu.getByRole("menuitem");
+  await expect(items).toHaveCount(names.length);
+  for (const [index, name] of names.entries()) {
+    await expect(items.nth(index)).toHaveAccessibleName(name);
+  }
 }
 
 async function picture(
@@ -106,7 +112,12 @@ test.describe("desktop, 1280 wide", () => {
 
     await threadRow(page, THREAD).click({ button: "right" });
 
-    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await expectMenuNames(page, THREAD_ENTRIES);
+    const shareItem = page.getByRole("menuitem", {
+      name: "Share with task",
+      exact: true,
+    });
+    await expect(shareItem).toBeEnabled();
     await picture(page, testInfo, "thread-menu-context-1280");
   });
 
@@ -115,25 +126,32 @@ test.describe("desktop, 1280 wide", () => {
   }, testInfo) => {
     await openPanel(page, "&view=bots", false);
     const more = moreButton(page, THREAD);
+    const idleTime = threadRow(page, THREAD).getByTestId("chat-row-idle-time");
 
     expect(await opacityOf(more)).toBe(0);
+    await expect(idleTime).toBeVisible();
     await threadRow(page, THREAD).hover();
     await expect.poll(() => opacityOf(more)).toBe(1);
+    await expect(idleTime).toBeHidden();
 
     await more.click();
-    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await expectMenuNames(page, THREAD_ENTRIES);
+    await expect(idleTime).toBeHidden();
     await picture(page, testInfo, "thread-menu-1280");
   });
 
   test("the ... is reached by the keyboard", async ({ page }) => {
     await openPanel(page, "&view=bots", false);
+    const idleTime = threadRow(page, THREAD).getByTestId("chat-row-idle-time");
 
+    await expect(idleTime).toBeVisible();
     await moreButton(page, THREAD).focus();
 
     await expect.poll(() => opacityOf(moreButton(page, THREAD))).toBe(1);
+    await expect(idleTime).toBeHidden();
   });
 
-  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the Restore line", async ({
+  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the N archived threads line", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", false);
@@ -142,15 +160,11 @@ test.describe("desktop, 1280 wide", () => {
     const archived = archivedRows.filter({ hasText: "Old review thread" });
     await expect(archived).toHaveCount(1);
     await expect(archivedRows.filter({ hasText: "Many hit" })).toHaveCount(0);
-    const restoreLine = page.getByTestId("task-panel-archived-threads-row");
-    await expect(restoreLine).toHaveText(/^1 archived thread(?!s)/u);
     await expect(
-      restoreLine.getByRole("button", { name: "Restore" }),
-    ).toBeVisible();
+      page.getByTestId("task-panel-archived-threads-row"),
+    ).toHaveText("1 archived thread");
     await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
-    const labels = await menuLabels(page);
-    expect(labels).toContain("Unarchive");
-    expect(labels).toContain("Delete");
+    await expectMenuNames(page, ARCHIVED_ENTRIES);
     await picture(page, testInfo, "show-archived-1280");
   });
 });
@@ -182,7 +196,7 @@ test.describe("phone drawer, 390 wide", () => {
       ),
     );
 
-    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await expectMenuNames(page, THREAD_ENTRIES);
     await picture(page, testInfo, "thread-menu-390");
   });
 
@@ -195,7 +209,7 @@ test.describe("phone drawer, 390 wide", () => {
       "aria-expanded",
       "true",
     );
-    expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await expectMenuNames(page, THREAD_ENTRIES);
   });
 
   test("Show archived lists the archived thread, with its menu", async ({
@@ -212,8 +226,7 @@ test.describe("phone drawer, 390 wide", () => {
       .getByTestId("task-panel-archived-thread-row")
       .filter({ hasText: "Old review thread" });
     await longPress(archived);
-    const labels = await menuLabels(page);
-    expect(labels).toContain("Unarchive");
+    await expectMenuNames(page, ARCHIVED_ENTRIES);
     await picture(page, testInfo, "show-archived-390");
   });
 

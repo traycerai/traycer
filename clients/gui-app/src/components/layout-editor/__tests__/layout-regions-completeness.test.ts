@@ -100,7 +100,6 @@ const SURFACE_OWNED_LEAVES: Readonly<
 };
 
 const EVERY_REGION_HIDDEN: LayoutOverrides = {
-  homeTab: { shown: "hidden" },
   tracyTab: { shown: "hidden" },
   usageLimits: { shown: "hidden" },
   resourceMonitor: { shown: "hidden" },
@@ -118,6 +117,7 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   // Access, Model and Tool activity have no Shown - each floor is never
   // hidden.
   mic: { shown: "hidden" },
+  call: { shown: "hidden" },
   railBots: { shown: "hidden" },
   railTerminals: { shown: "hidden" },
   railBrowsers: { shown: "hidden" },
@@ -188,13 +188,12 @@ describe("the region registry covers every region", () => {
     expect(surfaceOrder).not.toContain(-1);
   });
 
-  it("shows Tracy by default in every preset, unlike Home", () => {
+  it("shows Tracy by default in every preset", () => {
     for (const preset of ["default", "compact", "detailed"] as const) {
       expect(effectiveLayoutValues(preset, {}).tracyTab.shown, preset).toBe(
         "shown",
       );
     }
-    expect(effectiveLayoutValues("default", {}).homeTab.shown).toBe("hidden");
   });
 
   it("gives every region a name, a place and something to search it by", () => {
@@ -474,7 +473,6 @@ describe("the Position row against the default arrangement (L-57)", () => {
     expect(positionRowChanged(moved, "usageLimits")).toBe(true);
     expect(positionRowChanged(moved, "minimap")).toBe(true);
     expect(positionRowChanged(moved, "resourceMonitor")).toBe(true);
-    expect(positionRowChanged(moved, "homeTab")).toBe(false);
 
     const reordered = {
       ...DEFAULT_LAYOUT_SNAPSHOT,

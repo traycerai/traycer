@@ -10,7 +10,7 @@ import {
   nativeCaptureServerFrameSchema,
   type NativeCaptureTouchGestureReport,
 } from "@traycer/protocol/host/browser/native-capture";
-import type { DesktopMainStreamRpcRegistry } from "@traycer/protocol/host/desktop-main-streams";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { StreamCloseReason } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { log } from "../../app/logger";
@@ -47,7 +47,7 @@ function endedInFailure(reason: StreamCloseReason | null): boolean {
  * and the host starts a new generation once it has the desktop back.
  */
 export function openNativeCaptureStream(
-  wsStreamClient: IHostStreamClient<DesktopMainStreamRpcRegistry>,
+  wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,
   start: NativeCaptureStart,
   handlers: NativeCaptureStreamHandlers,
 ): NativeCaptureStream {

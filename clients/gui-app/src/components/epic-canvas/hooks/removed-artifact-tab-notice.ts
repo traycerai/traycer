@@ -60,8 +60,35 @@ export function forgetNotifiedRemovedArtifacts(
   }
 }
 
+/** Own deletions this window has seen take effect. */
+const settledOwnDeletions = new Set<string>();
+
+/**
+ * The files the viewer deleted that are live again. The mark of an own
+ * deletion is made before the file goes, so a live file is only restored once
+ * its removal has been seen. Its next removal is not the viewer's by that mark.
+ */
+export function takeRestoredOwnDeletions(
+  epicId: string,
+  selfDeletedIds: ReadonlySet<string>,
+  liveIds: ReadonlySet<string>,
+  deletedById: Readonly<Record<string, DeletedArtifactProjection>>,
+): readonly string[] {
+  const restored: string[] = [];
+  for (const id of selfDeletedIds) {
+    const key = noticeKey(epicId, id);
+    if (!liveIds.has(id)) {
+      if (Object.hasOwn(deletedById, id)) settledOwnDeletions.add(key);
+    } else if (settledOwnDeletions.delete(key)) {
+      restored.push(id);
+    }
+  }
+  return restored;
+}
+
 export function resetNotifiedRemovedArtifactsForTests(): void {
   notifiedRemovedArtifacts.clear();
+  settledOwnDeletions.clear();
 }
 
 interface ResolvedAttribution {

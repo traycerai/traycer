@@ -353,7 +353,7 @@ describe("the pins in the title row's menu", () => {
       pin("Worker office").focus();
     });
     await user.keyboard("{ArrowUp}");
-    await waitFor(() => expect(document.activeElement).toBe(row("Usage")));
+    await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
 
     act(() => {
       pin("Worker office").focus();

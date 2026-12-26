@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
@@ -55,6 +56,8 @@ import {
 } from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
@@ -84,6 +87,7 @@ import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
@@ -160,6 +164,19 @@ function OpenTaskCard(props: {
     (state) => state.chatMigration.result,
   );
   const census = useStore(props.handle.store, taskChatCensus);
+  // An empty store is not an empty task until the bot list has answered.
+  const listAnswered = useStore(
+    props.handle.store,
+    (state) => state.chatRecordListAuthoritative,
+  );
+  const listFailed = useStore(
+    props.handle.store,
+    (state) => state.chatRecordListFailed,
+  );
+  // A computer too old to give the list has its chats in the task itself, so
+  // a failed list says nothing about whether there are any.
+  const listUnsupported =
+    useHostMethodSupport(props.handle.hostId, "epic.listChatRecords") === false;
   const starters = useStore(
     props.handle.store,
     (state) => state.chatRecordStarters,
@@ -177,8 +194,8 @@ function OpenTaskCard(props: {
       task={props.task}
       chats={rows}
       census={census}
-      loading={false}
-      unavailable={false}
+      loading={!listAnswered && !listFailed && !listUnsupported}
+      unavailable={listUnsupported ? false : listFailed}
       sessionHostId={props.handle.hostId}
       migrationResult={migrationResult}
     />
@@ -423,7 +440,9 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         true,
   ).length;
   const addBot = useAddBotAction(task.id);
-  const botsReachable = useTaskPanelViewReachable("bots");
+  const assistantTask = useIsAssistantTask(task.id);
+  const drawerUnavailable = useTaskDrawerUnavailable(task.id, task.tabId);
+  const botsReachable = useTaskPanelViewReachable("bots") && !drawerUnavailable;
   const openPanel = (): void => {
     task.onOpen();
     showTaskPanel(task.id, "bots", null);
@@ -477,9 +496,10 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         return (
           <CardBotRow
             key={bot.chat.id}
-            taskId={props.task.id}
+            taskId={task.id}
             bot={bot}
             startsThreads={
+              !assistantTask &&
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
               powers === "full" &&
               bot.ordinaryTeamChat !== true
@@ -516,7 +536,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 && botsReachable ? (
+      {unread > 0 && botsReachable && !assistantTask ? (
         <CardLinkRow
           icon={
             <ThreadGlyph
@@ -628,6 +648,7 @@ function CardBotRow(props: {
   readonly onStartThread: () => void;
 }): ReactNode {
   const { bot } = props;
+  const pausedService = usePausedService(props.taskId, bot.chat.id);
   // With no hover in the phone's drawer, the + is always drawn.
   const inDrawer = useTaskListInDrawer();
   return (
@@ -672,6 +693,7 @@ function CardBotRow(props: {
           <BotStateMarks
             state={bot.state}
             activity={props.activity}
+            pausedService={pausedService}
             className="flex-1 justify-end"
           />
         )}

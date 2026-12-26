@@ -121,6 +121,7 @@ function bootstrapFrame(protocolVersion: number): unknown {
         epicId: "boot-probe-epic",
         hostId: "boot-probe-host",
         windowLabel: "boot-probe",
+        taskStateSelectionSupported: false,
       },
     },
   };

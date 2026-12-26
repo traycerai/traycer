@@ -108,6 +108,35 @@ export function focusOpenDraft(epicId: string): void {
   if (box !== undefined && box.draftId === current?.draftId) box.focus();
 }
 
+/** Asks before the words of an unsent comment are dropped. */
+export function confirmDraftDiscard(): boolean {
+  return window.confirm(
+    "Discard this comment draft? Unsaved text will be lost.",
+  );
+}
+
+/**
+ * The tile that holds the task's unsent comment, if there is something to lose.
+ * The words last as long as the tile is open, on screen or not, and go with it.
+ * So can a comment still being saved, or sent to a bot: the box sees it through.
+ */
+export function tileWithUnsentWords(epicId: string): string | null {
+  const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return draft?.content === undefined && draft?.submitting !== true
+    ? null
+    : draft.tileId;
+}
+
+/** Asks before the tile of {@link tileWithUnsentWords} closes. */
+export function confirmCloseWithUnsentWords(epicId: string): boolean {
+  const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
+  return draft?.submitting === true
+    ? window.confirm(
+        "This comment is still being sent. Close anyway? It may be lost.",
+      )
+    : confirmDraftDiscard();
+}
+
 /**
  * Whether an opener may go ahead in the task, which holds one draft.
  *
@@ -131,10 +160,7 @@ export function yieldOpenDraft(
   if (keepsOpenDraft) return true;
   const box = openDraftBoxes.get(epicId);
   if (box?.draftId === current.draftId) return box.discard();
-  return (
-    current.content === undefined ||
-    window.confirm("Discard this comment draft? Unsaved text will be lost.")
-  );
+  return current.content === undefined || confirmDraftDiscard();
 }
 
 const draftTurns = new Map<string, symbol>();

@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
@@ -99,12 +99,9 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
 }));
 
 import {
-  createBrowserSessionsHostDirectory,
   openBrowserSessionsTransport,
   openRemoteTunnelSession,
 } from "../browser-sessions-transport";
-// Loaded with this file: a directory answering with a remote row waits for it.
-import "../personal-remote-transport";
 
 const BEARER: BearerSourceProvider = () => ({
   getBearerToken: () => "bearer-token",
@@ -221,24 +218,6 @@ const ENTRY_OF_KIND: Readonly<Record<HostKind, () => HostDirectoryEntry>> = {
   pool: poolEntry,
 };
 
-beforeAll(async () => {
-  // Every caller opens a row the directory answered with, which is what loads
-  // the code that dials it.
-  const directory = createBrowserSessionsHostDirectory({
-    authnBaseUrl: () => "https://authn.test",
-    relayBaseUrl: "wss://relay.test/attach",
-    localHost: () => null,
-    bearerToken: () => "bearer-token",
-    listRegisteredHosts: () =>
-      Promise.resolve({
-        kind: "ok",
-        response: { hosts: [remoteItem("personal", "user-1")] },
-      }),
-    now: () => 0,
-  });
-  expect(await directory.resolve("host-r")).not.toBeNull();
-});
-
 beforeEach(() => {
   wsStream.constructed.mockClear();
   wsStream.close.mockClear();
@@ -252,12 +231,31 @@ beforeEach(() => {
 });
 
 describe("openBrowserSessionsTransport", () => {
-  it("builds no transport for a sandbox, and never constructs a remote one", () => {
+  it("builds a transport for a personal sandbox and starts it", () => {
     const transport = openBrowserSessionsTransport(
       remoteEntry("sandbox", null),
       "user-1",
       DEPS,
     );
+
+    expect(transport).not.toBeNull();
+    expect(remote.createRemoteHostTransport).toHaveBeenCalledTimes(1);
+    expect(remote.start).toHaveBeenCalledTimes(1);
+
+    transport?.close();
+    expect(remote.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds no transport for a team sandbox, and never constructs a remote one", () => {
+    const entry = hostListItemToDirectoryEntry(
+      {
+        ...remoteItem("sandbox", null),
+        owner: { kind: "team", id: "team-a", name: "Alpha" },
+      },
+      "wss://relay.test/attach",
+    );
+
+    const transport = openBrowserSessionsTransport(entry, "user-1", DEPS);
 
     expect(transport).toBeNull();
     expect(remote.createRemoteHostTransport).not.toHaveBeenCalled();

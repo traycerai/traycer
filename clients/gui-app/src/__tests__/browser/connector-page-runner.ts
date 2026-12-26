@@ -7,6 +7,8 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -42,9 +44,12 @@ export class ConnectorPageRunner extends MockRunnerHost {
   private readonly answerBots: (
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
+  private readonly environments: readonly EnvironmentDescriptorV11[];
 
   constructor(options: {
+    /** The person's environments, as the app's own list names them. */
     readonly localHost: LocalHostSnapshot | null;
+    readonly environments: readonly EnvironmentDescriptorV11[];
     readonly onRequest: AnswerRequest;
     readonly answerBots: (
       request: BotConnectorSettingsRequest,
@@ -64,6 +69,7 @@ export class ConnectorPageRunner extends MockRunnerHost {
       onRequest: options.onRequest,
     });
     this.answerBots = options.answerBots;
+    this.environments = options.environments;
   }
 
   override botConnectorSettings(
@@ -76,7 +82,16 @@ export class ConnectorPageRunner extends MockRunnerHost {
   override listEnvironments(
     _token: string,
   ): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({ kind: "ok", list: { environments: [] } });
+    return Promise.resolve({
+      kind: "ok",
+      list: { environments: [...this.environments] },
+    });
+  }
+
+  override listRegisteredHosts(
+    _bearerToken: string,
+  ): Promise<HostListFetchResult> {
+    return Promise.resolve({ kind: "ok", response: { hosts: [] } });
   }
 
   override validateAuthTokenIdentity(

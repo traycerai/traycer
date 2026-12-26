@@ -246,6 +246,8 @@ interface CapturedFrame {
   readonly source: SandboxFrameProps["source"];
   readonly height: number | null;
   readonly onStatus: (status: SandboxStatus) => void;
+  readonly onSize: SandboxFrameProps["onSize"];
+  readonly pageNavigation: SandboxFrameProps["pageNavigation"];
 }
 
 const sandboxFrameMocks = vi.hoisted(() => {
@@ -269,6 +271,8 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
       source: props.source,
       height: props.height,
       onStatus: props.onStatus,
+      onSize: props.onSize,
+      pageNavigation: props.pageNavigation,
     });
     return <div data-testid="sandbox-frame-mock" />;
   },
@@ -283,6 +287,8 @@ interface ArtifactFrame {
   readonly source: ArtifactSandboxSource;
   readonly height: number | null;
   readonly onStatus: (status: SandboxStatus) => void;
+  readonly onSize: SandboxFrameProps["onSize"];
+  readonly pageNavigation: SandboxFrameProps["pageNavigation"];
 }
 
 /**
@@ -305,6 +311,8 @@ function requireArtifactFrame(frame: CapturedFrame | undefined): ArtifactFrame {
     source: frame.source,
     height: frame.height,
     onStatus: frame.onStatus,
+    onSize: frame.onSize,
+    pageNavigation: frame.pageNavigation,
   };
 }
 
@@ -1593,6 +1601,66 @@ describe("<ArtifactRow />", () => {
         },
         adoptHtmlVersion: true,
       });
+    });
+
+    /** The press target laid over a page the preview cuts short. */
+    function pageCover(container: HTMLElement): HTMLButtonElement | null {
+      return container.querySelector("button[aria-hidden]");
+    }
+
+    function renderLongPage(): HTMLElement {
+      storeMocks.current = {
+        artifacts: {
+          byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
+          allIds: [ARTIFACT_ID],
+        },
+        deletedArtifacts: EMPTY_DELETED,
+      };
+      historyMocks.page = historyOf([V3, V2, V1]);
+      const { container } = render(
+        taskTree(
+          "tab-1",
+          scopeWithClient(makeArtifactReadClient(neverRespond)),
+          STAMP,
+        ),
+      );
+      act(() => latestArtifactFrame().onSize({ width: null, height: 2_000 }));
+      return container;
+    }
+
+    it("opens the same older version from a press on a cut page as from Open", () => {
+      const cover = pageCover(renderLongPage());
+      if (cover === null) throw new Error("the long page has no cover");
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open/ }));
+      const fromOpen = lastOpenedIntent();
+      fireEvent.click(cover);
+
+      expect(expandMocks.openTile).toHaveBeenCalledTimes(2);
+      expect(lastOpenedIntent()).toEqual({
+        ...fromOpen,
+        node: {
+          ...fromOpen.node,
+          instanceId: lastOpenedIntent().node.instanceId,
+        },
+      });
+      expect(fromOpen.node).toHaveProperty(
+        "htmlVersion.manifest.capturedAt",
+        1_000,
+      );
+    });
+
+    it("lifts the cover from a long page whose files could not be read, leaving Retry", () => {
+      const container = renderLongPage();
+      expect(pageCover(container)).not.toBeNull();
+
+      act(() => latestArtifactFrame().pageNavigation?.onPageUnreachable());
+
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(pageCover(container)).toBeNull();
+      expect(
+        screen.getByTestId("sandbox-frame-mock").closest("[inert]"),
+      ).toBeNull();
     });
   });
 

@@ -153,6 +153,20 @@ describe("sandboxRefusalCopyFor", () => {
       }
     });
 
+    it("names a host outside its service in place of the setup when the host does", () => {
+      const message =
+        "SANDBOX_GUEST_NOT_CONFIGURED: the sandbox's network and credentials are not configured yet (outside-service); retry shortly, or run Repair on the sandbox card";
+      for (const code of ["SANDBOX_GUEST_NOT_CONFIGURED", null]) {
+        expect(sandboxRefusalCopyFor(code, message)).toEqual({
+          code: "SANDBOX_GUEST_NOT_CONFIGURED",
+          headline: "The host runs outside its service",
+          description:
+            "Save your work, then stop the sandbox and start it again.",
+          hostDetail: null,
+        });
+      }
+    });
+
     it("has no detail when the host sent nothing past the code", () => {
       for (const message of [
         "SANDBOX_GUEST_NOT_CONFIGURED:",

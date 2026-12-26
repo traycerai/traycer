@@ -1,3 +1,9 @@
+import {
+  teamSubscription,
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
@@ -73,6 +79,7 @@ import type { ComposerControls } from "@/lib/commands/composer-controls-registry
 /** The record hook's binding, plus what the composer reads beside it. */
 interface RecordBinding extends SetupOriginBinding {
   readonly directory: SetupOriginBinding["directory"] & {
+    awaitsFirstListing(): boolean;
     getLocalHostId(): string | null;
     onChange(listener: () => void): { readonly dispose: () => void };
   };
@@ -83,6 +90,8 @@ interface RecordBinding extends SetupOriginBinding {
 // is shown.
 const host = vi.hoisted(() => ({
   poolOnly: false,
+  offersShapes: false,
+  member: null as AuthenticatedUser | null,
   harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
@@ -113,6 +122,7 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   submittedHost: vi.fn<(hostId: string | null) => void>(),
+  readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
   submit:
     vi.fn<
@@ -527,6 +537,10 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   workspaceComposerCanStart: () => true,
 }));
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
@@ -567,8 +581,8 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
-    data: null,
-    refetch: () => Promise.resolve({ data: null, isError: false }),
+    data: host.member,
+    refetch: host.readBalance,
   }),
 }));
 vi.mock(
@@ -578,7 +592,8 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: host.poolOnly ? POOL_CATALOGUE : { providers: [] },
+      data:
+        host.poolOnly || host.offersShapes ? POOL_CATALOGUE : { providers: [] },
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -889,6 +904,8 @@ const POOL_CATALOGUE = readinessCatalogue({
 
 beforeEach(() => {
   host.poolOnly = false;
+  host.offersShapes = false;
+  host.member = null;
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
@@ -915,6 +932,9 @@ beforeEach(() => {
   host.placementClient = null;
   host.placementAdmits = true;
   queryClient.removeQueries({ queryKey: PROVIDERS_LIST_KEY, exact: true });
+  host.readBalance
+    .mockReset()
+    .mockResolvedValue({ data: null, isError: false });
   host.startTask.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
@@ -1394,6 +1414,107 @@ describe("a landing composer with a sandbox staged", () => {
       await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("alert")).toBeNull();
     });
+
+    it.each(["personal", "team", "former team"])(
+      "checks the %s offer on a hand-picked New sandbox with a computer available",
+      async (payer) => {
+        signInUserA();
+        host.offersShapes = true;
+        host.member = userWith(
+          userSubscription({
+            totalPlanCredits: 100,
+            consumedFromPlan: 0,
+            bonusCredits: 0,
+            consumedFromBonus: 0,
+            bundleRemaining: 100,
+          }),
+          [teamSubscription(100)],
+        );
+        await stageAndPressSend(["trc-a"], false);
+        if (payer !== "personal") {
+          act(() => {
+            useStagedSandboxStore.getState().stage(SURFACE, {
+              ...NEW_STAGE,
+              configuration: {
+                kind: "team",
+                teamId: payer === "team" ? "team-1" : "other",
+                teamName: "acme",
+              },
+            });
+          });
+        }
+        expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+        act(() => host.authored());
+        if (payer === "former team") {
+          expect(
+            screen.queryByRole("button", { name: "Always start when I type" }),
+          ).toBeNull();
+          expect(
+            screen.queryByRole("button", { name: "Start once" }),
+          ).toBeNull();
+          return;
+        }
+        expect(
+          await screen.findByRole("button", { name: "Start once" }),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Always start when I type" }),
+        ).toBeTruthy();
+        if (payer === "team")
+          expect(screen.getByText(/start .*acme's credits/i)).toBeTruthy();
+        expect(readStagedSandbox(SURFACE)?.clientRequestId).toBeNull();
+      },
+    );
+
+    it.each(["progresses", "is replaced"])(
+      "keeps the press bound to the draft start while it %s during the balance check",
+      async (change) => {
+        const { draftId } = await stageAndPressSend(["trc-a"], false);
+        act(() => {
+          useLandingDraftStore
+            .getState()
+            .setDraftContent(draftId, TYPED, { from: 1, to: 1 });
+        });
+        expect(draftById(draftId)?.content).toEqual(TYPED);
+        const stages = useStagedSandboxStore.getState();
+        act(() => {
+          stages.report(SURFACE, {
+            ownerId: draftId,
+            draftStart: true,
+            phase: "creating",
+            clientRequestId: "early",
+          });
+        });
+        const balance = Promise.withResolvers<{
+          data: null;
+          isError: boolean;
+        }>();
+        host.readBalance.mockReturnValueOnce(balance.promise);
+        await send();
+        await waitFor(() => expect(host.readBalance).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          if (change === "progresses")
+            stages.report(SURFACE, {
+              createdHostId: "sandbox-host",
+              createdSandboxId: "sandbox",
+              step: "booting",
+            });
+          else stages.stage(SURFACE, NEW_STAGE);
+          balance.resolve({ data: null, isError: false });
+          await balance.promise;
+        });
+        if (change === "progresses") {
+          await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
+          expect(readStagedSandbox(SURFACE)).toBeNull();
+        } else {
+          expect(
+            await screen.findByText("Message not sent. Try again."),
+          ).toBeTruthy();
+          expect(host.startTask).not.toHaveBeenCalled();
+          expect(draftById(draftId)?.content).toEqual(TYPED);
+        }
+      },
+    );
 
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {
       await stageAndPressSend(undefined, true);
@@ -2496,6 +2617,7 @@ describe("a setup draft holding its own sandbox stays on this device", () => {
       ...binding,
       directory: {
         ...binding.directory,
+        awaitsFirstListing: () => false,
         getLocalHostId: () => null,
         onChange: () => ({ dispose: () => undefined }),
       },

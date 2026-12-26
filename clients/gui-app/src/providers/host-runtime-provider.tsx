@@ -21,6 +21,7 @@ import { hostTokenUnaryRevalidator } from "@traycer-clients/shared/auth/host-tok
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  clearDoorStatesOnNewHostToken,
   noteHostTokenRefusal,
   noteHostTokenRenewal,
 } from "@/lib/host/host-door-observer";
@@ -38,7 +39,10 @@ import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transp
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
-import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import {
+  createAuthBoundHostDirectory,
+  seedRememberedHosts,
+} from "@/lib/host/auth-bound-host-directory";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import {
@@ -268,6 +272,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       const isDisposed = (): boolean => lifecycle.disposed;
 
       const auth = new AuthService({ runnerHost });
+      const stopClearingDoorStates = clearDoorStatesOnNewHostToken(
+        runnerHost.hostTokens,
+      );
       // The auth-derived wiring lives in `createAuthBoundHostDirectory` so a
       // test can exercise THESE accessors rather than plausible re-typings of
       // them; that substitution is how two auth-boundary defects survived four
@@ -636,6 +643,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             directory.dispose();
             return;
           }
+          // Not awaited: only a key check stands before the rows, and a listing
+          // that lands first wins.
+          void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
           // AFTER `runtime.start()`: the runtime installs the connection
@@ -696,6 +706,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
 
       return () => {
         lifecycle.disposed = true;
+        stopClearingDoorStates();
         selectionBridge?.dispose();
         // The kernel and its relay binding are NOT torn down here - they
         // belong to the renderer load (see `acquireRendererSelectionKernel`).

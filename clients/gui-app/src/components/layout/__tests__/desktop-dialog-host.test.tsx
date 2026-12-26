@@ -350,6 +350,7 @@ function createBaseRunnerHost(): IRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),
     readHostOwnership: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -412,6 +413,8 @@ function createBaseRunnerHost(): IRunnerHost {
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -472,6 +475,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -625,6 +629,7 @@ function createDirtyEpicHandle(
     liveUpdatesDelayed: false,
     outboundSyncBlocked: false,
     refusedChanges: [],
+    conversionLoss: null,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -720,6 +725,8 @@ function createDirtyEpicHandle(
     },
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
+    refusesChatRow: () => false,
+    applyChatRowsReadById: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,

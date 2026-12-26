@@ -3,6 +3,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
+import { useTabHostDrawsPage } from "@/components/layout/use-tab-host-draws-page";
 import {
   resolveShellLocalPlaneAdmission,
   useShellLocalPlaneAdmission,
@@ -35,6 +36,7 @@ export function DraftNewRoute() {
   const locationState = useRouterState({
     select: (state) => state.location.state,
   });
+  const tabHostDrawsPage = useTabHostDrawsPage();
   const resolutionFailed = useSyncExternalStore(
     subscribeTabNavigationResolutionFailure,
     () => tabNavigationResolutionFailed(locationState),
@@ -72,6 +74,8 @@ export function DraftNewRoute() {
       </div>
     );
   }
+
+  if (tabHostDrawsPage) return null;
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center">

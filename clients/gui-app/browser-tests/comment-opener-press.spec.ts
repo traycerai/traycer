@@ -12,11 +12,12 @@ import { fixture } from "./support/fixtures.ts";
 // alone and that Tab asks nothing.
 //
 // Every gesture is followed to its own end, never to a quiet interval: the
-// guest's pick message arrives, the selection ring settles on the picked
-// element, and then the pick's terminal is observed (its question, or for an
-// accepted question the draft moving to the new element). A trace installed
-// in the top window counts the guest's pick messages and the relayed frame
-// presses, so each gesture also proves how many of each it produced.
+// guest's pick message arrives, the pick's terminal is observed (its question,
+// or for an accepted question the draft moving to the new element), and then
+// the selection ring settles: on the picked element, or after a declined
+// question back on the one the draft is on. A trace installed in the top
+// window counts the guest's pick messages and the relayed frame presses, so
+// each gesture also proves how many of each it produced.
 //
 // Everything is real input at element centres in the real comment surface and
 // sandboxed frame; the questions are the page's `window.confirm` dialogs.
@@ -98,23 +99,6 @@ async function readTrace(page: Page): Promise<PressTrace> {
       throw new Error("the press trace is not installed");
     return { picks: trace.picks, relayed: trace.relayed };
   });
-}
-
-/** Counts the clicks that reach the app's own controls. */
-async function countClicks(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const count = () =>
-      Reflect.set(
-        window,
-        "__clicksSeen",
-        Number(Reflect.get(window, "__clicksSeen") ?? 0) + 1,
-      );
-    document.addEventListener("click", count, true);
-  });
-}
-
-async function clicksSeen(page: Page): Promise<number> {
-  return page.evaluate(() => Number(Reflect.get(window, "__clicksSeen") ?? 0));
 }
 
 function frameElement(page: Page): Locator {
@@ -270,13 +254,13 @@ async function tap(page: Page, selector: string): Promise<void> {
 
 /**
  * One pick, followed to its end: the guest delivers exactly one pick message,
- * the selection ring settles on the element, and then `terminal` observes what
- * the pick finally did. Nothing is relayed by a pick, so the relayed count
- * stays where it was.
+ * `terminal` observes what the pick finally did, and the selection ring settles
+ * on `ringOn`. Nothing is relayed by a pick, so the relayed count stays where
+ * it was.
  */
 async function gesture(
   page: Page,
-  selector: string,
+  ringOn: string,
   press: () => Promise<void>,
   terminal: () => Promise<void>,
 ): Promise<void> {
@@ -285,10 +269,10 @@ async function gesture(
   await expect
     .poll(async () => (await readTrace(page)).picks)
     .toBe(before.picks + 1);
-  await expect
-    .poll(() => boxDelta(page, selectionRing(page), selector))
-    .toBeLessThanOrEqual(2);
   await terminal();
+  await expect
+    .poll(() => boxDelta(page, selectionRing(page), ringOn))
+    .toBeLessThanOrEqual(2);
   expect(await readTrace(page)).toEqual({
     picks: before.picks + 1,
     relayed: before.relayed,
@@ -336,7 +320,7 @@ test("a pick on another element asks once, and declining keeps the draft where i
 
   await gesture(
     page,
-    "#note",
+    "#top",
     () => mousePick(page, "#note"),
     () => expectQuestions(answers, 1),
   );
@@ -352,14 +336,14 @@ test("each further pick asks again", async ({ page }) => {
   await openDirtyDraft(page);
   await gesture(
     page,
-    "#note",
+    "#top",
     () => mousePick(page, "#note"),
     () => expectQuestions(answers, 1),
   );
 
   await gesture(
     page,
-    "#fresh",
+    "#top",
     () => mousePick(page, "#fresh"),
     () => expectQuestions(answers, 2),
   );
@@ -406,7 +390,7 @@ test("declining the question Comments asks keeps the mode, and the next pick ask
 
   await gesture(
     page,
-    "#note",
+    "#top",
     () => mouseClick(page, "#note"),
     () => expectQuestions(answers, 2),
   );
@@ -440,7 +424,7 @@ test("Tab into the frame asks nothing, and the next pick asks once", async ({
 
   await gesture(
     page,
-    "#fresh",
+    "#top",
     () => mousePick(page, "#fresh"),
     () => expectQuestions(answers, 1),
   );
@@ -456,55 +440,17 @@ function zoomLevel(page: Page): Locator {
   return page.getByRole("textbox", { name: "Zoom level" });
 }
 
-test("declining the question a press asks stops that press and keeps the text", async ({
+test("a press on a control beside the page asks nothing and acts, and the draft can still be saved", async ({
   page,
 }) => {
   const answers = answerConfirms(page);
   await open(page);
   await openDirtyDraft(page);
-  await countClicks(page);
 
   await zoomIn(page).click();
 
-  await expectQuestions(answers, 1);
-  expect(await clicksSeen(page)).toBe(0);
-  await expect(zoomLevel(page)).toHaveValue("100%");
-  await expect(draftText(page)).toHaveText(WORDS);
-});
-
-test("only the declined press is stopped: the next one acts, by mouse or keyboard", async ({
-  page,
-}) => {
-  const answers = answerConfirms(page);
-  await open(page);
-  await openDirtyDraft(page);
-  await zoomIn(page).click();
-  await expectQuestions(answers, 1);
-
-  // The keyboard presses nothing, so nothing is asked.
-  await zoomIn(page).focus();
-  await page.keyboard.press("Enter");
   await expect(zoomLevel(page)).toHaveValue("120%");
-  await expectQuestions(answers, 1);
   await expect(draftText(page)).toHaveText(WORDS);
-
-  answers.accept = true;
-  await zoomIn(page).click();
-  await expect(zoomLevel(page)).toHaveValue("144%");
-  await expectQuestions(answers, 2);
-  await expect(newComment(page)).toHaveCount(0);
-
-  await zoomIn(page).click();
-  await expect(zoomLevel(page)).toHaveValue("173%");
-  await expectQuestions(answers, 2);
-});
-
-test("a draft kept by declining can still be saved", async ({ page }) => {
-  const answers = answerConfirms(page);
-  await open(page);
-  await openDirtyDraft(page);
-  await zoomIn(page).click();
-  await expectQuestions(answers, 1);
 
   await newComment(page)
     .getByRole("button", { name: "Comment", exact: true })
@@ -515,7 +461,7 @@ test("a draft kept by declining can still be saved", async ({ page }) => {
     (window as ProbeWindow).__commentModeProbe?.lastThreadId(),
   );
   expect(saved).toBe("thread-posted-1");
-  await expectQuestions(answers, 1);
+  expect(answers.asked).toHaveLength(0);
 });
 
 test.describe("on a touch screen", () => {
@@ -539,7 +485,7 @@ test.describe("on a touch screen", () => {
 
     await gesture(
       page,
-      "#fresh",
+      "#top",
       () => tap(page, "#fresh"),
       () => expectQuestions(answers, 1),
     );

@@ -6,10 +6,26 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { buildManifestFromRegistry } from "@traycer/protocol/framework/rpc-manifest";
 import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
+import {
+  DASHBOARD_EPIC_ID,
+  DASHBOARD_NOW,
+  DASHBOARD_TASK_TITLE,
+} from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
   builtInTab,
+  createDashboardHost,
+  DASHBOARD_METHODS,
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
@@ -18,8 +34,16 @@ import {
   resetTaskDashboard,
   type RenderedTaskDashboard,
 } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
+import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
+import { computerLocalHomeRow } from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
-afterEach(resetTaskDashboard);
+afterEach(() => {
+  resetTaskDashboard();
+  vi.restoreAllMocks();
+});
 
 const RELEASES = ownTab("releases", "Releases", []);
 
@@ -50,6 +74,24 @@ async function choose(
   await openMenu(dashboard);
   await dashboard.user.click(screen.getByRole("menuitem", { name }));
 }
+
+/**
+ * Gives the dashboard's row of tabs and controls a width, which jsdom never
+ * lays out. Set it before the dashboard is drawn.
+ */
+function rowWidth(px: number): void {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+    function (this: Element): number {
+      const row = this.querySelector(
+        ':scope > [data-testid="dashboard-tab-row"]',
+      );
+      return row === null ? 0 : px;
+    },
+  );
+}
+
+const inRow = (name: string) => screen.queryByRole("button", { name });
+const inMenu = () => screen.queryByRole("menuitem", { name: "Open in panel" });
 
 /** The edits sent to the computer, one list per request. */
 function watchEdits(dashboard: RenderedTaskDashboard) {
@@ -137,7 +179,6 @@ describe("the dashboard menu", () => {
       "Reset all tabs to default",
       "Copy image",
       "Download image",
-      "Open as tile",
       "Account usage",
     ]);
     await dashboard.user.keyboard("{Escape}");
@@ -152,10 +193,66 @@ describe("the dashboard menu", () => {
       "Reset all tabs to default",
       "Copy image",
       "Download image",
-      "Open as tile",
       "Account usage",
     ]);
   });
+
+  it("holds Open in panel once a dialog's row is compact, and the row does not", async () => {
+    rowWidth(511);
+    const dashboard = await open([builtInTab("work")], "work");
+    expect(inRow("Open in panel")).toBeNull();
+
+    await openMenu(dashboard);
+
+    expect(entries()).toEqual([
+      "Change dashboard",
+      "New tab",
+      "Filter by label",
+      "Rename tab",
+      "Move tab",
+      "Remove tab",
+      "Reset this tab to default",
+      "Reset all tabs to default",
+      "Copy image",
+      "Download image",
+      "Open in panel",
+      "Account usage",
+    ]);
+  });
+
+  it("leaves Open in panel to the row where a dialog's row is wide enough", async () => {
+    rowWidth(512);
+    const dashboard = await open(BUILT_IN_TABS, null);
+    expect(inRow("Open in panel")).not.toBeNull();
+
+    await openMenu(dashboard);
+
+    expect(inMenu()).toBeNull();
+  });
+
+  it.each([
+    { width: 448, state: "wide", changeButtons: 1 },
+    { width: 447, state: "compact", changeButtons: 0 },
+  ])(
+    "offers no Open in panel in a $state tile, $width px wide",
+    async ({ width, changeButtons }) => {
+      rowWidth(width);
+      const dashboard = await renderTaskDashboard({
+        ...DASHBOARD_DEFAULTS,
+        tabs: BUILT_IN_TABS,
+        surface: { kind: "tile", dashboardTabId: null },
+      });
+      // A compact row has no "Change dashboard" of its own.
+      expect(
+        screen.queryAllByRole("button", { name: "Change dashboard" }),
+      ).toHaveLength(changeButtons);
+      expect(inRow("Open in panel")).toBeNull();
+
+      await openMenu(dashboard);
+
+      expect(inMenu()).toBeNull();
+    },
+  );
 
   it("turns off Move left on the first tab, and sends the new place for Right", async () => {
     const dashboard = await open(BUILT_IN_TABS, null);
@@ -381,4 +478,86 @@ describe("Reset all tabs", () => {
       screen.queryByRole("dialog", { name: /^Reset all tabs/ }),
     ).toBeNull();
   });
+});
+
+it("a task made today has no daily bars yet, also when its session does not say when it was made", async () => {
+  const cloudEntry = poolHostDirectoryEntry("wss://pool.test/rpc");
+  if (cloudEntry === null) throw new Error("no cloud entry");
+  const cloud = createDashboardHost({
+    tabs: BUILT_IN_TABS,
+    overrides: {
+      "epic.getTaskContexts": () => ({
+        tasks: {
+          [DASHBOARD_EPIC_ID]: {
+            status: "found",
+            task: computerLocalHomeRow({
+              id: DASHBOARD_EPIC_ID,
+              title: DASHBOARD_TASK_TITLE,
+              recentAt: DASHBOARD_NOW,
+              pinned: false,
+              userId: "dashboard-viewer",
+              createdAt: DASHBOARD_NOW,
+              updatedAt: DASHBOARD_NOW,
+            }),
+          },
+        },
+      }),
+    },
+  });
+  const cloudSpine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: { invalidateHostScope: () => undefined },
+    findHostById: (id) => (id === POOL_HOST_ID ? cloudEntry : null),
+    messenger: new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "cloud-dashboard",
+      handlers: cloud.handlers,
+    }),
+  });
+  cloudSpine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
+  );
+  const newest = buildManifestFromRegistry(hostRpcRegistry);
+  const cloudMethods = [...DASHBOARD_METHODS, "epic.getTaskContexts"] as const;
+  recordNegotiatedHostManifest(
+    POOL_HOST_ID,
+    Object.fromEntries(cloudMethods.map((method) => [method, newest[method]])),
+  );
+
+  // The app's own computer is different and does not know this task's record.
+  await renderTaskDashboard({
+    ...DASHBOARD_DEFAULTS,
+    tabs: BUILT_IN_TABS,
+    methods: DASHBOARD_METHODS,
+    surface: {
+      kind: "elements",
+      elements: (
+        <TaskDashboardDialog
+          epicId={DASHBOARD_EPIC_ID}
+          viewTabId="tab-1"
+          hostId={POOL_HOST_ID}
+          client={cloudSpine.createRequester(cloudEntry)}
+          open
+          onOpenChange={() => undefined}
+          initialTabId={null}
+          sandboxId={null}
+          onSandboxBack={() => undefined}
+        />
+      ),
+    },
+  });
+  const summary = await screen.findByTestId("factory-widget-workSummary");
+  await within(summary).findByRole("slider");
+
+  act(() =>
+    __getOpenEpicRegistryForTests()
+      .peek(DASHBOARD_EPIC_ID)
+      ?.store.setState({ snapshotMeta: null }),
+  );
+
+  expect(
+    await within(summary).findByText("Daily bars start tomorrow."),
+  ).toBeDefined();
+  expect(within(summary).queryByRole("slider")).toBeNull();
 });

@@ -293,6 +293,7 @@ describe("a reveal while an idle catch-up is still pending in its transition", (
 
   /** A transcript that answers `whenLaidOut` only when the test says. */
   const layout: ChatTranscriptLayoutHandle = {
+    placeForOtherView: () => null,
     whenLaidOut: () => {
       let answer = (): void => {};
       const answered = new Promise<"laid-out">((resolve) => {

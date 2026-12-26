@@ -120,6 +120,14 @@ function appliesAfter(to: AppliesTo, places: SkillInUse["places"]): AppliesTo {
   return { kind: "only", places: [...to.places, ...kept] };
 }
 
+/** Where a skill at `places` applies once `to` is written, as the list gives it. */
+export function placesAfter(
+  to: AppliesTo,
+  places: SkillInUse["places"],
+): SkillInUse["places"] {
+  return placesOf(appliesAfter(to, places));
+}
+
 /** The choice as the list's places, so `reachWords` words it as it words a listed skill. */
 export function placesOf(appliesTo: AppliesTo): SkillInUse["places"] {
   switch (appliesTo.kind) {

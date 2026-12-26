@@ -1,8 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type {
   ConnectorServiceActionSnapshot,
@@ -12,6 +16,9 @@ import {
   captureConnectorServicesContinuation,
   useConnectorServices,
 } from "../use-connector-services";
+import { environmentMutationKeys } from "@/lib/query-keys";
+import { WAITING_ACCOUNT } from "@/components/settings/environment/__tests__/environment-connectors-github-test-support";
+import { githubRow } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createOwnEnvironmentAuthRuntime,
@@ -139,6 +146,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   queryClient.clear();
   transport.restore();
@@ -656,5 +664,148 @@ describe("useConnectorServices", () => {
     await waitFor(() => expect(result.current.accessRefused).toBe(true));
     expect(result.current.isViewAllowed()).toBe(false);
     expect(captureSignedIn()).toBeNull();
+  });
+
+  it("reads once a minute for two views of one environment", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    // A second view takes the answer the first one has.
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    route = (url, method) =>
+      url.pathname === CONNECTOR_PATH && method === "GET"
+        ? jsonResponse(200, {
+            connectors: [githubRow([WAITING_ACCOUNT], false)],
+          })
+        : undefined;
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const view = () =>
+      renderHook(() => useConnectorServices(ENVIRONMENT_ID), { wrapper });
+    const first = view();
+    await waitFor(() => expect(first.result.current.data).toBeDefined());
+
+    await pass(30_000);
+    view();
+    await pass(35_000);
+    expect(connectorRequests()).toHaveLength(2);
+    await pass(60_000);
+    expect(connectorRequests()).toHaveLength(3);
+    await pass(60_000);
+    expect(connectorRequests()).toHaveLength(4);
+  });
+});
+
+describe("useConnectorServices' reread", () => {
+  /** Runs a read until the view has heard its answer, a turn after it settles. */
+  async function heard(read: () => Promise<unknown>): Promise<void> {
+    await act(async () => {
+      await read();
+      await new Promise<void>((done) => notifyManager.schedule(done));
+    });
+  }
+
+  async function drawn() {
+    let served = connectorResponse("linear");
+    route = (url, method) =>
+      url.pathname === CONNECTOR_PATH && method === "GET"
+        ? jsonResponse(200, served)
+        : undefined;
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    return {
+      result,
+      serve: (response: EnvironmentConnectorsResponse) => {
+        served = response;
+      },
+      sequence: () => result.current.answer?.sequence,
+    };
+  }
+
+  it("keeps the answer whose rows are as they were, and replaces any other", async () => {
+    const { result, serve, sequence } = await drawn();
+    const first = sequence();
+
+    await heard(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(connectorRequests()).toHaveLength(2);
+    expect(sequence()).toBe(first);
+
+    serve(connectorResponse("slack"));
+    await heard(async () => {
+      expect(await result.current.reread()).toBe(true);
+    });
+    expect(result.current.data).toEqual(connectorResponse("slack"));
+    expect(sequence()).not.toBe(first);
+  });
+
+  it("keeps the rows when it fails, but not when it is refused", async () => {
+    const { result, sequence } = await drawn();
+    const first = sequence();
+
+    route = () => jsonResponse(503, { code: "server_error" });
+    await heard(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(result.current.isSuccess).toBe(true);
+    expect(sequence()).toBe(first);
+
+    route = () => jsonResponse(403, { code: "environment_action_forbidden" });
+    await heard(() => result.current.reread());
+    expect(result.current.isError).toBe(true);
+    expect(result.current.accessRefused).toBe(true);
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("shows no read until one is asked for in its place", async () => {
+    const { result, sequence } = await drawn();
+    const first = sequence();
+    const reads = [deferred<Response>(), deferred<Response>()];
+    let sent = 0;
+    route = () => reads[sent++].promise;
+
+    act(() => void result.current.reread());
+    await waitFor(() => expect(result.current.fetchStatus).toBe("fetching"));
+    expect(result.current.isFetching).toBe(false);
+
+    act(() => void result.current.refetch());
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+
+    for (const read of reads)
+      read.resolve(jsonResponse(200, connectorResponse("linear")));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(sequence()).not.toBe(first);
+  });
+
+  it("leaves a read that was asked for its new answer", async () => {
+    const { result, sequence } = await drawn();
+    await heard(() => result.current.reread());
+    const kept = sequence();
+
+    await heard(() => result.current.refetch());
+
+    expect(sequence()).not.toBe(kept);
+  });
+
+  it("reads nothing while a press on a connector is at work", async () => {
+    const { result } = await drawn();
+    const work = deferred<void>();
+    const press = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: environmentMutationKeys.connectorServiceWrite(),
+      mutationFn: () => work.promise,
+    });
+    const pressed = press.execute(undefined);
+
+    await heard(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(connectorRequests()).toHaveLength(1);
+
+    work.resolve();
+    await pressed;
+    await heard(() => result.current.reread());
+    expect(connectorRequests()).toHaveLength(2);
   });
 });

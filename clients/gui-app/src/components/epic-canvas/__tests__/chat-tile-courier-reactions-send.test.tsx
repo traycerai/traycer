@@ -20,7 +20,10 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  setLegendListScrollContainerScrollHeightOverride,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { NO_COURIER_REACTIONS } from "@/components/courier/courier-reaction-pairing";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
@@ -71,6 +74,7 @@ vi.mock(
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
     const { useSyncExternalStore } = await import("react");
+    const removedProfiles: [] = [];
     return {
       ...actual,
       useProvidersListForClient: (
@@ -83,6 +87,17 @@ vi.mock(
           () => tabProviders.providers,
         );
         return providers === null ? query : { ...query, data: { providers } };
+      },
+      useFollowedAccounts: (
+        client: Parameters<typeof actual.useFollowedAccounts>[0],
+        follows: boolean,
+      ) => {
+        const accounts = actual.useFollowedAccounts(client, follows);
+        const providers = useSyncExternalStore(
+          tabProviders.subscribe,
+          () => tabProviders.providers,
+        );
+        return providers === null ? accounts : { providers, removedProfiles };
       },
     };
   },
@@ -278,8 +293,10 @@ describe("React on a bot's bubble, through the chat tile", () => {
   });
 
   it("sends nothing from the phone's message menu during an install, says why and closes it, and sends once installed", async () => {
+    setLegendListScrollContainerScrollHeightOverride(700);
     pointer.coarse = true;
     await botConversation(REACTIONS_MINOR);
+    await settleLegendList();
     await tapBotBubble();
     const heart = screen.getByRole("button", { name: "Heart" });
     publishClaudeInstall({ status: "downloading", percent: 40 });

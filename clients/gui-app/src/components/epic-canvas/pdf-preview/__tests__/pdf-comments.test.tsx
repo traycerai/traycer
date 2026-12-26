@@ -38,8 +38,18 @@ vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
+// The box's own behavior is another test's subject. What it is told is part of
+// the page commented on is this one's.
+const popover = vi.hoisted(() => ({
+  isOnPage: null as ((target: Element) => boolean) | null,
+}));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
-  AnchoredDraftPopover: () => null,
+  AnchoredDraftPopover: (props: {
+    readonly isOnPage: (target: Element) => boolean;
+  }) => {
+    popover.isOnPage = props.isOnPage;
+    return null;
+  },
 }));
 
 const scope = {
@@ -120,6 +130,25 @@ it("uses the selected text and page coordinates for the comment draft", () => {
       },
     },
   );
+});
+
+it("tells the comment box that the PDF's pages are the page, and its comment controls are not", () => {
+  const page = openComments();
+  const range = document.createRange();
+  range.selectNodeContents(screen.getByText("Revenue forecast"));
+  range.getBoundingClientRect = () => new DOMRect(30, 50, 100, 30);
+  act(() => {
+    document.getSelection()?.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Comment on selected text" }),
+  );
+
+  expect([
+    popover.isOnPage?.(within(page).getByText("Revenue forecast")),
+    popover.isOnPage?.(screen.getByRole("button", { name: /^Comments/ })),
+  ]).toEqual([true, false]);
 });
 
 function pointer(

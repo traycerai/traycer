@@ -77,6 +77,56 @@ describe("chat find coverage message", () => {
 });
 
 describe("chat find adapter", () => {
+  it("cancels a pending confirmation when the pool walk restarts on the same connection", () => {
+    const readIndexHit = vi.fn();
+    const adapter = createChatFindAdapter({
+      tileInstanceId: TILE_INSTANCE_ID,
+      getRows: () => [],
+      releaseRows: vi.fn(),
+      getCoverageMessage: () => "One older message",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+      getPlacement: () => ({
+        ...FULLY_LOADED_TRANSCRIPT,
+        epoch: 1,
+        placeHit: ({ messageId }) => ({
+          kind: "unhydrated",
+          held: false,
+          sortKey: 1,
+          targets: [messageId],
+        }),
+      }),
+      getQueuePauseReasonSupport: () => null,
+      getReaderNavigationGeneration: () => 0,
+      getTopVisibleMessageId: () => null,
+      isOnScreen: () => true,
+      indexDemand: new ChatFindIndexDemandSource(),
+      jumpToIndexHit: vi.fn(),
+      readIndexHit,
+    });
+    const search = { query: "needle", matchCase: false };
+    void adapter.search({ requestId: 1, ...search });
+    adapter.setIndexAnswer({
+      kind: "ready",
+      poolWalk: "before",
+      search,
+      hits: [{ messageId: "old", createdAt: 1 }],
+      pages: 1,
+      more: true,
+      loadingMore: false,
+    });
+    expect(readIndexHit).toHaveBeenLastCalledWith({
+      messageId: "old",
+      target: "old",
+    });
+    adapter.setIndexAnswer({ kind: "pending", poolWalk: "after", search });
+    expect(readIndexHit).toHaveBeenLastCalledWith(null);
+    adapter.dispose();
+  });
+
   it("counts projection matches and reports pending when the row is not mounted", () => {
     const revealMatch = vi.fn();
     const { adapter, setRows } = createChatFindTestAdapter({
@@ -164,6 +214,45 @@ describe("chat find adapter", () => {
       total: 0,
       coverageMessage: "412 older messages are not loaded.",
     });
+  });
+
+  it("keeps loaded pool hits usable without publishing a final count during a search", () => {
+    const { adapter, setRows, setCoverageMessage } = createChatFindTestAdapter({
+      tileInstanceId: "tile",
+      revealMatch: vi.fn(),
+      reconcileMatch: vi.fn(),
+      clearReveal: vi.fn(),
+      getMountedMessageRoot: () => null,
+      getMountedUnitRoot: () => null,
+    });
+    setRows([testRow("row-1", "unit-1", "alpha")]);
+    setCoverageMessage("412 older messages are not loaded.");
+    const search = { query: "alpha", matchCase: false };
+    void adapter.search({ requestId: 1, ...search });
+    adapter.setIndexAnswer({ kind: "pending", search });
+    expect(adapter.getSnapshot().status).toBe("ready");
+    adapter.setIndexAnswer({ kind: "pending", search, poolWalk: "checked" });
+    expect(adapter.getSnapshot()).toMatchObject({
+      status: "searching",
+      total: 1,
+      activeUnitId: "unit-1",
+    });
+    const answered = {
+      kind: "ready" as const,
+      search,
+      poolWalk: "checked",
+      hits: [],
+      pages: 1,
+      more: true,
+      loadingMore: true,
+    };
+    adapter.setIndexAnswer(answered);
+    expect(adapter.getSnapshot().status).toBe("searching");
+    adapter.setIndexAnswer({ ...answered, loadingMore: false });
+    expect(adapter.getSnapshot().status).toBe("partial");
+    adapter.setIndexAnswer({ ...answered, more: false, loadingMore: false });
+    expect(adapter.getSnapshot().status).toBe("ready");
+    adapter.dispose();
   });
 
   it("reads a found match as ready, with the caveat until the window completes", () => {

@@ -52,7 +52,7 @@ modal on that section over the page beneath (`showSystemModal` in
 it into the Settings tab, marked `openedAsTab` (`useSystemModalPromotion`):
 while that tab is open, every way into Settings selects it instead of the
 modal (`systemTabHeldAsTab`), and the strip shows it as a row above the
-task list's header, under Home, drawn like a task row (`SideSystemTabRow`).
+task list's header, drawn like a task row (`SideSystemTabRow`).
 The routes are that tab's and the phone's Settings page. A new section must
 be added in BOTH places - the route file under `src/routes/` AND the modal
 `switch` - or the modal renders a blank pane for that section.
@@ -85,7 +85,7 @@ content, not by taste.
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
   collection of like things (Providers, Model routing) or too long to scan in one scroll
-  (Customization). It shows one area at a time, so it costs a click per
+  (Appearance). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
 
@@ -94,6 +94,7 @@ Two rules for a stacked page:
 - **A group holds at least two rows.** A heading and a border around one row
   is a container, not a group, and a page of them reads as nested boxes with
   small titles. Danger Zone is the exception, because its tone is the point.
+  Beta is another, because its heading is what marks the row as unfinished.
   So are the Skills page's Settings tab's groups, whose rows come and go with
   the repositories, and whose "Traycer's skills" says its count in its heading.
 - **Detail appears when a setting is being changed.** A long choice is a
@@ -163,8 +164,7 @@ While this computer runs its own settings, the move's own invitation stands
 there instead, once, under an id of its own (`MOVE_INVITATION_TOAST_ID`), in
 the move card's words: "Move this computer to Personal" · "So your settings
 follow you to every computer and sandbox." · Move to Personal · Later, through
-the import announcement's `ActionToastContent`. On a fresh install Home is
-hidden, so this is where a new person first meets the move. Only the person
+the import announcement's `ActionToastContent`. Only the person
 takes it down - a status that stops naming a move does not, and the reminder
 never stands in its place. The answer is kept on the
 desktop in its own flag (`moveInvitationAnswered`), not the reminder's, so
@@ -177,14 +177,6 @@ while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is
 answered (`useMoveAskHoldsAnnouncements`); otherwise following the invitation
 would open the sheet under an announcement at the toaster's corner.
-
-The Home tab draws the checklist itself, above its task sections
-(`home-focus/home-getting-started-section.tsx`), from the same cards
-(`onboarding/getting-started-cards.tsx`) and the same count
-(`onboarding/getting-started-checklist.ts`) as this panel. The Home copy is
-denser, steps between whole rows (4 / 2×2 / 1) off its own container width,
-and carries no search anchors, so the reveal still lands on the Settings card
-when both are mounted. Once every card is complete it is gone.
 
 ## Search
 
@@ -291,7 +283,7 @@ predicates; it never imports the assembled index or the search consumer.
 generates a search entry for each region from the region registry, with its
 surface as group. `settings-search-entries.ts` appends these entries to the
 collections. A region result carries a region target rather than an anchor;
-selecting it opens Customization's Layout tab, selects the corresponding
+selecting it opens Appearance's Layout tab, selects the corresponding
 section, opens the row and reveals it. Only **Customize layout** opens the
 editor. `region-entries.test.ts` checks the targets against the registry.
 
@@ -401,7 +393,8 @@ different answers:
   only once a terminal has printed a local URL; the start page's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
-  which exist only for providers the watched host has reported) —
+  which exist only for providers the watched host has reported; Voice for
+  calls, which renders only while the server offers voices for calls) —
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
@@ -576,7 +569,8 @@ to join.
 
 - **Voice input** (`voice-settings-section.tsx`) - hidden only where the app
   has no recognizer of its own (`IRunnerHost.deviceDictation`), where the
-  build refuses dictation.
+  build refuses dictation. **Voice for calls** beside it does not follow it: a
+  phone that cannot dictate still takes calls.
 - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`) - the
   setting's only consumer, `PreventSleepController`, holds an OS power-save
   blocker through the desktop power bridge, and `resolveDesktopPowerBridge`
@@ -593,7 +587,7 @@ to join.
   modifier legend under the page goes with it. Tile placement stays.
 - **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks, Buttons by the task title and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
-  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Customization, below).
+  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Appearance, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -699,7 +693,7 @@ Supporting pieces, all viewport-agnostic where possible:
   control wrapper and the control is one level down - a percentage width
   there has no definite containing block and shrink-wraps to the content it
   was meant to widen.
-  Customization's theme tiles use a container query: at `md` and up, two
+  Appearance's theme tiles use a container query: at `md` and up, two
   columns begin at 28.75rem; phones and narrower sections use one. The tile's
   picker truncates long names; its list wraps names between words and truncates
   a single unbroken word.
@@ -1010,7 +1004,7 @@ computer it sits under the host picker; if it follows you it sits under
 Personal; if it is about your account rather than your settings it sits under
 Account; the rest is the app itself.
 
-- **Application** - General, Customization, Browser, Opening behavior, Sounds
+- **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
@@ -1031,9 +1025,7 @@ Account; the rest is the app itself.
   everywhere stops each of them first, one in use too, ending its running
   work, which the verification dialog says, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
-  person's own that are only being created or waking among them. Above the
-  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
-  **Unlink**, the same on every environment and only while they are linked.
+  person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
@@ -1072,9 +1064,10 @@ Account; the rest is the app itself.
   `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
   Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 - **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
-  directly under Hosts, for every pick. It shows one host's worktrees and
-  names that host in its description, and on a phone in the scope line too.
-  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  directly under Hosts, for every pick. The header names the host in the
+  picker or, when there is no picker, in the description. This keeps the
+  picker in place when the name changes. Phones also show the host in the
+  scope line. The picker (`panels/worktrees-panel-shell.tsx`) lists
   the picked environment's hosts, agent sandboxes included. The choice is the
   same host scope Hosts uses (`useHostScope`), so each page opens on the host
   the other showed. Picking a sandbox does not wake it. With no other host to
@@ -1350,14 +1343,29 @@ The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
 custom** beside its title. **Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
-for every other service, filtered by category; a search looks through both parts
-and every category. The words and the order of the services are the dashboard's
+for every other service, filtered by category. A switch that stays in sight
+shows one part at a time, with each part's whole count. Where only one part
+holds anything, that part shows under its heading and there is no switch. A
+search looks through both parts and every category, and shows both under their
+headings. The words and the order of the services are the dashboard's
 too, so they live in `protocol/src/environment/connector-list.ts`.
+The switch opens on **Your connectors** when there is one. After that the person
+moves it, or a connector they are busy with does (`connector-list-parts.ts`):
+connecting or saving one opens **Your connectors**, and one that is cancelled or
+dismissed back into a tile opens **Add a connector**. Coming back from GitHub
+opens the part with its row, also over a part the person opened meanwhile.
+GitHub has a row for as long as it holds an account, in whatever state, or its
+list of accounts is open. Both parts stay mounted.
+Each service's mark, its size and what it sits on come from the one table in
+`connector-mark.tsx`, wherever a mark is drawn.
 A row is a mark, a name, one line on how it stands, and what can be done now; the
 rest is in its ⋯ menu, which is absent where it would hold nothing. Rows that
 need the person come first (`connector-list-model.ts`). Pressing a tile connects:
 the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
-back when it is cancelled, dismissed or disconnected.
+back when it is cancelled or dismissed. A connector that is disconnected or
+removed leaves focus on the open tab, or on its tile where it was the last.
+Moving focus never scrolls by itself: only what a press of the person's (Done,
+Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
@@ -1366,13 +1374,21 @@ says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
 until **Save changes**. There is no shared Mixed switch. Reading never changes a
 toggle. Each provider keeps its existing cache and discovery polling.
-GitHub's row (`github-list-row.tsx`) has a line for each account, with that
-account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
-account or connects another one. A signed-in Teams row adds **Add to a team**,
+GitHub's row (`github-list-row.tsx`) has a line for each account
+(`github-account-line.tsx`), with **Change repositories**, **Agents** and
+**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
+GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
+without a browser. A person has one GitHub user per environment: GitHub's own ⋯
+switches or unlinks theirs, after a question that says what goes with it
+(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+(`stores/settings/github-accounts-store.ts`), so it goes on when the page
+closes; the view in front asks its questions. Every line's words and buttons
+come from the protocol's `github-account-view.ts`, which the dashboard shares.
+A signed-in Teams row adds **Add to a team**,
 which opens Microsoft Teams, beside Reconnect until the row is connected. After
 that press the page rereads the services on each return to the app until Teams
-is connected. It does the same while a GitHub account is suspended, but a Connect
-view doesn't.
+is connected. It does the same while a GitHub account waits for something on
+GitHub's own page, but a Connect view doesn't.
 Disconnect asks first and ends the sign-in; for a pasted credential, or a server
 that needs none, it removes the server, or disconnects the whole service where
 its events are connected. Someone who can't change connectors sees tiles that
@@ -2202,19 +2218,24 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   settled the current shape. Groups are ordered by frequency and risk
   (most-touched first, destructive last), not alphabetized; row internals,
   controls, and confirmation flows are unchanged from before either reorg.
-  - **Chat & composer**: Voice input (`voice-settings-section.tsx`), Quote
-    reply on text selection, Steer with Cmd/Ctrl+Enter (toggles the fixed
-    chord's mid-turn-steering semantics - stays out of Keybindings, which is
-    for rebinding). `Pin context usage breakdown` used to sit here and now
-    lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
+  - **Chat & composer**: Voice input and Voice for calls
+    (`voice-settings-section.tsx`), Quote reply on text selection, Steer with
+    Cmd/Ctrl+Enter (toggles the fixed chord's mid-turn-steering semantics -
+    stays out of Keybindings, which is for rebinding). `Pin context usage breakdown` used to sit here and now
+    lives in **Appearance › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
       no alias for it (nothing stores an anchor token, so there is nothing an
       alias would redirect).
+    - **Voice for calls** lists the voices the server offers now, after a
+      choice to follow the server's default (stored as `null`). A chosen voice
+      the server stops offering stays the choice: the row says which voice
+      speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
+    Agent feedback, Archive idle agents automatically, Ask before archiving a
+    bot and Ask before deleting a bot. The first five were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2223,7 +2244,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
       hidden in the mobile app - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
-      answers now come from ONE switch, Customization ▸ Layout ▸ Usage and resources ▸ Resource monitor
+      answers now come from ONE switch, Appearance ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
       no sidebar or task-navigator chips, and no `resources.subscribe` stream
       at all. The sidebar chips have no control of their own and never moved
@@ -2327,6 +2348,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       its in-flight save. The client never schedules archiving: the
       host's sweep does, and a task nothing holds open is swept when a host
       next opens it, which is why the copy makes no wall-clock promise.
+    - **Ask before archiving a bot** and **Ask before deleting a bot**
+      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      way back from "Don't ask again" in those two windows. On by default, and
+      kept for each person on this device.
+  - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
+    `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
+    default). Off, her row is drawn only while a tab of hers is open
+    (`useTracyDrawn`), and the layout form, its search, Find and its previews
+    leave the `tracyTab` region out (`isTracyTabRowAvailable`) while keeping the
+    choice made for it. Turning it off closes her open tab in every window
+    (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
 "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one
@@ -2564,11 +2596,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   to all categories, including browsers; browser-specific controls live in
   Browser. `settings-enum-select.tsx` supplies the shared accessible select.
   Existing store keys and their legacy migrations remain unchanged.
-- `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
+- `Appearance` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
   has three tabs and a master-detail section list (`settings-master-detail.tsx`).
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
-  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Composer, and
-  Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
+  Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
+  and Usage and resources; Start page & tools holds Start page, Terminal, Diff viewer,
   and Worker office. Each list item and tab has a second line. The card's width
   controls when the list becomes a select and the tab details hide; below `md`
   the pane scrolls as one page. Visited tabs stay mounted; an unvisited tab's
@@ -2904,10 +2936,16 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
-    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
-    A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
+    Then **`Side tab view`** (`arrangement.sideTabView`: Tabs only, the default, or Tabs, bots and threads), drawn as two pictures of the list from the real rows and the sample agents.
+    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this." - and `Side tab view` while they sit at the top - "Set Placement to Left or Right to use this."; each stored value is kept.
+    `Side tab view` is the one Tabs row the installed mobile app draws, and it is live in the phone layout whatever Placement is: that layout always lists its tasks at a side.
+    The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
+    Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
+    The collapsed rail groups its tiles in sections and nests nothing.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
+    Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
+    Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.
     Composer opens with **`Toolbar style`** (`model.toolbarStyle`, Flat or Bordered, drawn as the real buttons): it styles every toolbar button, so it is an area row rather than a detail of the Model region it is stored on (C3).
     Usage and resources opens with **`Status bar on small screens`** where the phone layout is drawn (see Responsive Behavior).
     The docked inspector draws the same rows; both write one recorded gesture and revert against the shipped arrangement.
@@ -2915,11 +2953,11 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The installed mobile app withholds every desktop-layout row; a narrow browser tab keeps them with "Applies on wider windows.".
     The Tabs card was called "Top bar"; its id is still `topBar`, and search still finds it by "top bar" and "title bar".
     Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
-    Only the top strip draws Home, left of the tabs, so its row says "When no task is open", true at every placement: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
-    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
+    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows), the Microphone and Call on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels.
     While General > Voice input is off, the Microphone row is dimmed and disabled with "Turn on Voice input in General settings to use this." (C4).
+    The Call row is always live and says "Shows in a bot's chat when calls are available.": no setting decides that. Hidden takes away the button alone; a running call keeps its row in the message box.
     Context usage opens with Pin breakdown, then under it Chip style (disabled while pinned) and Breakdown rows (disabled while not pinned); its state word is "Pinned" while pinned (C1).
     In the phone layout the Minimap row says "Shows on wider windows with a mouse.", once: its Side row adds nothing of its own. The installed app has no Minimap row.
     On the rail, Bots and the last panel shown cannot be hidden or set to Auto ("Bots always stays shown." and "One panel always stays shown.", the rail menu's rule too), and a stack row is dimmed while fewer than two of its panels are shown (T3).
@@ -3112,8 +3150,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`DiffLineDeltas`, shared with the panel).
     `Shown / Hidden` only for a control whose job has a second route: paste and
     drag-drop attach images, and the dictation chord starts voice input
-    (`Hidden` here is NOT `voiceInputEnabled` off). There is no compact
-    button: a conversation is compacted with `/compact` in the composer.
+    (`Hidden` here is NOT `voiceInputEnabled` off). Call is the one exception:
+    nothing else starts a call, but a call costs credits while it is on, and a
+    person who never calls should not have to keep the button. There is no
+    compact button: a conversation is compacted with `/compact` in the composer.
   - **Which pill is open is per CHAT, and is never written back.** `Chip` says
     how a chat OPENS; one glance at a folded row must not redefine that for
     every chat, so what the user opened is a glance rather than a preference.
@@ -3209,11 +3249,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       A HIDDEN panel drops out of its stack for display only - the rest stand
       as a smaller stack, or alone, on the rail and in the body, and showing the
       panel again puts it back.
-      A member joining a stack opens with its section showing: the collapse
-      flag outlives the stack, and a panel standing alone draws no chevron that
-      could clear it (L-170).
-      The last expanded member can never be collapsed, because a collapse hands
-      its space to the members still open.
+      A member joining a stack opens with its section showing, whatever its
+      collapse flag said before the join (L-170).
+      Every section can be collapsed, the last open one and a panel standing
+      alone too. A collapse hands its space to the members still open; with
+      none open the column is headers over empty space, and each header's
+      chevron opens its section again.
       `railDisplayEntries` (`lib/layout/rail.ts`) is what every rail SURFACE
       walks - the icon column, the sample scene's copy and the preset card's
       miniature - so the capsule rule and the hidden-member rule are written
@@ -3274,418 +3315,6 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       A rail region's three-state `shown` maps onto the sparse show/hide map the
       sidebar already reads: `auto` leaves the panel absent from it and therefore
       on its own presence rule.
-  - **Home tab behaviour** - NOT a group on this page, and Home now owns no
-    Settings row on it at all (`Home tab` above is the switch that draws the
-    tab, not a preference about what is on it). Recorded here because this is
-    still where a reader goes looking for how the page reads
-    (`components/home-focus/`, `lib/home-focus/`).
-    - **Home is ONE reading, and it is the task list.** It offered two behind
-      an in-page `Focus | Tasks` switch: a flat page of four sections with a
-      task column, and the same activity grouped under its tasks. The flat one
-      is gone, and so are the switch, `layout-store.home.view`, its setter and
-      the `layout.home.view` analytics id. Two readings of one page is a choice
-      the reader has to make before they can read anything, and the flat one
-      lost: four sections plus a task column is more to hold than a list of
-      tasks, and every row on it had to name its task because nothing above it
-      did. The persisted `view` is READ PAST rather than migrated - one reading
-      means there is nothing for the old value to select, and the next write to
-      the slice drops the key.
-    - **Two sections, and a task is in exactly one.** `NEEDS YOU · N` leads,
-      then `RUNNING · N`. A task is in Needs you when it has an unresolved
-      prompt row OR the host's `needsYou` indicator with no row paged in yet
-      (`taskGroupNeedsYou`); everything else with a group is Running. There is
-      no flat prompt list any more, and that is the same de-duplication the
-      rest of this page is built on: a task waiting on an approval used to
-      appear twice, once as a prompt row and once as a task row, in two
-      vocabularies, with two counts that did not explain each other.
-      `selectTaskSections` partitions BEFORE the host split, never after -
-      `splitTaskGroupByHost` files a prompt under the machine it was raised on
-      and drops it from the others, so a two-host task with one prompt would
-      otherwise land in Needs you under one machine and Running under the
-      other.
-    - **Home has ONE spacing**, the comfortable one, and no setting that bends
-      it. A `Home density` segment offered `Comfortable | Compact` here, where
-      `Compact` tightened the desktop row (`p-3` → `p-2`, chip gap with it) and
-      restored every tightened utility under `pointer-coarse:` so a phone kept
-      the hit area sized for a thumb. The two read almost identically on
-      screen (user ruling, 2026-09-12: "I can hardly see any difference in
-      both. Remove it."), so the row went, and with it the whole
-      `layout-store.home` slice, the `layout.home.density` analytics id, and
-      the `data-density` attribute the rows carried. `ROW_CLASS` /
-      `CHIP_ROW_CLASS` (`home-focus-row-style.ts`) are now plain constants -
-      the same class strings Comfortable emitted. The `pointer-coarse:` touch
-      chrome rode the base class throughout and is untouched. A persisted
-      `home` slice is read past rather than migrated and the next write to any
-      layout preference drops it, exactly as the older `home.view` was.
-    - **Nesting is task → chat → the chat's own work, and stops there.** Level
-      one under a task is its CHATS, each with its own status cell. Level two is what that chat owns: the
-      prompts raised in it, the background jobs whose `chatId` is it, and the
-      browser tabs it is driving. A chat agent's id IS its chat id, which is
-      what lets all three be looked up in one map of agent ids. The third level
-      is the whole point of the change: a monitor listed BESIDE the chat
-      running it had to name its parent to make sense - `10min heartbeat · in
-Greeting and Introduction` - so the page read as a monitor name followed
-      by the conversation it was in, and the conversation's name appeared
-      twice, once as a row and once as a suffix. Under the chat, the structure
-      says it and the row is just the job.
-    - **Parentage does not take a level; work does.** An agent another listed
-      agent started stays beside it and says `via <parent>`, because the indent
-      under a chat is spoken for by that chat's own work. Anything whose owning
-      chat is not a row here hangs off the TASK at level one and keeps the
-      context that says where it lives: a job in a chat this window cannot
-      place keeps `· in <chat>`, a browser hand-off (which names a session and
-      a tab, never a conversation) keeps its tab title, an undriven tab keeps
-      neither. A child row never says `· in <task>` - the row above it already
-      did.
-    - **`selectTaskGroupBody` runs LAST, at the render site, and that is a
-      requirement rather than a convenience.** The chat set narrows twice after
-      a group is built - the cold-task rule drops every chat, and the host
-      split keeps one machine's - and every relationship in the body is a claim
-      about the rows beside it. A `via` naming a parent that is not there, or a
-      job nested under a chat that was filtered out, is worse than the flat
-      list it replaced. Pairing them after both narrowings makes that
-      impossible rather than merely fixed: there is no earlier value to go
-      stale. `FocusTaskGroup` therefore carries flat `agents` / `jobs` /
-      `browsers` / `prompts` and no parent links at all.
-    - **A cold task is one summary row.** Agent titles only exist for epics
-      mounted in this window, so a cold task contributes no chat rows: a list
-      of rows all called `Agent` said nothing the count does not, and the user
-      asked for the single row back. It reads `● n agents running · not open
-in this window` (`○ … background` when none is mid-turn) beside its
-      `Stop all`, keeps a disclosure only for prompts, jobs and pages this
-      window can still see, and hangs those off the task at level one. A cold
-      task that is in Needs you on the indicator alone shows the attention
-      glyph and nests no prompt - there is no row to nest. Nested chat rows
-      appear once the task is open here and names are known; the
-      `CircleDashed` glyph is for the rarer MOUNTED agent whose projection has
-      no surface yet.
-    - **Badges count the WHOLE subtree** (`taskGroupCounts`): `N need you`
-      (loaded prompt rows), `N active` (mid-turn agents), `N bg` (jobs at any
-      level), `N browsers`. They are read off the group's flat lists rather
-      than off the body, which is the same numbers by construction - the body
-      only redistributes rows across levels, it never adds or drops one.
-      Every badge is omitted at zero. `N bg` renders only where this window can
-      SEE the task's background - the warm-chat set the jobs come from, never
-      `mountedHere`, which is the wider "has a live Y.Doc projection here" and
-      would read `0 bg` at a task whose chats were simply never opened. `N
-browsers` is omitted at zero for a sharper reason still: that plane is
-      mounted-only, so a zero would mean "no coordinator in this window", which
-      is not a fact about the task.
-    - **Stop, per level.** The task row keeps `Stop all` (`Stop all on <host>`
-      under the host split), cascading over that task's - that host's - agent
-      ROOTS, once each. A chat row that is a real agent run carries its own
-      `Stop`, gated by `FocusAgentRow.stoppable` and routed to the agent's own
-      host. A chat that is idle and merely PARENTS its jobs (`○ background`
-      with jobs beneath) has no stop of its own: the work is those jobs, each
-      of which carries one, and a stop on the conversation would be a bigger,
-      vaguer version of the button one line down. A background-tier chat with
-      NO job row here is a different thing - a run this window has no durable
-      row for - and keeps its stop, or the page would offer no way to end it.
-      Browser rows have none in any case.
-    - **`selectTaskGroups` unions THREE sets**, and must: `model.tasks` covers
-      epics with a running agent, `model.background` covers epics with a warm
-      chat, `model.browsers` covers epics with a live page, and the three are
-      not nested. There is no Background or Browsers section to catch a row
-      whose epic is not a task row, so an intersection would drop it silently -
-      and on an account whose only activity is a dev server, or a task left
-      open at a page, the page would be blank. A durable shell in an idle chat
-      is therefore a group of its own, with `N bg` and no `N active`.
-    - **A prompt no group could carry stays in Needs you as its own row.** The
-      flat list is gone, and three things can leave a prompt unplaced: an
-      approval whose payload carried no epic id (they are optional on the
-      wire), an epic with a pending prompt and no running agent, warm chat or
-      open page to make a group out of, and the host split's own per-host
-      prompt filter. The header bell counts these same prompts, so a prompt
-      the page cannot show is a bell reading `1` over a page showing nothing. The
-      leftovers are computed FROM the rendered slices rather than from a second
-      guess at the same rule, which is what makes that impossible instead of
-      merely unlikely; they render last, with `· in <task>` restored, since
-      nothing above them says where they are.
-    - **A section's heading counts the rows it lists at its TOP level** - task
-      groups plus any unplaced prompt rows - and the summary segment reads the
-      same number, so the two can never disagree. `NEEDS YOU · 2`, and any
-      coverage caption is a block-level `<p>` on its own line beneath it. Two
-      independent limits can bind Needs you - how far the notification feed
-      reaches (`this host only`) and how far the window-local background plane
-      does - so they get a line each rather than a separator between them.
-    - **Disclosure is one store above both sections** (`useTaskDisclosure`),
-      never row-local state, and the section split is why. Answering a task's
-      last prompt moves it from Needs you to Running, which unmounts its `<li>`
-      from one subtree and mounts a new one in the other - a React key is
-      stable within a parent, not across two - so a row the user had just
-      opened collapsed at the exact moment they acted on it. Entries are keyed
-      by epic AND host, so two machines' shares of one task open
-      independently; that key survives a section move, because prompts never
-      open a host group of their own and answering one therefore cannot change
-      which hosts a task is split across. Choices are pruned when their row
-      leaves the page, which keeps the self-pruning the row-local state gave
-      for free: a task that comes back comes back at the page's default.
-    - **Every task starts collapsed, whatever the page holds.** There used to
-      be a count-based default - three or fewer tasks in total opened
-      themselves, latched on the first frame that had any - and it went for
-      two reasons: the user asked for no auto-expand, and a default that
-      depends on how many rows happen to be running is a page whose shape
-      changes for reasons the reader cannot see. The section headings already
-      say how much is there, and the twisty is one click. The only disclosure
-      state is the rows the user has touched this session, pruned DURING
-      render rather than from an effect - the supported shape for state
-      derived from props, and idempotent, so the immediate re-run finds
-      nothing stale left. Chat rows have no second disclosure: hiding a
-      monitor behind another click would make finding it a two-gesture job on
-      a page whose whole purpose is one glance.
-    - **No row carries a trailing `Open`**: the row body already spans the card
-      and opens the same thing, so the second control was one extra tab stop
-      per row announcing a verb the row had already offered. Stop / Stop all
-      stay.
-    - **Icon vocabulary is row-level only; section headings stay text**, which
-      is what keeps the screen-reader heading outline a list of names rather
-      than of glyphs. Agents read off `EPIC_NODE_ICONS` (chat
-      `MessageSquare`). `Terminal` means "a shell", so a managed command is
-      `Terminal`; a background item uses the chat Background panel's own
-      per-kind map, shared through `lib/chat/background-kind-icon.ts` rather
-      than restated, so a sub-agent is a `Bot` in both places. Prompts keep the
-      notification tone glyphs. Colour is derived state only - there is no
-      colour setting here and no identity palette.
-    - **One row grammar, everywhere**:
-      `[kind icon] [item name] [· in <context>] … [status] [actions]`
-      (`home-focus-row-parts.tsx`). The item name is what the row IS - the
-      prompt's text, the agent's name, the job's name - in `text-foreground`;
-      everything after it is muted CONTEXT, each part truncating on its own.
-      Two names are never concatenated: the row that produced this rule read
-      `General Conversation History 10min heartbeat`, a task and a monitor with
-      a space between them and nothing saying which was which.
-    - **One status column** (`focus-row-status.ts`): a `size-2` dot in the
-      state tone, the state word, and `· <duration>` where the model has a
-      timestamp. `needs you` is warning-toned, `turn` / `running` carry a
-      primary dot, `background` / `waiting` a hollow muted one; every WORD is
-      muted except needs-you, because a column of coloured words is a column
-      nobody scans. The mid-turn tier PRINTS as `running` (`focusTierWord`,
-      `focus-row-labels.ts`) everywhere Home spells it - the status cell, the
-      cold-task summary, the Stop-all list - because `● turn` read as a noun
-      with no verb; the `turn` state, the wire field and the `tier` union keep
-      their names. `background` is unchanged: it matches the Background panel,
-      the chip and the `N bg` badge. Agents have no start time on the activity plane, so their
-      cell shows the word alone rather than an invented duration. `held` is a
-      RESERVED slot in the registry - real in the vocabulary, unreachable from
-      today's rows, because no field carries the flag and inventing one is new
-      data.
-    - **It is a column because the track is fixed**, not because each cell is
-      right-aligned (`ROW_STATUS_CELL_CLASS` / `ROW_ACTIONS_CELL_CLASS` in
-      `home-focus-row-style.ts`). Every row in a section reserves both
-      right-hand tracks whether or not it has anything to put in them - the
-      prompt row with nothing to stop still spends the width a `Stop all` takes
-      two rows below it, and so does the idle chat row with no stop of its own.
-      Without that, `Stop all` is wider than `Stop` is wider than nothing and
-      the column staircases down a section of mixed rows, which is the one
-      thing it exists not to do. Nested rows use the same tracks: a nested list
-      is indented on its LEFT only, so its right edge is the parent's - which
-      is what lets a third level exist without a third set of columns. These
-      are deliberately fixed widths against the fluid-sizing rule, on the same
-      argument as the status-bar preview's `w-[480px]` - a column track's whole
-      job is to NOT adapt to its content, and a label that outgrows one
-      truncates rather than moving the column. The cell's content is
-      LEFT-aligned inside that track, which is what freezes the dot and the
-      word: right-aligning pins only the cell's right edge, so a row carrying
-      `· 41m` pushes its word left of a row carrying none. `tabular-nums` keeps
-      a ticking duration from rewidthing itself; it was never what held the
-      word still. The status cell is a DOM sibling of the body button so it
-      stays out of that button's accessible name, but it is unpositioned and
-      therefore still under its stretched overlay - by design, since everything
-      that is not a control opens the row.
-    - **The status cell's trailing slot has two clocks, and the row decides
-      which.** A prompt row's `· 5m` is an AGE (`RowStatusDuration`:
-      `formatCompactRelativeTime` on the shared 60s clock) - how long a
-      question has sat unanswered, where nothing changes second to second. A
-      running shell's `· 42h 47m 13s` is a CLOCK (`RowStatusElapsed`:
-      `useElapsedSeconds` + `formatClockDuration`, a 1s tick confined to that
-      leaf) - the same reading the chat's Background panel prints for the same
-      shell, because a watcher that reads `42h 47m 13s` in the panel and `1d`
-      on Home is one fact in two vocabularies. Agent rows and in-turn
-      background items print neither: neither plane carries a start time.
-    - **The duration hides on a narrow ROW, under Compact only.** An
-      `@container` on the section and `@max-sm:hidden` on the duration, not a
-      viewport breakpoint: a slim Home tile inside a wide window is exactly the
-      case a viewport query gets backwards, and Comfortable's contract is that
-      it never drops the duration at any width. The state word always survives.
-    - **The disclosure twisty needs `z-10`, not `relative`.** `ROW_BODY_CLASS`
-      carries `before:absolute before:inset-0` and the body button is
-      unpositioned, so that overlay's containing block is the ROW and it
-      stretches across the twisty too. Overlay and twisty would then both be
-      `z-index: auto` positioned boxes painted in TREE ORDER, and the overlay
-      belongs to the later sibling - so it paints last and swallows every click
-      on the twisty. `RowActionsCell` gets away with bare `relative` only
-      because it comes AFTER the body button. Any control placed before it
-      needs the real stacking level.
-    - **Summary line** above the sections, reading `2 need you · 4 running`.
-      Each segment is a button that scrolls to its section and moves focus onto
-      it (the sections are `tabIndex={-1}` regions with `scroll-mt-4`, so a
-      screen reader hears the heading on arrival). Zero segments are omitted;
-      all-zero is the empty state instead. Both counts come from the sections
-      the page actually mounts, so a segment can never point at a region that
-      is not there - the defect the old `background` segment had under the
-      Tasks view, where the click found no element and did nothing at all.
-    - **Sections render a list of row GROUPS** - one unlabelled group when the
-      page names a single host, and one per machine when it names several. The
-      unlabelled shape renders its `<ul>` directly under the section with no
-      wrapper, so a single-host install's DOM is unchanged by host grouping
-      existing; a labelled group brings its own box.
-    - **Host grouping is automatic and has no setting**
-      (`focus-host-groups.ts`, `use-home-host-groups.ts`). It turns on only
-      when the model's rows name MORE THAN ONE host, counted across the whole
-      page rather than per section - headings appearing in Running and not in
-      Needs you would leave the reader working out why. A row with no host
-      of its own RESOLVES to the active host before anything is counted, since
-      that is where its stop would be sent; without that, one unresolved row
-      would split a single-host page into two groups that are the same
-      machine. Every task in the model is a group now, so the host set counts
-      every task's agents - there is no presentation rule left that could hide
-      a row and leave a heading with nothing to explain it.
-    - **Ordering is active host, then registry order, then the rest by id.**
-      The active host leads because it is what the user is working on and what
-      an unnamed row resolved to; registry order follows because it is the
-      order the same machines appear in everywhere else in the app, and a
-      second ordering for this one page would make two lists of the same hosts
-      disagree. An `<h3>` carries the host's label (its id when the registry
-      has none - ugly and honest), its own count, and an `active` pill on the
-      one; the section keeps its total above them. Rows under a heading DROP
-      their origin-host pill, which would otherwise repeat the heading on every
-      line - `HomeHostGroupedContext` and its `useHomeHostGrouped` hook carry
-      that, because the answer belongs to the section and the pill is several
-      components down. The context says "a heading above this row already names
-      its machine", so the ONE group that has no heading - the unplaced-prompt
-      tail - re-provides it as `false` and keeps its chips. Reading the page's
-      grouping flag there instead left a remote orphan prompt with no host
-      attribution at all, on the one row where nothing else could supply it.
-    - **Grouping is by the ROW's own host, never by its task.** An epic is
-      cloud-homed and can be worked from several machines at once, so a task has
-      no single host to be filed under - asking for one answered `null` when its
-      agents disagreed, and `null` resolved to whichever machine the user
-      happened to be sitting at. So prompts group by origin host, agents by
-      their own `hostId`, jobs by their chat's, tabs by their session's. A task
-      worked from two machines appears once under EACH
-      (`splitTaskGroupByHost`), holding only that host's agents, jobs, pages and
-      prompts, with that host's counts; its `Stop all` reads `Stop all on
-<host>` and cascades over that host's roots only, and the label is per
-      TASK rather than per bucket - an A-only task beside an A/B one is not
-      split and must not claim to be. `FocusAgentRow.stoppable` exists for the
-      re-fold: the task's own flag is `every` over ALL agents, so a reachable
-      host's row would otherwise inherit an unreachable sibling's refusal.
-    - **A row is never dropped for having no host.** With no active host to
-      resolve against it lands in `UNKNOWN_HOST_ID`, whose group sorts last and
-      reads `Unknown host`, so a section's groups always sum to its heading. The
-      bucket is not a machine, so it never turns grouping on by itself.
-    - **A cold agent's host has a precedence, and a cloud slice is not in it.**
-      Resolved identity first; then the cloud index (`coldEpicHostIds`, from
-      `chatHostIds`); then the key of the slice that reported the agent, but
-      ONLY when that slice is `servedBy: "local"`; otherwise unattributed. The
-      restriction is the whole point: a slice's key is the host its STREAM was
-      opened against, and a cloud-served slice is that host answering for the
-      whole FLEET, so host A's slice carries host B's agents verbatim and its
-      key names the wrong machine confidently. A `local` slice is one host
-      answering about itself.
-    - **Unattributed is a state, not a `null`.** `FocusAgentRow.hostUnattributed`
-      exists because `hostId === null` has two causes: a chat this window
-      RESOLVED that records no host (a legacy chat on an epic we are already
-      talking to - the active host is where its stop goes, and where it belongs
-      on the page), versus an agent nothing could place. Only the second groups
-      under `Unknown host`; guessing it onto the active machine is the defect
-      that has appeared twice, once through a task-level host and once through
-      a cloud slice's key. **Stop stays disabled while a row is unattributed** -
-      the same rule that greys out a named host this client cannot dial, since
-      a stop aimed at a machine the model could not name is worse than one it
-      declines. What grouping guarantees is narrower: the unknown bucket does
-      not narrow a task's ROOT INPUTS the way the per-host split narrows a task
-      that spans machines, so `Stop all` there is disabled-but-complete rather
-      than enabled-but-partial.
-    - **Coverage moves under the host that earned it.** `coverage.activity` is
-      still the worst slice's verdict for the page, and
-      `coverage.degradedHosts` is the per-host breakdown behind it, each host
-      with the link that is down (`focusActivityDegradedReason`: this
-      client's stream lost or reconnecting, or that host's cloud link down or
-      reconnecting). The page-wide banner prints one line per host naming it
-      and that reason, worst first. When the
-      page is grouped and EVERY degraded host has a group to carry it, the
-      notice renders under those subheadings and the page-wide banner stands
-      down - saying "some activity may be missing" over a page that names WHICH
-      host is missing is less information in a louder place. A degraded host
-      with no visible rows has no subheading, so the banner returns rather than
-      dropping the warning: that host is precisely the one whose rows are
-      missing BECAUSE its stream is degraded. Suppression is derived from the
-      LABELLED host groups the page actually renders, not from a second reading
-      of the model - `hostRowGroups` puts the notice on a subheading and
-      nowhere else, so the two can only agree if they are computed from the
-      same thing. Asking the model instead counted a prompt's origin host as
-      visible, and a degraded host present only as an unplaced prompt then
-      silenced a banner nothing had replaced: that tail has no subheading.
-      `unknown` is not a warning at all
-      - it is what a client that has never heard from the activity plane
-        reports at startup, and a notice on every cold open would train the user
-        to ignore the one that matters.
-    - **The summary line stays one glance.** Each segment's TOOLTIP carries the
-      per-host breakdown (`Laptop 2 · Remote Box 1`); the visible text never
-      names a machine. A background-only group follows the host of the chats its
-      jobs run in, and it can split across them like any other.
-    - **Browsers are their own plane, and the row is a TAB.** Sessions are
-      deliberately NOT a level: a task running two browsers over four pages is
-      four rows, each with its own title and site, because the ask this answers
-      is "even if multiple browsers are running inside some task, I should be
-      able to view and directly click to go there". A tab sits under the chat
-      driving it, or under its task when nothing here is - which is also the
-      reason a tab needs no `via` any more: placement says it, and a tab that
-      reached task level did so precisely because no row here drives it. The
-      row body routes through the browser-session deep link
-      (`routeNotificationForHost`, `{kind: "browserSession", epicId, sessionId,
-tabId}`), which focuses the parked tile where it is already open and
-      opens the task on it otherwise - the same path the bell's own browser
-      hand-off takes. It is the ONE action on this page that passes an origin
-      host, because a session is host-local for life and a match without it
-      would accept a same-id tile on another machine.
-    - **The browser plane is read, never acquired.** Home subscribes to the
-      coordinator REGISTRY (`subscribeToBrowserSessionsCoordinators` +
-      `browserSessionsCoordinatorEntries`) and never calls
-      `acquireBrowserSessionsCoordinator`: acquiring opens a `browser.sessions`
-      stream and holds it, so a page that merely LISTS browsers would open one
-      per task, on every host in the fleet, the moment the tab was opened. The
-      consequence is the caption - `Background shown for tasks open in this
-window`, recorded in the type as `coverage.browsersAreMountedOnly` -
-      and closing the last canvas that owned a coordinator takes the rows with
-      it, which is the honest reading of a window-local inventory.
-    - **Three states, from six on the wire.** `provisioning`, `ready`,
-      `navigating` and `closing` are moments in one tab's ordinary life and
-      collapse into `live`; a page flickering between them would be reporting
-      the host's bookkeeping. `dormant` and `crashed` survive because they
-      change what a reader does next. `live` is deliberately not `running`:
-      `running` means work in flight, and a page sits there until something
-      touches it. `crashed` is the only word outside `needs-you` that is
-      COLOURED, because a crashed tab is otherwise silent - no prompt, no
-      notification - and the status column is the only place it can be found.
-      The status cell's trailing slot carries `· driven by <agent>` where a
-      chat is working the page, and it stays even on a tab nested under that
-      chat: placement is navigation, `driven by` is attribution, it survives a
-      driver on another machine that placement cannot follow, and a column with
-      a hole in it stops being scannable.
-    - **A browser prompt names its tab.** A `browser.human.needed` row reads
-      `Needs you in the browser · <tab title>`, joined from the browser rows
-      this same model carries (`focusBrowserTabTitles`) so a prompt can never
-      name a page the rows below it are not showing. Absent for a prompt whose
-      task is not open here.
-    - **`in` is per context part, not "the first one".** `RowContextPart`
-      carries its own `preposition`, because the two rules coincided for a job
-      (`in <chat> · <task>`) and came apart on the browser prompt: a tab is not
-      somewhere a prompt lives, it is the page the prompt is ABOUT, while a
-      task after it still is a location. The positional rule silently produced
-      `in Checkout · Storefront`, which reads as a prompt inside a page inside
-      nothing. The one thing a part cannot answer alone is that a `null` title
-      is DROPPED, so the next location becomes the first one rendered - which
-      is how a row drops the context the page has already said above it while
-      keeping the part that no parent can say.
-    - **Host grouping applies to browsers.** A tab is filed under its session's
-      host, and a browser on a second machine turns grouping on like any other
-      row.
-    - **No Stop on a browser row**, and the actions track is reserved anyway so
-      the status column does not move. Closing a tab is a canvas action on the
-      tile itself; a cross-task page offering to close pages it cannot show
-      would be destroying state the reader cannot see.
 
 - `Providers` Per-provider CLI binary selection (Codex / Claude Code / OpenCode
   / Traycer / Cursor). Left rail picks the provider (brand icons via
@@ -4268,7 +3897,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       elsewhere - and then the picker offered Global and nothing else, with no
       way to reach a project config at all. The list now says
       "No folders added on this host yet." and carries an **Add a folder…**
-      row driving the same `pickAndPrepareFolders` the Home workspace
+      row driving the same `pickAndPrepareFolders` the Start Page workspace
       selector uses, bound to the SETTINGS-selected client so a folder picked
       while viewing host B is prepared on B. The added folder becomes the
       selection; a cancelled pick changes nothing.
@@ -5567,7 +5196,7 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
           Providers" link does
-        - the theme editor (Customization ▸ Look ▸ Theme ▸ Create theme), which flips the
+        - the theme editor (Appearance ▸ Look ▸ Theme ▸ Create theme), which flips the
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
@@ -6133,7 +5762,7 @@ aria-live="polite"` carrying the equivalent text for
       renders with `role="alert"`, so the failure state reaches assistive tech
       the same instant it reaches the eye. A ghost `RotateCcw` reset button
       occupies the same reserved `size-7` left gutter as the font-size rows in
-      Customization, appears whenever the ACTIVE DRAFT differs from the default -
+      Appearance, appears whenever the ACTIVE DRAFT differs from the default -
       not just the saved value, so it stays available to cancel a pending or
       invalid in-progress edit even before anything has been committed - and
       on click cancels any pending debounce, writes the default immediately,
@@ -7879,8 +7508,34 @@ level`, `Host log level` and the host's log tails described the selected host.
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).
+  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+    estimate at list prices and a sandbox charge is billed, so no figure on
+    the page adds the two. The top bar holds what both panes obey: the
+    "Usage for" picker, the window picker and the date-range label, which
+    names the days the open pane's own read covers. The host filter and the
+    image actions are drawn on Models only; a picked host is kept while
+    Sandboxes is open, which ignores it, because charges are per account and
+    not per host. Models opens first and the choice is not saved. The tabs
+    are drawn only while Sandboxes can be read, that is with a resolved owner
+    and off the `local-only` plane; otherwise the page is the Models content
+    alone.
+    - **Models** is everything the bullets below describe.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
+      "Sandbox charges", which covers every sandbox charged in the period,
+      then lists them largest charge first. The list is read ten at a time
+      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
+      list uses too), and "Show more" reads the next page.
+      A row's name selects that sandbox and draws its `ResourceCharts` under
+      the list, with `HistoricalSandboxDetails` for a destroyed one. The
+      owner-wide `host.usage.sandboxResources` read is kept for its roster,
+      which names the destroyed sandboxes; its totals are never drawn. When
+      it fails, the rows it would have named stay, with a Retry under the
+      list. The installed mobile app draws no resource charts, so its rows
+      select nothing.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
-    (7/30/90 days) + a date-range label beside it + cost/token toggle;
+    (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
+    in the daily chart's header row, beside its Harness/Model toggle, which
+    the activity calendar follows too;
     per-harness cost split under the headline (share bar, % of cost, token
     total - colors keyed off the same series scale as the chart's legend);
     a per-day stacked chart (harness breakdown, custom SVG/CSS per the
@@ -7903,8 +7558,9 @@ level`, `Host log level` and the host's log tails described the selected host.
   - **Ticket 12 removed the ambient epic-canvas cost badge** (this panel's
     former `UsageSummaryPanel` reuse target,
     `epic-canvas/panels/epic-cost-badge.tsx`) per the user ruling that no
-    dollar figure belongs ambient anywhere. The task's menu now carries a
-    numberless Usage entry (`EpicUsageMenuItem`) instead, opening
+    dollar figure belongs ambient anywhere. A task's
+    usage is the Usage tab of its Dashboard. On a computer without one, the
+    task's menu carries a numberless Usage entry (`EpicUsageMenuItem`), opening
     `EpicUsageDialog` (headline, small trend chart, by-chat/agent breakdown,
     window options including "entire epic") on click - see that panel's own
     doc comments, not this file, since it is not a Settings surface.

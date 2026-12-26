@@ -298,9 +298,11 @@ async function readIntoUnloadedMessages(
   await page.evaluate(() =>
     window.__chatScrollProbe.setHydrationLatency(4_000),
   );
+  // Past the 80 loaded rows even if the text moves no farther than the wheel
+  // turns.
   await wheel(
     page,
-    Array.from({ length: 12 }, () => -1_500),
+    Array.from({ length: 10 }, () => -3_000),
     1,
   );
   // The list still draws and places rows for some frames after the last turn.
@@ -360,7 +362,17 @@ test("a reader in messages not loaded yet lands there in the other view", async 
     (await rowsInView(page)).find(
       ({ ordinal, top }) => ordinal % 2 === 0 && top >= 0,
     );
-  await expect.poll(nextOfPerson).toBeDefined();
+  await expect
+    .poll(async () => {
+      const found = await nextOfPerson();
+      if (found === undefined) {
+        // A reply can fill the view. The message it answers is above it.
+        await wheel(page, [-300], 3);
+        await settle(page, 12);
+      }
+      return found;
+    })
+    .toBeDefined();
   const next = await nextOfPerson();
   if (next === undefined) throw new Error("no message of the person's in view");
   await wheel(page, [Math.round(next.top) + 10], 3);

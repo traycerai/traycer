@@ -56,6 +56,13 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  channel: {
+    state: "asked",
+    name: null,
+    url: null,
+    server: { id: "1100000000000000001", name: "Acme" },
+  },
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {
@@ -194,14 +201,19 @@ describe("focused-copies tool calls", () => {
         expect(json).not.toContain(marker);
       }
     }
-    expect(nonPersonCopy.agentMessageSend).toBeNull();
+    expect(nonPersonCopy.agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
     expect(nonPersonCopy.sandboxSetupProposal).toBeUndefined();
     expect(nonPersonCopy.sandbox).toBeNull();
     expect(JSON.stringify(nonPersonCopy)).not.toContain("environment-private");
     expect(JSON.stringify(nonPersonCopy)).not.toContain("sandbox-private");
   });
 
-  it("keeps a person send's message and quote with neutral routing, and drops a non-person send", () => {
+  it("keeps a person send's message and quote with neutral routing, and only the receiver of a send to an agent", () => {
     const personSend = parseTool({
       blockId: "t-send",
       toolName: "traycer_send_message",
@@ -240,7 +252,12 @@ describe("focused-copies tool calls", () => {
         expectReply: false,
       },
     });
-    expect(toolCallCopy(agentSend).agentMessageSend).toBeNull();
+    expect(toolCallCopy(agentSend).agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
   });
 
   it("keeps a person send's next steps, and drops them from a failed send and from a send to an agent", () => {
@@ -880,6 +897,29 @@ describe("focused-copies tool calls", () => {
     }
   });
 
+  it("copies a webhook card whole, as a new object", () => {
+    const webhook = {
+      kind: "added",
+      bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      name: "Deploys",
+      instruction: "Say what shipped.",
+      receiverChatId: "worker-1",
+      state: "waiting",
+      reason: null,
+      forkedWithoutAnswer: true,
+    };
+    const block = parseTool({
+      blockId: "t-webhook",
+      toolName: "traycer_webhook",
+      webhook,
+    });
+
+    const copy = toolCallCopy(block);
+
+    expect(copy.webhook).toEqual(webhook);
+    expect(copy.webhook).not.toBe(block.webhook);
+  });
+
   it("copies the exact sandbox card stamps without aliases or raw tool payloads", () => {
     const setup = parseTool({
       blockId: "t-setup-copy",
@@ -938,6 +978,20 @@ describe("focused-copies tool calls", () => {
       expect(copy.sandboxSetupProposal).toBeUndefined();
       expect(copy.sandbox).toBeNull();
     }
+  });
+
+  it("keeps the repository a connector proposal asks for", () => {
+    const repository = { state: "added", owner: "acme", name: "billing" };
+
+    const copy = toolCallCopy(
+      parseTool({
+        blockId: "t-repository-proposal",
+        toolName: "traycer_propose_connector",
+        connectorProposal: { ...CONNECTOR_PROPOSAL_STAMP, repository },
+      }),
+    );
+
+    expect(copy.connectorProposal?.repository).toEqual(repository);
   });
 
   it("uses renderer precedence for competing proposal, send, artifact, and skill stamps", () => {

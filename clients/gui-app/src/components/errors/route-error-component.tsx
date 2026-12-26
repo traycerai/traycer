@@ -2,6 +2,7 @@ import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { useState, type ReactNode } from "react";
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { appLogger } from "@/lib/logger";
 import {
   captureReportIssueError,
@@ -51,7 +52,7 @@ function captureRouteError(
  * route match (loader, `beforeLoad`, or a component render) that the route's
  * own `errorComponent` didn't handle. TanStack mounts it inside the nearest
  * route's error boundary and resets that boundary automatically on the next
- * successful navigation, so navigating home clears the error.
+ * successful navigation, so navigating to the start page clears the error.
  */
 export function RouteErrorComponent(
   props: RouteErrorComponentProps,
@@ -63,9 +64,24 @@ export function RouteErrorComponent(
       error={props.error}
       capture={capture}
       onRefresh={reloadRendererWindow}
-      onReturnHome={() => {
+      onReturnToStart={() => {
         void router.navigate({ to: "/" });
       }}
     />
+  );
+}
+
+/**
+ * The root route's error screen. It stands in place of the whole app, header
+ * included, where a page's stands under the header, which can still end a call.
+ */
+export function RootRouteErrorComponent(
+  props: RouteErrorComponentProps,
+): ReactNode {
+  return (
+    <>
+      <EndRunningCall reason="ended" />
+      <RouteErrorComponent {...props} />
+    </>
   );
 }

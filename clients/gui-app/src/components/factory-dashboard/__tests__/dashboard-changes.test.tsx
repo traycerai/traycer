@@ -6,6 +6,7 @@ import {
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
   BUILT_IN_TABS,
+  DASHBOARD_HOST_ID,
   DASHBOARD_METHODS,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import {
@@ -15,8 +16,17 @@ import {
   sentRequest,
 } from "@/components/factory-dashboard/__tests__/dashboard-work-page";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
-import { REQUEST_ANSWER_GRACE_MS } from "@/lib/factory-dashboard/dashboard-request-state";
+import {
+  REQUEST_ANSWER_GRACE_MS,
+  REQUEST_UNKNOWN_RUN_MS,
+} from "@/lib/factory-dashboard/dashboard-request-state";
 import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  __setHostAgentActivityHealthForTests,
+  __setHostAgentActivityStateForTests,
+  noteAgentActivityConnectionStatus,
+} from "@/stores/agent-activity-store";
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
@@ -52,6 +62,11 @@ it("a request in the queue of an agent that does nothing reads as waiting until 
 
 it("a request whose agent does nothing says there is no preview, not that it was answered", async () => {
   await openWork(DASHBOARD_METHODS, async (host) => {
+    __setHostAgentActivityHealthForTests(DASHBOARD_HOST_ID, {
+      connectionStatus: "open",
+      servedBy: "local",
+      stateFrameSeenThisEpoch: true,
+    });
     vi.setSystemTime(DASHBOARD_NOW - REQUEST_ANSWER_GRACE_MS);
     await sentRequest(host, { kind: "tab", tabId: "work" });
     vi.setSystemTime(DASHBOARD_NOW);
@@ -62,6 +77,187 @@ it("a request whose agent does nothing says there is no preview, not that it was
   expect(bar.textContent).toContain("No preview from agent Boot time yet");
   expect(within(bar).getByRole("button", { name: "Dismiss" })).toBeDefined();
   expect(within(bar).getByRole("button", { name: "Open chat" })).toBeDefined();
+});
+
+it("a request whose agent is out of sight reads as working for two minutes, or while its open chat runs", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+  // The bars' clock starts with them, on a first wait and then an interval.
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+    now: DASHBOARD_NOW,
+    shouldAdvanceTime: true,
+  });
+  await sentRequest(task, { kind: "tab", tabId: "work" });
+  await task.handlers["host.factory.dashboard.request"]?.({
+    action: "create",
+    epicId: DASHBOARD_EPIC_ID,
+    operationId: "to-a-new-bot",
+    about: { kind: "tab", tabId: "work" },
+    agentId: null,
+    note: "Count defects",
+  });
+  task.send("request-2");
+  await page.agentChanges((current) => current);
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const titles = () =>
+    screen
+      .getAllByText(/is working on your change$|^No preview from/)
+      .map((title) => title.textContent);
+  const working = "Agent Boot time is working on your change";
+  const noPreview = "No preview from agent Boot time yet";
+  const newBot = "An agent is working on your change";
+
+  await pass(20_000);
+  expect(titles()).toEqual([working, newBot]);
+  act(() => {
+    holdChatSession({
+      epicId: DASHBOARD_EPIC_ID,
+      chatId: "agent-boot",
+      hostId: DASHBOARD_HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+  });
+  expect(titles()).toEqual([noPreview, newBot]);
+  act(() => disposeAllChatSessions());
+  expect(titles()).toEqual([working, newBot]);
+  await pass(100_000);
+  expect(titles()).toEqual([noPreview, newBot]);
+
+  const chat = holdChatSession({
+    epicId: DASHBOARD_EPIC_ID,
+    chatId: "agent-boot",
+    hostId: DASHBOARD_HOST_ID,
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  act(() => chat.store.setState({ runStatus: "running" }));
+  await pass(120_000);
+  expect(titles()).toEqual([working, newBot]);
+
+  act(() => chat.store.setState({ runStatus: "idle" }));
+  await pass(REQUEST_ANSWER_GRACE_MS - 5_000);
+  expect(titles()).toEqual([working, newBot]);
+  await pass(5_000);
+  expect(titles()).toEqual([noPreview, newBot]);
+});
+
+it("a running chat that loses its connection stops holding the bar on working after the grace and two minutes", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+    now: DASHBOARD_NOW,
+    shouldAdvanceTime: true,
+  });
+  await sentRequest(task, { kind: "tab", tabId: "work" });
+  await page.agentChanges((current) => current);
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  const chat = holdChatSession({
+    epicId: DASHBOARD_EPIC_ID,
+    chatId: "agent-boot",
+    hostId: DASHBOARD_HOST_ID,
+    connectionStatus: "open",
+    pendingApprovals: [],
+  });
+  act(() => chat.store.setState({ runStatus: "running" }));
+  await pass(5_000);
+  act(() => chat.store.setState({ connectionStatus: "reconnecting" }));
+
+  await pass(REQUEST_ANSWER_GRACE_MS + 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  await pass(REQUEST_UNKNOWN_RUN_MS);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
+});
+
+it("a dropped activity stream stops holding the bar on working after the grace and two minutes, and an open chat answers first", async () => {
+  const { page, task } = await openWork(DASHBOARD_METHODS, () => undefined);
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+    ],
+    now: DASHBOARD_NOW,
+    shouldAdvanceTime: true,
+  });
+  const reportWorking = () => {
+    noteAgentActivityConnectionStatus(DASHBOARD_HOST_ID, "open", null, null);
+    __setHostAgentActivityStateForTests(
+      DASHBOARD_HOST_ID,
+      {
+        [DASHBOARD_EPIC_ID]: {
+          working: ["agent-boot"],
+          turn: ["agent-boot"],
+        },
+      },
+      "local",
+      null,
+    );
+  };
+  act(reportWorking);
+  await sentRequest(task, { kind: "tab", tabId: "work" });
+  await page.agentChanges((current) => current);
+  const pass = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+
+  await pass(REQUEST_UNKNOWN_RUN_MS + 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+
+  act(() =>
+    noteAgentActivityConnectionStatus(
+      DASHBOARD_HOST_ID,
+      "reconnecting",
+      null,
+      null,
+    ),
+  );
+  await pass(REQUEST_ANSWER_GRACE_MS - 5_000);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  await pass(5_000);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
+
+  act(reportWorking);
+  expect(screen.getByTestId("dashboard-request-bar-working")).toBeDefined();
+  act(() => {
+    holdChatSession({
+      epicId: DASHBOARD_EPIC_ID,
+      chatId: "agent-boot",
+      hostId: DASHBOARD_HOST_ID,
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+  });
+  await pass(REQUEST_ANSWER_GRACE_MS);
+  expect(
+    screen.getByTestId("dashboard-request-bar-noPreview").textContent,
+  ).toContain("No preview from agent Boot time yet");
 });
 
 describe("what the form sends", () => {

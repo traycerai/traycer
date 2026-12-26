@@ -288,6 +288,17 @@ function controlProblems(drawn: readonly Frame[]): string[] {
     control: Control,
     final: Control,
   ): void {
+    // Session actions stay in place, pale and unclickable. Once attached
+    // they must match the loaded controls even with the lists outstanding.
+    if (frame.sessionReady === "false" && SESSION_ACTIONS.has(key)) {
+      expect(control, key).toMatchObject({
+        refusesInput: true,
+        color: final.color,
+        background: final.background,
+      });
+      expect(control.opacity, key).toBeCloseTo(final.opacity * 0.5, 2);
+      return;
+    }
     // Only the live Add artifact trigger uses aria-disabled. The inert
     // placeholder before the session opens has no hover interaction.
     if (
@@ -373,6 +384,12 @@ function controlProblems(drawn: readonly Frame[]): string[] {
   return [...problems];
 }
 
+const SESSION_ACTIONS = new Set([
+  "More#0",
+  "Add a bot#0",
+  "More artifact actions#0",
+]);
+
 /** Controls whose action needs the snapshot (Add artifact: a writable role), so they stay closed once the handle exists. */
 const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
   "Rename task#0",
@@ -382,6 +399,8 @@ const HOST_GATES_WITHOUT_SNAPSHOT = new Set([
 test("a new task keeps its sidebar, tab strip and empty folder selection from Send through the accepted send", async ({
   page,
 }) => {
+  // Keep this painted-frame claim independent of the task entrance motion.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
     `${fixture("new-draft-shortcut")}?ack=held&stack=terminals&folders=none`,
@@ -400,10 +419,14 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
     )
     .not.toBeNull();
   await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(1);
+  const addBot = page.getByLabel("Add a bot", { exact: true });
+  await expect.soft(addBot).toBeDisabled({ timeout: 1000 });
   // An early press on what needs the host does nothing: the create is still
   // held, so no menu, picker or dialog may open from the raw press.
   for (const control of [
+    addBot,
     page.getByLabel("Add artifact", { exact: true }),
+    page.getByTestId("epic-sidebar-more-artifacts"),
     page.getByTestId("epic-terminals-panel-add"),
     page.getByTestId("task-panel-more"),
   ]) {
@@ -465,6 +488,8 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
   );
   await nextFrames(page, 2);
 
+  await expect(addBot).toBeEnabled();
+  await expect(page.getByTestId("tile-surface-slot")).toHaveCount(1);
   // One evaluate, so no frame is sampled between the stage's label and the
   // delivery: every frame before it is still "granted" and gated.
   await page.evaluate(() => {
@@ -575,7 +600,13 @@ test("a new task keeps its sidebar, tab strip and empty folder selection from Se
       .filter((control) => control.opacity > 0.02)
       .map((control) => control.key),
     "controls painted in the loaded frame",
-  ).toEqual(expect.arrayContaining(["strip/tab#0", "Add artifact#0"]));
+  ).toEqual(
+    expect.arrayContaining([
+      "strip/tab#0",
+      "Add artifact#0",
+      ...SESSION_ACTIONS,
+    ]),
+  );
   expect(
     controlProblems(drawn),
     "controls drawn unlike the loaded frame",

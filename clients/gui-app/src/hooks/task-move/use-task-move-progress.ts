@@ -48,7 +48,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useOptionalHostClient } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { displayPersonName, namesOf } from "@/lib/task-move/task-move-overview";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
   chatMoveSwapKey,
@@ -129,7 +130,7 @@ function usePeekedOpenEpicHandle(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-function usePeekedEpicState<T>(
+export function usePeekedEpicState<T>(
   epicId: string,
   enabled: boolean,
   selector: (state: OpenEpicState) => T,
@@ -154,7 +155,8 @@ function usePeekedEpicState<T>(
  * The task's newest move, read every 2 seconds while it freezes the task.
  * An owner or editor reads it; a recipient whose task role is still `null`
  * (or a hidden task whose session has parked or evicted mid-move) keeps
- * reading while a request notification is present, the move started here, or
+ * reading while a request notification is present, the move started here, its
+ * computer does not serve the task (`useFollowMovedTask`), or
  * freeze/request state is still published for this task.
  */
 export function useTaskMove(taskId: string): TaskMove | null {
@@ -176,6 +178,7 @@ export function useTaskMove(taskId: string): TaskMove | null {
   const watching = useTaskMoveDialogStore(
     (state) =>
       state.started?.taskId === taskId ||
+      state.askedTasks.has(taskId) ||
       state.frozenTasks.has(taskId) ||
       state.requests.has(taskId),
   );

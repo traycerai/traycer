@@ -14,6 +14,7 @@ import {
   isMarkdownArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
+import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
 import {
   ARIA_DISABLED_TRIGGER_CLASS,
@@ -50,6 +51,7 @@ import {
   type PanelVirtualRow,
 } from "@/components/task-bots/task-panel/task-panel-virtual-list";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { SidebarDialogMount } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import {
   useAcknowledgedRootCreatePending,
@@ -104,6 +106,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1511,15 +1514,28 @@ function ArtifactNodeShellContent(
     onToggleSelection,
     exportArtifacts,
   } = props;
+  const row = useRef<HTMLDivElement | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareOpener, setShareOpener] = useState<HTMLElement | null>(null);
+  // The dialog lives in this row, which the list unmounts when it scrolls away.
+  useOverlayAnchorHold(shareOpen);
   const menuInput: ArtifactRowMenuInput = {
     epicId,
     nodeId,
     nodeName,
     markdown: isMarkdownArtifactKind(artifactType),
+    artifactType,
     canMutate,
     renameBusy,
     exportPending: exportArtifacts.isPending,
     onExport: exportArtifacts.mutate,
+    onShare: () => {
+      setShareOpener(
+        row.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
+          null,
+      );
+      setShareOpen(true);
+    },
     onStartRename,
     onPerformDelete,
   };
@@ -1527,6 +1543,7 @@ function ArtifactNodeShellContent(
 
   return (
     <div
+      ref={row}
       role="treeitem"
       aria-level={depth + 1}
       aria-posinset={posInSet}
@@ -1611,6 +1628,16 @@ function ArtifactNodeShellContent(
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
+      <SidebarDialogMount open={shareOpen}>
+        <ArtifactShareDialog
+          epicId={epicId}
+          artifactId={nodeId}
+          title={nodeName}
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          returnFocusTo={shareOpener}
+        />
+      </SidebarDialogMount>
       {renderDeleteDialog ? (
         <ArtifactRowDeleteDialog
           tabId={tabId}
@@ -1839,7 +1866,9 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     selectionMode,
     isActive,
   });
-  const selectionInputId = `epic-sidebar-select-input-${nodeId}`;
+  // Unique per drawn row, not per artifact: two tabs on one task draw the same
+  // artifact twice, and a shared id sends one tab's label to the other's box.
+  const selectionInputId = useId();
 
   if (selectionMode) {
     return (

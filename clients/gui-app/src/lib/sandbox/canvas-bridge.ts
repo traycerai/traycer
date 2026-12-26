@@ -337,6 +337,13 @@ export function parseCanvasPageActivity(
   const element = parseCanvasElement(params.element);
   return element === null ? null : { kind: "hover", element };
 }
+/** What a board's page does about a picture it could not load. */
+export interface CanvasImageState {
+  readonly src: string;
+  readonly words: string;
+  /** Load it again. The words are for a picture that can't be drawn then. */
+  readonly isThere: boolean;
+}
 export function parseCanvasRelativeLink(value: unknown): string | null {
   return canvasRecord(value) && text(value.href, 8192) ? value.href : null;
 }

@@ -91,6 +91,7 @@ const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
   pendingInterview: false,
   unreadDone: true,
   unreadCount: 1,
+  unreadWorthReading: true,
 };
 
 // A row's status sources. Live activity is the real agent-activity store,
@@ -215,6 +216,7 @@ vi.mock(
                     pendingFork: false,
                     unreadDone: false,
                     unreadCount: 1,
+                    unreadWorthReading: false,
                   },
                 ]),
             ),
@@ -707,7 +709,6 @@ describe("MobileNavDrawer", () => {
     beforeEach(() => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -716,13 +717,12 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("starts with the header's two buttons, then Home, New task and the task list", async () => {
+    it("starts with the header's two buttons, then New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-close"),
         screen.getByTestId("mobile-notifications-button"),
-        screen.getByTestId("mobile-nav-home"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -742,7 +742,6 @@ describe("MobileNavDrawer", () => {
         mountTestSelectionAuthority({ hosts: [] });
       });
 
-      expect(screen.getByTestId("mobile-nav-home")).toBeTruthy();
       expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
     });
 
@@ -1643,6 +1642,27 @@ describe("MobileNavDrawer", () => {
       expect(button.textContent).toBe("2");
     });
 
+    it("sets whether bots and threads nest under tasks from the sort menu", async () => {
+      renderDrawer();
+      const trigger = await screen.findByRole("button", {
+        name: "Sort: Most recent",
+      });
+      const toggle = async (): Promise<void> => {
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        fireEvent.click(
+          await screen.findByRole("menuitemcheckbox", {
+            name: "Show bots and threads",
+          }),
+        );
+      };
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("bots");
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("tabs");
+    });
+
     it("clears the filters from the filter surface, keeping the search and sort, and Done closes it", async () => {
       rememberSearch({
         query: "match",
@@ -1720,8 +1740,7 @@ describe("MobileNavDrawer", () => {
     });
   });
 
-  // The phone's replacement for Home's "In progress" group, which the mobile
-  // shell never mounts. The feed's order is pinned-first then `updatedAt`
+  // The feed's order is pinned-first then `updatedAt`
   // descending, and agent activity never touches `updatedAt` - so without this
   // the one task the user is watching sits wherever it last happened to be.
   describe("in-progress lift", () => {
@@ -1832,6 +1851,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: true,
           unreadCount: 1,
+          unreadWorthReading: true,
         },
         "task-5": {
           unreadFailure: true,
@@ -1840,6 +1860,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
         "task-6": {
           unreadFailure: true,
@@ -1848,6 +1869,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useCloudNotificationsStore.getState().applySnapshot({
@@ -1948,6 +1970,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
       warmEpic("task-hidden", [
@@ -2005,6 +2028,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 0,
+          unreadWorthReading: false,
         },
       };
 
@@ -2123,6 +2147,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2190,6 +2215,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2212,6 +2238,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       testState.chatIndicators = {};
@@ -2248,6 +2275,12 @@ describe("MobileNavDrawer", () => {
     });
 
     it("nests no waiting row for an open task's agent whose live chat already answered", async () => {
+      useLayoutStore.setState({
+        arrangement: {
+          ...useLayoutStore.getState().arrangement,
+          sideTabView: "bots",
+        },
+      });
       testState.items = [
         historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
       ];
@@ -2258,6 +2291,7 @@ describe("MobileNavDrawer", () => {
         pendingInterview: false,
         unreadDone: false,
         unreadCount: 1,
+        unreadWorthReading: false,
       };
       testState.indicators = { a: pending };
       testState.chatIndicators = {
@@ -2333,6 +2367,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2390,6 +2425,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2428,6 +2464,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [
@@ -2485,6 +2522,7 @@ describe("MobileNavDrawer", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       warmEpic("a", [

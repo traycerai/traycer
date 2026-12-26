@@ -27,7 +27,7 @@ function createdPaths(fake: FormAuthn): string[] {
 }
 
 describe("Adding a custom connector", () => {
-  it("asks about a pasted address once, tries the key, creates, writes the item and says the tool count", async () => {
+  it("asks about a pasted address once, tries the key, creates it in one request and says the tool count", async () => {
     const fake = mountFormAuthn(EMPTY);
     fake.check = (body) =>
       checked("key" in body ? { accepted: true, tools: 12 } : {});
@@ -42,10 +42,7 @@ describe("Adding a custom connector", () => {
 
     expect(await screen.findByText("Acme connected")).toBeTruthy();
     expect(screen.getByText("12 tools")).toBeTruthy();
-    expect(createdPaths(fake)).toEqual([
-      `POST ${BASE}/mcp-servers`,
-      `PUT ${BASE}/items/mcp_server`,
-    ]);
+    expect(createdPaths(fake)).toEqual([`POST ${BASE}/mcp-servers`]);
     expect(fake.checks()).toEqual([
       { url: ADDRESS },
       { url: ADDRESS, key: KEY, keyHeader: null },
@@ -54,12 +51,12 @@ describe("Adding a custom connector", () => {
       `${BASE}/mcp-servers/check`,
       `${BASE}/mcp-servers/check`,
       `${BASE}/mcp-servers`,
-      `${BASE}/items/mcp_server`,
     ]);
     expect(fake.saves()[0]?.body).toMatchObject({
       name: "Acme",
       url: ADDRESS,
       pat: KEY,
+      item: { key: "Acme" },
     });
     press("Done");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -214,18 +211,16 @@ describe("Adding a custom connector", () => {
     type(field("Name"), "Shared");
     press("Add");
     expect(dialog().getByText("This name is taken")).toBeTruthy();
-    expect(createdPaths(fake)).toHaveLength(2);
+    expect(createdPaths(fake)).toHaveLength(1);
 
     type(field("Name"), "Two");
     press("Add");
     expect(await screen.findByText("Two connected")).toBeTruthy();
     expect(createdPaths(fake)).toEqual([
       `POST ${BASE}/mcp-servers`,
-      `PUT ${BASE}/items/mcp_server`,
       `POST ${BASE}/mcp-servers`,
-      `PUT ${BASE}/items/mcp_server`,
     ]);
-    expect(fake.saves()[2]?.body).toMatchObject({
+    expect(fake.saves()[1]?.body).toMatchObject({
       name: "Two",
       url: "https://docs.two.test/mcp",
     });

@@ -27,6 +27,8 @@ import {
   AGENT_CONTENT,
   agentMessage,
   deliveryUserActions,
+  editingUserActions,
+  INLINE_EDIT_INITIAL_CONTENT,
   NO_BACKGROUND_TOOL_BLOCK_IDS,
   plainUserMessage,
   render,
@@ -2243,6 +2245,53 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByText("A human message")).not.toBeNull();
   });
 
+  it("names an outside comment's thread by its short name, not its project", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A comment"),
+          externalMessage: {
+            sender: {
+              displayName: "Ada Lovelace",
+              provider: "jira",
+              detail: "in Acme's Jira",
+            },
+            replyable: true,
+            late: false,
+            place: {
+              id: "10000",
+              name: "KAN project",
+              kind: "project",
+              shared: false,
+              thread: "10042",
+              threadTitle: "KAN-9 Checkout is down",
+              threadReference: "KAN-9",
+              message: "10100",
+              asked: true,
+              botsInARow: null,
+              url: null,
+            },
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A comment" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
+        ?.textContent,
+    ).toBe("Ada Lovelace · KAN-9 · in Acme's Jira");
+  });
+
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
     const clipboard = installRichClipboardMock();
     try {
@@ -2792,46 +2841,6 @@ function displayUserActions(handlers: {
   };
 }
 
-function editingUserActions(content: JsonContent): ChatMessageUserActions {
-  return {
-    type: "user",
-    deliveryPhase: null,
-    enabled: true,
-    confirmingDelete: false,
-    editing: {
-      isActive: true,
-      initialContent: content,
-      currentContent: content,
-      pending: false,
-      canSubmit: false,
-      slashProviderId: "claude",
-      slashProfileId: null,
-      mentionRoots: [],
-      fallbackToGlobalMentionRoots: true,
-      currentEpicId: "epic-1",
-      currentChatId: "chat-1",
-      clearsLaterMessages: false,
-      onSnapshot: () => undefined,
-      onSubmit: () => undefined,
-      onCancel: () => undefined,
-    },
-    onEdit: () => undefined,
-    onDeleteRequest: () => undefined,
-    onDeleteConfirm: () => undefined,
-    onDeleteCancel: () => undefined,
-  };
-}
-
-const INLINE_EDIT_INITIAL_CONTENT: JsonContent = {
-  type: "doc",
-  content: [
-    {
-      type: "paragraph",
-      content: [{ type: "text", text: "Edit this message" }],
-    },
-  ],
-};
-
 function hashOnlyInlineEditContent(): JsonContent {
   return {
     type: "doc",
@@ -3088,6 +3097,627 @@ function renderUserRow(
     />,
   );
 }
+
+describe("<UserMessageBody /> a message from a place outside", () => {
+  afterEach(cleanup);
+
+  const PLACE: NonNullable<
+    NonNullable<ChatMessageModel["externalMessage"]>["place"]
+  > = {
+    id: "C-eng",
+    name: "#eng",
+    kind: "public",
+    shared: false,
+    thread: null,
+    threadTitle: null,
+    message: "vendor-1",
+    asked: true,
+    url: null,
+    botsInARow: null,
+  };
+
+  const SLACK_PRIYA = { displayName: "Priya Shah", provider: "slack" };
+  const GITHUB_PRIYA = {
+    displayName: "Priya Shah",
+    provider: "github",
+    detail: "Admin access to acme/web.",
+  };
+  const PULL: typeof PLACE = {
+    ...PLACE,
+    id: "repo:1001",
+    name: "acme/web",
+    kind: "project",
+    thread: "#42",
+    threadTitle: "Retry failed payments",
+    message: "issuecomment-1",
+  };
+
+  function outsideMessage(
+    external: Partial<NonNullable<ChatMessageModel["externalMessage"]>>,
+  ): ChatMessageModel {
+    return {
+      ...plainUserMessage("New words"),
+      structuredContent: {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "New words" }] },
+        ],
+      },
+      externalMessage: {
+        sender: SLACK_PRIYA,
+        replyable: true,
+        late: false,
+        place: PLACE,
+        ...external,
+      },
+    };
+  }
+
+  /** The line beside the service's mark. */
+  function headLine(message: ChatMessageModel): string | undefined {
+    render(<UserMessageBody actions={null} message={message} />);
+    return screen.getByRole("img", { name: /^(Slack|GitHub)$/ })
+      .nextElementSibling?.textContent;
+  }
+
+  it.each([
+    {
+      where: "a channel",
+      external: {},
+      line: "Priya Shah · #eng",
+    },
+    {
+      where: "an issue of a team, by its key",
+      external: {
+        place: { ...PLACE, name: "Engineering", threadKey: "ENG-42" },
+      },
+      line: "Priya Shah · ENG-42",
+    },
+    {
+      where: "a direct message",
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · direct message",
+    },
+    {
+      where: "a channel, by a writer the service says more about",
+      external: {
+        sender: {
+          displayName: "Priya Shah",
+          provider: "slack",
+          detail: "from Acme Inc",
+        },
+      },
+      line: "Priya Shah · #eng · from Acme Inc",
+    },
+    {
+      where: "a GitHub conversation, saying nothing of a writer with access",
+      external: { sender: GITHUB_PRIYA, place: PULL },
+      line: "Priya Shah · acme/web #42",
+    },
+    {
+      where: "a GitHub writer without write access",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail: "No write access to acme/web.",
+        },
+        place: PULL,
+      },
+      line: "dan-kim · acme/web #42 · no write access to acme/web",
+    },
+    {
+      where: "a review by a writer without access to a dotted repository",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail:
+            "No write access to acme/web.js. GitHub doesn't say whether an app wrote this for them.",
+        },
+        place: { ...PULL, name: "acme/web.js" },
+      },
+      line: "dan-kim · acme/web.js #42 · no write access to acme/web.js",
+    },
+    {
+      where: "a repository too long for GitHub's line to name",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail: "No write access to this repository.",
+        },
+        place: PULL,
+      },
+      line: "dan-kim · acme/web #42 · no write access to this repository",
+    },
+    {
+      where: "a place the service gave no name",
+      external: { place: { ...PLACE, name: "" } },
+      line: "Priya Shah",
+    },
+    {
+      where: "no place at all",
+      external: { place: undefined },
+      line: "Priya Shah",
+    },
+    {
+      where: "the channel alone for a thread with a title",
+      external: {
+        place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      },
+      line: "Priya Shah · #eng",
+    },
+  ])("names the writer and $where", ({ external, line }) => {
+    expect(headLine(outsideMessage(external))).toBe(line);
+  });
+
+  it.each([
+    {
+      on: "merge request",
+      thread: "!42",
+      detail: undefined,
+      line: "acme/web !42",
+    },
+    { on: "issue", thread: "#7", detail: undefined, line: "acme/web #7" },
+    {
+      on: "issue, by a writer GitLab says more about",
+      thread: "#7",
+      detail: "Guest",
+      line: "acme/web #7 · Guest",
+    },
+  ])("adds the number of a GitLab $on", ({ thread, detail, line }) => {
+    const message = outsideMessage({
+      sender: { displayName: "Sam Rivera", provider: "gitlab", detail },
+      place: { ...PLACE, kind: "project", name: "acme/web", thread },
+    });
+    render(<UserMessageBody actions={null} message={message} />);
+
+    expect(
+      screen.getByRole("img", { name: "GitLab" }).nextElementSibling
+        ?.textContent,
+    ).toBe(`Sam Rivera · ${line}`);
+  });
+
+  it("adds no number for a thread in Slack", () => {
+    expect(
+      headLine(outsideMessage({ place: { ...PLACE, thread: "1718.42" } })),
+    ).toBe("Priya Shah · #eng");
+  });
+
+  it.each([
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+      },
+      line: "Priya Shah · private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set Launch team to All messages",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+      },
+      line: "Priya Shah · Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: null,
+        },
+      },
+      line: "Priya Shah · Support",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
+        note: { kind: "deleted" as const },
+      },
+      line: "Priya Shah deleted a message in a private chat",
+    },
+    {
+      external: {
+        place: { ...PLACE, kind: "group" as const, name: "Launch team" },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Launch team",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "edited" as const },
+      },
+      line: "Priya Shah edited a message in Support › Exports",
+    },
+    {
+      external: {
+        place: {
+          ...PLACE,
+          kind: "group" as const,
+          name: "Support",
+          thread: "7",
+          threadTitle: "Exports",
+        },
+        note: { kind: "level" as const, level: "everything" as const },
+      },
+      line: "Priya Shah set “Exports” in Support to All messages",
+    },
+  ])("says in Telegram's words $line", ({ external, line }) => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={outsideMessage({
+          ...external,
+          sender: { displayName: "Priya Shah", provider: "telegram" },
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("img", { name: "Telegram" }).nextElementSibling
+        ?.textContent,
+    ).toBe(line);
+  });
+
+  const FROM = new Date(2026, 5, 10, 9, 0).getTime();
+  const TO = new Date(2026, 5, 10, 9, 45).getTime();
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+    readonly words: boolean;
+    /** Set where the place is not `#eng`. */
+    readonly place?: typeof PLACE;
+    /** Set where the writer is not in Slack. */
+    readonly sender?: typeof GITHUB_PRIYA;
+  }>([
+    {
+      note: { kind: "paused", from: FROM, to: TO },
+      line: `Slack paused messages from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. Mentions in between may be missing.`,
+      words: false,
+    },
+    {
+      note: { kind: "missed", from: FROM, to: TO },
+      line: `I lost Slack from ${courierClockLabel(FROM)} to ${courierClockLabel(TO)}. I’m answering what I missed now.`,
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: true },
+      line: "Priya Shah removed 👍 from the bot’s post in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "press", label: "" },
+      line: "Priya Shah pressed a button in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "added" },
+      line: "Priya Shah added the bot to #eng",
+      words: false,
+    },
+    {
+      note: { kind: "removed" },
+      line: "Priya Shah removed the bot from #eng",
+      words: false,
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in #eng",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set #eng to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: null },
+      line: "Priya Shah set #eng back to the default",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      line: "#eng is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "told" },
+      line: "New words",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah edited a message in a private channel",
+      words: true,
+    },
+    {
+      note: { kind: "added" },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "Priya Shah added the bot to a private channel",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, name: "", kind: "group" },
+      line: "Priya Shah set a group message to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "", kind: "private" },
+      line: "A private channel is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      place: { ...PLACE, name: "ops team" },
+      line: "ops team is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: null },
+      line: "Priya Shah set a thread in #eng to Everything",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah edited a message in acme/web #42",
+      words: true,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah set “Retry failed payments” in acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "Priya Shah set acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "acme/web #42 is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, kind: "direct", name: "Priya Shah" },
+      line: "Priya Shah edited a direct message",
+      words: true,
+    },
+    {
+      note: { kind: "edited" },
+      place: { ...PLACE, thread: "thread-1", threadTitle: "Exports" },
+      line: "Priya Shah edited a message in #eng",
+      words: true,
+    },
+  ])("says $line", ({ note, place, sender, line, words }) => {
+    expect(
+      headLine(
+        outsideMessage({
+          note,
+          place: place ?? PLACE,
+          sender: sender ?? SLACK_PRIYA,
+        }),
+      ),
+    ).toBe(line);
+    const head = screen.getByRole("img", {
+      name: /^(Slack|GitHub)$/,
+    }).nextElementSibling;
+    expect(
+      screen
+        .queryAllByText("New words")
+        .some((found) => head?.contains(found) !== true),
+    ).toBe(words);
+  });
+
+  const ISSUE_THREAD: typeof PLACE = {
+    ...PLACE,
+    name: "KAN project",
+    kind: "project",
+    thread: "10042",
+    threadTitle: "KAN-12 Checkout is down",
+    threadReference: "KAN-12",
+  };
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+  }>([
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in KAN-12",
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in KAN-12",
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in KAN-12",
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in KAN-12",
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in KAN-12",
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set “KAN-12 Checkout is down” in KAN project to Everything",
+    },
+  ])("names the thread's short name: $line", ({ note, line }) => {
+    expect(headLine(outsideMessage({ note, place: ISSUE_THREAD }))).toBe(line);
+  });
+
+  describe("a connection's note, in the bot's own voice", () => {
+    const ENDED = { kind: "events_ended", at: FROM } as const;
+    const CHANGED = { kind: "account_changed" } as const;
+
+    function connectionNote(
+      note: NonNullable<
+        NonNullable<ChatMessageModel["externalMessage"]>["note"]
+      >,
+      displayName: string | null,
+    ): ChatMessageModel {
+      return outsideMessage({
+        sender: { displayName, provider: "pagerduty" },
+        place: undefined,
+        note,
+      });
+    }
+
+    it.each([
+      {
+        of: "access that ended",
+        note: { ...ENDED, reason: "access_ended" as const },
+        by: null,
+        sentence:
+          "I can’t see new incidents until someone reconnects PagerDuty.",
+      },
+      {
+        of: "a webhook switched off",
+        note: { ...ENDED, reason: "webhook_off" as const },
+        by: null,
+        sentence:
+          "Someone switched off Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a webhook deleted",
+        note: { ...ENDED, reason: "webhook_deleted" as const },
+        by: null,
+        sentence:
+          "Someone deleted Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by a known person",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: "Dana Reed",
+        sentence:
+          "Dana Reed disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by nobody known",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: null,
+        sentence:
+          "Someone disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "another account",
+        note: { ...CHANGED, from: "Acme", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex. I was watching Acme.",
+      },
+      {
+        of: "an account the service did not name",
+        note: { ...CHANGED, from: "Acme", to: "" },
+        by: null,
+        sentence:
+          "PagerDuty is now connected to another account. I was watching Acme.",
+      },
+      {
+        of: "a change from an account without a name",
+        note: { ...CHANGED, from: "", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex.",
+      },
+    ])("tells of $of", ({ note, by, sentence }) => {
+      render(
+        <UserMessageBody actions={null} message={connectionNote(note, by)} />,
+      );
+
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByText("New words")).toBeNull();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.queryByTestId("connector-ended")).toBeNull();
+    });
+
+    it.each([
+      { look: "the bot's conversation", bubbles: true },
+      { look: "the Detailed view", bubbles: false },
+    ])("stands in a bubble only in $look: $bubbles", ({ bubbles }) => {
+      render(
+        <Conversation bubbles={bubbles}>
+          <UserMessageBody
+            actions={null}
+            message={connectionNote({ ...ENDED, reason: "access_ended" }, null)}
+          />
+        </Conversation>,
+      );
+
+      const sentence = screen.getByText(/until someone reconnects PagerDuty/);
+      expect(sentence.closest("[data-courier-bubble]") !== null).toBe(bubbles);
+    });
+  });
+});
 
 describe("<ChatMessage /> delivery status in the sender overline", () => {
   afterEach(() => {

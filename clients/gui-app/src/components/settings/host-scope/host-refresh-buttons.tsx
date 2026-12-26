@@ -14,7 +14,7 @@ export function HostChoiceRefreshButton(props: {
   return (
     <RefreshIconButton
       label="Refresh hosts"
-      className="size-6"
+      className="size-6 pointer-coarse:size-[44px]"
       onRefresh={props.onRefresh}
       refreshing={props.refreshing}
     />

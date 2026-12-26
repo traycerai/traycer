@@ -3,7 +3,9 @@ import type {
   LayoutArrangement,
   OrderGroupId,
   BarHost,
+  HighlightUnread,
   ReadingWidth,
+  SideTabView,
   TaskTabLayout,
   TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -34,6 +36,7 @@ export type SurfaceGroupId =
   | "topBar"
   | "sidebar"
   | "chat"
+  | "agent"
   | "composer"
   | "statusBar";
 
@@ -45,6 +48,7 @@ export const SURFACE_GROUPS: ReadonlyArray<{
   { id: "topBar", label: "Task tabs" },
   { id: "sidebar", label: "Sidebar" },
   { id: "chat", label: "Conversation" },
+  { id: "agent", label: "Agent" },
   { id: "composer", label: "Composer" },
   { id: "statusBar", label: "Usage and resources" },
 ];
@@ -277,6 +281,18 @@ export const TAB_STRIP_PLACEMENT_OPTIONS: ReadonlyArray<{
   { value: "right", label: "Right" },
 ];
 
+export const SIDE_TAB_VIEW_OPTIONS: ReadonlyArray<{
+  readonly value: SideTabView;
+  readonly label: string;
+}> = [
+  { value: "tabs", label: "Tabs only" },
+  { value: "bots", label: "Tabs, bots and threads" },
+];
+
+/** Why Side tab view does nothing while the tabs are at the top. */
+export const SIDE_TAB_VIEW_AT_TOP =
+  "Set Placement to Left or Right to use this.";
+
 /** Why Tab overflow does nothing while the tabs are a side strip. */
 export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";
 
@@ -287,6 +303,15 @@ export const TAB_OVERFLOW_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "scroll", label: "Scroll" },
   { value: "shrink", label: "Shrink to fit" },
+];
+
+/** Which unread messages stand out. */
+export const HIGHLIGHT_UNREAD_OPTIONS: ReadonlyArray<{
+  readonly value: HighlightUnread;
+  readonly label: string;
+}> = [
+  { value: "all", label: "All updates" },
+  { value: "worth-reading", label: "Important only" },
 ];
 
 export const EDGE_SIDE_OPTIONS: ReadonlyArray<SegmentOption> = [

@@ -1,4 +1,6 @@
 /** The chat tile mounted on one queued message, for the `chat-tile-queue-edit-*` suites. */
+import type { ReactNode } from "react";
+import { PrewarmedChatSession } from "./prewarmed-chat-session";
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { closeChangeHost } from "@/stores/chats/change-host-dialog-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
@@ -230,6 +232,7 @@ function createChatHarness(): {
             accessPublicationProtocolSupported: () =>
               hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
+            spokenSendProtocolSupported: () => hostState.spokenSendSupported,
             requestTranscriptRange: (request) => {
               rangeRequests.push(request);
             },
@@ -279,6 +282,8 @@ export const hostState: {
   boundFolder: BoundFolder;
   sessionSettings: ChatRunSettings | null;
   sessionOwnerUserId: string;
+  /** Who wrote the chat's first message. */
+  firstSenderUserId: string;
   /** Whether the chat runs with no folder by choice: its binding has no entries. */
   folderless: boolean;
   /**
@@ -290,6 +295,8 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  /** Whether the chat's connection takes messages marked spoken. */
+  spokenSendSupported: boolean;
   /** How long the chat's host takes to send its first snapshot. */
   firstSnapshotAfterMs: number;
 } = {
@@ -298,10 +305,12 @@ export const hostState: {
   boundFolder: LOCAL_FOLDER,
   sessionSettings: QUEUED_SETTINGS,
   sessionOwnerUserId: "owner-1",
+  firstSenderUserId: "owner-1",
   folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  spokenSendSupported: false,
   firstSnapshotAfterMs: 0,
 };
 
@@ -334,7 +343,7 @@ export function emitChatSnapshot(
           {
             role: "user",
             messageId: "message-1",
-            sender: { type: "user", userId: "owner-1" },
+            sender: { type: "user", userId: hostState.firstSenderUserId },
             message: {
               kind: "user",
               content: {
@@ -569,11 +578,13 @@ export function resetQueueEditTileTest(): void {
   hostState.boundFolder = LOCAL_FOLDER;
   hostState.sessionSettings = QUEUED_SETTINGS;
   hostState.sessionOwnerUserId = "owner-1";
+  hostState.firstSenderUserId = "owner-1";
   hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.spokenSendSupported = false;
   hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
@@ -593,38 +604,60 @@ export function cleanUpQueueEditTileTest(): void {
   closeChangeHost("tab-queue-edit-steer");
 }
 
-export function renderChatTile(): { rerender: () => void } {
+interface RenderedChatTile {
+  readonly rerender: () => void;
+  readonly unmount: () => void;
+  readonly queryClient: QueryClient;
+}
+
+export function renderChatTile(): RenderedChatTile {
   return renderChatTileForOwner(undefined);
 }
 
-export function renderChatTileForOwner(ownerUserId: string | undefined): {
-  rerender: () => void;
-} {
+export function renderChatTileForOwner(
+  ownerUserId: string | undefined,
+): RenderedChatTile {
   return renderChatTileWithSession(ownerUserId, null);
 }
 
 export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): { rerender: () => void } {
-  return renderChatTileIn(ownerUserId, session, null);
+): RenderedChatTile {
+  return renderChatTileIn(ownerUserId, session, null, null);
+}
+
+/**
+ * The tile of a chat the canvas remembers from before: the session opens with
+ * the task, ahead of the tile, which waits for the chat's row.
+ */
+export function renderChatTileOverPrewarm(): RenderedChatTile {
+  return renderChatTileIn(
+    undefined,
+    null,
+    null,
+    <PrewarmedChatSession
+      epicId={EPIC_ID}
+      chatId={CHAT_ARTIFACT.id}
+      hostId={CHAT_ARTIFACT.hostId}
+    />,
+  );
 }
 
 /** The tile drawn as a new task's opening chat. */
 export function renderChatTileOpening(
   opening: OpeningBot,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): {
-  rerender: () => void;
-} {
-  return renderChatTileIn(undefined, session, opening);
+): RenderedChatTile {
+  return renderChatTileIn(undefined, session, opening, null);
 }
 
 function renderChatTileIn(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
-): { rerender: () => void } {
+  prewarm: ReactNode,
+): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -662,6 +695,7 @@ function renderChatTileIn(
           <TooltipProvider>
             {session === null ? (
               <TestEpicSessionWrapper epicId={EPIC_ID}>
+                {prewarm}
                 {tile()}
                 <ChangeHostDialogMount tabId="tab-queue-edit-steer" />
               </TestEpicSessionWrapper>
@@ -677,7 +711,11 @@ function renderChatTileIn(
     </TestRouterProvider>
   );
   const rendered = render(tree());
-  return { rerender: () => rendered.rerender(tree()) };
+  return {
+    rerender: () => rendered.rerender(tree()),
+    unmount: () => rendered.unmount(),
+    queryClient,
+  };
 }
 
 export async function waitForChatTileLoaded(): Promise<void> {

@@ -352,6 +352,8 @@ export function publishedChatSessionState(
     messages: input.conversion.messages,
     events: input.conversion.events,
     messageDelivery: null,
+    restoringWithdrawnMessageId: null,
+    restoringWithdrawnOrigin: null,
     unacknowledgedDeliveryRestore: null,
     queue: { status: "idle", items: [] },
     // A copy has no live host stream, so no managed commands can ever arrive.
@@ -378,6 +380,7 @@ export function publishedChatSessionState(
     steerProtocolSupported: false,
     queuedSteerRestartConfirmationSupported: () => false,
     steerWithOtherSettingsEndsTurn: () => false,
+    takesSpokenMessages: () => false,
     // A published transcript has no live session at all, so it cannot say -
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
@@ -419,6 +422,7 @@ export function publishedChatSessionState(
     requestFindReadOrdinal: () => undefined,
     heldReadOrdinals: [],
     holdTranscriptOrdinal: () => () => undefined,
+    holdTranscriptOrdinals: () => () => undefined,
     readerHeldOrdinals: [],
     holdReaderTranscriptOrdinal: () => () => undefined,
     accumulatedFileChangeSummaries: [],
@@ -505,7 +509,11 @@ export function publishedChatSessionState(
     // A published copy is complete: every ordinal is hydrated by construction,
     // so a viewport report has nothing to request.
     reportVisibleTranscriptRange: () => undefined,
+    askAgainForMissingRows: () => undefined,
+    readOlderFocusedRows: () => "done",
+    transcriptReadsSettled: true,
     sendMessage: () => null,
+    keepSpokenMessage: () => undefined,
     retryUnsentMessage: () => false,
     returnSeededUserMessage: () => undefined,
     sendSeededUserMessage: () => null,
@@ -562,6 +570,7 @@ export function publishedChatSessionState(
     peekSetupFailedRestoration: () => null,
     peekMessageDeliveryRestoration: () => null,
     settleMessageDeliveryRestoration: () => undefined,
+    releaseMessageDeliveryRestoreHold: () => undefined,
     bindComposerRestoreTarget: () => () => undefined,
     draftRestoreClaim: () => null,
     setCurrentComposerSettings: () => undefined,

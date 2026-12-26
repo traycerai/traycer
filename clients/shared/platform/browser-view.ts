@@ -291,9 +291,27 @@ export interface BrowserViewGuestViewportRequested {
   readonly intent: BrowserViewportIntent;
   readonly zoom: number;
   readonly remoteHolder: boolean;
-  /** Guest-local surface density factor k > 1 while an active phone holds Fit. */
+  /** A phone holds Fit, including when the display already has its density. */
+  readonly phoneFit?: boolean;
+  /** The current capture could not verify the full-size drawing. */
+  readonly fitBlocked?: boolean;
+  /** Guest box pixels per page pixel after accounting for window zoom. */
   readonly densityScale?: number;
 }
+
+export type BrowserViewGuestViewportEvent =
+  | BrowserViewGuestViewportRequested
+  | {
+      readonly registrationId: string;
+      readonly requestId: string;
+      readonly fitBlocked: boolean;
+      readonly revision: number;
+    }
+  | {
+      readonly registrationId: string;
+      readonly requestId: string;
+      readonly holdScale: boolean;
+    };
 
 export interface BrowserViewGuestViewportResult {
   readonly requestId: string;
@@ -302,6 +320,10 @@ export interface BrowserViewGuestViewportResult {
   readonly applied: boolean;
   /** How much the tile scales the page down to fit it; 1 at full size. */
   readonly squeeze: number;
+  /** A phone Fit drawn at page size with the excess outside the pane. */
+  readonly clipped?: boolean;
+  /** Wait for cancellation before leaving the currently drawn scale. */
+  readonly beforeFitShrink?: boolean;
   /** Where the shown page is drawn, in the window's own CSS pixels. */
   readonly corner: { readonly x: number; readonly y: number } | null;
 }
@@ -896,6 +918,23 @@ export function isBrowserSessionsWindowCapRefusal(
   return errorMessage === BROWSER_SESSIONS_WINDOW_CAP_MESSAGE;
 }
 
+/** What main answers an open with for a host its directory does not list. */
+export const BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE =
+  "This host is not in the directory.";
+
+/**
+ * Did main turn this open away for a reason of its own, one that says nothing
+ * of whether the host can be reached?
+ */
+export function isBrowserSessionsRefusedByMain(
+  errorMessage: string | null,
+): boolean {
+  return (
+    isBrowserSessionsWindowCapRefusal(errorMessage) ||
+    errorMessage === BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE
+  );
+}
+
 /**
  * The renderer's name for one stream. Main keys its own streams by this plus
  * the sender's window id, and never dedupes across windows: one subscriber is
@@ -1203,7 +1242,7 @@ export interface BrowserViewBridge {
     handler: (request: BrowserViewGuestReleaseRequested) => void,
   ): { dispose: () => void };
   onGuestViewportRequested(
-    handler: (request: BrowserViewGuestViewportRequested) => void,
+    handler: (request: BrowserViewGuestViewportEvent) => void,
   ): { dispose: () => void };
   reportGuestViewportResult(
     input: BrowserViewGuestViewportResult,

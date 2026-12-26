@@ -2,8 +2,14 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { selectNestedAgentsKnown } from "@/lib/epic-tree-cascade";
 import { readChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
-import { readSelectionFleetSnapshot } from "@/lib/host/owner-gone-write-routing";
-import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store";
+import {
+  ownerCannotServe,
+  readSelectionFleetSnapshot,
+} from "@/lib/host/owner-gone-write-routing";
+import {
+  isSandboxAway,
+  isSandboxEnded,
+} from "@/lib/sandboxes/sandbox-host-away";
 import { agentActivityTiers } from "@/lib/agent-activity";
 import { getEpicAgentActivity } from "@/stores/agent-activity-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -45,62 +51,96 @@ export function agentSubtreeDeleteTargets(
   });
 }
 
-/** The same raw running tier as the archive gate, before attention-kind folding. */
+/**
+ * Whether the chat's host is a sandbox that is asleep or destroyed. Nothing
+ * of the chat runs there now, so a delete another computer writes for it is
+ * the whole delete.
+ */
+export function isDeleteTargetSandboxAway(target: AgentDeleteTarget): boolean {
+  return (
+    target.hostId !== null &&
+    isSandboxAway(target.hostId, readSelectionFleetSnapshot())
+  );
+}
+
+/** The task a subtree delete runs in, as its checks read it. */
+export interface AgentSubtreeDeleteContext {
+  readonly state: OpenEpicState;
+  readonly epicId: string;
+  readonly sessionHostId: string | null;
+}
+
 export function agentSubtreeDeleteBlockedReason(
-  state: OpenEpicState,
-  epicId: string,
+  context: AgentSubtreeDeleteContext,
   ids: readonly string[],
-  sessionHostId: string | null,
 ): string | null {
+  const { state, sessionHostId } = context;
   if (!selectNestedAgentsKnown(state))
     return "Nested agents are still loading.";
   const bots = botDeleteBlock(state, ids);
   if (bots !== null) return describeBotDeleteBlock(state, bots);
-  const awareness = agentActivityTiers(getEpicAgentActivity(epicId));
-  const fleet = readSelectionFleetSnapshot();
   for (const target of agentSubtreeDeleteTargets(state, ids, sessionHostId)) {
-    const session =
-      target.hostId === null
-        ? null
-        : getChatSessionRegistry().peek(epicId, target.id, target.hostId);
-    const running =
-      (session === null
-        ? null
-        : chatActivityIndicator(session.store.getState())) ??
-      awareness.get(target.id) ??
-      false;
-    if (running !== false) return `“${target.name}” is working. Stop it first.`;
-    const notReady = notReadyReason(state, target);
-    if (notReady !== null) return notReady;
-    const route = readChatWriteRoute({
-      chatsById: state.chats.byId,
-      isChatRow: true,
-      nodeId: target.id,
-      sessionHostId,
-      method: "epic.deleteChat",
-      readLocalHostId: readLocalHostIdSnapshot,
-    });
-    if (route === "unavailable") {
-      return `“${target.name}” isn't adopted by its host yet, so it can't be deleted from here.`;
-    }
-    if (route === "computer-needed") {
-      return `“${target.name}” is on a computer that isn't available. Wait for it to connect.`;
-    }
-    if (target.hostId === null)
-      return `The host for “${target.name}” isn't available.`;
+    if (isTargetWorking(context.epicId, target))
+      return `“${target.name}” is working. Stop it first.`;
+    const reason =
+      notReadyReason(state, target) ?? unroutableReason(context, target);
+    if (reason !== null) return reason;
+  }
+  return null;
+}
+
+/** The same raw running tier as the archive gate, before attention-kind folding. */
+function isTargetWorking(epicId: string, target: AgentDeleteTarget): boolean {
+  // Whatever was last heard of a chat whose sandbox is destroyed, it stopped.
+  if (target.hostId !== null && isSandboxEnded(target.hostId)) return false;
+  const session =
+    target.hostId === null
+      ? null
+      : getChatSessionRegistry().peek(epicId, target.id, target.hostId);
+  const tier =
+    (session === null
+      ? null
+      : chatActivityIndicator(session.store.getState())) ??
+    agentActivityTiers(getEpicAgentActivity(epicId)).get(target.id) ??
+    false;
+  return tier !== false;
+}
+
+/** Why no connected computer can delete the chat now, or `null`. */
+function unroutableReason(
+  { state, sessionHostId }: AgentSubtreeDeleteContext,
+  target: AgentDeleteTarget,
+): string | null {
+  const route = readChatWriteRoute({
+    chatsById: state.chats.byId,
+    isChatRow: true,
+    nodeId: target.id,
+    sessionHostId,
+    method: "epic.deleteChat",
+    readLocalHostId: readLocalHostIdSnapshot,
+  });
+  if (route === "unavailable") {
+    return `“${target.name}” isn't adopted by its host yet, so it can't be deleted from here.`;
+  }
+  if (target.hostId === null)
+    return `The host for “${target.name}” isn't available.`;
+  const fleet = readSelectionFleetSnapshot();
+  if (isSandboxAway(target.hostId, fleet)) {
     const servingHostId = readRecordWriteServingHostId(
       target.hostId,
       "epic.deleteChat",
       sessionHostId,
     );
-    if (
-      servingHostId !== target.hostId ||
-      isSurfacePinDeposed(target.hostId, fleet)
-    ) {
-      return `“${target.name}” is on an offline host. Delete it separately or wait for its host to reconnect.`;
-    }
+    return servingHostId !== target.hostId
+      ? null
+      : `No other computer is connected to delete “${target.name}”. Connect one, then try again.`;
   }
-  return null;
+  if (route === "computer-needed") {
+    return `“${target.name}” is on a computer that isn't available. Wait for it to connect.`;
+  }
+  return ownerCannotServe(target.hostId, fleet)
+    ? `“${target.name}” is on an offline host. Delete it separately or wait for its host to reconnect.`
+    : null;
 }
 
 /** Why the chat is not a record a delete can name yet, or `null`. */

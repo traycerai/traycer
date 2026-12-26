@@ -290,6 +290,7 @@ export function CommentablePresentation({
         artifactId={artifactId}
         tileId={tileId}
         hostClient={client}
+        isOnPage={(target) => wrapper?.contains(target) === true}
         onCreated={activate}
         onClosed={() => setRequested(true)}
         sendToChat={null}

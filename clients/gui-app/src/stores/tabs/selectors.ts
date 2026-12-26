@@ -80,3 +80,26 @@ export function makeSelectChooserIsFillable(
     return target !== null && target.kind !== "tab";
   };
 }
+
+function splitSideMatchesEpicTab(side: SplitSide, tabId: string): boolean {
+  return (
+    side.kind === "tab" && side.ref.kind === "epic" && side.ref.id === tabId
+  );
+}
+
+/**
+ * Whether the epic view tab `tabId` is currently grouped inside a top-level
+ * side-by-side split item in the strip. Stays true while the split group is
+ * backgrounded so switching away and back does not thrash its presentation.
+ */
+export function isEpicTabInTopLevelSplit(
+  items: ReadonlyArray<StripItem>,
+  tabId: string,
+): boolean {
+  return items.some(
+    (item) =>
+      item.kind === "split" &&
+      (splitSideMatchesEpicTab(item.left, tabId) ||
+        splitSideMatchesEpicTab(item.right, tabId)),
+  );
+}

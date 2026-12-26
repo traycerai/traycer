@@ -245,6 +245,7 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 const VIEW_TAB_ID = "view-tab-1";
 let canvasCloneWire: {
   readonly spine: HostClient<HostRpcRegistry>;
+  readonly requester: HostClient<HostRpcRegistry>;
   readonly directory: IHostDirectoryService;
   readonly hostId: string;
 } | null = null;
@@ -298,13 +299,6 @@ interface TestState {
     string,
     { readonly userId: string; readonly hostId: string }
   >;
-  /**
-   * Controllable stand-in for `STABLE_TILE_SURFACE_HOST_ENABLED`. A getter
-   * mock keeps the live ESM binding fresh on every `surfaceOwnerFor` call
-   * without `vi.resetModules()` (which would re-instantiate the canvas store
-   * and desync the static `useEpicCanvasStore` import this file seeds).
-   */
-  stableTileSurfaceHostEnabled: boolean;
   permissionRole: "owner" | "viewer" | null;
   touchedTabOwners: Set<string> | null;
   /** Every draw of a pane's tab strip, for whatever reason it was drawn. */
@@ -354,8 +348,8 @@ interface TestState {
   readonly collaboratorChatHostById: Map<string, string>;
   /** Whether the cloud list is still resolving, answered, or failed. */
   cloudListState: "pending" | "success" | "error" | "unsupported";
-  /** Whether `epic.listChatRecords` has answered for this epic session. */
-  chatRecordListAuthoritative: boolean;
+  /** What says a chat with no record is gone, as `useChatGoneFact` does. */
+  chatGoneFact: "removed" | "absent" | null;
   /**
    * Per-chat record-plane retraction, as `useEpicChatRetraction` reads it off
    * `OpenEpicState.chatRetractions` (multi-host-chats record layer). Unlisted
@@ -393,7 +387,6 @@ const testState = vi.hoisted((): TestState => ({
   closeAutoFocusGuards: new Map(),
   missingArtifactIds: new Set(),
   artifactRows: new Map(),
-  stableTileSurfaceHostEnabled: false,
   permissionRole: "owner",
   touchedTabOwners: null,
   stripDraws: 0,
@@ -411,7 +404,7 @@ const testState = vi.hoisted((): TestState => ({
   sessionHostClient: null,
   collaboratorChatHostById: new Map(),
   cloudListState: "success",
-  chatRecordListAuthoritative: true,
+  chatGoneFact: "removed",
   chatRetractionByChatId: new Map(),
   directoryEntries: new Map(),
   poolConfigured: false,
@@ -446,15 +439,6 @@ vi.mock(
           : actual.readProcessHostRpcTierPlan(),
     };
   },
-);
-
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({
-    get STABLE_TILE_SURFACE_HOST_ENABLED() {
-      return testState.stableTileSurfaceHostEnabled;
-    },
-  }),
 );
 
 vi.mock("@dnd-kit/core", () => ({
@@ -561,6 +545,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useHostClient: () =>
+      canvasCloneWire === null
+        ? actual.useHostClient()
+        : canvasCloneWire.requester,
     useHostBinding: () =>
       canvasCloneWire === null
         ? actual.useHostBinding()
@@ -660,11 +648,17 @@ vi.mock(
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED() {
-    return taskSelection.enabled;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
@@ -705,8 +699,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicLiveArtifactTitleGenerating: () => false,
     useEpicPermissionRole: () => testState.permissionRole,
     useEpicSnapshotLoaded: () => true,
-    useEpicChatRecordListAuthoritative: () =>
-      testState.chatRecordListAuthoritative,
     useRegisteredEpicActiveAgentIds: () => new Set<string>(),
     useRegisteredEpicNodeArchived: () => false,
     useRegisteredEpicFileArtifactViewer: () => null,
@@ -877,6 +869,10 @@ function retainedData(): { chats: CloudChatSummary[] } | undefined {
     ? undefined
     : { chats: testState.retainedCloudRows };
 }
+
+vi.mock("@/hooks/chats/use-chat-lookups", () => ({
+  useChatGoneFact: () => testState.chatGoneFact,
+}));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -1493,6 +1489,12 @@ function fileOverSeededCanvas(
 // name a query, so every tree needs a client.
 const routingMenuQueryClient = new QueryClient();
 
+function liveChatSlot(root: ParentNode, instanceId: string): Element | null {
+  return root.querySelector(
+    `[data-testid="tile-surface-slot"][data-tile-instance-id="${instanceId}"]`,
+  );
+}
+
 function groupView(
   tabs: ReadonlyArray<EpicCanvasTileRef>,
   activeTabId: string | null,
@@ -1728,7 +1730,6 @@ describe("<TabGroupView />", () => {
     testState.deferredRemovalClicks.clear();
     testState.closeAutoFocusGuards.clear();
     testState.missingArtifactIds.clear();
-    testState.stableTileSurfaceHostEnabled = false;
     testState.permissionRole = "owner";
     testState.touchedTabOwners = null;
     testState.chatRenameRequests.length = 0;
@@ -1780,7 +1781,7 @@ describe("<TabGroupView />", () => {
       },
       "true",
     ],
-    ["a chat's body is not active", CHAT, "false"],
+    ["an inline tile's body is not active", SPEC, "false"],
   ])("with no role yet, %s", (_name, tile, active) => {
     testState.permissionRole = null;
     seedCanvas([tile], tile.instanceId);
@@ -2501,9 +2502,11 @@ describe("<TabGroupView />", () => {
         </TooltipProvider>
       </QueryClientProvider>
     );
-    const { rerender } = render(shown(true));
-    const kept = [TERMINAL.id, CHAT.id, "spec-2"];
+    const { container, rerender } = render(shown(true));
+    const kept = [TERMINAL.id, "spec-2"];
     for (const id of kept) expect(testState.mounts.get(id)).toBe(1);
+    const chatSlot = liveChatSlot(container, CHAT.instanceId);
+    expect(chatSlot).not.toBeNull();
     const stripDraws = testState.stripDraws;
     expect(stripDraws).toBeGreaterThan(0);
 
@@ -2515,6 +2518,7 @@ describe("<TabGroupView />", () => {
       expect(testState.mounts.get(id)).toBe(1);
       expect(testState.unmounts.get(id)).toBeUndefined();
     }
+    expect(liveChatSlot(container, CHAT.instanceId)).toBe(chatSlot);
   });
 
   // A body that unmounts under a floating video leaves the detached video
@@ -2657,13 +2661,10 @@ describe("<TabGroupView />", () => {
 });
 
 /**
- * With the stable-tile-surface-host switch ON, ActiveTabBody
- * routes live chats through `TileSurfaceSlot` instead of the inline
- * EpicNodeTile body. The switch module is mocked with a live getter (see
- * `testState.stableTileSurfaceHostEnabled`) so these pins can flip it without
- * `vi.resetModules()` / re-importing TabGroupView.
+ * ActiveTabBody routes live chats through `TileSurfaceSlot` instead of the
+ * inline EpicNodeTile body.
  */
-describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => {
+describe("<TabGroupView /> stable tile surface host routing", () => {
   beforeEach(() => {
     warmEpic("epic-1", []);
   });
@@ -2680,11 +2681,10 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.projectedOwnerUserId = "user-1";
-    testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     tabCommandCoordinator.resetReconciliationForTesting();
@@ -2694,7 +2694,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("renders TileSurfaceSlot for a live chat instead of the inline EpicNodeTile body", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const tabs = [CHAT];
     seedCanvas(tabs, CHAT.instanceId);
     const { container } = render(groupView(tabs, CHAT.instanceId, true));
@@ -2713,8 +2712,7 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
     expect(testState.mounts.get(CHAT.id)).toBeUndefined();
   });
 
-  it("keeps a remote-deleted chat on DeletedArtifactBody (not hosted) even with the switch ON", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
+  it("keeps a remote-deleted chat on DeletedArtifactBody (not hosted)", async () => {
     testState.sessionHostId = CHAT.hostId;
     const tabs = [CHAT];
     testState.missingArtifactIds.add(CHAT.id);
@@ -2735,7 +2733,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("reports the remote-deletion transition into the shared registry so membership can react", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     testState.sessionHostId = CHAT.hostId;
     const tabs = [CHAT];
     seedCanvas(tabs, CHAT.instanceId);
@@ -2772,7 +2769,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("design-review F2 residual: a real StableTileSurfaceHost sibling loses the hosted owner in the SAME pre-paint commit as the inline flip", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     testState.sessionHostId = CHAT.hostId;
     const tabs = [CHAT];
     seedCanvas(tabs, CHAT.instanceId);
@@ -2880,8 +2876,7 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
     expect(snapshots[0].inline).toBe(true);
   });
 
-  it("keeps a non-chat tile inline even with the switch ON", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
+  it("keeps a non-chat tile inline", async () => {
     const tabs = [SPEC];
     seedCanvas(tabs, SPEC.instanceId);
     const { container } = render(groupView(tabs, SPEC.instanceId, true));
@@ -2898,7 +2893,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("design-review F3: completes a deferred hosted activation on a real pointerdown+click on the hosted record itself", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const tabs = [CHAT];
     // Pane is not the active canvas pane - activation should flip activePaneId.
     seedCanvasWithActivePane(tabs, CHAT.instanceId, "other-group");
@@ -2942,7 +2936,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("design-review F3: activates the pane immediately on a non-deferred pointerdown on a hosted record", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const tabs = [CHAT];
     seedCanvasWithActivePane(tabs, CHAT.instanceId, "other-group");
     seedHostedTopLevelTab();
@@ -2965,7 +2958,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("activates a hosted pane before a descendant stops pointerdown propagation", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     seedCanvasWithActivePane([CHAT], CHAT.instanceId, "other-group");
     seedHostedTopLevelTab();
     render(
@@ -2991,7 +2983,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("does not let descendant pointerdown preventDefault suppress a hosted claim", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     seedCanvasWithActivePane([CHAT], CHAT.instanceId, "other-group");
     seedHostedTopLevelTab();
     render(
@@ -3019,7 +3010,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("keeps the hosted claim structurally after document capture and before descendants across a full remount", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const order: string[] = [];
     const unsubscribe = useEpicCanvasStore.subscribe((next, previous) => {
       const nextPaneId = next.canvasByTabId[VIEW_TAB_ID]?.activePaneId ?? null;
@@ -3061,7 +3051,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("publishes the hosted control's pane activation focus intent through the real slot", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const tabs = [CHAT];
     seedCanvasWithActivePane(tabs, CHAT.instanceId, "other-group");
     seedHostedTopLevelTab();
@@ -3095,7 +3084,6 @@ describe("<TabGroupView /> stable tile surface host routing (switch ON)", () => 
   });
 
   it("does not activate this pane when a hosted pointerdown belongs to a different paneId", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
     const tabs = [CHAT];
     seedCanvasWithActivePane(tabs, CHAT.instanceId, "other-group");
     const { container } = render(groupView(tabs, CHAT.instanceId, true));
@@ -3141,10 +3129,9 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
-    testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     tabCommandCoordinator.resetReconciliationForTesting();
@@ -3481,9 +3468,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
     ).toBeNull();
     // The live chat body must NOT render alongside the copy.
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
   it("names the published copy's owner while the tab renders it, and nothing once the live body replaces it", async () => {
@@ -3554,9 +3539,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -3573,9 +3556,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -3589,9 +3570,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -3625,8 +3604,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     });
   });
 
-  it("drops the instance from hosted-surface membership while the fallback is active (switch ON)", async () => {
-    testState.stableTileSurfaceHostEnabled = true;
+  it("drops the instance from hosted-surface membership while the fallback is active", async () => {
     testState.unreachableHostIds.add(CHAT.hostId);
     testState.sessionHostId = "host-B";
     seedHostedTopLevelTab();
@@ -3683,7 +3661,6 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     testState.collaboratorChatHostById.clear();
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
-    testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     tabCommandCoordinator.resetReconciliationForTesting();
@@ -3721,9 +3698,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     // verdict must come from that same row rather than a second lookup.
     expect(banner?.getAttribute("data-source-owner")).toBe("user-1");
     // The live chat body must NOT render alongside the copy.
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
   describe("when the bot may have moved to another computer", () => {
@@ -3776,14 +3751,14 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
 
       renderRefusedChat();
 
-      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+      expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
       expect(testState.refetchCloudChats).not.toHaveBeenCalled();
     });
 
     it("follows it to the new computer without ever drawing the published copy", async () => {
       const answer = renderRefusedChat();
-      expect(screen.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+      expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
       testState.otherCloudRows.push(
         cloudRow(CHAT.id, "user-1", NEW_HOST, true),
@@ -3826,9 +3801,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -3842,9 +3815,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -3870,9 +3841,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -4155,7 +4124,9 @@ describe("<TabGroupView /> published-copy fallback for a chat opened by address"
     ] as const;
 
     function liveSurface(container: HTMLElement): Element | null {
-      return container.querySelector(`[data-testid="tile-${CHAT.id}"]`);
+      return container.querySelector(
+        '[data-selected="true"] [data-testid="tile-surface-slot"]',
+      );
     }
 
     /** What the tab shows once it has settled: the live surface, or a copy. */
@@ -4542,7 +4513,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
   });
@@ -4558,7 +4529,6 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.collaboratorChatHostById.clear();
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
-    testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     tabCommandCoordinator.resetReconciliationForTesting();
@@ -4585,9 +4555,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     // `chat.subscribe` at all - which is what makes the CHAT_NOT_VISIBLE
     // terminate below reachable as a signal.
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -4626,9 +4594,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     expect(
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
     ).toBeNull();
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
   it("substitutes for a same-host record-less chat once the REACHABLE owner's own subscribe terminates CHAT_NOT_VISIBLE", async () => {
@@ -4644,9 +4610,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
       groupView([CHAT], CHAT.instanceId, true),
     );
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
 
     testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
@@ -4668,9 +4632,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     // bound to <label>") would print this machine's own label as somewhere
     // else - the 2026-08-11 lie. Separate reason, separate copy.
     expect(banner?.getAttribute("data-reason")).toBe("chat-not-on-this-host");
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
   it("reads the copy of a chat its host does not have from that host, and from Traycer cloud once the host is away", async () => {
@@ -4753,9 +4715,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -4785,9 +4745,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -4802,9 +4760,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -4823,26 +4779,48 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
         container.querySelector('[data-testid="deleted-node-body"]'),
       ).not.toBeNull();
     });
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
-  it("keeps the live surface until the local chat-record list answers after restart", async () => {
+  it("keeps the live surface until the chat is known to be gone after restart", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = CHAT.hostId;
-    testState.chatRecordListAuthoritative = false;
+    testState.chatGoneFact = null;
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
+  });
+
+  it("closes on a chat read as absent only beside a cloud list that answered", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.chatGoneFact = "absent";
+    testState.cloudListState = "unsupported";
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container, rerender } = render(
+      groupView([CHAT], CHAT.instanceId, true),
+    );
+    await waitFor(() => {
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+
+    testState.cloudListState = "success";
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull();
+    });
   });
 
   it("keeps the chat while the canvas host is unresolved", async () => {
@@ -4852,9 +4830,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -4872,9 +4848,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -4904,9 +4878,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     rerender(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
@@ -4938,10 +4910,9 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
-    testState.stableTileSurfaceHostEnabled = false;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     tabCommandCoordinator.resetReconciliationForTesting();
@@ -4965,15 +4936,13 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.sessionHostId = CHAT.hostId;
     // Positive deletion evidence must outrank both unresolved absence gates.
     testState.cloudListState = "pending";
-    testState.chatRecordListAuthoritative = false;
+    testState.chatGoneFact = null;
     seedCanvas([CHAT], CHAT.instanceId);
     const { container, rerender } = render(
       groupView([CHAT], CHAT.instanceId, true),
     );
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
 
     testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "deleted" });
@@ -4989,9 +4958,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     expect(
       container.querySelector('[data-testid="deleted-node-close"]'),
     ).not.toBeNull();
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
     // Not the revoked banner: a deleted chat is not "no longer shared".
     expect(
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
@@ -5013,9 +4980,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
       groupView([CHAT], CHAT.instanceId, true),
     );
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
 
     testState.chatRetractionByChatId.set(CHAT.id, { [CHAT.hostId]: "revoked" });
@@ -5036,9 +5001,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     expect(banner?.textContent).toContain("no longer shared with you");
     // No transcript under it - there is no copy this viewer may read - and no
     // reap either: the chat still exists, it is simply not theirs.
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
     expect(
       container.querySelector(`[data-testid="tile-${PUBLISHED_COPY_TILE_ID}"]`),
     ).toBeNull();
@@ -5083,9 +5046,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -5104,9 +5065,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -5130,9 +5089,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     );
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, taggedTab.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
@@ -5954,10 +5911,9 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       seedCanvas([taggedChat], taggedChat.instanceId);
       const firstMount = render(taggedView());
       await waitFor(() => {
-        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
-          type: "chat",
-          instanceId: taggedChat.instanceId,
-        });
+        expect(
+          liveChatSlot(firstMount.container, taggedChat.instanceId),
+        ).not.toBeNull();
       });
 
       const content = {
@@ -6112,7 +6068,9 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
 
         seedCanvas([taggedChat], taggedChat.instanceId);
         const live = render(taggedView());
-        expect(live.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+        expect(
+          liveChatSlot(live.container, taggedChat.instanceId),
+        ).not.toBeNull();
         expect(live.queryByTestId(`tile-${copyId}`)).toBeNull();
         expect(owner.streamCreations()).toBe(2);
         expect(
@@ -6282,10 +6240,9 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
         proofStream.onWindowedSnapshot(currentSnapshot);
       });
       await waitFor(() => {
-        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
-          type: "chat",
-          instanceId: taggedChat.instanceId,
-        });
+        expect(
+          liveChatSlot(proofRemount.container, taggedChat.instanceId),
+        ).not.toBeNull();
       });
       expect(
         proofRemount.container.querySelector(`[data-testid="tile-${copyId}"]`),
@@ -6319,9 +6276,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       );
 
       await waitFor(() => {
-        expect(
-          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-        ).not.toBeNull();
+        expect(liveChatSlot(container, tab.instanceId)).not.toBeNull();
       });
       expect(
         container.querySelector(
@@ -6425,9 +6380,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
         ),
       ).not.toBeNull();
     });
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).toBeNull();
+    expect(liveChatSlot(container, taggedChat.instanceId)).toBeNull();
     expect(
       container.querySelector(`[data-testid="chat-dead-tile-${CHAT.id}"]`),
     ).toBeNull();
@@ -6454,9 +6407,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     const { container } = render(witnessedGroupView());
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     expect(
       container.querySelectorAll('[data-testid^="tile-published-chat:"]'),
@@ -6532,7 +6483,9 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       </EpicSessionContext.Provider>,
     );
     const shown = (id: string) =>
-      container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+      id === CHAT.id
+        ? liveChatSlot(container, taggedChat.instanceId) !== null
+        : container.querySelector(`[data-testid="tile-${id}"]`) !== null;
     await waitFor(() => expect(shown(CHAT.id)).toBe(true));
 
     const registry = __getChatSessionRegistryForTests();
@@ -6596,7 +6549,9 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     );
     const { container, rerender } = render(view());
     const shown = (id: string) =>
-      container.querySelector(`[data-testid="tile-${id}"]`) !== null;
+      id === CHAT.id
+        ? liveChatSlot(container, taggedChat.instanceId) !== null
+        : container.querySelector(`[data-testid="tile-${id}"]`) !== null;
     await waitFor(() => expect(shown(CHAT.id)).toBe(true));
 
     act(() => {
@@ -6716,9 +6671,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
 
     expect(session.handle.store.getState().poolChatIdentityMismatch).toBe(true);
     expect(copy()).toBeNull();
-    expect(
-      container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-    ).not.toBeNull();
+    expect(liveChatSlot(container, selected.instanceId)).not.toBeNull();
     expect(
       useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
         ?.tilesByInstanceId[selected.instanceId],
@@ -6830,10 +6783,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     seedCanvas([reopenedChat], reopenedChat.instanceId);
     rerender(groupView([reopenedChat], reopenedChat.instanceId, true));
     expect(testState.renderedTileRefs.has(clickedCopyId)).toBe(false);
-    expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
-      type: "chat",
-      instanceId: reopenedChat.instanceId,
-    });
+    expect(liveChatSlot(container, reopenedChat.instanceId)).not.toBeNull();
     expect(
       registry.peek(
         "epic-1",
@@ -6879,10 +6829,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
     testState.renderedTileRefs.clear();
     seedCanvas([loadedChat], loadedChat.instanceId);
     rerender(groupView([loadedChat], loadedChat.instanceId, true));
-    expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
-      type: "chat",
-      instanceId: loadedChat.instanceId,
-    });
+    expect(liveChatSlot(container, loadedChat.instanceId)).not.toBeNull();
 
     act(() => {
       loadedSession.callbacks.onConnectionStatus(
@@ -7148,8 +7095,11 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
           if (checked) {
             expect(copyIn(selected)).not.toBeNull();
           } else {
+            const selectedLayer = layer(selected);
             expect(
-              layer(selected)?.querySelector(`[data-testid="tile-${CHAT.id}"]`),
+              selectedLayer === null
+                ? null
+                : liveChatSlot(selectedLayer, selected),
             ).not.toBeNull();
             expect(copyIn(selected)).toBeNull();
           }
@@ -7220,9 +7170,7 @@ describe("<TabGroupView /> published-copy fallback follows where the chat is rea
       const { container } = mountTagged();
 
       await waitFor(() => {
-        expect(
-          container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-        ).not.toBeNull();
+        expect(liveChatSlot(container, taggedChat.instanceId)).not.toBeNull();
       });
       await act(async () => {
         await Promise.resolve();
@@ -7523,9 +7471,7 @@ describe("the owner a mounted chat tile is showing", () => {
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
     await waitFor(() => {
-      expect(
-        container.querySelector(`[data-testid="tile-${CHAT.id}"]`),
-      ).not.toBeNull();
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
     });
     await act(async () => {
       await Promise.resolve();

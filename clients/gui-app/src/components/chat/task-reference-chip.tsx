@@ -194,7 +194,7 @@ function TaskReferenceButton(props: {
   const openTask = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       // Cmd/Ctrl-click and the middle button open the task in a background
-      // tab, as a task row in History or Home does.
+      // tab, as a task row in History does.
       if (event.metaKey || event.ctrlKey || event.button === 1) {
         openEpicInBackground(taskId, title, "message_task_chip");
         return;

@@ -11,9 +11,9 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
  * must also work before a host is connected.
  */
 interface SandboxShapeMemoryState {
-  /** Personal sandbox consent is local to this device and signed-in person. */
+  /** Personal uses the account id. Team choices use the account and team together. */
   readonly autoStartByUser: Readonly<Record<string, boolean>>;
-  readonly setAutoStart: (userId: string, enabled: boolean) => void;
+  readonly setAutoStart: (key: string, enabled: boolean) => void;
   /** hostId -> configuration key (`personal` or a team id) -> shape. */
   readonly byHost: Readonly<
     Record<string, Readonly<Record<string, StageShape>>>
@@ -38,9 +38,9 @@ export const useSandboxShapeMemoryStore = create<SandboxShapeMemoryState>()(
   persistRouted(
     (set) => ({
       autoStartByUser: {},
-      setAutoStart: (userId, enabled) =>
+      setAutoStart: (key, enabled) =>
         set((state) => ({
-          autoStartByUser: { ...state.autoStartByUser, [userId]: enabled },
+          autoStartByUser: { ...state.autoStartByUser, [key]: enabled },
         })),
       byHost: {},
       lastConfigurationByHost: {},

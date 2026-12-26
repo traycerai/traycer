@@ -27,10 +27,8 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
-import type {
-  SandboxCatalogueFetchResult,
-  SandboxCreateFetchResult,
-} from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import {
   created,
   harness,
@@ -725,20 +723,25 @@ describe("Start Page anchor preservation, rejoin during prepareCreate, and termi
       useStagedSandboxStore.getState().clear(surface);
     });
     useLandingDraftStore.setState({ activeDraftId: "draft-prep-1" });
-    const catalogueGate = Promise.withResolvers<SandboxCatalogueFetchResult>();
+    // A team create still waits for its environment inside prepareCreate.
+    const environmentGate = Promise.withResolvers<TeamEnvironmentFetchResult>();
+    const environmentAnswer = {
+      kind: "ok" as const,
+      environmentId: "env-acme",
+    };
     const { auth, deps } = harness(
       { createSandbox: () => LOST },
       true,
       1_000_000,
     );
-    const catalogueSpy = vi
-      .spyOn(auth, "getSandboxCatalogue")
-      .mockReturnValueOnce(catalogueGate.promise);
+    const environmentSpy = vi
+      .spyOn(auth, "getTeamEnvironment")
+      .mockReturnValueOnce(environmentGate.promise);
     const runs: Promise<void>[] = [];
     onTestFinished(async () => {
-      catalogueGate.resolve({ kind: "ok", catalogue: { providers: [] } });
+      environmentGate.resolve(environmentAnswer);
       await Promise.allSettled(runs);
-      catalogueSpy.mockRestore();
+      environmentSpy.mockRestore();
     });
     const open = (): void => {
       const ask = openLandingStagedTerminal(
@@ -756,9 +759,12 @@ describe("Start Page anchor preservation, rejoin during prepareCreate, and termi
       expect(ask.kind).toBe("taken");
     };
 
-    useStagedSandboxStore.getState().stage(surface, PERSONAL_NEW);
+    useStagedSandboxStore.getState().stage(surface, {
+      ...PERSONAL_NEW,
+      configuration: { kind: "team", teamId: "team-acme", teamName: "Acme" },
+    });
     open();
-    await vi.waitFor(() => expect(catalogueSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(environmentSpy).toHaveBeenCalledTimes(1));
     const key = readStagedSandbox(surface)?.clientRequestId;
     if (!key) throw new Error("expected create key");
 
@@ -777,7 +783,8 @@ describe("Start Page anchor preservation, rejoin during prepareCreate, and termi
       expect(readStagedSandbox(surface)?.phase).toBe("creating"),
     );
 
-    catalogueGate.resolve({ kind: "ok", catalogue: { providers: [] } });
+    expect(auth.requests).toEqual([]);
+    environmentGate.resolve(environmentAnswer);
     await Promise.all(runs);
     await vi.waitFor(() => expect(locks.heldNames()).toEqual([]));
 

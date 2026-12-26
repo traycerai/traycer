@@ -15,10 +15,7 @@ import {
   gateBrowserViewGuestRequests,
   registerBrowserViewWebContents,
 } from "./browser-session";
-import {
-  isViaHomePartitionSession,
-  remotePartitionProxyReady,
-} from "./remote-network/remote-networks";
+import { remotePartitionProxyReady } from "./remote-network/remote-networks";
 
 /**
  * How long a minted grant may wait for did-attach and for `onAttached` to
@@ -177,11 +174,6 @@ function watchGuestCreation(): void {
   if (watchingGuestCreation) return;
   watchingGuestCreation = true;
   app.on("web-contents-created", (_event, contents) => {
-    // Every page and popup of such a partition: WebRTC would otherwise send
-    // UDP around the proxy, from the person's own address.
-    if (isViaHomePartitionSession(contents.session)) {
-      contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
-    }
     bindCreatedGuest(contents);
   });
 }

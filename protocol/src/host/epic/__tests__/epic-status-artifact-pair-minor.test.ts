@@ -40,7 +40,9 @@ const parseV14 = (frame: object) =>
 describe("epic.status.subscribe@1.4 registry", () => {
   it("installs its own contract at the artifact-pair minor, with the open request of @1.0", () => {
     const major = hostStreamRpcRegistry["epic.status.subscribe"][1];
-    expect(major.latestMinor).toBe(EPIC_STATUS_ARTIFACT_PAIR_MINOR);
+    expect(major.latestMinor).toBeGreaterThanOrEqual(
+      EPIC_STATUS_ARTIFACT_PAIR_MINOR,
+    );
     expect(major.versions[EPIC_STATUS_ARTIFACT_PAIR_MINOR].contract).toBe(
       epicStatusSubscribeV14,
     );

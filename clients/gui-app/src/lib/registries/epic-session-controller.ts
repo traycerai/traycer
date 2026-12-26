@@ -143,7 +143,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -151,6 +151,7 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { SESSION_SILENCE_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/remote/config";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { NoPeerPresentation } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { servingPeerHostIdOf } from "@/lib/host/serving-decision";
 import type { AttributableDurableStreamTransport } from "@/lib/host/durable-stream-transport";
@@ -627,6 +628,13 @@ interface ControllerEntry {
    * derivation move, a Retry, or the user naming a host.
    */
   seededCreateHost: boolean;
+  /**
+   * The team computer this task moved away from, while the window follows it
+   * to the pool. Not a host anybody asked for: it counts only while the window
+   * would otherwise go to that computer, and once the task is back there the
+   * ordinary automatic return happens. Gone on restart, which asks again.
+   */
+  movedAwayFrom: string | null;
   /** The last peer observed for the create seed, including the pool. */
   lastServingHostId: string | null;
   lastLoggedServingHostId: string | null;
@@ -862,6 +870,16 @@ export interface EpicSessionController {
   ): () => void;
   retry(epicId: string): void;
   openOnOriginalHost(epicId: string): void;
+  /**
+   * The task moved away from the computer `fromHostId`, which refuses it now:
+   * the window goes on through the pool. `false` when it is not on its way to
+   * that computer, or could not leave it.
+   */
+  followMovedTask(epicId: string, fromHostId: string): boolean;
+  /** The task is back: the window returns as it does after an outage. */
+  movedTaskIsBack(epicId: string): void;
+  /** The computer the task moved away from, while the window follows it. */
+  readMovedAwayFrom(epicId: string): string | null;
   /**
    * The host this window holds the epic on: its live session's host, or,
    * with none live, the host its entry targets (a create or original-host
@@ -1526,12 +1544,75 @@ function createEpicSessionController(): EpicSessionController {
       entry.run?.hasPendingSuccessor() === true
     )
       next = { ...next, successorPending: true };
+    if (
+      next.kind === "failed" &&
+      next.targetHostId === POOL_HOST_ID &&
+      isFollowingMovedTask(entry)
+    ) {
+      stopFollowingMovedTask(entry);
+      return;
+    }
     if (!showsUnserved(next)) stopUnservedLifts(entry);
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
     entry.presentation = next;
     publishSnapshots(entry);
+  }
+
+  // ── A task that moved away from its computer ──────────────────────────────
+
+  /** The registry keeps the words of a task that is being followed. */
+  function setMovedAwayFrom(
+    entry: ControllerEntry,
+    hostId: string | null,
+  ): void {
+    entry.movedAwayFrom = hostId;
+    if (hostId === null) registry.followedEpics.delete(entry.epicId);
+    else registry.followedEpics.add(entry.epicId);
+  }
+
+  /** The window still shows the old computer's session, words included. */
+  function isFollowingMovedTask(entry: ControllerEntry): boolean {
+    return (
+      entry.movedAwayFrom !== null &&
+      entry.session?.hostId === entry.movedAwayFrom
+    );
+  }
+
+  /**
+   * The pool did not take the window over. It stays as it was, on the old
+   * computer's session, without a failure card: the next question about the
+   * move tries again.
+   */
+  function stopFollowingMovedTask(entry: ControllerEntry): void {
+    setMovedAwayFrom(entry, null);
+    entry.poolRetry = null;
+    emit();
+    requestReconcile(entry.epicId);
+  }
+
+  function followMovedTask(epicId: string, fromHostId: string): boolean {
+    const entry = entries.get(epicId);
+    if (entry === undefined || readChosenHostId(entry) !== fromHostId)
+      return false;
+    setMovedAwayFrom(entry, fromHostId);
+    emit();
+    requestReconcile(epicId);
+    return entries.get(epicId)?.movedAwayFrom === fromHostId;
+  }
+
+  function movedTaskIsBack(epicId: string): void {
+    const entry = entries.get(epicId);
+    if (entry === undefined || entry.movedAwayFrom === null) return;
+    setMovedAwayFrom(entry, null);
+    // The seed named the create race's host; a return is the ordinary one.
+    if (entry.seededCreateHost) {
+      entry.seededCreateHost = false;
+      entry.requestedHostId = null;
+    }
+    emit();
+    requestReconcile(epicId);
   }
 
   // ── Environment, selection and identity ───────────────────────────────────
@@ -1813,6 +1894,7 @@ function createEpicSessionController(): EpicSessionController {
       clearAutomaticReturn(entry);
       entry.requestedHostId = null;
       entry.seededCreateHost = false;
+      setMovedAwayFrom(entry, null);
       entry.poolRetry = null;
       resetDesktopMemberships(entry, true);
       if (!surfaceIsSeen(entry.epicId)) suspend(entry);
@@ -1875,6 +1957,7 @@ function createEpicSessionController(): EpicSessionController {
       constructionFailed: false,
       requestedHostId,
       seededCreateHost: requestedHostId !== null,
+      movedAwayFrom: null,
       lastServingHostId: servingHostId,
       lastLoggedServingHostId: servingHostId,
       originalHostId: null,
@@ -2021,6 +2104,14 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function readTargetHostId(entry: ControllerEntry): string | null {
+    const chosen = readChosenHostId(entry);
+    return chosen !== null && chosen === entry.movedAwayFrom
+      ? POOL_HOST_ID
+      : chosen;
+  }
+
+  /** The host the window goes to by request or selection, moved task or not. */
+  function readChosenHostId(entry: ControllerEntry): string | null {
     const selection = useSelectionAuthorityStore.getState();
     return (
       entry.requestedHostId ??
@@ -2060,6 +2151,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     retireNewTaskOpening(entry.epicId);
     entries.delete(entry.epicId);
+    setMovedAwayFrom(entry, null);
     detachWriteThroughs(entry);
     detachArtifactIndex(entry);
     stopUnservedLifts(entry);
@@ -2291,55 +2383,58 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * A selection gap must be visible, but the authority's `null` carries TWO
-   * meanings and only one is a gap: until this window's kernel has ATTACHED,
-   * nobody has answered yet. Hold `establishing` while detached - bounded by
-   * the same deadline, since an unbounded skeleton is the defect - and fail
-   * once the authority IS attached and still names no host.
+   * On a cloud build, the authority attaches before it has picked a server.
+   * It can publish neither a peer nor a verdict during discovery, then
+   * `connecting` while the first connection opens. Keep one deadline across
+   * those phases and fail immediately on an explicit offline verdict.
    *
-   * An entry that shows a session never fails for a gap the authority itself
-   * presents (`noPeerPresentation`, Traycer cloud builds): the window's own
-   * card says it, "connecting" and then "offline", with Retry, and closes when
-   * a server answers. The session stays behind `establishing`, so the canvas
-   * is never inert and the focused editor keeps its keys. With no Traycer
-   * cloud the authority presents nothing, and the gap fails as before.
+   * With an existing session the window owns recovery while the authority
+   * reports connecting or offline. A second failure card would make the
+   * canvas inert and take the keys away from the focused editor.
    */
+  function selectionGap(
+    entry: ControllerEntry,
+    inputs: ReconcileInputs,
+  ): "waiting" | "window" | "failed" {
+    if (!inputs.authorityAttached) return "waiting";
+    const verdict = inputs.noPeerPresentation;
+    if (entry.session !== null) return verdict === null ? "failed" : "window";
+    if (verdict === "offline") return "failed";
+    if (verdict === "connecting" || readProcessHostRpcTierPlan().pool !== null)
+      return "waiting";
+    return "failed";
+  }
+
   function syncGapPresentation(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
   ): void {
-    const { authorityAttached, ownershipClaimed, targetHostId } = inputs;
     // Only for an entry that would otherwise be acquiring: a suspended hidden
     // tab has nobody to show a gap to, and N restored tabs must not arm N
     // deadlines at boot.
     const wantsSession = inputs.mounted || !entry.suspended;
-    const windowPresentsGap =
-      authorityAttached &&
-      inputs.noPeerPresentation !== null &&
-      entry.session !== null;
-    const key =
-      wantsSession && ownershipClaimed && targetHostId === null
-        ? `${authorityAttached ? 1 : 0}:${windowPresentsGap ? 1 : 0}:${entry.retryGeneration}`
-        : null;
+    if (
+      !wantsSession ||
+      !inputs.ownershipClaimed ||
+      inputs.targetHostId !== null
+    ) {
+      cancelGapDeadline(entry);
+      return;
+    }
+    const gap = selectionGap(entry, inputs);
+    const key = `${gap}:${entry.retryGeneration}`;
     if (key === entry.gapKey) return;
     cancelGapDeadline(entry);
     entry.gapKey = key;
-    if (key === null) return;
-    const presentGap = (): void => {
+    if (gap === "failed") {
       present(entry, "failed", null);
-    };
-    if (windowPresentsGap) {
-      present(entry, "establishing", null);
-      return;
-    }
-    if (authorityAttached) {
-      presentGap();
       return;
     }
     present(entry, "establishing", null);
+    if (gap === "window") return;
     entry.gapDeadline = window.setTimeout(() => {
       entry.gapDeadline = null;
-      presentGap();
+      present(entry, "failed", null);
     }, ESTABLISHING_DEADLINE_MS);
   }
 
@@ -3979,6 +4074,22 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
+    function installRevokedCandidate(): boolean {
+      // The rights can lag right after a move, so a refusal is no verdict on
+      // the words the old computer's session still holds.
+      if (
+        targetHostId === POOL_HOST_ID &&
+        nextHandle.store.getState().epicDeleted === null &&
+        isFollowingMovedTask(entry)
+      ) {
+        stopFollowingMovedTask(entry);
+        return false;
+      }
+      if (!refusedOwnComputerTask()) return true;
+      holdUnserved("computer");
+      return false;
+    }
+
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
       // A session that proves the task gone is installed, first open or
@@ -3986,11 +4097,7 @@ function createEpicSessionController(): EpicSessionController {
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict. A refusal of the owner's own computer's
       // task is held instead (`refusedOwnComputerTask`).
-      if (candidateRevoked()) {
-        if (!refusedOwnComputerTask()) return true;
-        holdUnserved("computer");
-        return false;
-      }
+      if (candidateRevoked()) return installRevokedCandidate();
       if (replaceLostPoolWinner()) return false;
       if (showsConversion(nextHandle, current)) return true;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
@@ -4571,6 +4678,9 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    followMovedTask,
+    movedTaskIsBack,
+    readMovedAwayFrom: (epicId) => entries.get(epicId)?.movedAwayFrom ?? null,
     openStatusTransport: (hostId) => environment?.openTransport(hostId) ?? null,
     readEpicHostId: (epicId) => {
       const entry = entries.get(epicId);
@@ -4638,6 +4748,7 @@ function createEpicSessionController(): EpicSessionController {
       surfaces.clear();
       refusedReleases.clear();
       registry.owedWrites.clear();
+      registry.followedEpics.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;
       authEpoch += 1;

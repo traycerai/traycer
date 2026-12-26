@@ -849,6 +849,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         authorStart: new Set(),
         otherPersonRows: new Map(),
         unreadFrom: null,
+        unreadReply: null,
         unreadCount: 0,
         unreadMore: false,
       },
@@ -1587,7 +1588,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       act(() => {
         followLatchRef.current?.beginOwnedFreeNavigation();
         node.scrollTop = landedAt;
-        followLatchRef.current?.completeOwnedFreeNavigation();
+        followLatchRef.current?.completeOwnedFreeNavigation(undefined);
       });
       await settleLegendList();
 

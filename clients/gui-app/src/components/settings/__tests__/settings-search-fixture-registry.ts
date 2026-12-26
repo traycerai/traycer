@@ -147,6 +147,7 @@ function notificationsHost(options: {
     soundtrackRecordingOffered: false,
     soundtrackSetPiecesOffered: false,
     soundtrackOn: false,
+    tracyOn: true,
   };
 }
 
@@ -159,6 +160,7 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 export const SETTINGS_SEARCH_FIXTURES = [

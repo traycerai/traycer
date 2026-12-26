@@ -1,0 +1,425 @@
+import {
+  Fragment,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronRight,
+  CircleAlert,
+  Clock,
+  MoreHorizontal,
+  type LucideIcon,
+} from "lucide-react";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  ConnectorMarkBox,
+  ConnectorMarkImage,
+} from "@/components/settings/environment/connector-mark";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { mergeRefs } from "@/lib/merge-refs";
+import { cn } from "@/lib/utils";
+import { BotEditorOverlay } from "../bot-editor-overlay";
+import type { ChannelRowMenu, ChannelService } from "./channel-row";
+import { leaveFocusInPanel } from "./leave-focus-in-panel";
+
+/** The line under a service's name: the bot's name there, or how it stands. */
+export interface ServiceRowStatus {
+  readonly text: string;
+  /** Said on the same line after the name in `text`, which is cut first. */
+  readonly detail?: string;
+  /**
+   * `waiting` for the service itself, `asked` where a person has to act next.
+   * `attention`: the bot works there, but something about it needs a look.
+   * `blocked`: it isn't there, and the service says why.
+   */
+  readonly tone:
+    | "plain"
+    | "waiting"
+    | "asked"
+    | "done"
+    | "attention"
+    | "blocked"
+    | "failed";
+}
+
+const STATUS_ICONS: Readonly<
+  Partial<Record<ServiceRowStatus["tone"], LucideIcon>>
+> = { asked: Clock, attention: CircleAlert, done: Check, blocked: CircleAlert };
+
+const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
+  plain: "text-muted-foreground",
+  waiting: "text-muted-foreground",
+  asked: "text-muted-foreground",
+  done: "text-muted-foreground",
+  attention: "text-warning-foreground",
+  blocked: "text-muted-foreground",
+  failed: "text-destructive",
+};
+
+/**
+ * One service in a bot's Channels: its mark, its name over one status line,
+ * then the controls in `children`. The name's button covers the row and the
+ * controls sit above it. That button is the row's own child, because the panel
+ * hung from it takes a press anywhere in its parent as one beside itself.
+ */
+export function ServiceRow(props: {
+  readonly provider: ChannelService;
+  readonly status: ServiceRowStatus;
+  /** Null while there is nothing to open. */
+  readonly menu: ChannelRowMenu | null;
+  readonly children: ReactNode;
+  /** Under the line: a form, or buttons that a phone has no room for beside it. */
+  readonly below?: ReactNode;
+}): ReactNode {
+  const { menu, provider, status } = props;
+  const statusId = useId();
+  const name = connectorProviderLabel(provider);
+  const line = useStatusLine(status);
+  const [said, setSaid] = useState(false);
+  // A label asked for on a whole line, or one that fits again, would come up
+  // by itself the next time the line is cut.
+  if (said && !line.cut) setSaid(false);
+  return (
+    <div
+      data-service={provider}
+      className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
+    >
+      <ConnectorMarkBox
+        id={provider}
+        className="row-span-2 size-8 rounded-lg text-ui-sm font-semibold text-muted-foreground sm:size-9"
+        fallback={name.slice(0, 1)}
+      />
+      {menu === null ? (
+        <span className="truncate text-ui-sm font-medium text-foreground">
+          {name}
+        </span>
+      ) : (
+        // This button lies over the status line, so it says a cut line whole.
+        // The label never changes to none, which would remount the button.
+        <TooltipWrapper
+          label={line.whole}
+          open={said}
+          onOpenChange={(open) => setSaid(open && line.cut)}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <button
+            type="button"
+            data-check-mention=""
+            className="flex min-w-0 items-center gap-1 text-left text-ui-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-lg hover:after:bg-foreground/5 focus-visible:after:ring-2 focus-visible:after:ring-ring aria-expanded:after:bg-foreground/6"
+            aria-label={`${name} settings`}
+            aria-describedby={statusId}
+            aria-expanded={menu.expanded}
+            ref={menu.expanded ? menu.setAnchor : undefined}
+            disabled={menu.disabled}
+            onClick={menu.onPress}
+          >
+            <span className="truncate">{name}</span>
+            <ChevronRight
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </TooltipWrapper>
+      )}
+      <StatusLine
+        id={statusId}
+        status={status}
+        className="col-start-2"
+        line={line}
+      />
+      {/* Only the controls are above the row's button, not the gaps between. */}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
+        {props.children}
+      </div>
+      <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        {props.below}
+      </div>
+    </div>
+  );
+}
+
+/** A status that has a detail, as measured on screen. */
+interface StatusLineMeasure {
+  readonly whole: string;
+  /** Some of `whole` is cut off where it is drawn. */
+  readonly cut: boolean;
+  readonly measureText: (element: HTMLElement | null) => void;
+  readonly measureDetail: (element: HTMLElement | null) => void;
+}
+
+function useStatusLine(status: ServiceRowStatus): StatusLineMeasure {
+  const detail = status.detail ?? "";
+  const { ref: measureText, isTruncated: textCut } =
+    useIsTextTruncated<HTMLElement>(status.text);
+  const { ref: measureDetail, isTruncated: detailCut } =
+    useIsTextTruncated<HTMLElement>(detail);
+  return {
+    whole: `${status.text}${detail}`,
+    cut: status.detail !== undefined && (textCut || detailCut),
+    measureText,
+    measureDetail,
+  };
+}
+
+interface ServiceStatusLineProps {
+  readonly id: string | undefined;
+  readonly status: ServiceRowStatus;
+  readonly className: string;
+}
+
+/** How a service stands with the bot, in one line. */
+export function ServiceStatusLine(props: ServiceStatusLineProps): ReactNode {
+  const line = useStatusLine(props.status);
+  return <StatusLine {...props} line={line} />;
+}
+
+function StatusLine(
+  props: ServiceStatusLineProps & { readonly line: StatusLineMeasure },
+): ReactNode {
+  const { status } = props;
+  const { whole, cut, measureText, measureDetail } = props.line;
+  const StatusIcon = STATUS_ICONS[status.tone];
+  return (
+    <span
+      id={props.id}
+      role="status"
+      className={cn(
+        "flex min-w-0 items-center gap-1 text-ui-xs sm:gap-1.5 sm:text-ui-sm",
+        STATUS_COLORS[status.tone],
+        props.className,
+      )}
+    >
+      {status.tone === "waiting" ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      {StatusIcon === undefined ? null : (
+        <StatusIcon aria-hidden className="size-3.5 shrink-0" />
+      )}
+      {status.detail === undefined ? (
+        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+      ) : (
+        <TooltipWrapper
+          label={cut ? whole : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 flex-1">
+            {/* The name gives way before the detail does. */}
+            <span
+              ref={measureText}
+              className="min-w-10 max-w-max flex-1 truncate text-foreground"
+            >
+              {status.text}
+            </span>
+            <span
+              ref={measureDetail}
+              className="min-w-0 truncate whitespace-pre"
+            >
+              {status.detail}
+            </span>
+          </span>
+        </TooltipWrapper>
+      )}
+    </span>
+  );
+}
+
+/**
+ * An action a row offers in place, sized to share a phone's line with the
+ * status. A quiet one is the way out beside it, Cancel or Dismiss, whose words
+ * end where the row's own padding starts.
+ */
+export function ServiceRowButton({
+  quiet,
+  ...props
+}: Omit<ComponentProps<typeof Button>, "className" | "size" | "variant"> & {
+  readonly quiet: boolean;
+}): ReactNode {
+  const phone = useBotEditorSheet();
+  return (
+    <Button
+      type="button"
+      {...props}
+      variant={quiet ? "muted" : "outline"}
+      size={phone ? "touch" : "sm"}
+      className={cn(quiet && "-mx-2", quiet && !phone && "sm:-mx-2.5")}
+    />
+  );
+}
+
+export interface ServiceRowAction {
+  readonly icon: LucideIcon | null;
+  readonly label: string;
+  /** Opens another app or the browser. */
+  readonly external: boolean;
+  readonly destructive: boolean;
+  readonly disabled: boolean;
+  /** `opener` is the row's "⋯", for a window to give the focus back to. */
+  readonly onSelect: (opener: HTMLElement | null) => void;
+}
+
+interface ServiceRowActionsProps {
+  readonly provider: ChannelService;
+  /** The bot's name in the service, over the actions on a phone. */
+  readonly handle: string;
+  readonly actions: readonly ServiceRowAction[];
+  /** Takes the "⋯" button, where the focus goes back to after an action. */
+  readonly setButton: ((element: HTMLButtonElement | null) => void) | undefined;
+}
+
+/** What names a phone's sheet: the service over the bot's name there. */
+function ServiceSheetTitle(props: {
+  readonly provider: ChannelService;
+  readonly handle: string;
+}): ReactNode {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5 pl-1">
+      <span aria-hidden className="contents">
+        <ConnectorMarkImage
+          id={props.provider}
+          className="size-5"
+          fallback={null}
+        />
+      </span>
+      <span className="flex min-w-0 flex-col">
+        {connectorProviderLabel(props.provider)}
+        <span className="text-ui-xs font-normal wrap-anywhere text-muted-foreground">
+          {props.handle}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
+export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
+  return useBotEditorSheet() ? (
+    <ActionsSheet {...props} />
+  ) : (
+    <ActionsMenu {...props} />
+  );
+}
+
+function ActionsMenu({
+  setButton,
+  ...props
+}: ServiceRowActionsProps): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          ref={button}
+          type="button"
+          variant="muted"
+          size="icon"
+          aria-label={`More for ${connectorProviderLabel(props.provider)}`}
+        >
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        className="w-auto"
+        onCloseAutoFocus={leaveFocusInPanel}
+      >
+        {props.actions.map(({ icon: Icon, ...action }, index) => (
+          <Fragment key={action.label}>
+            {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem
+              variant={action.destructive ? "destructive" : "default"}
+              disabled={action.disabled}
+              onSelect={() => action.onSelect(opener.current)}
+            >
+              {Icon === null ? null : <Icon aria-hidden />}
+              {action.label}
+              {action.external ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function ActionsSheet({
+  setButton,
+  ...props
+}: ServiceRowActionsProps): ReactNode {
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  const name = connectorProviderLabel(props.provider);
+  return (
+    <>
+      <Button
+        ref={button}
+        type="button"
+        variant="muted"
+        size="icon-sm-touch"
+        className="-mr-1"
+        aria-label={`More for ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+      {open ? (
+        <BotEditorOverlay
+          title={
+            <ServiceSheetTitle
+              provider={props.provider}
+              handle={props.handle}
+            />
+          }
+          onClose={() => setOpen(false)}
+        >
+          <div className="-mx-4 flex flex-col">
+            {props.actions.map(({ icon: Icon, ...action }) => (
+              <Button
+                key={action.label}
+                type="button"
+                variant={action.destructive ? "destructive-ghost" : "ghost"}
+                size="sheet-row"
+                disabled={action.disabled}
+                onClick={() => {
+                  setOpen(false);
+                  action.onSelect(opener.current);
+                }}
+              >
+                {Icon === null ? null : <Icon aria-hidden />}
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        </BotEditorOverlay>
+      ) : null}
+    </>
+  );
+}

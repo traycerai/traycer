@@ -1307,10 +1307,6 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Button$", allow: ["color", "spacing"] }],
   },
   {
-    files: ["src/components/home-focus/home-focus-rows.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
-  },
-  {
     // The last row of a settings list whose `<li>`s are `px-5 py-2.5`, with
     // the list's own top divider on it, so its padding, its squared corners
     // and that divider all line up with siblings it does not own.
@@ -2730,6 +2726,9 @@ export default tseslint.config(
       // The notification feed holds an on-screen row that just left so its
       // exit can play. Same committed-ref derivation as the chat tree.
       "src/hooks/notifications/use-notification-feed-presence.ts",
+      // An answered issue the reader has on the screen stays open when it
+      // would fold. Same committed-ref derivation as the chat tree.
+      "src/components/courier/use-folded-outside-rows.ts",
     ],
     rules: {
       "react-hooks/refs": "off",
@@ -3214,7 +3213,6 @@ export default tseslint.config(
       "src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-file-tree.tsx",
-      "src/components/home-focus/home-focus-rows.tsx",
       "src/components/home/pickers/harness-model-picker-footers.tsx",
       "src/components/home/terminal-panel/landing-terminal-panel.tsx",
       "src/components/layout/header/app-header.tsx",
@@ -3348,6 +3346,34 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The small controls in the phone's panels each take a tap within a REAL
+    // 44px at every root font size, and the computer list's heading keeps
+    // clear of one or two of them.
+    files: [
+      "src/components/epic-canvas/git-diff/diff-tab-toolbar.tsx",
+      "src/components/home/host-workspace-selector/recent-workspaces-section.tsx",
+      "src/components/layout/header/rate-limit-popover.tsx",
+      "src/components/resources/resource-monitor-popover.tsx",
+      "src/components/settings/host-scope/host-choice-list.tsx",
+      "src/components/settings/host-scope/host-refresh-buttons.tsx",
+      "src/components/settings/panels/shell/shell-program-combobox.tsx",
+      "src/components/ui/label.tsx",
+    ],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        {
+          allow: [
+            ...sanctionedArbitraryValues,
+            "*-[44px]",
+            "pe-[48px]",
+            "pe-[92px]",
+          ],
+        },
       ],
     },
   },

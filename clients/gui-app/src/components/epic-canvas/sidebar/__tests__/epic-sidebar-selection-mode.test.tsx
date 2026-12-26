@@ -326,10 +326,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
   }),
 }));
 
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
-}));
-
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
   AddNodeDropdown: (props: { readonly children: ReactNode }) => props.children,
 }));
@@ -950,6 +946,7 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
       selector({
         clearAcknowledgedRootCreatePending: vi.fn(),
         clearLocalRootCreatePending: vi.fn(),
+        panelSectionCollapsedByPanelId: {},
         setAcknowledgedRootCreatePending: vi.fn(),
         setActivePanelId: vi.fn(),
         setLocalRootCreatePending: vi.fn(),
@@ -1097,6 +1094,7 @@ vi.mock("@/lib/epic-selectors", async () => {
     },
     useEpicPermissionRole: () => testState.permissionRole,
     useRegisteredEpicPermissionRole: () => testState.permissionRole,
+    useEpicShown: () => testState.snapshotLoaded,
     useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
     useEpicTreeIndex: () => testState.tree,
     useEpicTreeNode: (nodeId: string) =>
@@ -1208,11 +1206,17 @@ function fakeEpicStoreState() {
 }
 
 const taskStateSelection = vi.hoisted(() => ({ supported: false }));
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED(): boolean {
-    return taskStateSelection.supported;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED(): boolean {
+      return taskStateSelection.supported;
+    },
+  }),
+);
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
@@ -1275,6 +1279,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoadingHost,
@@ -1299,7 +1304,16 @@ const queryClient = new QueryClient({
 function render(ui: ReactElement) {
   return renderWithoutQueryClient(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <SnapshotLoadingProvider
+          value={{
+            snapshotLoaded: testState.snapshotLoaded,
+            snapshotFetchError: null,
+          }}
+        >
+          {children}
+        </SnapshotLoadingProvider>
+      </QueryClientProvider>
     ),
   });
 }

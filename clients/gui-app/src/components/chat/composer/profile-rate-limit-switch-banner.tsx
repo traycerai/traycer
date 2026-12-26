@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { AlertTriangle, ChevronDown, X } from "lucide-react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type {
@@ -247,14 +248,20 @@ export function ProfileRateLimitSwitchBanner(
     probeEntry !== undefined &&
     probeEntry.fetchEligible &&
     usagePresentation.isHostReady;
+  // A banner that comes up behind the screen, on a kept chat, waits with it.
+  const presence = useSurfacePresence(true);
   useEffect(() => {
-    if (!probeReady || autoCheckSpentRef.current) return;
-    autoCheckSpentRef.current = true;
-    // Fire-and-forget at the boundary: a rejected probe (host/queue error) must
-    // not surface as an unhandled rejection - a failure just leaves the profile
-    // unknown, exactly as the no-retry contract above intends.
-    probeEntry.ensureFresh().catch(() => undefined);
-  }, [probeEntry, probeReady]);
+    if (!probeReady) return;
+    return presence.during(() => {
+      if (autoCheckSpentRef.current) return undefined;
+      autoCheckSpentRef.current = true;
+      // Fire-and-forget at the boundary: a rejected probe (host/queue error) must
+      // not surface as an unhandled rejection - a failure just leaves the profile
+      // unknown, exactly as the no-retry contract above intends.
+      probeEntry.ensureFresh().catch(() => undefined);
+      return undefined;
+    });
+  }, [presence, probeEntry, probeReady]);
   const executeSwitch = (profileId: string | null): void => {
     const destination = props.destinations.find(
       (candidate) => candidate.profileId === profileId && candidate.selectable,

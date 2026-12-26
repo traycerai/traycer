@@ -9,6 +9,7 @@ import {
   ONBOARDING_REMINDER_TOAST_ID,
 } from "@/lib/toast/onboarding-reminder-toast";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
 import {
   useOnboardingStore,
@@ -78,13 +79,15 @@ export function FirstTaskLandingGuide(props: {
 }
 
 export function FirstTaskChatGuide(props: {
+  /** Kept while the task is behind the screen, where no guide shows. */
   readonly enabled: boolean;
   readonly rootRef: RefObject<HTMLElement | null>;
   readonly hostId: string | null;
   readonly chatId: string;
 }) {
   const active = useFirstTaskGuideStore((state) => state.status === "active");
-  if (!active || !props.enabled) return null;
+  const visible = usePaneVisible();
+  if (!active || !props.enabled || !visible) return null;
   return (
     <Suspense fallback={null}>
       <ChatGuide
@@ -98,8 +101,8 @@ export function FirstTaskChatGuide(props: {
 
 /**
  * The Start toast. The move's invitation is asked once on a computer that
- * runs its own settings, worded as the Getting started card is: on a fresh
- * install Home is hidden, so this is where a new person first meets the move.
+ * runs its own settings, worded as the Getting started card is.
+
  * Once answered, the card is the only place it waits. A computer that runs a
  * team's settings (`team`) or has moved is never asked.
  */

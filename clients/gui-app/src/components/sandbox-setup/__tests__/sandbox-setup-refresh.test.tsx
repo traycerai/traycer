@@ -180,27 +180,30 @@ describe("sandbox setup Settings when a read cannot be refreshed", () => {
     expect(refreshLine()?.textContent).toBe(line);
   });
 
-  it("says it only on the system whose settings cannot be read", async () => {
-    state.accountResponses.set("windows-settings", {
-      status: 200,
-      body: savedSettings,
-    });
-    await renderTab();
-    state.accountResponses.set("windows-settings", {
-      status: 500,
-      body: { statusCode: 500 },
-    });
+  it.each([400, 500])(
+    "says it only on the system whose settings now fail with %i",
+    async (status) => {
+      state.accountResponses.set("windows-settings", {
+        status: 200,
+        body: savedSettings,
+      });
+      await renderTab();
+      state.accountResponses.set("windows-settings", {
+        status,
+        body: { statusCode: status },
+      });
 
-    await advance(130_000);
+      await advance(130_000);
 
-    expect(refreshLine()).toBeNull();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Windows" }));
-    expect(refreshLine()?.textContent).toContain(
-      "Couldn’t refresh. This is from 2m ago.",
-    );
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Linux" }));
-    expect(refreshLine()).toBeNull();
-  });
+      expect(refreshLine()).toBeNull();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Windows" }));
+      expect(refreshLine()?.textContent).toContain(
+        "Couldn’t refresh. This is from 2m ago.",
+      );
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Linux" }));
+      expect(refreshLine()).toBeNull();
+    },
+  );
 
   it("says nothing after a single failed read, however old the answer gets", async () => {
     state.builds = [builtBuild];
@@ -256,34 +259,41 @@ describe("sandbox setup Settings when a read never loaded", () => {
     expect(screen.queryByText("Could not load setup.")).toBeNull();
   });
 
-  it("keeps the tab of a system whose settings never loaded, with its Retry", async () => {
-    state.accountResponses.set("windows-settings", {
-      status: 500,
-      body: { statusCode: 500 },
-    });
-    await renderTab();
-    await advance(2_000);
+  it.each([400, 500])(
+    "keeps the tab of a system whose settings never loaded after a %i, with its Retry",
+    async (status) => {
+      state.accountResponses.set("windows-settings", {
+        status,
+        body: { statusCode: status },
+      });
+      await renderTab();
+      await advance(2_000);
 
-    expect(scriptText(scriptEditor("Linux"))).toBe("npm ci");
-    expect(screen.queryByText("Could not load setup.")).toBeNull();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Windows" }));
-    expect(within(scriptBox()).getByText("Could not load setup.")).toBeTruthy();
+      expect(scriptText(scriptEditor("Linux"))).toBe("npm ci");
+      expect(screen.queryByText("Could not load setup.")).toBeNull();
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Windows" }));
+      expect(
+        within(scriptBox()).getByText("Could not load setup."),
+      ).toBeTruthy();
 
-    state.accountResponses.set("windows-settings", {
-      status: 200,
-      body: {
-        ...savedSettings,
-        approved: {
-          ...savedSettings.approved,
-          script: "choco install nodejs",
+      state.accountResponses.set("windows-settings", {
+        status: 200,
+        body: {
+          ...savedSettings,
+          approved: {
+            ...savedSettings.approved,
+            script: "choco install nodejs",
+          },
         },
-      },
-    });
-    fireEvent.click(within(scriptBox()).getByRole("button", { name: "Retry" }));
-    await settle();
+      });
+      fireEvent.click(
+        within(scriptBox()).getByRole("button", { name: "Retry" }),
+      );
+      await settle();
 
-    expect(scriptText(scriptEditor("Windows"))).toBe("choco install nodejs");
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Linux" }));
-    expect(scriptText(scriptEditor("Linux"))).toBe("npm ci");
-  });
+      expect(scriptText(scriptEditor("Windows"))).toBe("choco install nodejs");
+      fireEvent.mouseDown(screen.getByRole("tab", { name: "Linux" }));
+      expect(scriptText(scriptEditor("Linux"))).toBe("npm ci");
+    },
+  );
 });

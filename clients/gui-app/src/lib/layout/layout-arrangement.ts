@@ -49,8 +49,20 @@ export type EdgeSide = "left" | "right";
  */
 export type TabStripPlacement = "top" | EdgeSide;
 
+/**
+ * What a task's row lists in the expanded side tab list: `tabs` the row alone,
+ * `bots` also the task's live bots and threads under it.
+ */
+export type SideTabView = "tabs" | "bots";
+
 /** How the task tabs fit when there are more than the strip holds. */
 export type TaskTabLayout = "scroll" | "shrink";
+
+/**
+ * Which unread messages make a task, a bot and the bot's tab stand out: every
+ * one, or only those the bot did not mark as skippable.
+ */
+export type HighlightUnread = "all" | "worth-reading";
 
 /**
  * The measure the transcript, the composer and an artifact's body share:
@@ -266,8 +278,16 @@ export interface LayoutArrangement {
    * menu's order. Arrangement rather than a value, so a preset leaves it alone.
    */
   readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
+  /** What a task's row lists in the side tab list; ignored while the tabs are at the top. */
+  readonly sideTabView: SideTabView;
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
+  /**
+   * Which unread messages stand out. Arrangement rather than a value: it says
+   * which messages matter to the person, not how much a region says, so a
+   * preset leaves it alone.
+   */
+  readonly highlightUnread: HighlightUnread;
   /**
    * How wide chat and artifacts read. Arrangement rather than a value: a
    * preset is density, how much a region says, and this is how much of the
@@ -329,6 +349,7 @@ export const TOOLBAR_REGION_IDS: ReadonlyArray<ToolbarRegionId> = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
@@ -340,6 +361,7 @@ export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
 export const DEFAULT_TOOLBAR_RIGHT: ReadonlyArray<ToolbarRegionId> = [
   "model",
   "mic",
+  "call",
 ];
 
 /**
@@ -401,7 +423,9 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   sidebarSide: "right",
   sidebarStartCollapsed: false,
   taskTitleActions: [],
+  sideTabView: "tabs",
   taskTabLayout: "scroll",
+  highlightUnread: "all",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
 };

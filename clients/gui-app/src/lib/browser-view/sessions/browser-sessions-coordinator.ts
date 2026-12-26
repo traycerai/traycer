@@ -439,6 +439,8 @@ interface BrowserSessionsCoordinator {
    * calls it, keyed by coordinator.
    */
   captureTabPreview: (tabId: string) => Promise<BrowserTabPreview>;
+  /** See {@link BrowserSessionsSession.askMainAgain}. */
+  askMainAgain: () => void;
   upsertConsumer: (
     consumerId: symbol,
     runtime: BrowserSessionsCoordinatorRuntime,
@@ -610,6 +612,17 @@ function retryFailedCoordinators(): void {
     coordinator.sweptSinceFailure = true;
     coordinator.state.retry();
   }
+  askMainAgainForAll();
+}
+
+/**
+ * Offers main each stream this renderer holds itself. After the retries: a
+ * failed coordinator shows nothing, so it has first claim on a freed place.
+ */
+function askMainAgainForAll(): void {
+  for (const coordinator of [...browserSessionsCoordinators.values()]) {
+    coordinator.askMainAgain();
+  }
 }
 
 /**
@@ -645,6 +658,7 @@ function retryCapRefusedCoordinators(): void {
     }
     coordinator.state.retry();
   }
+  askMainAgainForAll();
 }
 
 export function subscribeToBrowserSessionsCoordinator(
@@ -709,17 +723,11 @@ export interface BrowserSessionsEpicCoordinatorEntry extends BrowserSessionsCoor
  * Every live EPIC-scoped coordinator, whatever epic it belongs to, in registry
  * (insertion) order.
  *
- * The cross-epic sibling of {@link browserSessionsCoordinatorsForEpic}, for the
- * one surface that ENUMERATES the epics rather than asking about one it already
- * holds an id for. Home lists browser tabs across every task at once, and there
- * is no id to scope by - so it needs the registry itself rather than a scan per
- * epic, which it could not write without first knowing which epics to scan.
  *
  * READ-ONLY, and that is the whole contract: acquiring a coordinator opens a
  * `browser.sessions` stream on a host, and a page that lists browsers must not
  * be the reason one exists. What this returns is the coordinators some OTHER
- * surface has already opened - a task whose canvas is mounted in this window -
- * which is exactly the window-local limit Home declares in its caption.
+ * surface has already opened - a task whose canvas is mounted in this window.
  *
  * `independent` coordinators are skipped for the same reason they are skipped
  * above: a Start Page browser session belongs to the device rather than to any
@@ -858,9 +866,9 @@ function createBrowserSessionsCoordinator(args: {
 
   /**
    * Republishes the Electron capability after `runtime` was swapped. A
-   * `browserView` swap restarts the stream and republishes it anyway, but a
-   * `localHostId` that only resolves later does not - and that is the ordinary
-   * case on a cold desktop start.
+   * restart republishes it anyway, but not every change of `localHostId`
+   * restarts the stream (see `runtimeChanged`): an own host that is no longer
+   * published keeps its session.
    */
   const publishElectronCapability = (): void => {
     const capable = canMaterializeElectronTab(
@@ -1391,6 +1399,7 @@ function createBrowserSessionsCoordinator(args: {
       },
       userId: runtime.userId,
       browserView: runtime.browserView,
+      isOwnHost: runtime.localHostId === args.owner.hostId,
       openTransport: runtime.openTransport,
       callbacks: {
         onStatus,
@@ -1399,6 +1408,7 @@ function createBrowserSessionsCoordinator(args: {
         onTabReleased: (capability) => {
           removeOwnedElectronTabBinding(tabBindingOwner, capability);
         },
+        onPlaceFreed: retryCapRefusedCoordinators,
       },
     });
   };
@@ -1422,6 +1432,7 @@ function createBrowserSessionsCoordinator(args: {
     owner: args.owner,
     scope: args.scope,
     captureTabPreview,
+    askMainAgain: () => session?.askMainAgain(),
     // Starts connecting, so there is no failure episode to have swept yet.
     sweptSinceFailure: false,
     state: {
@@ -1459,7 +1470,7 @@ function createBrowserSessionsCoordinator(args: {
     upsertConsumer: (consumerId, nextRuntime) => {
       runtimes.set(consumerId, nextRuntime);
       if (activeConsumerId !== consumerId) return;
-      const changed = runtimeChanged(runtime, nextRuntime);
+      const changed = runtimeChanged(runtime, nextRuntime, args.owner.hostId);
       runtime = nextRuntime;
       publishElectronCapability();
       if (changed) restart();
@@ -1474,7 +1485,7 @@ function createBrowserSessionsCoordinator(args: {
       }
       const [nextConsumerId, nextRuntime] = next;
       activeConsumerId = nextConsumerId;
-      const changed = runtimeChanged(runtime, nextRuntime);
+      const changed = runtimeChanged(runtime, nextRuntime, args.owner.hostId);
       runtime = nextRuntime;
       publishElectronCapability();
       if (changed) restart();
@@ -1499,9 +1510,15 @@ function createBrowserSessionsCoordinator(args: {
 function runtimeChanged(
   current: BrowserSessionsCoordinatorRuntime,
   next: BrowserSessionsCoordinatorRuntime,
+  hostId: string,
 ): boolean {
   return (
-    current.browserView !== next.browserView || current.userId !== next.userId
+    current.browserView !== next.browserView ||
+    current.userId !== next.userId ||
+    // Which stream a session opens turns on whether the host is this computer's
+    // own, which a cold start only learns later. Never the other way: a local
+    // host that is briefly unpublished keeps its session.
+    (current.localHostId !== hostId && next.localHostId === hostId)
   );
 }
 

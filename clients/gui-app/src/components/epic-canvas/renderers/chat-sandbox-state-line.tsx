@@ -7,12 +7,13 @@ import type { ChatStateLine } from "./chat-state-line";
 
 /**
  * The resolver's slot line with its actions, for the composer's place and the
- * body before the transcript; `null` for a footer line or none. `endActions`
- * rides with a destroyed or failed sandbox's line, beside a failed one's own.
+ * body before the transcript; `null` for a footer line or none. `chatActions`
+ * rides with every line that no move of the sandbox's own will end, beside a
+ * failed one's own actions.
  */
 export function chatSandboxStateLine(
   line: ChatSandboxLine | null,
-  endActions: ReactNode,
+  chatActions: ReactNode,
 ): ChatStateLine | null {
   if (line?.place !== "slot") return null;
   const { state } = line;
@@ -29,15 +30,24 @@ export function chatSandboxStateLine(
             <SandboxCapacityWait summary={state.sandbox} actionOnly />
           ),
       };
+    case "resting":
+      return {
+        ...description,
+        line: `${line.text}. Checking whose credits it uses before it can ${
+          state.sandbox.state === "stopped" ? "start" : "resume"
+        }.`,
+        actions: chatActions,
+      };
+    case "pending":
     case "destroyed":
-      return { ...description, actions: endActions };
+      return { ...description, actions: chatActions };
     case "failed":
       return {
         ...description,
         actions: (
           <>
             <SandboxFailedChatActions summary={state.sandbox} />
-            {endActions}
+            {chatActions}
           </>
         ),
       };

@@ -18,9 +18,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  TASK_STATE_SELECTION_SUPPORTED: true,
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    TASK_STATE_SELECTION_SUPPORTED: true,
+  }),
+);
 
 const INACTIVE_SEARCH: ArtifactSearchResults = {
   searchActive: false,
@@ -112,9 +118,13 @@ function withProviders(children: ReactNode): ReactNode {
 function mountDesktop(): void {
   render(
     withProviders(
-      <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
-        {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
-      </EpicLeftPanelSlots>,
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
+          {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
+        </EpicLeftPanelSlots>
+      </SnapshotLoadingProvider>,
     ),
   );
 }
@@ -152,17 +162,7 @@ describe("the desktop Artifacts panel while the indexed task has no index sessio
 
   it("shows the projected tree once the worker selects the pair that carries the rows", () => {
     select("state2Index1");
-    render(
-      withProviders(
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
-            {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
-          </EpicLeftPanelSlots>
-        </SnapshotLoadingProvider>,
-      ),
-    );
+    mountDesktop();
     expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
 
     select("state1");

@@ -2,8 +2,13 @@ import { weakMapMemoize } from "reselect";
 import { useMemo } from "react";
 import {
   hostNotificationSenderContext,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
+import {
+  botAccessEndedCopy,
+  botAccountStoppedText,
+} from "@traycer/protocol/host/notifications/presentation";
 import {
   useRegisteredEpicLiveAgents,
   useRegisteredEpicTitles,
@@ -15,28 +20,81 @@ import {
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 
-/** What an agent is waiting on the person for. */
-export type NeedsYouReason = "approval" | "reply" | "secret";
+/**
+ * What a notification says an agent is waiting on the person for: an answer to
+ * something it asked, or what lets a bot answer in a chat service or hear from
+ * a service again.
+ */
+export type FiledNeedsYouReason =
+  | "approval"
+  | "reply"
+  | "secret"
+  | Exclude<HostNotificationBotServicePayload["cause"], "post_failed">;
 
 /**
- * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its
+ * What a chat is waiting on the person for. A bot whose service refused its
+ * permissions, that somebody removed there, or that an administrator approved
+ * or turned down has no notification: the server says so.
+ */
+export type NeedsYouReason =
+  | FiledNeedsYouReason
+  | "permissions"
+  | "removed"
+  | "approved"
+  | "turned_down";
+
+/**
+ * One agent prompt waiting on the person: the notification center's Needs you group, its
  * count, and the Activity view's Needs you block all read this.
  */
 export interface NeedsYouItem {
   /** The notification row behind the item; activating it opens the chat. */
   readonly row: MergedNotificationRow;
-  readonly reason: NeedsYouReason;
+  readonly reason: FiledNeedsYouReason;
   readonly ask: string;
   readonly taskTitle: string;
   readonly agentTitle: string | null;
   readonly createdAt: number;
 }
 
-const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
+const ASK_BY_REASON: Readonly<
+  Record<Exclude<FiledNeedsYouReason, "sign_in">, string>
+> = {
   approval: "Approval requested",
   reply: "Question waiting",
   secret: "Secret requested",
+  credits: "Out of credits",
+  access_ended: "Access ended",
 };
+
+/** Which sign-in a bot lost: "Sign-in to Priya's Account ran out". */
+export function signInRanOut(account: string | null): string {
+  return account === null || account.trim().length === 0
+    ? "Its sign-in ran out"
+    : `Sign-in to ${account} ran out`;
+}
+
+function askOf(
+  row: MergedNotificationRow,
+  reason: FiledNeedsYouReason,
+): string {
+  const service = row.botService ?? null;
+  if (reason === "sign_in")
+    return botAccountStoppedText(service?.account ?? null);
+  const ended = service === null ? null : botAccessEndedCopy(service);
+  return ended?.body ?? ASK_BY_REASON[reason];
+}
+
+/**
+ * The reasons a chat's live session does not know of: the row that filed one
+ * stands until it is resolved.
+ */
+export const FILED_ONLY_REASONS: ReadonlySet<FiledNeedsYouReason> = new Set([
+  "secret",
+  "credits",
+  "sign_in",
+  "access_ended",
+]);
 
 /**
  * What an agent's request waits on the person for, by what it asks: a
@@ -46,7 +104,7 @@ const ASK_BY_REASON: Readonly<Record<NeedsYouReason, string>> = {
  */
 export function needsYouReasonOfRequest(
   requestKind: "input" | "permission" | "secret" | null,
-): NeedsYouReason {
+): FiledNeedsYouReason {
   if (requestKind === "permission") return "approval";
   if (requestKind === "secret") return "secret";
   return "reply";
@@ -54,24 +112,27 @@ export function needsYouReasonOfRequest(
 
 /**
  * The rows that light `pendingApproval` / `pendingInterview`: an agent
- * approval, interview or request whose prompt is not yet
- * resolved, read or not - the host's indicator SQL and
+ * approval, interview or request, or a bot that can't answer in a chat
+ * service, not yet resolved, read or not - the host's indicator SQL and
  * `indicatorContribution` key on resolution alone. Browser prompts belong to
- * their browser tab and are not agent asks.
+ * their browser tab and are not agent asks, and a post that did not go out is
+ * its bot's failure.
  *
  * An approval an auto-judge is still reviewing never reaches here: the host
  * files no notification until the judge escalates it.
  */
 export function needsYouReasonOf(
   row: MergedNotificationRow,
-): NeedsYouReason | null {
+): FiledNeedsYouReason | null {
   if (row.resolvedAt !== null) return null;
   if (row.hostKind === "approval.requested") return "approval";
   if (row.hostKind === "interview.requested") return "reply";
   if (row.hostKind === "request.opened") {
     return needsYouReasonOfRequest(row.requestKind ?? null);
   }
-  return null;
+  if (row.hostKind !== "bot.service") return null;
+  const cause = row.botService?.cause ?? null;
+  return cause === "post_failed" ? null : cause;
 }
 
 /**
@@ -102,6 +163,18 @@ export function needsYouItemChatId(item: NeedsYouItem): string | null {
     return payload.chatId ?? null;
   }
   return null;
+}
+
+/**
+ * The bot a worker's prompt says the worker was started under, as its host
+ * filed it; `null` for a bot's or thread's own prompt and where the prompt
+ * names no bot.
+ */
+export function needsYouItemWorkerBot(
+  item: NeedsYouItem,
+): { readonly chatId: string; readonly title: string } | null {
+  const sender = item.row.chatSender ?? null;
+  return sender !== null && sender.chatKind === "agent" ? sender.bot : null;
 }
 
 /**
@@ -144,7 +217,7 @@ const needsYouItem = weakMapMemoize(function needsYouItem(
   return {
     row,
     reason,
-    ask: ASK_BY_REASON[reason],
+    ask: askOf(row, reason),
     taskTitle: row.title,
     agentTitle: agentTitleOf(row),
     createdAt: row.createdAt,
@@ -160,7 +233,8 @@ const needsYouItem = weakMapMemoize(function needsYouItem(
  * "Untitled agent". An agent's name that only repeats its task's is dropped:
  * the task already says it. A row that says who it is from names its chat as
  * the row's body does: the bot, the thread with its bot, or the worker, with
- * "Bot", "Thread" or "Worker" for one with no name of its own.
+ * "Bot", "Thread" or "Worker" for one with no name of its own. A bot keeps a
+ * name that repeats its task's: "Bot" in its place would name nobody.
  */
 export function withLiveTitles(
   item: NeedsYouItem,
@@ -197,7 +271,11 @@ function itemChatName(
   taskTitle: string,
 ): string | null {
   if (sender !== null) {
-    return hostNotificationSenderContext(sender, name, taskTitle);
+    return hostNotificationSenderContext(
+      sender,
+      name,
+      sender.chatKind === "bot" ? null : taskTitle,
+    );
   }
   // The line sits right under its task's title: it never repeats the task.
   return name === taskTitle ? null : name;

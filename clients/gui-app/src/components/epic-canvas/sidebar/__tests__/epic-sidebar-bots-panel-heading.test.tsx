@@ -25,7 +25,6 @@ import { TaskRailScope } from "@/components/task-bots/task-panel/task-rail-scope
 import { useOpenTaskBots } from "@/components/task-bots/task-panel/use-task-bots";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
-import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
@@ -82,23 +81,37 @@ vi.mock(
 
 // The column asks the task's cloud list for teammates' bots; the case that
 // needs one hands them over here, and every other case has none.
+const sources = vi.hoisted(() => ({
+  teamReady: true,
+  authorized: true,
+  cloud: "ready",
+}));
+vi.mock("@/hooks/environment/use-environment-arms", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChatState: () => ({ settled: sources.teamReady, chats: [] }),
+}));
+function cloudError() {
+  if (sources.cloud === "legacy") return { code: "E_HOST_UNSUPPORTED" };
+  if (sources.cloud === "refused") return { code: "E_FORBIDDEN" };
+  return null;
+}
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
+  ...(await original<typeof import("@/hooks/chats/use-cloud-chat-queries")>()),
+  useCloudChatHasCloudAuthorization: () => sources.authorized,
+  useCloudChatList: () => ({
+    isEnabled: sources.authorized,
+    isSuccess: sources.cloud === "ready",
+    isError: sources.cloud === "refused" || sources.cloud === "legacy",
+    error: cloudError(),
+    data: sources.cloud === "ready" ? { chats: teammateRows.value } : undefined,
+  }),
+}));
+
 const teammateRows = vi.hoisted(() => ({
   value: [] as ReadonlyArray<CloudChatSummaryV13>,
 }));
-vi.mock(
-  "@/components/task-bots/task-panel/use-teammate-task-bots",
-  async (original) => {
-    const actual =
-      await original<
-        typeof import("@/components/task-bots/task-panel/use-teammate-task-bots")
-      >();
-    return {
-      ...actual,
-      useTeammateTaskBots: () =>
-        teammateTaskBots(teammateRows.value, new Set()),
-    };
-  },
-);
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
 }));
@@ -183,7 +196,7 @@ type SectionPanelId = "artifacts" | "bots" | "sharing";
 function mountColumn(
   panelId: SectionPanelId,
   showArtifactsRegion: boolean,
-): void {
+): () => void {
   if (!showArtifactsRegion) {
     useLayoutStore.getState().setRegionValues("railArtifacts", {
       shown: "hidden",
@@ -193,7 +206,7 @@ function mountColumn(
     activePanelIdByTabId: { [tabId]: panelId },
     mainCollapsedByTabId: { [tabId]: false },
   });
-  render(
+  const column = () => (
     <SnapshotLoadingProvider
       value={{ snapshotLoaded: true, snapshotFetchError: null }}
     >
@@ -202,9 +215,10 @@ function mountColumn(
           <EpicLeftPanelHost epicId={EPIC_ID} tabId={tabId} />
         </TaskRailScope>
       </SidebarProvider>
-    </SnapshotLoadingProvider>,
-    { wrapper: Providers },
+    </SnapshotLoadingProvider>
   );
+  const { rerender } = render(column(), { wrapper: Providers });
+  return () => rerender(column());
 }
 
 /** The desktop column's open panel, with the others of its stack off. */
@@ -268,7 +282,19 @@ beforeEach(() => {
   if (warm === null) throw new Error(`${EPIC_ID} is not warm`);
   handle = warm;
   handleHostIds.set(handle, HOST_ID);
-  handle.store.setState({ snapshotLoaded: true });
+  handle.store.setState({
+    snapshotLoaded: true,
+    artifactRecordMode: {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    },
+    chatRecordListAuthoritative: true,
+  });
+  sources.cloud = "ready";
+  sources.teamReady = true;
+  sources.authorized = true;
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   startNewBot.mockReset();
@@ -287,6 +313,59 @@ afterEach(() => {
 });
 
 describe("the task column's Bots panel", () => {
+  it("waits for a team environment even after the own and cloud lists answered empty", () => {
+    sources.teamReady = false;
+    putBots([]);
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    teammateRows.value = [TEAMMATE_BOT];
+    sources.teamReady = true;
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+    expect(within(section).getByText("Dana's helper")).toBeTruthy();
+  });
+
+  it.each(["pending", "refused", "unauthorized"])(
+    "shows a known row without a total when the cloud list is %s",
+    (state) => {
+      sources.cloud = state;
+      sources.authorized = state !== "unauthorized";
+      const section = renderColumnPanel("bots");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+      expect(within(section).getByText("Release helper")).toBeTruthy();
+    },
+  );
+
+  it("drops cached teammates and the count when the viewer loses cloud access", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    sources.authorized = false;
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("accepts an explicitly unsupported cloud list", () => {
+    sources.cloud = "legacy";
+    putBots([]);
+    expect(headerTitleRow(renderColumnPanel("bots"), "Bots")).toBe("Bots0");
+  });
+
+  it("keeps a known bot visible before the record list can be counted", () => {
+    handle.store.setState({ chatRecordListAuthoritative: false });
+    const section = renderColumnPanel("bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+    act(() => {
+      handle.store.setState({ chatRecordListAuthoritative: true });
+    });
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+  });
+
   it("names the list once: the header holds the count and the add button, and the body draws no heading", () => {
     const section = renderColumnPanel("bots");
 
@@ -382,14 +461,6 @@ describe("the task column's Bots panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
 
     expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
-  });
-
-  it("offers no add button in the assistant task", () => {
-    assistant.task = true;
-    const section = renderColumnPanel("bots");
-
-    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
-    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
@@ -499,35 +570,58 @@ describe("which sections of the task column fold", () => {
     ).toBeTruthy();
   });
 
-  it("ignores a saved fold when Artifacts is alone", () => {
+  it("folds and opens Artifacts when it is alone, including a saved fold", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { artifacts: true },
     });
     const section = renderArtifactsColumn();
 
     expect(
-      within(section).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(within(section).queryByText("No artifacts yet.")).toBeNull();
+
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    );
     expect(within(section).getByText("No artifacts yet.")).toBeTruthy();
+    fireEvent.click(
+      within(section).getByRole("button", { name: "Collapse Artifacts" }),
+    );
+    expect(within(section).queryByText("No artifacts yet.")).toBeNull();
+    expect(
+      within(section).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
   });
 
-  it("removes Artifacts' chevron when folded Bots is the only other section", () => {
+  it("keeps Artifacts' chevron when Bots is folded and lets both sections fold", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { bots: true },
     });
     renderPanelStack("artifacts", "bots", "bots");
-    const artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    let artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
     expect(within(artifacts).getByText("No artifacts yet.")).toBeTruthy();
     expect(
-      within(artifacts).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
+      within(artifacts).getByRole("button", { name: "Collapse Artifacts" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(artifacts).getByRole("button", { name: "Collapse Artifacts" }),
+    );
+    artifacts = screen.getByTestId("epic-left-panel-section-artifacts");
+    expect(within(artifacts).queryByText("No artifacts yet.")).toBeNull();
+    expect(
+      within(artifacts).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    expect(
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent,
+    ).toContain("No artifacts yet.");
   });
 
-  it("opens the top section when every saved fold in a stack without Bots is set", () => {
+  it("keeps all saved folds in a stack and lets each section open by its own arrow", () => {
     useLeftPanelStore.setState({
       panelSectionCollapsedByPanelId: { artifacts: true, sharing: true },
     });
@@ -540,13 +634,21 @@ describe("which sections of the task column fold", () => {
     const sections = screen.getAllByTestId(/^epic-left-panel-section-/);
     expect(sections).toHaveLength(2);
     expect(
-      within(sections[0]).queryByRole("button", {
-        name: /^(Collapse|Expand) Artifacts$/,
-      }),
-    ).toBeNull();
-    expect(within(sections[0]).getByText("No artifacts yet.")).toBeTruthy();
+      within(sections[0]).getByRole("button", { name: "Expand Artifacts" }),
+    ).toBeTruthy();
+    expect(within(sections[0]).queryByText("No artifacts yet.")).toBeNull();
     expect(
       within(sections[1]).getByRole("button", { name: "Expand Sharing" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand Artifacts" }));
+    expect(
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent,
+    ).toContain("No artifacts yet.");
+    fireEvent.click(screen.getByRole("button", { name: "Expand Sharing" }));
+    expect(
+      screen.getByRole("button", { name: "Collapse Sharing" }),
     ).toBeTruthy();
   });
 });

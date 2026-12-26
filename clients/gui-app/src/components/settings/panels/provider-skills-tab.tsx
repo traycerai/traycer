@@ -1267,7 +1267,7 @@ function SkillRow({
 }): ReactNode {
   const localEnvironment = useEnvironmentPick().kind === "local";
   return (
-    <li className="flex items-center gap-2">
+    <li className="@container flex flex-wrap items-center gap-2">
       <button
         type="button"
         onClick={onOpen}
@@ -1278,7 +1278,7 @@ function SkillRow({
         // (rows are keyed `source:path`), which would leave a screen reader
         // with several buttons all reading "Open deploy".
         aria-label={skillOpenLabel(skill, providerLabel, localEnvironment)}
-        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg border border-border/60 px-3 py-2 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        className="flex min-w-[min(16rem,100%)] flex-1 items-center gap-3 rounded-lg border border-border/60 px-3 py-2 text-left transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
       >
         {/* No leading tile. A skill is a markdown directory; no provider's
             format carries artwork for one, so anything here would be a glyph
@@ -1297,7 +1297,7 @@ function SkillRow({
         {/* Badges hold one trailing edge across every row - names vary in
             length, so anchoring status here is what keeps it scannable as a
             column instead of drifting with each name. */}
-        <span className="flex shrink-0 items-center gap-1.5">
+        <span className="flex max-w-1/2 shrink-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1">
           {skill.conflict === true ? (
             <TooltipWrapper
               label={SKILL_CONFLICT_TOOLTIP}

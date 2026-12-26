@@ -205,7 +205,7 @@ describe("a settings search result on the mounted modal", () => {
     );
     typeQuery("dark mode");
     fireEvent.click(
-      screen.getByTestId("settings-search-result-appearance:Customization"),
+      screen.getByTestId("settings-search-result-appearance:Appearance"),
     );
     await waitFor(() => {
       expect(isSelected("Theme")).toBe(true);
@@ -233,7 +233,7 @@ describe("a settings search result on the mounted modal", () => {
         body.scrollTop = 300;
         expect(body.scrollTop).toBe(300);
         typeQuery("customization");
-        choose("settings-search-result-appearance:Customization");
+        choose("settings-search-result-appearance:Appearance");
         await waitFor(() => {
           expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
           expect(themeBody().scrollTop).toBe(0);

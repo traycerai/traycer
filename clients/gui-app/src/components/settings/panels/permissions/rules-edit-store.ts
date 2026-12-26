@@ -234,6 +234,11 @@ export function useRulesEditLifetime(
   }, [settingsOpen]);
 }
 
+/** Whether Settings is between its page and its modal, and so reads as closed. */
+export function useSettingsHandingOver(): boolean {
+  return useRulesEditStore((state) => state.handoffPending);
+}
+
 /** Test-only: an empty edit, no handoff. */
 export function resetRulesEditForTests(): void {
   useRulesEditStore.setState({ edit: EMPTY_EDIT, handoffPending: false });

@@ -1,5 +1,11 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+} from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -38,6 +44,8 @@ import {
   PendingCreateRow,
 } from "./epic-sidebar-artifact-tree";
 import {
+  FirstArtifactPageContext,
+  useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
 } from "./artifact-index-selection-context";
@@ -56,6 +64,15 @@ export function ArtifactIndexTreePanelBody(props: {
   readonly tabId: string;
 }) {
   const index = useSidebarArtifactIndexTree();
+  const cancelSelection = useArtifactIndexSelection()?.cancelSelection ?? null;
+  // A folded section unmounts this body but keeps its header, whose selection
+  // controls would go on acting on rows nobody can see.
+  useEffect(
+    () => () => {
+      cancelSelection?.();
+    },
+    [cancelSelection],
+  );
   if (index === null) return null;
   const { outstandingCreateCount } = index;
   return (
@@ -119,6 +136,15 @@ function IndexTreeViewport(props: {
   const list = useRef<HTMLDivElement>(null);
   const window = useScrollAreaWindow(list, tree.count, AREA_SELECTOR);
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
+  const report = use(FirstArtifactPageContext);
+  useLayoutEffect(() => {
+    if (report === null || window.start === window.end) return;
+    for (let i = window.start; i < window.end; i++) {
+      const row = tree.rowAt(i);
+      if (row === null || row.kind === "loading") return;
+    }
+    report(session);
+  }, [report, session, tree, window]);
   const { reveal, restart } = useArtifactIndexReveal(
     session,
     sort,

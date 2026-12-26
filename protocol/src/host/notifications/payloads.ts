@@ -243,6 +243,15 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
             .optional(),
           blockId: idSchema.optional(),
           count: z.number().int().positive(),
+          /**
+           * What the sender said this reply is worth to the person. Absent
+           * reads as `must_read`. A word this build does not know is absent,
+           * so it costs the row its mark and not its preview.
+           */
+          reading: z
+            .enum(["must_read", "skippable"])
+            .optional()
+            .catch(undefined),
         })
         .optional(),
       messageId: idSchema.optional(),
@@ -437,6 +446,44 @@ export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
 );
 export type HostNotificationAgentRequestPayload = z.infer<
   typeof hostNotificationAgentRequestPayloadSchema
+>;
+
+/**
+ * `bot.service` payload: the bot's own chat, the service it can't answer in,
+ * and why. For `sign_in`, `account` is the signed-out account's name as the
+ * person knows it, and `providerId` with `profileId` say which sign-in to open.
+ *
+ * `post_failed` asks nothing of the person: a message of the bot, or of a
+ * thread or worker of it, did not reach the service, and nobody has sent it
+ * again or closed it. Such a row is born read, and shows the bot as failed.
+ *
+ * `access_ended` is written by the server: `service` ended the connection
+ * `installKey`, so nothing arrives from it. It names the first of the reader's
+ * bots that waited for it, and `otherBots` counts the rest.
+ */
+export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_service"),
+      epicId: idSchema,
+      chatId: idSchema,
+      chatTitle: z.string(),
+      taskTitle: z.string(),
+      /** The connector's provider id, such as `slack`. */
+      service: idSchema,
+      cause: z.enum(["credits", "sign_in", "post_failed", "access_ended"]),
+      account: z.string().nullable(),
+      providerId: z.string().optional(),
+      profileId: z.string().optional(),
+      installKey: idSchema.optional(),
+      otherBots: z.number().int().positive().optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotServicePayload = z.infer<
+  typeof hostNotificationBotServicePayloadSchema
 >;
 
 /**
@@ -1580,6 +1627,80 @@ export type HostNotificationSetupProposalSentPayload = z.infer<
   typeof hostNotificationSetupProposalSentPayloadSchema
 >;
 
+/**
+ * `bot.told` payload: the answer a bot thought worth telling, which the row
+ * opens. `title` is the bot's name and its own few words ("Incident triage
+ * found a cause"), `message` the start of the answer. Both are plain text: a
+ * reader shows them as they come, so the writer takes the Markdown out.
+ */
+export const hostNotificationBotToldPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("bot_told"),
+      epicId: idSchema,
+      chatId: idSchema,
+      messageId: idSchema,
+      /** The block of that message with the answer. */
+      blockId: idSchema.optional(),
+      title: z.string().min(1),
+      message: z.string().min(1),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationBotToldPayload = z.infer<
+  typeof hostNotificationBotToldPayloadSchema
+>;
+
+/**
+ * `connector.approved` payload: the environment and the service the reader can
+ * now connect. `title` says who approved what ("A Sentry admin approved
+ * Acme"), `message` is the service's name. No account id rides.
+ */
+export const hostNotificationConnectorApprovedPayloadSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("connector_approved"),
+      environmentId: idSchema,
+      catalogueId: idSchema,
+      title: z.string().min(1),
+      message: z.string().min(1),
+    })
+    .catchall(z.unknown()),
+);
+export type HostNotificationConnectorApprovedPayload = z.infer<
+  typeof hostNotificationConnectorApprovedPayloadSchema
+>;
+
+export const connectorRequestOutcomeSchema = lazySchema(() =>
+  z.enum(["connected", "approved", "declined"]),
+);
+
+/**
+ * The reader's request to the owner of `accountName`, for `service`, ended:
+ * the account is connected in `environmentId`, it is approved and somebody
+ * still has to connect it, or it was not approved. `teamName` is null in the
+ * reader's personal environment. Strict: no name of who approved it and no
+ * account id rides.
+ */
+export const hostNotificationConnectorRequestEndedPayloadSchema = lazySchema(
+  () =>
+    z
+      .object({
+        kind: z.literal("connector_request_ended"),
+        environmentId: idSchema,
+        teamName: z.string().min(1).max(200).nullable(),
+        service: z.enum(["github"]),
+        accountName: z.string().min(1).max(200),
+        outcome: connectorRequestOutcomeSchema,
+      })
+      .strict(),
+);
+export type HostNotificationConnectorRequestEndedPayload = z.infer<
+  typeof hostNotificationConnectorRequestEndedPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1615,6 +1736,7 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationHooksRemovedPayloadSchema,
     hostNotificationFeedbackDraftPayloadSchema,
     hostNotificationAgentRequestPayloadSchema,
+    hostNotificationBotServicePayloadSchema,
     hostNotificationCollabInvitedPayloadSchema,
     hostNotificationCollabRoleChangedPayloadSchema,
     hostNotificationCollabRevokedPayloadSchema,
@@ -1628,6 +1750,9 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationTaskMoveEndedPayloadSchema,
     hostNotificationSetupImageFailedPayloadSchema,
     hostNotificationSetupProposalSentPayloadSchema,
+    hostNotificationBotToldPayloadSchema,
+    hostNotificationConnectorApprovedPayloadSchema,
+    hostNotificationConnectorRequestEndedPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1739,6 +1864,8 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "feedback_draft";
     case "request.opened":
       return payloadKind === "agent_request";
+    case "bot.service":
+      return payloadKind === "bot_service";
     case "collab.invited":
       return payloadKind === "collab_invited";
     case "collab.role.changed":
@@ -1765,5 +1892,11 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "setup_image_failed";
     case "setup.proposal.sent":
       return payloadKind === "setup_proposal_sent";
+    case "bot.told":
+      return payloadKind === "bot_told";
+    case "connector.approved":
+      return payloadKind === "connector_approved";
+    case "connector.request.ended":
+      return payloadKind === "connector_request_ended";
   }
 }

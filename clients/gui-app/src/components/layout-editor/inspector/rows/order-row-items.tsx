@@ -158,9 +158,8 @@ export function railPanelOrderItem(
         ? null
         : () => {
             writeArrangement(stackRailPanelWithBelow(arrangement, regionId));
-            // A member joining a stack opens with its section showing (L-170):
-            // a flag left over from a stack the user took apart has had no
-            // control that could clear it since, so it must not come back.
+            // A member joining a stack opens with its section showing (L-170),
+            // even where the user had collapsed it before the join.
             expandJoinedPanelSections(
               leftPanelIdForRailRegion(regionId),
               leftPanelIdForRailRegion(below),

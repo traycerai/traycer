@@ -1,3 +1,4 @@
+import { FOLDED_TASK_RAIL_WIDTH_REM } from "@/lib/layout/rail-content-width";
 import {
   readTaskTitleBusy,
   useTaskTitleBusy,
@@ -42,6 +43,8 @@ import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentat
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import {
   OpeningTaskMore,
+  TaskCollapsedActionButtons,
+  TaskPanelDialogScope,
   TaskPanelMoreMenu,
 } from "@/components/task-bots/task-panel/task-panel";
 import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
@@ -110,10 +113,10 @@ import { cn } from "@/lib/utils";
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
 const KEYBOARD_RESIZE_STEP_PX = 24;
 /**
- * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
- * default 15px root, so the collapse point it sets is approximate.
+ * Keep the drag threshold independent of the user's text size. The rail
+ * itself uses FOLDED_TASK_RAIL_WIDTH_REM.
  */
-const COLLAPSED_STRIP_WIDTH_PX = 48;
+const NOMINAL_COLLAPSED_STRIP_WIDTH_PX = 48;
 /** The panel's look while a release there would collapse it. */
 const COLLAPSE_ARMED_OPACITY = "0.5";
 
@@ -156,36 +159,47 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
 
   // The collapsed strip heads its icons with the task's menu, whose entries
   // the header holds while the column is open: its dot and live status keep
-  // warning about the task's sync, and its actions stay one press away.
+  // warning about the task's sync, and its actions stay one press away. Any
+  // actions pinned outside the menu sit at the foot of the strip.
   const collapsedRail = mainCollapsed ? (
-    <div className="flex shrink-0 flex-col overflow-clip bg-background">
-      {showPanels ? (
-        <div
-          data-testid="epic-sidebar-collapsed-menu"
-          className="flex w-12 shrink-0 justify-center pt-2"
-        >
-          {sessionReady ? (
-            <SidebarSnapshotScope>
-              <TaskPanelMoreMenu
-                epicId={epicId}
-                tabId={tabId}
-                titleRow={false}
-              />
-            </SidebarSnapshotScope>
-          ) : (
-            <OpeningTaskMore />
-          )}
+    <TaskPanelDialogScope epicId={epicId} tabId={tabId} active={sessionReady}>
+      <div
+        className="flex shrink-0 flex-col overflow-clip bg-background"
+        style={{ width: FOLDED_TASK_RAIL_WIDTH_REM + "rem" }}
+      >
+        {showPanels ? (
+          <div
+            data-testid="epic-sidebar-collapsed-menu"
+            className="flex w-full shrink-0 justify-center pt-2"
+          >
+            {sessionReady ? (
+              <SidebarSnapshotScope>
+                <TaskPanelMoreMenu
+                  epicId={epicId}
+                  tabId={tabId}
+                  titleRow={false}
+                />
+              </SidebarSnapshotScope>
+            ) : (
+              <OpeningTaskMore />
+            )}
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1">
+          <ColumnRail
+            epicId={epicId}
+            tabId={tabId}
+            orientation="vertical"
+            showPanels={showPanels}
+          />
         </div>
-      ) : null}
-      <div className="min-h-0 flex-1">
-        <ColumnRail
-          epicId={epicId}
-          tabId={tabId}
-          orientation="vertical"
-          showPanels={showPanels}
-        />
+        {sessionReady ? (
+          <SidebarSnapshotScope>
+            <TaskCollapsedActionButtons epicId={epicId} tabId={tabId} />
+          </SidebarSnapshotScope>
+        ) : null}
       </div>
-    </div>
+    </TaskPanelDialogScope>
   ) : null;
 
   const panel = (
@@ -323,7 +337,6 @@ function ColumnTaskHeader(props: {
   readonly sessionReady: boolean;
 }) {
   const { epicId, tabId } = props;
-  const handoff = useNewTaskHandoff(epicId);
   return (
     <div className="group/task-title @container/task-title flex min-w-0 shrink-0 items-center gap-0.5 pe-2">
       <div className="min-w-0 flex-1">
@@ -331,8 +344,9 @@ function ColumnTaskHeader(props: {
       </div>
       {props.sessionReady ? (
         <TaskPanelMoreMenu epicId={epicId} tabId={tabId} titleRow />
-      ) : null}
-      {!props.sessionReady && handoff !== null && <OpeningTaskMore />}
+      ) : (
+        <OpeningTaskMore />
+      )}
     </div>
   );
 }
@@ -415,7 +429,9 @@ function PanelTaskHeaderRow(props: {
             >
               <Pencil />
             </Button>
-          ) : null}
+          ) : (
+            <span aria-hidden className="h-6" />
+          )}
         </>
       }
     />
@@ -625,7 +641,7 @@ export function SidebarWidthResizeHandle(props: {
         ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
-        collapseBelowPx: (minWidthPx + COLLAPSED_STRIP_WIDTH_PX) / 2,
+        collapseBelowPx: (minWidthPx + NOMINAL_COLLAPSED_STRIP_WIDTH_PX) / 2,
         latestWidth: startWidth,
         collapses: false,
       };
