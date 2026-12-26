@@ -1,3 +1,4 @@
+const NOTICE_BUTTON = "[data-comm-graph-notice] button";
 /** The control of either canvas that is always there. */
 const PRESSED_VIEW_MODE = '[data-comm-graph-view-modes] [aria-pressed="true"]';
 const CLOSE_BUTTON = "[data-comm-graph-panel-close]";
@@ -32,4 +33,20 @@ export function focusInGraph(
   if (next instanceof HTMLElement || next instanceof SVGElement) {
     next.focus({ preventScroll: true });
   }
+}
+
+/**
+ * The ref of a button of the notice, which can go while it has the focus: the
+ * focus then goes to the notice's other button, or else into the graph.
+ */
+export function passFocusOn(button: HTMLButtonElement): () => void {
+  const tile = graphTileOf(button);
+  return () => {
+    if (tile === null || document.activeElement !== button) return;
+    // What comes in its place is there once this change of the page is done.
+    queueMicrotask(() => {
+      if (document.activeElement !== document.body) return;
+      focusInGraph(tile, [tile.querySelector(NOTICE_BUTTON)]);
+    });
+  };
 }

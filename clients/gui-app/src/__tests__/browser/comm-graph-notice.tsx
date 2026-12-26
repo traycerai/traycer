@@ -12,6 +12,7 @@ import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snap
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import type { CommGraphHeldState } from "@/lib/comm-graph/held-feed";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
@@ -21,6 +22,7 @@ import {
 import { ThemeProvider } from "@/providers/theme-provider";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import type { CommGraphTileCamera } from "@/stores/epics/canvas/types";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -42,7 +44,9 @@ import "@/index.css";
  * the two agents messages to read, the newest a long one, and `?long-names`
  * gives the two names too long for a narrow row. A button outside the
  * tile takes Bot a off the canvas, the task keeping it; two more take the
- * position to before Bot a was there and back; and a text box is there.
+ * position to before Bot a was there and back; and a text box is there. More
+ * buttons ask for the messages around a time, and set the feed loading, failed
+ * or held. `?retry-loads` has Try again set it loading.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -141,12 +145,16 @@ function NoticeOnCanvas(): ReactNode {
   const [swipe, setSwipe] = useState("");
   const [hasLeft, setHasLeft] = useState(false);
   const [isBefore, setIsBefore] = useState(false);
+  const [feedState, setFeedState] = useState<CommGraphHeldState>("failed");
   const held = heldFeedOf({
     events: numberedMessages(1, 8),
     older: "more",
     newer: "more",
-    state: "failed",
-    retry: () => setRetries((count) => count + 1),
+    state: feedState,
+    retry: () => {
+      setRetries((count) => count + 1);
+      if (query.has("retry-loads")) setFeedState("loading");
+    },
   });
   const canvasProps = {
     epicId: EPIC_ID,
@@ -221,6 +229,31 @@ function NoticeOnCanvas(): ReactNode {
         Return to live
       </button>
       <input aria-label="Outside the tile" />
+      <button
+        type="button"
+        onClick={() =>
+          useCommGraphTimelineStore
+            .getState()
+            .setCursor(EPIC_ID, { timestamp: 0, hostId: HOST_ID, id: 0 })
+        }
+      >
+        Ask for messages around a time
+      </button>
+      <button type="button" onClick={() => setFeedState("loading")}>
+        Start loading
+      </button>
+      <button type="button" onClick={() => setFeedState("failed")}>
+        Fail to load
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          useCommGraphTimelineStore.getState().setCursor(EPIC_ID, null);
+          setFeedState("ready");
+        }}
+      >
+        Hold the messages
+      </button>
       <output aria-label="Retries">{retries}</output>
       <output aria-label="Camera">{JSON.stringify(camera)}</output>
       <output aria-label="Swipe ownership">{swipe}</output>

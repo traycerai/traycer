@@ -618,7 +618,11 @@ test.describe("the short forms' names", () => {
   }) => {
     await openTile(page, { mode: "office", width: 160, height: 240, font: 16 });
     const whole = "Messages couldn't be loaded.";
-    const line = page.getByTestId("comm-graph-notice").getByText(whole);
+    // The line is what holds the words.
+    const line = page
+      .getByTestId("comm-graph-notice")
+      .getByText(whole)
+      .locator("..");
     expect(
       await line.evaluate(
         (element) => element.scrollWidth > element.clientWidth,
@@ -1358,6 +1362,122 @@ test.describe("a notice cut off at the end of its line", () => {
     await page.keyboard.press("Shift+Tab");
 
     await expect(text(page)).not.toBeFocused();
+  });
+});
+
+test.describe("the focus on a notice as it changes", () => {
+  const FAILED = NOTICE_TEXT;
+  const LOADING = "Loading messages around 00:00";
+  test.use({ locale: "en-US", timezoneId: "UTC" });
+
+  /** Pressed by no pointer, so that the focus stays where it is. */
+  const change = (page: Page, name: string): Promise<void> =>
+    page.getByRole("button", { name }).dispatchEvent("click");
+  const words = (page: Page, text: string) =>
+    page.getByRole("button", { name: text });
+  const tooltip = (page: Page) => page.getByRole("tooltip");
+  const resize = (page: Page, width: number, height: number): Promise<void> =>
+    page.getByTestId("tile").evaluate(
+      (tile, size) => {
+        tile.style.width = `${String(size.width)}px`;
+        tile.style.height = `${String(size.height)}px`;
+      },
+      { width, height },
+    );
+
+  /** A tile whose line cuts off each thing the notice says here. */
+  async function openCut(
+    page: Page,
+    extra: "&retry-loads" | "",
+  ): Promise<void> {
+    await page.goto(
+      `${fixture("comm-graph-notice")}?width=150&height=240${extra}`,
+    );
+    await change(page, "Ask for messages around a time");
+  }
+
+  test("stays on the same button as what it says changes", async ({ page }) => {
+    await openCut(page, "");
+    await change(page, "Start loading");
+    await tabTo(page, words(page, LOADING));
+    await expect(tooltip(page)).toHaveText(LOADING);
+    const button = await words(page, LOADING).elementHandle();
+
+    await change(page, "Fail to load");
+
+    await expect(words(page, FAILED)).toBeFocused();
+    expect(
+      await words(page, FAILED).evaluate(
+        (element, before) => element === before,
+        button,
+      ),
+    ).toBe(true);
+    await expect(tooltip(page)).toHaveText(FAILED);
+  });
+
+  for (const { state, text, to } of [
+    { state: "Fail to load", text: FAILED, to: "Try again" },
+    { state: "Start loading", text: LOADING, to: "the view toggle" },
+  ] as const) {
+    test(`goes to ${to} as the tile gets room for the whole of it`, async ({
+      page,
+    }) => {
+      await openCut(page, "");
+      await change(page, state);
+      await tabTo(page, words(page, text));
+      await expect(tooltip(page)).toHaveText(text);
+
+      await resize(page, 600, 500);
+
+      await expect(words(page, text)).toHaveCount(0);
+      await expect(
+        to === "Try again" ? retryButton(page) : modeButton(page, "office"),
+      ).toBeFocused();
+      await expect(tooltip(page)).toHaveCount(0);
+    });
+  }
+
+  for (const { panelled, to } of [
+    { panelled: true, to: "Close, where a panel covers the canvas" },
+    { panelled: false, to: "the view toggle" },
+  ]) {
+    test(`goes to ${to}, when the notice goes`, async ({ page }) => {
+      await openCut(page, "");
+      if (panelled) await openPanel(page, "office");
+      await tabTo(page, words(page, FAILED));
+
+      await change(page, "Hold the messages");
+
+      await expect(page.getByTestId("comm-graph-notice")).toHaveCount(0);
+      await expect(
+        panelled ? closeButton(page) : modeButton(page, "office"),
+      ).toBeFocused();
+    });
+  }
+
+  test("needs no tooltip that a resting pointer opened, as the tile gets room for the whole of it", async ({
+    page,
+  }) => {
+    await openCut(page, "");
+    await words(page, FAILED).hover();
+    await expect(tooltip(page)).toHaveText(FAILED);
+
+    await resize(page, 600, 500);
+
+    await expect(words(page, FAILED)).toHaveCount(0);
+    await expect(tooltip(page)).toHaveCount(0);
+  });
+
+  test("goes from Try again to the text as the messages load again", async ({
+    page,
+  }) => {
+    await openCut(page, "&retry-loads");
+    await tabTo(page, retryButton(page));
+
+    await page.keyboard.press("Enter");
+
+    await expect(retryButton(page)).toHaveCount(0);
+    await expect(words(page, LOADING)).toBeFocused();
   });
 });
 

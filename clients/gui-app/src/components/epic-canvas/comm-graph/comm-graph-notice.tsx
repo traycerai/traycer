@@ -14,6 +14,7 @@ import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
+import { passFocusOn } from "@/components/epic-canvas/comm-graph/comm-graph-focus";
 import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
 import { cn } from "@/lib/utils";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
@@ -86,6 +87,7 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
             {held.state !== "failed" ? null : (
               <OverflowButtonTooltip label={RETRY_LABEL}>
                 <Button
+                  ref={passFocusOn}
                   type="button"
                   size="xs"
                   variant="outline"
@@ -116,52 +118,65 @@ const TEXT_CLASS =
 
 /**
  * What the notice says. Where its line cuts that off, it is a button that shows
- * the whole of it by key and by tap, as a pointer resting on it does.
+ * the whole of it by key and by tap, as a pointer resting on it does. It is one
+ * button for as long as the line is cut, whatever it says meanwhile.
  */
 function CommGraphNoticeText(props: { readonly text: string }) {
   const { text } = props;
   const [isCut, setIsCut] = useState(false);
   const [isAsked, setIsAsked] = useState(false);
-  const isOpen = isCut && isAsked;
-  const lineRef = useCallback((line: HTMLElement | null) => {
+  const wordsRef = useCallback((words: HTMLElement) => {
+    const line = words.parentElement;
     if (line === null) return undefined;
-    const measure = (): void => setIsCut(line.scrollWidth > line.clientWidth);
+    const measure = (): void => {
+      const isNowCut = line.scrollWidth > line.clientWidth;
+      setIsCut(isNowCut);
+      if (!isNowCut) setIsAsked(false);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(line);
     return () => observer.disconnect();
   }, []);
+  // By what they say, as other words are measured anew.
+  const words = (
+    <span key={text} ref={wordsRef}>
+      {text}
+    </span>
+  );
   return (
     <TooltipWrapper
       label={text}
       side="top"
       sideOffset={4}
       align="center"
-      open={isOpen}
-      onOpenChange={setIsAsked}
+      open={isAsked}
+      onOpenChange={(next) => setIsAsked(next && isCut)}
     >
-      {/* By their text, as another text is measured anew. */}
       {isCut ? (
         <button
-          key={text}
-          ref={lineRef}
+          ref={passFocusOn}
           type="button"
           className={cn(
             TEXT_CLASS,
             "rounded-sm outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
           )}
+          onFocus={(event) => {
+            // A focus opens it too, but not one that comes after a press.
+            if (!event.currentTarget.matches(":focus-visible")) {
+              event.preventDefault();
+            }
+          }}
           onClick={(event) => {
             // A press closes a tooltip. This one opens by it.
             event.preventDefault();
             setIsAsked(true);
           }}
         >
-          {text}
+          {words}
         </button>
       ) : (
-        <span key={text} ref={lineRef} className={TEXT_CLASS}>
-          {text}
-        </span>
+        <span className={TEXT_CLASS}>{words}</span>
       )}
     </TooltipWrapper>
   );
