@@ -49,6 +49,11 @@ import {
   type HostNotificationFeedEntry,
 } from "@/stores/notifications/host-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
@@ -526,6 +531,17 @@ function hostPrompt(
   };
 }
 
+/** A prompt from a chat other than the fixtures' own, so it has its own row. */
+function hostPromptInChat(
+  id: string,
+  updatedAt: number,
+  readAt: number | null,
+  chatId: string,
+): HostNotificationEntry {
+  const prompt = hostPrompt(id, updatedAt, readAt);
+  return { ...prompt, chatId, payload: { ...prompt.payload, chatId } };
+}
+
 function hostInterviewPrompt(
   id: string,
   updatedAt: number,
@@ -677,7 +693,8 @@ function cloudReviewPending(
   };
 }
 
-function cloudApproval(
+/** An answered approval: it stays a feed row, where a waiting one is a Needs you item. */
+function cloudAnsweredApproval(
   entryId: string,
   originHostId: string,
 ): HostNotificationsCloudFeedRow {
@@ -685,7 +702,24 @@ function cloudApproval(
     entryId,
     originHostId,
     coalesceKey: `approval.requested:${entryId}`,
-    entry: hostPrompt(entryId, 300, null),
+    entry: { ...hostPrompt(entryId, 300, null), resolvedAt: 350 },
+    presentation: {
+      epicTitle: "Cloud epic",
+      chatTitle: "Deploy checkout fix",
+    },
+  };
+}
+
+/** A waiting approval the cloud holds, from the fixtures' one chat. */
+function cloudWaitingApproval(
+  entryId: string,
+  updatedAt: number,
+): HostNotificationsCloudFeedRow {
+  return {
+    entryId,
+    originHostId: mockLocalHostEntry.hostId,
+    coalesceKey: `approval.requested:${entryId}`,
+    entry: hostPrompt(entryId, updatedAt, null),
     presentation: {
       epicTitle: "Cloud epic",
       chatTitle: "Deploy checkout fix",
@@ -952,6 +986,7 @@ describe("NotificationsPopover", () => {
 
   afterEach(() => {
     cleanup();
+    coolAllEpics();
     setSystemModalsAvailable(false);
     useAuthStore.getState().setSignedOut();
     __resetTabNavigationControllerForTesting();
@@ -1364,7 +1399,7 @@ describe("NotificationsPopover", () => {
     );
   });
 
-  it("keeps an approval actionable when its cloud-offline origin has a READY live session in this client", async () => {
+  it("keeps an answered approval actionable when its cloud-offline origin has a READY live session in this client", async () => {
     // The registry says `offline` (stale lastSeenAt - not even a fuse
     // window), but THIS client holds a ready E2E session to the origin:
     // firsthand proof the route works, which `isConfirmedTransportRefusal`
@@ -1381,7 +1416,7 @@ describe("NotificationsPopover", () => {
     bindOriginDirectory(origin);
     readySessionHosts.value.add(origin.hostId);
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudApproval("entry-approval-live", origin.hostId)],
+      rows: [cloudAnsweredApproval("entry-approval-live", origin.hostId)],
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       version: 1,
     });
@@ -1418,7 +1453,7 @@ describe("NotificationsPopover", () => {
     );
     bindOriginDirectory(origin);
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudApproval("entry-approval-dead", origin.hostId)],
+      rows: [cloudAnsweredApproval("entry-approval-dead", origin.hostId)],
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       version: 1,
     });
@@ -1442,7 +1477,7 @@ describe("NotificationsPopover", () => {
     ).not.toBeNull();
   });
 
-  it("keeps a fuse-window offline origin actionable (the recovery dial the activation path would attempt)", async () => {
+  it("keeps a fuse-window offline origin's row actionable (the recovery dial the activation path would attempt)", async () => {
     // Inside the relay-fuse window `isConfirmedTransportRefusal` permits the
     // recovery dial, so `dialableHostEndpoint` routes the activation; a row
     // that greyed itself out from the raw verdict refused an action the
@@ -1454,7 +1489,7 @@ describe("NotificationsPopover", () => {
     const origin = offlineRemoteOrigin("remote-origin-fuse", recentLastSeen);
     bindOriginDirectory(origin);
     useCloudNotificationsStore.getState().applySnapshot({
-      rows: [cloudApproval("entry-approval-fuse", origin.hostId)],
+      rows: [cloudAnsweredApproval("entry-approval-fuse", origin.hostId)],
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 1 },
       version: 1,
     });
@@ -2261,7 +2296,7 @@ describe("NotificationsPopover", () => {
 
   it("renders Attention before Recent and omits Attention when empty", async () => {
     applyHostSnapshot(
-      [hostPrompt("prompt", 100, null), hostDone("done", 90, null)],
+      [hostFailure("fail", 100, null), hostDone("done", 90, null)],
       {
         unreadCount: 2,
         attentionCount: 1,
@@ -2284,7 +2319,7 @@ describe("NotificationsPopover", () => {
     );
     expect(
       notificationIds(screen.getAllByTestId("notification-entry")),
-    ).toEqual(["host:prompt", "host:done"]);
+    ).toEqual(["host:fail", "host:done"]);
 
     act(() => {
       applyHostSnapshot([hostDone("done", 90, null)], {
@@ -2480,10 +2515,11 @@ describe("NotificationsPopover", () => {
     applyHostSnapshot(
       [
         hostPrompt("prompt", 100, null),
+        hostFailure("fail", 95, null),
         hostDone("done-unread", 90, null),
         hostDone("done-read", 80, 10),
       ],
-      { unreadCount: 2, attentionCount: 1 },
+      { unreadCount: 3, attentionCount: 2 },
     );
     bindHostClient();
     notificationFeedMode.value = "cloud";
@@ -2508,7 +2544,12 @@ describe("NotificationsPopover", () => {
 
     await screen.findByText("Needs attention");
     const before = notificationIds(screen.getAllByTestId("notification-entry"));
-    expect(before[0]).toBe("host:prompt");
+    expect(before[0]).toBe("host:fail");
+    expect(
+      within(screen.getByTestId("needs-you-group")).getByTestId(
+        "needs-you-item",
+      ).dataset.notificationId,
+    ).toBe("host:prompt");
 
     // Radix DropdownMenuTrigger opens on pointerdown, not click.
     fireEvent.pointerDown(screen.getByTestId("notifications-filter-trigger"), {
@@ -2545,7 +2586,7 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "host:done-unread", "cloud:collab"]);
+      expect(ids).toEqual(["host:fail", "host:done-unread", "cloud:collab"]);
     });
 
     fireEvent.click(
@@ -2554,14 +2595,24 @@ describe("NotificationsPopover", () => {
 
     await waitFor(() => {
       const ids = notificationIds(screen.getAllByTestId("notification-entry"));
-      expect(ids).toEqual(["host:prompt", "cloud:collab"]);
+      expect(ids).toEqual(["host:fail", "cloud:collab"]);
     });
     expect(screen.getByText("Needs attention")).not.toBeNull();
+    expect(screen.getByTestId("needs-you-group")).not.toBeNull();
 
-    // Unchecking Needs action hides the prompt from Needs attention as well,
+    // Unchecking Needs action hides the Needs you group, and Failure the rest
+    // of Needs attention,
     // without disabling Mark all read (which still acts on the whole feed).
     fireEvent.click(
       await screen.findByTestId("notifications-filter-kind-needs_action"),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("needs-you-group")).toBeNull();
+    });
+
+    fireEvent.click(
+      await screen.findByTestId("notifications-filter-kind-failure"),
     );
 
     await waitFor(() => {
@@ -3310,7 +3361,7 @@ describe("NotificationsPopover", () => {
     trackSpy.mockRestore();
   });
 
-  it("moves an activated approval to Recent without resolving it", async () => {
+  it("keeps an activated approval in Needs you, read and unresolved", async () => {
     bindHostClient();
     applyHostSnapshot([hostPrompt("prompt-keep", 100, null)], {
       unreadCount: 1,
@@ -3327,12 +3378,11 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, onNavigate);
     renderRouter(router);
 
-    expect(await screen.findByText("Needs attention")).not.toBeNull();
-    const row = await screen.findByTestId("notification-entry");
-    expect(row.dataset.notificationId).toBe("host:prompt-keep");
+    const item = await screen.findByTestId("needs-you-item");
+    expect(item.dataset.notificationId).toBe("host:prompt-keep");
 
     await act(async () => {
-      fireEvent.click(activateButtonFor(row));
+      fireEvent.click(item);
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -3343,23 +3393,27 @@ describe("NotificationsPopover", () => {
 
     // Success acknowledges the notification without resolving the prompt.
     await waitFor(() => {
-      expect(screen.queryByText("Needs attention")).toBeNull();
+      expect(
+        useHostNotificationsStore.getState().byId["prompt-keep"].readAt,
+      ).toBeTypeOf("number");
     });
-    const stillThere = screen
-      .getAllByTestId("notification-entry")
-      .find((entry) => entry.dataset.notificationId === "host:prompt-keep");
-    expect(stillThere).not.toBeUndefined();
+    expect(screen.getByTestId("needs-you-item").dataset.notificationId).toBe(
+      "host:prompt-keep",
+    );
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
+    const activated = useHostNotificationsStore.getState().byId["prompt-keep"];
+    expect("resolvedAt" in activated ? activated.resolvedAt : null).toBeNull();
   });
 
   it("renders trailing tick actions only on unread rows", async () => {
     applyHostSnapshot(
       [
-        hostPrompt("prompt-unread", 120, null),
-        hostPrompt("prompt-read", 110, 50),
+        { ...hostPrompt("prompt-unread", 120, null), resolvedAt: 125 },
+        { ...hostPrompt("prompt-read", 110, 50), resolvedAt: 115 },
         hostFailure("fail-unread", 100, null),
         hostDone("recent-read", 90, 40),
       ],
-      { unreadCount: 2, attentionCount: 2 },
+      { unreadCount: 2, attentionCount: 1 },
     );
     const captured: TargetCapture = {
       epicId: null,
@@ -3408,10 +3462,10 @@ describe("NotificationsPopover", () => {
     ).toBeNull();
   });
 
-  it("mark-read acknowledges a prompt without activating or resolving it", async () => {
+  it("mark-read acknowledges an attention row without activating it", async () => {
     bindHostClient();
     applyHostSnapshot(
-      [hostPrompt("prompt-dismiss", 100, null), hostDone("done", 90, null)],
+      [hostFailure("fail-dismiss", 100, null), hostDone("done", 90, null)],
       { unreadCount: 2, attentionCount: 1 },
     );
 
@@ -3429,7 +3483,7 @@ describe("NotificationsPopover", () => {
     expect(await screen.findByText("Needs attention")).not.toBeNull();
     const attentionRow = screen
       .getAllByTestId("notification-entry")
-      .find((entry) => entry.dataset.notificationId === "host:prompt-dismiss");
+      .find((entry) => entry.dataset.notificationId === "host:fail-dismiss");
     if (attentionRow === undefined) {
       throw new Error("expected blocking attention row");
     }
@@ -3441,7 +3495,7 @@ describe("NotificationsPopover", () => {
     await waitFor(() => {
       expect(hostRequestMock).toHaveBeenCalledWith(
         "host.notifications.markRead",
-        { kind: "ids", ids: ["prompt-dismiss"] },
+        { kind: "ids", ids: ["fail-dismiss"] },
       );
     });
     expect(
@@ -3463,7 +3517,7 @@ describe("NotificationsPopover", () => {
     });
     const live = screen
       .getAllByTestId("notification-entry")
-      .find((entry) => entry.dataset.notificationId === "host:prompt-dismiss");
+      .find((entry) => entry.dataset.notificationId === "host:fail-dismiss");
     if (live === undefined) {
       throw new Error("expected acknowledged row in Recent");
     }
@@ -3471,12 +3525,9 @@ describe("NotificationsPopover", () => {
     expect(
       within(live).getByTestId("notification-relocation-highlight"),
     ).not.toBeNull();
-    const acknowledged =
-      useHostNotificationsStore.getState().byId["prompt-dismiss"];
-    expect(acknowledged.readAt).toBeTypeOf("number");
     expect(
-      "resolvedAt" in acknowledged ? acknowledged.resolvedAt : null,
-    ).toBeNull();
+      useHostNotificationsStore.getState().byId["fail-dismiss"].readAt,
+    ).toBeTypeOf("number");
     trackSpy.mockRestore();
   });
 
@@ -3485,7 +3536,7 @@ describe("NotificationsPopover", () => {
     applyHostSnapshot(
       [
         hostPrompt("prompt-a", 200, null),
-        hostPrompt("prompt-b", 150, 40),
+        hostPromptInChat("prompt-b", 150, 40, "chat-2"),
         hostDone("done-unread", 100, null),
       ],
       { unreadCount: 2, attentionCount: 1 },
@@ -3500,7 +3551,7 @@ describe("NotificationsPopover", () => {
     const { router } = buildRouterWithCapture(captured, () => undefined);
     renderRouter(router);
 
-    expect(await screen.findByText("Needs attention")).not.toBeNull();
+    expect(await screen.findByTestId("needs-you-group")).not.toBeNull();
     fireEvent.click(screen.getByTestId("notifications-mark-all-read"));
 
     await waitFor(() => {
@@ -3508,18 +3559,15 @@ describe("NotificationsPopover", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByText("Needs attention")).toBeNull();
+      expect(
+        useHostNotificationsStore.getState().byId["prompt-a"].readAt,
+      ).toBeTypeOf("number");
     });
-    expect(
-      screen
-        .queryAllByTestId("notification-entry")
-        .filter((entry) =>
-          ["host:prompt-a", "host:prompt-b"].includes(
-            entry.dataset.notificationId ?? "",
-          ),
-        )
-        .every((entry) => entry.dataset.notificationRead === "true"),
-    ).toBe(true);
+    // Both still wait on the person, so both stay in the group.
+    expect(notificationIds(screen.getAllByTestId("needs-you-item"))).toEqual([
+      "host:prompt-a",
+      "host:prompt-b",
+    ]);
     for (const id of ["prompt-a", "prompt-b"]) {
       const prompt = useHostNotificationsStore.getState().byId[id];
       expect("resolvedAt" in prompt ? prompt.resolvedAt : null).toBeNull();
@@ -3751,7 +3799,7 @@ describe("NotificationsPopover", () => {
   it("shows the Needs you group newest first, with a heading count matching its items", async () => {
     applyHostSnapshot(
       [
-        hostPrompt("approval-old", 100, null),
+        hostPromptInChat("approval-old", 100, null, "chat-2"),
         hostInterviewPrompt("interview-new", 200, null),
       ],
       { unreadCount: 2, attentionCount: 2 },
@@ -3840,16 +3888,161 @@ describe("NotificationsPopover", () => {
     expect(screen.queryByTestId("needs-you-group")).toBeNull();
   });
 
-  it("never shows the Needs you group in center mode, even with an unresolved prompt", async () => {
-    applyHostSnapshot([hostPrompt("unresolved-1", 100, null)], {
+  it("lists an already read unresolved prompt in the center's Needs you group, not in Recent activity", async () => {
+    applyHostSnapshot(
+      [hostPrompt("read-waiting", 100, 50), hostDone("done", 90, null)],
+      { unreadCount: 1, attentionCount: 0 },
+    );
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+
+    const group = await screen.findByTestId("needs-you-group");
+    expect(
+      notificationIds(within(group).getAllByTestId("needs-you-item")),
+    ).toEqual(["host:read-waiting"]);
+    expect(screen.getByText("Recent activity")).not.toBeNull();
+    expect(
+      notificationIds(screen.getAllByTestId("notification-entry")),
+    ).toEqual(["host:done"]);
+  });
+
+  it("draws one Needs you row for two requests of one chat, and lists neither below", async () => {
+    applyHostSnapshot(
+      [
+        hostPrompt("approval", 100, null),
+        hostInterviewPrompt("question", 200, null),
+        hostDone("done", 90, null),
+      ],
+      { unreadCount: 3, attentionCount: 2 },
+    );
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+
+    const group = await screen.findByTestId("needs-you-group");
+    expect(
+      notificationIds(within(group).getAllByTestId("needs-you-item")),
+    ).toEqual(["host:question"]);
+    expect(group.textContent).toContain("2 requests waiting");
+    expect(screen.queryByText("Needs attention")).toBeNull();
+    expect(
+      notificationIds(screen.getAllByTestId("notification-entry")),
+    ).toEqual(["host:done"]);
+  });
+
+  it("keeps a read waiting request in the Needs you group with Unread only on", async () => {
+    applyHostSnapshot(
+      [hostPrompt("read-waiting", 100, 50), hostDone("done-read", 90, 40)],
+      { unreadCount: 0, attentionCount: 0 },
+    );
+    useNotificationsPopoverStore.setState({ unreadOnly: true });
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+
+    const group = await screen.findByTestId("needs-you-group");
+    expect(
+      notificationIds(within(group).getAllByTestId("needs-you-item")),
+    ).toEqual(["host:read-waiting"]);
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
+  });
+
+  it("names an open task's bot, not its worker, on a worker's request", async () => {
+    warmEpic("epic-1", [
+      chatProjection("docs-bot", { chatKind: "bot", title: "Docs bot" }),
+      chatProjection("chat-1", {
+        chatKind: "agent",
+        parentId: "docs-bot",
+        title: "Link checker",
+      }),
+    ]);
+    applyHostSnapshot([hostPrompt("worker-ask", 100, null)], {
       unreadCount: 1,
       attentionCount: 1,
     });
     const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
     renderRouter(router);
 
-    await screen.findByTestId("notification-entry");
-    expect(screen.queryByTestId("needs-you-group")).toBeNull();
+    const item = await screen.findByTestId("needs-you-item");
+    expect(item.textContent).toContain("Docs bot");
+    expect(item.textContent).not.toContain("Link checker");
+  });
+
+  it("dismisses every request a cloud row holds, without opening it", async () => {
+    notificationFeedMode.value = "cloud";
+    bindHostClient();
+    useCloudNotificationsStore.getState().applySnapshot({
+      rows: [
+        cloudWaitingApproval("entry-newer", 300),
+        cloudWaitingApproval("entry-older", 200),
+      ],
+      summary: { totalCount: 2, unreadCount: 2, attentionCount: 2 },
+      version: 1,
+    });
+    const onNavigate = vi.fn();
+    const { router } = buildRouterWithCapture(freshCapture(), onNavigate);
+    renderRouter(router);
+
+    fireEvent.click(await screen.findByTestId("needs-you-dismiss"));
+
+    await waitFor(() => {
+      expect(
+        hostRequestMock.mock.calls.filter(
+          ([method]) => method === "host.notifications.cloudFeed.clear",
+        ),
+      ).toEqual([
+        ["host.notifications.cloudFeed.clear", { entryId: "entry-newer" }],
+        ["host.notifications.cloudFeed.clear", { entryId: "entry-older" }],
+      ]);
+    });
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(
+      hostRequestMock.mock.calls.some(
+        ([method]) => method === "host.notifications.cloudFeed.markRead",
+      ),
+    ).toBe(false);
+  });
+
+  it("draws no dismiss tick on a row the host holds", async () => {
+    applyHostSnapshot([hostPrompt("host-held", 100, null)], {
+      unreadCount: 1,
+      attentionCount: 1,
+    });
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+
+    await screen.findByTestId("needs-you-item");
+    expect(screen.queryByTestId("needs-you-dismiss")).toBeNull();
+  });
+
+  it("filters an answered prompt as Done, so Needs action lists only what still waits", async () => {
+    applyHostSnapshot(
+      [
+        hostPrompt("waiting", 100, null),
+        { ...hostPrompt("answered", 90, null), resolvedAt: 95 },
+      ],
+      { unreadCount: 2, attentionCount: 1 },
+    );
+    useNotificationsPopoverStore.setState({
+      severities: new Set(["needs_action"]),
+    });
+    const { router } = buildRouterWithCapture(freshCapture(), () => undefined);
+    renderRouter(router);
+
+    const group = await screen.findByTestId("needs-you-group");
+    expect(
+      notificationIds(within(group).getAllByTestId("needs-you-item")),
+    ).toEqual(["host:waiting"]);
+    expect(screen.queryByTestId("notification-entry")).toBeNull();
+
+    act(() => {
+      useNotificationsPopoverStore.setState({ severities: new Set(["done"]) });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("needs-you-group")).toBeNull();
+    });
+    expect(
+      notificationIds(screen.getAllByTestId("notification-entry")),
+    ).toEqual(["host:answered"]);
   });
 
   describe("a missing-folder recovery row", () => {

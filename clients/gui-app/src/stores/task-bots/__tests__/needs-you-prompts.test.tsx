@@ -20,7 +20,12 @@ describe("useNeedsYouPrompts", () => {
     ]);
     const { result } = renderHook(() => useNeedsYouPrompts(null));
     expect(result.current).toEqual([
-      { epicId: "epic-kids", chatId: "chat-1", reason: "approval" },
+      {
+        epicId: "epic-kids",
+        chatId: "chat-1",
+        reason: "approval",
+        workerBotId: null,
+      },
     ]);
 
     setRequests(session, []);
@@ -41,7 +46,12 @@ describe("useNeedsYouPrompts", () => {
 
     const sharedPrompts = firstReader.result.current;
     expect(sharedPrompts).toEqual([
-      { epicId: "epic-kids", chatId: "chat-1", reason: "approval" },
+      {
+        epicId: "epic-kids",
+        chatId: "chat-1",
+        reason: "approval",
+        workerBotId: null,
+      },
     ]);
     expect(secondReader.result.current).toBe(sharedPrompts);
     const otherTaskPrompts = otherTaskReader.result.current;
@@ -62,7 +72,12 @@ describe("useNeedsYouPrompts", () => {
 
     const lateReader = renderHook(() => useNeedsYouPrompts("epic-kids"));
     expect(lateReader.result.current).toEqual([
-      { epicId: "epic-kids", chatId: "chat-1", reason: "approval" },
+      {
+        epicId: "epic-kids",
+        chatId: "chat-1",
+        reason: "approval",
+        workerBotId: null,
+      },
     ]);
   });
 });

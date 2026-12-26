@@ -26,7 +26,6 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -412,7 +411,7 @@ describe("an unfolded section when another task is opened with the pointer in th
 });
 
 describe("a row that needs the person while it waits in another section", () => {
-  it("counts it in the notification count and not in a Needs you header", () => {
+  it("is not under a Needs you header until the pointer leaves", () => {
     const scroller = document.body.appendChild(document.createElement("div"));
     const tabs = [epicTab("old"), epicTab("next")];
     const layoutItems = tabs.map((tab): StripItem => {
@@ -459,7 +458,6 @@ describe("a row that needs the person while it waits in another section", () => 
     expect(screen.getByTestId(`row-${oldId}`).dataset.stripLane).toBe(
       "to-review",
     );
-    expect(useNeedsYouTaskCountStore.getState().count).toBe(0);
 
     act(() => {
       scroller.dispatchEvent(new Event("pointerover", { bubbles: true }));
@@ -474,7 +472,6 @@ describe("a row that needs the person while it waits in another section", () => 
       "to-review",
     );
     expect(screen.queryByTestId("side-strip-section-needs-you")).toBeNull();
-    expect(useNeedsYouTaskCountStore.getState().count).toBe(1);
 
     act(() => {
       scroller.dispatchEvent(new Event("pointerleave"));
@@ -486,6 +483,5 @@ describe("a row that needs the person while it waits in another section", () => 
     expect(
       screen.getByTestId("side-strip-section-needs-you").textContent,
     ).toContain("1");
-    expect(useNeedsYouTaskCountStore.getState().count).toBe(1);
   });
 });

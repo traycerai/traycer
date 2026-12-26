@@ -1,6 +1,7 @@
 import { useMemo } from "react";
-import { create } from "zustand";
+import { useNeedsYouConversations } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
+import { useFiledNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import {
   useNotificationBellState,
   type NotificationBellState,
@@ -9,21 +10,15 @@ import { useSkillChangeLines } from "@/stores/notifications/skill-change-lines-s
 import { useBellSkillReviewRows } from "@/stores/notifications/skill-review-requests-store";
 
 /**
- * How many tasks need the person, counted as the window's tab strip sections
- * them: a split pair once, a task with no tab once. The strip publishes it.
- * 0 while no strip is mounted.
- */
-export const useNeedsYouTaskCountStore = create<{ readonly count: number }>(
-  () => ({ count: 0 }),
-);
-
-/**
- * The notification surfaces' amber count: the tasks needing the person. None
- * while Needs action is switched off on this device.
+ * The notification surfaces' amber count: the bots and threads waiting on the
+ * person, which is the rows of the bell's Needs you group. The task rows'
+ * amber numbers sum to it, less a prompt only a live session holds: that one
+ * has no notification row to list. None while Needs action is switched off
+ * on this device.
  */
 export function useNotificationsNeedsYouCount(): number {
   const counted = useCountedNotificationSeverities().needs_action;
-  const count = useNeedsYouTaskCountStore((state) => state.count);
+  const count = useNeedsYouConversations(useFiledNeedsYouItems("all")).length;
   return counted ? count : 0;
 }
 
