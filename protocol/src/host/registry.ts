@@ -769,6 +769,7 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
@@ -12763,6 +12764,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferReadChunkV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.digest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferDigestV10,
           upgradeFromPreviousVersion: null,
         },
       },

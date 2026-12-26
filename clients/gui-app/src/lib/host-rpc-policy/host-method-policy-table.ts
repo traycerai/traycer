@@ -1091,6 +1091,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.fileTransfer.digest": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.fileTransfer.read": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

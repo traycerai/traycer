@@ -639,6 +639,48 @@ export const hostFileTransferReadV10 = defineRpcContract({
   responseSchema: hostFileTransferReadResponseSchema,
 });
 
+/**
+ * Digest the same bounded ranges as a read. A file can span many calls.
+ * Compare ordered range digests from independent passes before and after
+ * transfer with the same ranges of the received bytes under one file pin.
+ */
+export const hostFileTransferDigestRequestSchema =
+  hostFileTransferReadRequestSchema;
+export type HostFileTransferDigestRequest = z.infer<
+  typeof hostFileTransferDigestRequestSchema
+>;
+
+export const hostFileTransferDigestResponseSchema = lazySchema(() =>
+  z.object({
+    // One result per requested range in request order. A final range can
+    // be short. An offset at EOF hashes zero bytes, beyond EOF it fails.
+    results: z
+      .array(
+        z.discriminatedUnion("ok", [
+          z.object({
+            ok: z.literal(true),
+            sizeBytes: z.number().int().nonnegative(),
+            pin: z.string().min(1),
+            sha256: z.string().regex(/^[0-9a-f]{64}$/),
+          }),
+          z.object({ ok: z.literal(false) }),
+        ]),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS),
+  }),
+);
+export type HostFileTransferDigestResponse = z.infer<
+  typeof hostFileTransferDigestResponseSchema
+>;
+
+export const hostFileTransferDigestV10 = defineRpcContract({
+  method: "host.fileTransfer.digest",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFileTransferDigestRequestSchema,
+  responseSchema: hostFileTransferDigestResponseSchema,
+});
+
 export const hostFileTransferCloseRequestSchema = lazySchema(() =>
   z.object({
     handleId: z.string().min(1),
