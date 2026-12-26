@@ -7,7 +7,13 @@ import {
 import { whenIdle } from "@/lib/when-idle";
 import { saveChatModelLabel } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  parseChatModelLook,
+  sameChatModelLook,
+  type ChatModelLook,
+} from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type { ProfileAccentDotInput } from "@/components/providers/provider-profile-model";
 
 interface PickSeed {
   readonly harnessId: string;
@@ -118,7 +124,7 @@ export function useChatModelScope(input: {
 
 /** The picker may normalize a choice or heal an alias. Neither is evidence
  * for the name of the saved slug. The hint never joins the model list. */
-interface ModelLabelInput {
+export interface ModelLookInput {
   readonly target: string;
   readonly placeholder: boolean;
   readonly edited: boolean;
@@ -127,39 +133,42 @@ interface ModelLabelInput {
   readonly catalog:
     | { readonly harnessId: string; readonly models: readonly ModelOption[] }
     | undefined;
+  /** The pick's account, and whether the providers have answered for it. */
+  readonly account: ProfileAccentDotInput | null;
+  readonly accountAnswered: boolean;
 }
-export function useSavedModelName(input: ModelLabelInput): string {
+
+/** How the chip draws a chat's own pick before the lists have it. */
+export interface SavedModelLook {
+  readonly name: string;
+  readonly model: ModelOption | null;
+  /** The model's list is still to answer for the chat's own pick. */
+  readonly waiting: boolean;
+  readonly account: ProfileAccentDotInput | null;
+}
+
+export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   const scope = use(ChatModelContext);
-  const { target, selection, raw, catalog } = input;
-  const exact =
-    scope !== null &&
-    scope.slug !== "" &&
-    scope.hostId === target &&
-    [selection, raw].every(
-      (pick) =>
-        pick.harnessId === scope.harnessId &&
-        pick.modelSlug === scope.slug &&
-        pick.profileId === scope.profileId,
-    );
+  const { catalog, account, accountAnswered } = input;
+  const exact = isOwnPick(scope, input);
   const answered =
-    exact && !input.placeholder && catalog?.harnessId === scope.harnessId;
+    exact && !input.placeholder && catalog?.harnessId === scope?.harnessId;
   const row = answered
-    ? catalog.models.find(
-        (m) => m.harnessId === scope.harnessId && m.slug === scope.slug,
+    ? catalog?.models.find(
+        (m) => m.harnessId === scope?.harnessId && m.slug === scope.slug,
       )
     : undefined;
-  const name = row && modelDisplayLabel(row);
-  const saved =
-    scope && scope.saved?.key === scope.key ? scope.saved.label : undefined;
+  const saved = savedLookOf(scope);
+  const shownAccount = accountAnswered ? account : (saved?.account ?? null);
   useLayoutEffect(() => {
-    if (
-      !scope ||
-      !name ||
-      name === saved ||
-      name.length > 256 ||
-      scope.key.length > 4096
-    )
-      return;
+    if (!scope || !row) return;
+    const look = parseChatModelLook({
+      key: scope.key,
+      label: modelDisplayLabel(row),
+      model: row,
+      ...(shownAccount === null ? {} : { account: shownAccount }),
+    });
+    if (look === null || sameChatModelLook(saved, look)) return;
     // A selection, session or permission change cancels the old answer before
     // idle. The write also requires the very same tile in the same tab.
     return whenIdle(() => {
@@ -167,19 +176,58 @@ export function useSavedModelName(input: ModelLabelInput): string {
         useAuthStore.getState().profile?.userId === scope.viewer &&
         scope.stillAuthorized()
       )
-        saveChatModelLabel(scope, { key: scope.key, label: name });
+        saveChatModelLabel(scope, look);
     });
-  }, [scope, name, saved]);
-  if (exact) {
-    // Once the selected harness has answered, let the picker handle a
-    // missing model just as it does for an ordinary chat.
-    if (answered) return name ?? "";
-    return saved || scope.slug;
-  }
-  return editedSlug(scope, input);
+  }, [scope, row, saved, shownAccount]);
+  if (!exact)
+    return {
+      name: editedSlug(scope, input),
+      model: null,
+      waiting: false,
+      account,
+    };
+  // Once the selected harness has answered, let the picker handle a
+  // missing model just as it does for an ordinary chat.
+  return answered
+    ? {
+        name: row === undefined ? "" : modelDisplayLabel(row),
+        model: row ?? null,
+        waiting: false,
+        account: shownAccount,
+      }
+    : { ...waitingLook(scope, saved), account: shownAccount };
 }
 
-function editedSlug(scope: Scope | null, input: ModelLabelInput): string {
+function waitingLook(
+  scope: Scope | null,
+  saved: ChatModelLook | undefined,
+): Omit<SavedModelLook, "account"> {
+  return {
+    name: saved?.label ?? scope?.slug ?? "",
+    model: saved?.model ?? null,
+    waiting: true,
+  };
+}
+
+function isOwnPick(scope: Scope | null, input: ModelLookInput): boolean {
+  return (
+    scope !== null &&
+    scope.slug !== "" &&
+    scope.hostId === input.target &&
+    [input.selection, input.raw].every(
+      (pick) =>
+        pick.harnessId === scope.harnessId &&
+        pick.modelSlug === scope.slug &&
+        pick.profileId === scope.profileId,
+    )
+  );
+}
+
+function savedLookOf(scope: Scope | null): ChatModelLook | undefined {
+  return scope?.saved?.key === scope?.key ? scope?.saved : undefined;
+}
+
+function editedSlug(scope: Scope | null, input: ModelLookInput): string {
   const { target, selection, raw, catalog } = input;
   if (
     scope?.hostId === target &&

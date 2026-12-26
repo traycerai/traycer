@@ -4,7 +4,7 @@ import { recordBackedArtifactTileSchema as schema } from "@/stores/epics/canvas/
 import {
   ChatModelContext,
   useChatModelScope,
-  useSavedModelName,
+  useSavedModelLook,
 } from "../chat-model-label";
 import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
 
@@ -67,44 +67,71 @@ const model = guiAgentModelOptionSchema.parse({
   harnessId: "claude",
   slug: "m",
   label: "New name",
-  description: null,
+  description: "What it is good at",
   contextWindow: null,
   maxOutputTokens: null,
-  defaultReasoningEffort: null,
-  supportedReasoningEfforts: [],
+  defaultReasoningEffort: "low",
+  supportedReasoningEfforts: [{ id: "low", label: "Low", description: null }],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { ultracodeOffered: true, unrelated: "note" },
 });
+/** The row as the tab keeps it. */
+const keptModel = {
+  ...model,
+  description: null,
+  deprecationNotice: null,
+  metadata: { ultracodeOffered: true },
+};
+const account = { profileId: "p", accentColor: null, label: "Work" };
+const LISTED: Record<string, (typeof model)[]> = Object.fromEntries(
+  ["m", "alias", "another"].map((slug) => [slug, [{ ...model, slug }]]),
+);
 function Name(props: {
   readonly target: string;
   readonly slug: string;
   readonly profile: string | null;
   readonly edit?: string;
   readonly retained?: boolean;
+  readonly accounts?: typeof account | null;
 }) {
   const pick = {
     ...selection,
     modelSlug: props.edit ?? selection.modelSlug,
     profileId: props.profile,
   };
-  const label = useSavedModelName({
+  const look = useSavedModelLook({
     target: props.target,
     selection: pick,
     raw: pick,
     placeholder: false,
     edited: !!props.edit && !props.retained,
     catalog: props.slug
-      ? { harnessId: "claude", models: [{ ...model, slug: props.slug }] }
+      ? { harnessId: "claude", models: LISTED[props.slug] }
       : undefined,
+    account: props.accounts ?? null,
+    accountAnswered: props.accounts !== undefined,
   });
-  return <span>{label || "unknown"}</span>;
+  return (
+    <>
+      <span>{look.name || "unknown"}</span>
+      <span data-testid="marks">
+        {[
+          look.model?.supportedReasoningEfforts[0]?.label ?? "no effort",
+          look.account?.label ?? "no account",
+          look.waiting ? "waiting" : "answered",
+        ].join(", ")}
+      </span>
+    </>
+  );
 }
+const marks = () => screen.getByTestId("marks").textContent;
 function Chat(props: {
   readonly changes: Partial<typeof original>;
   readonly target?: string;
   readonly slug?: string;
   readonly profile?: string;
+  readonly accounts?: typeof account | null;
 }) {
   const profile = props.profile ?? null;
   const scope = useChatModelScope({
@@ -118,6 +145,7 @@ function Chat(props: {
         profile={profile}
         target={props.target ?? "host"}
         slug={props.slug ?? ""}
+        accounts={props.accounts}
       />
     </ChatModelContext>
   );
@@ -129,6 +157,57 @@ it("round trips a display string and discards a malformed hint without dropping 
   expect(schema.parse({ ...tile, modelLabel: { key, label: [] } })).toEqual(
     tile,
   );
+});
+it("round trips the model's marks, and keeps the name of marks it cannot read", () => {
+  const look = { ...modelLabel, model: keptModel, account };
+  const saved = schema.serialize({ ...tile, modelLabel: look });
+  expect(schema.parse(JSON.parse(JSON.stringify(saved)))).toMatchObject({
+    modelLabel: look,
+  });
+  for (const unread of [
+    { model: { ...keptModel, supportedReasoningEfforts: "low" } },
+    { account: { ...account, label: "" } },
+    {
+      model: {
+        ...keptModel,
+        supportedReasoningEfforts: Array.from({ length: 200 }, (_, index) => ({
+          id: String(index),
+          label: "A level with quite a long name",
+          description: null,
+        })),
+      },
+    },
+  ])
+    expect(
+      schema.parse({ ...tile, modelLabel: { ...look, ...unread } }),
+    ).toEqual({ ...tile, modelLabel });
+});
+it("shows the kept marks until each list answers, and then only the answer", () => {
+  const node = {
+    ...original.node,
+    modelLabel: {
+      ...modelLabel,
+      model: {
+        ...keptModel,
+        supportedReasoningEfforts: [
+          { id: "low", label: "Kept low", description: null },
+        ],
+      },
+      account: { ...account, label: "Kept account" },
+    },
+  };
+  const { rerender } = render(<Chat changes={{ node }} />);
+  expect(marks()).toBe("Kept low, Kept account, waiting");
+  rerender(<Chat changes={{ node }} accounts={account} />);
+  expect(marks()).toBe("Kept low, Work, waiting");
+  rerender(<Chat changes={{ node }} accounts={null} />);
+  expect(marks()).toBe("Kept low, no account, waiting");
+  rerender(<Chat changes={{ node }} slug="m" />);
+  expect(marks()).toBe("Low, Kept account, answered");
+  rerender(<Chat changes={{ node }} slug="another" />);
+  expect(marks()).toBe("no effort, Kept account, answered");
+  rerender(<Chat changes={{ node, viewer: "guest" }} />);
+  expect(marks()).toBe("no effort, no account, waiting");
 });
 it("uses the exact label only for the same owner, session, computer and account", () => {
   const { rerender } = render(<Chat changes={{}} />);
@@ -171,9 +250,41 @@ it("cancels a late write, ignores an alias and learns only an exact answer", () 
   idle.forEach((run) => run());
   expect(save).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ tabId: "tab", instanceId: "i" }),
-    { key, label: "New name" },
+    { key, label: "New name", model: keptModel },
   );
   unmount();
+});
+
+it.each([
+  { accounts: undefined, kept: { account } },
+  {
+    accounts: { ...account, label: "Home" },
+    kept: { account: { ...account, label: "Home" } },
+  },
+  { accounts: null, kept: {} },
+])("learns the model's row beside account $accounts", ({ accounts, kept }) => {
+  save.mockClear();
+  const node = {
+    ...original.node,
+    modelLabel: { ...modelLabel, model: keptModel, account },
+  };
+  render(<Chat changes={{ node }} slug="m" accounts={accounts} />);
+  idle.forEach((run) => run());
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+    key,
+    label: "New name",
+    model: keptModel,
+    ...kept,
+  });
+});
+
+it("writes nothing where the tab already keeps the answer", () => {
+  const node = {
+    ...original.node,
+    modelLabel: { key, label: "New name", model: keptModel, account },
+  };
+  render(<Chat changes={{ node }} slug="m" accounts={account} />);
+  expect(idle.size).toBe(0);
 });
 
 it("rechecks authority and account if the catalogue write is already queued", () => {
@@ -191,8 +302,12 @@ it("rechecks authority and account if the catalogue write is already queued", ()
 });
 
 it("shows the explicit choice before its catalogue answers without learning a name", () => {
+  const node = {
+    ...original.node,
+    modelLabel: { ...modelLabel, model: keptModel, account },
+  };
   function Edited() {
-    const scope = useChatModelScope(original);
+    const scope = useChatModelScope({ ...original, node });
     return (
       <ChatModelContext value={scope}>
         <Name target="host" profile={null} slug="" edit="edited-id" />
@@ -201,6 +316,7 @@ it("shows the explicit choice before its catalogue answers without learning a na
   }
   render(<Edited />);
   expect(screen.getByText("edited-id")).toBeTruthy();
+  expect(marks()).toBe("no effort, no account, answered");
   expect(idle.size).toBe(0);
 });
 

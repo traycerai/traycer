@@ -13,6 +13,7 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatModelLook } from "./tile-schema/chat-model-look";
 import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
@@ -124,8 +125,9 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The chat's model as its message box last drew it. Only that box reads it. */
+  readonly modelLabel?: ChatModelLook;
   /** The mark a chat's tab last wore. Only its icon reads it. */
-  readonly modelLabel?: { readonly key: string; readonly label: string };
   readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
   readonly instanceId: string;

@@ -198,6 +198,10 @@ import {
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
 import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
+import {
+  sameChatModelLook,
+  type ChatModelLook,
+} from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatTileMark } from "@/stores/epics/canvas/tile-schema/chat-tile-mark";
 import {
   isTabCloseLocked,
@@ -4664,7 +4668,7 @@ export function saveChatModelLabel(
     readonly hostId: string;
     readonly owner: string;
   },
-  modelLabel: { readonly key: string; readonly label: string },
+  modelLabel: ChatModelLook,
 ): void {
   const { tabId, instanceId, chatId, hostId, owner } = scope;
   setGuardedCanvasState(
@@ -4679,11 +4683,7 @@ export function saveChatModelLabel(
         (tile.ownerUserId !== undefined && tile.ownerUserId !== owner)
       )
         return state;
-      if (
-        tile.modelLabel?.key === modelLabel.key &&
-        tile.modelLabel.label === modelLabel.label
-      )
-        return state;
+      if (sameChatModelLook(tile.modelLabel, modelLabel)) return state;
       return {
         canvasByTabId: {
           ...state.canvasByTabId,

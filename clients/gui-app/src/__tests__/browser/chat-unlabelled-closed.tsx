@@ -41,7 +41,11 @@ import type {
   ChatPublicationFact,
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { agentGuiListHarnessesV100 } from "@traycer/protocol/host/agent/gui/contracts";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
@@ -66,6 +70,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -169,6 +174,7 @@ if (options.has("typed")) {
   };
 }
 
+const PROFILE_ID = options.has("personal") ? "personal-account" : null;
 const actions: unknown[] = [];
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
@@ -250,14 +256,14 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         settings: options.has("missing")
           ? null
           : {
-              ultracode: false,
+              ultracode: options.has("ultracode"),
               harnessId: "claude",
               model: "claude-sonnet-4-5",
-              permissionMode: "supervised",
+              permissionMode: options.has("auto") ? "auto" : "supervised",
               reasoningEffort: options.has("personal") ? "high" : null,
               serviceTier: options.has("personal") ? "fast" : null,
               agentMode: "regular",
-              profileId: options.has("personal") ? "personal-account" : null,
+              profileId: PROFILE_ID,
             },
         activeSessionChain: null,
         claudePendingWakes: [],
@@ -496,7 +502,19 @@ if (restoring) {
 }
 
 const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
-recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
+if (options.has("auto"))
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    Object.fromEntries(
+      CURRENT_METHODS.map((method) => [
+        method,
+        method === "agent.gui.listHarnesses"
+          ? agentGuiListHarnessesV100.schemaVersion
+          : { major: 1, minor: 0 },
+      ]),
+    ),
+  );
+else recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 const HARNESS = guiHarnessOptionSchema.parse({
@@ -525,7 +543,42 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedServiceTiers: options.has("personal")
     ? [{ id: "fast", label: "Fast", description: null }]
     : [],
-  metadata: {},
+  metadata: options.has("ultracode") ? { ultracodeOffered: true } : {},
+});
+
+/** What the tab kept of the pick, or its name alone as an earlier app did. */
+const MODEL_LABEL = parseChatModelLook({
+  key: JSON.stringify([
+    OWNER_ID,
+    OWNER_ID,
+    EPIC_ID,
+    "tab-unlabelled-closed",
+    "inst-unlabelled-closed",
+    CHAT_ID,
+    HOST_ID,
+    HOST_ID,
+    "claude",
+    PROFILE_ID,
+    MODEL.slug,
+  ]),
+  label: MODEL.label,
+  ...(options.has("personal") && !options.has("nameOnly")
+    ? {
+        model: options.has("stale")
+          ? {
+              ...MODEL,
+              supportedReasoningEfforts: [
+                { id: "high", label: "Highest", description: null },
+              ],
+            }
+          : MODEL,
+        account: {
+          profileId: "personal-account",
+          accentColor: null,
+          label: options.has("stale") ? "Old name" : "Work",
+        },
+      }
+    : {}),
 });
 
 const queryClient = createPageQueryClient();
@@ -561,7 +614,7 @@ if (!holdReads) {
   );
 }
 const modelKey = hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
-  ...(options.has("personal") ? { profileId: "personal-account" } : {}),
+  ...(PROFILE_ID === null ? {} : { profileId: PROFILE_ID }),
   harnessId: "claude",
   workingDirectory: null,
 });
@@ -739,27 +792,8 @@ const rootRoute = createRootRoute({
                               instanceId: "inst-unlabelled-closed",
                               type: "chat",
                               name: "An older chat",
-                              ...(options.has("known")
-                                ? {
-                                    modelLabel: {
-                                      key: JSON.stringify([
-                                        OWNER_ID,
-                                        OWNER_ID,
-                                        EPIC_ID,
-                                        "tab-unlabelled-closed",
-                                        "inst-unlabelled-closed",
-                                        CHAT_ID,
-                                        HOST_ID,
-                                        HOST_ID,
-                                        "claude",
-                                        null,
-                                        MODEL.slug,
-                                      ]),
-                                      label: options.has("longLabel")
-                                        ? "Sonnet with an unusually long provider name and a long version number"
-                                        : "Sonnet",
-                                    },
-                                  }
+                              ...(options.has("known") && MODEL_LABEL !== null
+                                ? { modelLabel: MODEL_LABEL }
                                 : {}),
                               hostId: HOST_ID,
                             }}
