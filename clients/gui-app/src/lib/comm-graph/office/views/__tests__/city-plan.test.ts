@@ -3237,7 +3237,7 @@ describe("City: whoever is not there yields the seat they had", () => {
   });
 });
 
-describe("City: a draft with a corner office", () => {
+describe("City: a district with a corner office", () => {
   const head = officeAgent({
     id: "head",
     hostId: "h1",
@@ -3297,4 +3297,14 @@ describe("City: a draft with a corner office", () => {
       });
     },
   );
+
+  it("grows by as many lots as people need who join a head, whose own lot is none of them", () => {
+    const alone = planCity(inputOf([head], null));
+    const joined = inputOf([head, chat], null);
+
+    const grown = planCity({ ...joined, previous: alone });
+
+    expect(lotsOf(alone)).toEqual({ corner: 1, forAnybody: 4 });
+    expect(lotsOf(grown)).toEqual(lotsOf(planCity(joined)));
+  });
 });

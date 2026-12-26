@@ -17594,7 +17594,7 @@ describe("the empty desks as somebody arrives, in a live office", () => {
   /** What `desksAndLabels` answers now and on each tick after. */
   function onEveryTick(office: Ticking): ReadonlyArray<string> {
     const seen = new Set([desksAndLabels(office)]);
-    for (let step = 0; step < 100; step += 1) {
+    for (let step = 0; step < 300; step += 1) {
       office.scene.tick(100);
       seen.add(desksAndLabels(office));
     }
@@ -17671,6 +17671,32 @@ describe("the empty desks as somebody arrives, in a live office", () => {
     opened.scene.sync({ ...all, statusById });
 
     office.scene.sync({ ...all, statusById });
+
+    expect(onEveryTick(office)).toEqual([desksAndLabels(opened)]);
+  });
+
+  it("draws no desk more while two who were ill go back to theirs, in an office built for others too", () => {
+    const crowd = solos("c", 30, 100);
+    const staying = crowd.slice(-17);
+    const { office, base, working } = borrowers(crowd);
+    const fewer: OfficeSceneInput = {
+      ...base,
+      ...inputAt({ ...here(HQ, ...staying), quiet: staying }, null),
+      reducedMotion: false,
+      playing: false,
+      statusById: working,
+    };
+    const ill = new Map(working);
+    for (const one of staying.slice(-2)) ill.set(one.id, "failure");
+    for (const statusById of [working, ill]) {
+      office.scene.sync({ ...fewer, statusById });
+      // From the top storey down to the beds.
+      for (let step = 0; step < 300; step += 1) office.scene.tick(100);
+    }
+    const opened = sceneDrawing(view);
+    opened.scene.sync(fewer);
+
+    office.scene.sync(fewer);
 
     expect(onEveryTick(office)).toEqual([desksAndLabels(opened)]);
   });
