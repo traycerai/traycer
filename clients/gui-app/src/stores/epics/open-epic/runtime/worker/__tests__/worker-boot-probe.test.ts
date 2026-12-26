@@ -298,7 +298,7 @@ describe("artifact record modes in the worker", () => {
       grantOwner(rig.status, 1);
       await rig.settle();
       const selected = rig.latest(RECORDS);
-      openOn(selected, 2, 0);
+      declareRecords(selected, 2);
       selected.emitFrame(stateSnapshot(OTHER, "Wrong epoch"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toBeNull();
@@ -593,7 +593,7 @@ describe("fresh status and records on an open task", () => {
       await rig.settle();
       const retried = rig.latest(RECORDS);
       expect(retried).not.toBe(racing);
-      openOn(retried, 2, 0);
+      declareRecords(retried, 2);
       retried.emitFrame(
         {
           ...laterStateSnapshot(EPOCH, "Fresh metadata"),
@@ -639,7 +639,7 @@ describe("fresh status and records on an open task", () => {
       await rig.settle();
       const next = rig.latest(RECORDS);
       expect(next).not.toBe(records);
-      openOn(next, 1, 7);
+      declareRecords(next, 1);
       next.emitFrame(
         {
           ...laterStateSnapshot(EPOCH, "Checked metadata"),
@@ -790,7 +790,7 @@ describe("fresh status and records on an open task", () => {
       await rig.settle();
       const granted = rig.latest(RECORDS);
       expect(granted).not.toBe(records);
-      openOn(granted, 2, 0);
+      declareRecords(granted, 2);
       granted.emitFrame(stateSnapshot(EPOCH, "Current title"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode?.pair).toBe("state2Index1");

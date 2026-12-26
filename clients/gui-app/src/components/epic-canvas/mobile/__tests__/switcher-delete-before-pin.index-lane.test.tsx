@@ -332,33 +332,44 @@ describe("the phone's Rename on a result row", () => {
     { epicId: EPIC_ID, artifactId: TARGET, title: "Local draft" },
   ];
 
-  it("keeps the draft through a hold, and saves once after the row is confirmed again", async () => {
-    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
-    await enabledRow();
-    const input = await openRename();
-    fireEvent.change(input, { target: { value: "Local draft" } });
-    await waitFor(() => expect(isDisabled(save())).toBe(false));
+  it.each([
+    { source: "a search hit", find: searchFinds },
+    { source: "a Type result", find: typeFilterFinds },
+  ])(
+    "keeps a draft from $source through a hold and saves after the row is confirmed again",
+    async ({ find }) => {
+      holder.search = INACTIVE_SEARCH;
+      find();
+      const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+      await enabledRow();
+      const input = await openRename();
+      fireEvent.change(input, { target: { value: "Local draft" } });
+      await waitFor(() => expect(isDisabled(save())).toBe(false));
 
-    act(() => rig.lane.setIndexConfirmed(false));
-    expect(input).toHaveProperty("value", "Local draft");
-    expect(isDisabled(save())).toBe(true);
-    fireEvent.click(save());
+      act(() => rig.lane.setIndexConfirmed(false));
+      expect(screen.getByTestId(`switcher-rename-input-${TARGET}`)).toBe(input);
+      expect(input).toHaveProperty("value", "Local draft");
+      expect(isDisabled(save())).toBe(true);
+      fireEvent.click(save());
 
-    act(() => {
-      rig.lane.setIndexConfirmed(true);
-      rig.lane.session.hold();
-    });
-    expect(isDisabled(save())).toBe(true);
-    fireEvent.click(save());
-    expect(input).toHaveProperty("value", "Local draft");
-    expect(renamesSent(wire.mock.calls)).toEqual([]);
+      act(() => {
+        rig.lane.setIndexConfirmed(true);
+        rig.lane.session.hold();
+      });
+      expect(isDisabled(save())).toBe(true);
+      fireEvent.click(save());
+      expect(input).toHaveProperty("value", "Local draft");
+      expect(renamesSent(wire.mock.calls)).toEqual([]);
 
-    act(() => rig.lane.session.resume());
-    await waitFor(() => expect(isDisabled(save())).toBe(false));
-    fireEvent.click(save());
+      act(() => rig.lane.session.resume());
+      await waitFor(() => expect(isDisabled(save())).toBe(false));
+      fireEvent.click(save());
 
-    await waitFor(() => expect(renamesSent(wire.mock.calls)).toEqual(RENAMED));
-  });
+      await waitFor(() =>
+        expect(renamesSent(wire.mock.calls)).toEqual(RENAMED),
+      );
+    },
+  );
 
   it("takes a draft before the row's pin is answered, and saves only once it is", async () => {
     const wire = vi.spyOn(MockHostMessenger.prototype, "request");

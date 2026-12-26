@@ -95,7 +95,12 @@ describe("a whole-list task that turns paged while its status is down", () => {
     expect(worker.view().epic?.title).toBe("Whole-list task");
 
     const paged = worker.latest(RECORDS);
+    expect(paged.requiredVersion?.major).toBe(2);
     openOn(paged, 2, 0);
+    expect(paged.declare()).toEqual({
+      epicId: "worker-records-task",
+      resume: null,
+    });
     await worker.settle();
     expect(worker.writes).toHaveLength(0);
     paged.emitFrame(stateSnapshot(OTHER, "Paged task"), null);

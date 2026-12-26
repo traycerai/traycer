@@ -56,6 +56,7 @@ export interface ServedSubscription extends PoolTaskSubscription {
 export interface ServedRequest {
   readonly socket: PoolEndpointSocket;
   readonly streamId: number;
+  readonly requestId: string;
   readonly method: string;
   readonly params: unknown;
 }
@@ -88,10 +89,12 @@ export function watchWholeListWire(endpoint: FakePoolEndpoint): WholeListWire {
   };
   endpoint.observer = observer;
   endpoint.requestHandler = (socket, streamId, json) => {
-    if (typeof json.method !== "string") return;
+    if (typeof json.method !== "string" || typeof json.requestId !== "string")
+      return;
     const request = {
       socket,
       streamId,
+      requestId: json.requestId,
       method: json.method,
       params: json.params,
     };

@@ -12,11 +12,13 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   poolHostDirectoryEntry,
@@ -398,6 +400,39 @@ describe("the phone artifact list through a whole-list status hold", () => {
 
     await act(() => sent);
     expect(sentMethods(task)).toEqual(["epic.renameArtifact"]);
+  });
+
+  it("reopens a refused whole-list rename with its draft", async () => {
+    const task = await serveWholeListTask();
+    const errorToast = vi.spyOn(toast, "error");
+    const response = task.wire.nextRequest("epic.renameArtifact");
+    const inputId = `switcher-rename-input-${ARTIFACT_ID}`;
+    const row = screen.getByTestId(`switcher-artifact-node-${ARTIFACT_ID}`);
+
+    await renameRow("Local draft");
+    const sent = await act(() => response);
+    expect(screen.queryByTestId(inputId)).toBeNull();
+    expect(within(row).getByText("Local draft")).toBeDefined();
+
+    act(() => {
+      sent.socket.sendResponse(sent.streamId, {
+        requestId: sent.requestId,
+        method: sent.method,
+        result: null,
+        error: { code: "FORBIDDEN", message: "No access" },
+      });
+    });
+
+    await waitFor(() =>
+      expect(errorToast).toHaveBeenCalledWith(
+        "Couldn't rename artifact.",
+        expect.anything(),
+      ),
+    );
+    expect(within(row).getByText("Held spec")).toBeDefined();
+    expect(screen.getByTestId(inputId)).toHaveProperty("value", "Local draft");
+    expect(sentMethods(task)).toEqual(["epic.renameArtifact"]);
+    errorToast.mockRestore();
   });
 
   it("sends a queued rename on the status answer alone", async () => {

@@ -8245,7 +8245,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     expect(binding).toMatchObject({
       kind: "projection",
-      task: { handle: originalHandle, mode: { pair: "state1" } },
+      source: {
+        handle: originalHandle,
+        list: { authorityEpoch: "reparent-epoch-1" },
+      },
     });
     const outgoingWorker = spy.workers.at(0);
     assertTestFixture(outgoingWorker, "expected the outgoing worker");
