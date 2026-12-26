@@ -49,9 +49,11 @@ it("waits for the account's tabs when the first load ended before the sign-in wa
   signIn();
   await waitFor(() => expect(tabsAsked).toHaveBeenCalled());
   expect(drawings).toEqual([]);
+  expect(screen.getByTestId("brand-entrance-mark-shimmer")).toBeTruthy();
 
   tabs.resolve();
   await screen.findByText("The app");
+  expect(screen.queryByTestId("brand-entrance")).toBeNull();
   expect(drawings[0]).toEqual(RESTORED);
 });
 

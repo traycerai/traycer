@@ -7,6 +7,7 @@ import {
   BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_LONG_TYPING_MINOR,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
@@ -237,6 +238,21 @@ export class BrowserScreencastStreamClient {
       (version.major > 2 ||
         (version.major === 2 &&
           version.minor >= BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.14` or later: it queues long typing for every
+   * tab. `false` until a version is negotiated, as an older host, which drops
+   * what is over 32 waiting steps.
+   */
+  servesLongTyping(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_LONG_TYPING_MINOR))
     );
   }
 

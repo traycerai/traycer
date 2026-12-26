@@ -1,3 +1,4 @@
+import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -36,6 +37,8 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
  */
 
 interface NewBotProbe {
+  readonly listBot: () => void;
+  readonly finish: () => void;
   readonly createRequested: () => boolean;
   /** The create request's permission mode, once it is asked for. */
   readonly createdWithPermission: () => string | null;
@@ -109,8 +112,12 @@ useComposerRunSettingsStore
   .getState()
   .setEpicRunSettings(EPIC_ID, HOST_ID, RUN_SETTINGS, Date.now());
 
+const CALL = new URLSearchParams(location.search).get("call") === "1";
+if (CALL) enableTestCalls();
+
 /** A chat stream's client, which sends nothing anywhere. */
 export const stubChatStreamClient = {
+  spokenSendProtocolSupported: () => CALL,
   sendAction: () => undefined,
   sameTurnSteeringProtocolSupported: () => true,
   queuedWorktreeIntentProtocolSupported: () => true,
@@ -188,6 +195,7 @@ export function deliverChatSnapshot(
     readonly id: string;
     readonly title: string;
     readonly messages: Chat["messages"];
+    readonly finished?: boolean;
   },
 ): void {
   const now = Date.now();
@@ -221,8 +229,8 @@ export function deliverChatSnapshot(
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       queue: { status: "idle", items: [] },
-      runStatus: "running",
-      turnInProgress: true,
+      runStatus: chat.finished ? "idle" : "running",
+      turnInProgress: !chat.finished,
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
@@ -238,13 +246,23 @@ export function deliverChatSnapshot(
   });
 }
 
-function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
+function deliverSnapshot(
+  moreTexts: ReadonlyArray<string>,
+  finished: boolean,
+): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
   deliverChatSnapshot(liveCallbacks, {
     id: createRequest.chatId,
     title: createRequest.title,
-    messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
+    finished,
+    messages: [
+      ...firstMessage(createRequest),
+      ...moreMessages(moreTexts),
+      ...(finished
+        ? [measuredReply("reply", "The login test passes.", Date.now())]
+        : []),
+    ],
   });
 }
 
@@ -309,6 +327,41 @@ export const newBotProbe: NewBotProbe = {
     if (initial === null || initial === undefined) return null;
     return JSON.stringify(initial.content);
   },
+  listBot: () => {
+    if (createRequest === null) throw new Error("no create to list");
+    const now = Date.now();
+    const record = {
+      chatId: createRequest.chatId,
+      ownerUserId: OWNER_ID,
+      originHostId: HOST_ID,
+      title: createRequest.title,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private" as const,
+      origin: "own" as const,
+      docResident: false,
+      head: null,
+      evicted: false,
+      pendingMove: false,
+      ownerEpoch: 0,
+    };
+    OPEN_SESSION.store.getState().applyChatRecords(
+      [
+        {
+          ...record,
+          chatKind: "bot",
+          oldHistory: { version: 1, state: "new" },
+        },
+      ],
+      null,
+    );
+  },
   answerCreate: () => {
     if (createRequest === null) throw new Error("no create to answer");
     createAnswer.resolve({
@@ -332,8 +385,9 @@ export const newBotProbe: NewBotProbe = {
     createRequest = null;
   },
   streamConnected: () => liveCallbacks !== null,
-  deliverFirstSnapshot: () => deliverSnapshot([]),
-  deliverMoreMessages: deliverSnapshot,
+  finish: () => deliverSnapshot([], true),
+  deliverFirstSnapshot: () => deliverSnapshot([], false),
+  deliverMoreMessages: (texts) => deliverSnapshot(texts, false),
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

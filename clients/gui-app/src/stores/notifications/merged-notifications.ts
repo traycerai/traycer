@@ -674,6 +674,19 @@ const blockingCount = weakMapMemoize(
     }).length,
 );
 
+/**
+ * The kind the filter reads a row as. A prompt the person has answered asks
+ * nothing more of them, so it filters as Done and Needs action lists only
+ * what still waits.
+ */
+function filteredSeverityOf(
+  row: MergedNotificationRow,
+): HostNotificationSeverity {
+  return row.severity === "needs_action" && row.resolvedAt !== null
+    ? "done"
+    : row.severity;
+}
+
 interface AttentionOrderEntry {
   readonly row: MergedNotificationRow;
   readonly tier: NotificationAttentionTier;
@@ -698,7 +711,10 @@ const attentionIds = weakMapMemoize(
   ) => {
     const attentionRows: AttentionOrderEntry[] = [];
     for (const row of rows) {
-      if (!severities.has(row.severity) || !categories.has(row.category)) {
+      if (
+        !severities.has(filteredSeverityOf(row)) ||
+        !categories.has(row.category)
+      ) {
         continue;
       }
       const classification = classifyNotificationLifecycle(row);
@@ -803,7 +819,7 @@ const recentIds = weakMapMemoize(
       .filter(
         (row) =>
           classifyNotificationLifecycle(row).section === "recent" &&
-          severities.has(row.severity) &&
+          severities.has(filteredSeverityOf(row)) &&
           categories.has(row.category) &&
           (!unreadOnly || row.readAt === null),
       )

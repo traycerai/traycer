@@ -50,6 +50,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
  */
 
 export interface SceneProps {
+  readonly firstMessageHeader?: ReactElement;
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
@@ -137,6 +138,7 @@ function Scene(props: SceneProps): ReactElement {
                     // As the chat tile keys it: the conversation and the full
                     // transcript list different rows, so a switch remounts the list.
                     key={props.courierSkin ? "courier" : "transcript"}
+                    firstMessageHeader={props.firstMessageHeader}
                     taskTitle="Old bot"
                     taskId={props.chatId}
                     epicId={props.epicId}
