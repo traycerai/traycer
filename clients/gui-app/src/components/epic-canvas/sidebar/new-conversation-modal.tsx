@@ -288,6 +288,7 @@ import {
 import {
   ownerGoneOnUnmount,
   captureStagedSend,
+  withDraftSendCheck,
   preparingDraft,
   readStagedSandbox,
   useSandboxPicked,
@@ -1786,7 +1787,7 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
-    handStagedSandbox(
+    void handStagedSandbox(
       surfaceKey,
       staged,
       () => {
@@ -2656,9 +2657,8 @@ function ComputerNewConversationModalBody(
           });
       };
       // Check the selected model and credits before creating or waking the sandbox.
-      return stagedSignInCheck
-        .beforeSend(staged)
-        .then((signedOut) => {
+      const submit = () =>
+        stagedSignInCheck.beforeSend(staged).then((signedOut) => {
           if (
             writePressEnded(press) ||
             stagedSubmitAttempt.current !== attempt ||
@@ -2684,7 +2684,7 @@ function ComputerNewConversationModalBody(
             epicId,
             submitTargetRef.current.resolvedHostId,
           );
-          handStagedSandbox(
+          return handStagedSandbox(
             stagedKey,
             readStagedSandbox(stagedKey) ?? staged,
             () => {
@@ -2748,11 +2748,11 @@ function ComputerNewConversationModalBody(
             },
             startChanged,
           );
-          return;
-        })
-        .finally(() => {
-          stagedSubmitAttempt.current = null;
         });
+      return withDraftSendCheck(staged, submit).finally(() => {
+        if (stagedSubmitAttempt.current === attempt)
+          stagedSubmitAttempt.current = null;
+      });
     },
     [
       cleanupAfterSubmit,
@@ -3335,7 +3335,7 @@ function useStagedTaskAttachment(input: {
     staged: StagedSandbox,
     hand: () => void,
     stale: (() => void) | null,
-  ) => void;
+  ) => Promise<void>;
 } {
   const { epicId } = input;
   const taskHostTeamId = useHostOwnerTeamId(
@@ -3351,12 +3351,12 @@ function useStagedTaskAttachment(input: {
   // A team's sandbox can serve this task only after the person's own host
   // attached it. Keep the stage and draft until that step succeeds.
   const handStagedSandbox = useCallback(
-    (
+    async (
       surfaceKey: string,
       staged: StagedSandbox,
       hand: () => void,
       stale: (() => void) | null,
-    ): void => {
+    ): Promise<void> => {
       if (stageAttachmentRef.current !== null) return;
       const configuration = staged.target.configuration;
       if (
@@ -3393,7 +3393,7 @@ function useStagedTaskAttachment(input: {
           },
         ).effects.includes("handoff");
       stageAttachmentRef.current = staged;
-      void attachEnvironmentAsync({
+      await attachEnvironmentAsync({
         epicId,
         teamId: configuration.teamId,
         operation,

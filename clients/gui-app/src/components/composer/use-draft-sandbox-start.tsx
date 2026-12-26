@@ -1,5 +1,6 @@
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { X } from "lucide-react";
+import { createStore, useStore } from "zustand";
 import {
   useCallback,
   useEffect,
@@ -9,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import type { StagedSandboxSend } from "@/components/composer/use-staged-sandbox-send";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
@@ -163,10 +165,11 @@ export function useDraftSandboxStart(input: DraftInput): {
   }, [automatic, mode, offer]);
 
   // Send takes precedence over a balance check that has not issued a create.
-  const pending = useRef<symbol | null>(null);
+  const [pending] = useState(() => createStore<symbol | null>(() => null));
+  const checking = useStore(pending) !== null;
   const beforeSubmit = useCallback(() => {
-    pending.current = null;
-  }, []);
+    pending.setState(null, true);
+  }, [pending]);
   const { signIn, refused, eligible } = input;
   const stillAllowed = useLiveFlag(
     offer !== null && offer.preparation !== null,
@@ -178,7 +181,7 @@ export function useDraftSandboxStart(input: DraftInput): {
 
   const start = useCallback(
     async (remember: boolean) => {
-      if (!offer?.preparation || key === null || pending.current !== null)
+      if (!offer?.preparation || key === null || pending.getState() !== null)
         return;
       const current = () =>
         readStagedSandbox(offer.surfaceKey) === offer.stage &&
@@ -186,15 +189,15 @@ export function useDraftSandboxStart(input: DraftInput): {
         signedInUserId(useAuthStore.getState()) === offer.userId;
       if (!current()) return;
       const token = Symbol();
-      pending.current = token;
+      pending.setState(token, true);
       // Send can supersede this start without undoing the preference.
       if (remember)
         useSandboxShapeMemoryStore.getState().setAutoStart(key, true);
       const reason = await signIn
         .beforeSend(offer.stage)
         .catch(() => undefined);
-      if (pending.current !== token) return;
-      pending.current = null;
+      if (pending.getState() !== token) return;
+      beforeSubmit();
       if (!current()) return;
       if (reason !== null) {
         refused();
@@ -206,7 +209,7 @@ export function useDraftSandboxStart(input: DraftInput): {
         .report(offer.surfaceKey, { ownerId, draftStart: true });
       offer.preparation.run(false);
     },
-    [key, offer, ownerId, refused, signIn, stillAllowed],
+    [beforeSubmit, key, offer, ownerId, pending, refused, signIn, stillAllowed],
   );
 
   // Consume the edit even when it emptied the draft. A later restore or a
@@ -265,8 +268,21 @@ export function useDraftSandboxStart(input: DraftInput): {
       Cancel
     </Button>
   );
+  const spinner = checking ? (
+    <AgentSpinningDots
+      className={undefined}
+      variant={undefined}
+      testId="draft-start-check"
+    />
+  ) : null;
   const startButton = (
-    <Button type="button" size="sm" onClick={() => void start(false)}>
+    <Button
+      type="button"
+      size="sm"
+      disabled={checking}
+      onClick={() => void start(false)}
+    >
+      {spinner}
       Start sandbox
     </Button>
   );
@@ -288,7 +304,7 @@ export function useDraftSandboxStart(input: DraftInput): {
       );
     if (offer.preparation === null) return null;
     if (mode === "manual" || !offer.first) return startButton;
-    if (automatic)
+    if (automatic && !(checking && mode === "ask"))
       return (
         <span>
           {configuration.kind === "team"
@@ -302,15 +318,23 @@ export function useDraftSandboxStart(input: DraftInput): {
         <span className="min-w-40 flex-1 wrap-anywhere">
           Start the sandbox now? Uses {credits}.
         </span>
-        <Button type="button" size="sm" onClick={() => void start(false)}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={checking}
+          onClick={() => void start(false)}
+        >
+          {spinner}
           Start once
         </Button>
         <Button
           type="button"
           size="sm"
           variant="outline"
+          disabled={checking}
           onClick={() => void start(true)}
         >
+          {spinner}
           Always start when I type
         </Button>
         <Button

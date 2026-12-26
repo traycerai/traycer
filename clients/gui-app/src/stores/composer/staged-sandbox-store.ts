@@ -430,6 +430,7 @@ const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
 export interface StagedSandboxLineage {
   readonly preparation: { preparedHostId: string | null };
   retryEpoch: object;
+  draftSendChecks: number;
 }
 
 const stageLineages = new WeakMap<StagedSandbox, StagedSandboxLineage>();
@@ -514,9 +515,25 @@ export function stagedSandboxLineage(
   const lineage: StagedSandboxLineage = {
     preparation: { preparedHostId: null },
     retryEpoch: {},
+    draftSendChecks: 0,
   };
   stageLineages.set(stage, lineage);
   return lineage;
+}
+
+/** A ready draft must not detach while Send is checking that same attempt. */
+export async function withDraftSendCheck<T>(
+  stage: StagedSandbox,
+  submit: () => T | Promise<T>,
+): Promise<T> {
+  if (!preparingDraft(stage) || stage.phase !== "creating") return submit();
+  const lineage = stagedSandboxLineage(stage);
+  lineage.draftSendChecks += 1;
+  try {
+    return await submit();
+  } finally {
+    lineage.draftSendChecks -= 1;
+  }
 }
 
 /** Accept progress only within the same uninterrupted pre-Send attempt. */
@@ -608,6 +625,7 @@ function withStage(
           : {
               preparation: lineage.preparation,
               retryEpoch: lineage.retryEpoch,
+              draftSendChecks: 0,
             },
       );
     }

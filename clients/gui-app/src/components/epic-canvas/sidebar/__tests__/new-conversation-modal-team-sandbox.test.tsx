@@ -1207,6 +1207,78 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     expect(testState.bodyCanSubmit).toBe(false);
   });
 
+  it.each(["allowed", "refused"])(
+    "keeps the ready sandbox until the Send check is %s",
+    async (result) => {
+      const checked = deferred<ComposerHostNoticeState | null>();
+      testState.beforeStagedSend.mockReturnValue(checked.promise);
+      renderModal(null);
+      const pending = deferredCreateHarness(Date.now(), "awake");
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      onTestFinished(() => {
+        resume.resolve();
+        pending.directory.dispose();
+      });
+      const { runStagedSandbox: runActual } = await vi.importActual<
+        typeof import("@/lib/sandboxes/staged-sandbox-run")
+      >("@/lib/sandboxes/staged-sandbox-run");
+      act(() => {
+        const store = useStagedSandboxStore.getState();
+        store.stage(SANDBOX_SURFACE, NEW_SANDBOX);
+        store.report(SANDBOX_SURFACE, { ownerId: "tab-1", draftStart: true });
+      });
+      const running = runActual(
+        SANDBOX_SURFACE,
+        false,
+        { taskId: "epic-1", resume: false },
+        {
+          ...pending.deps,
+          userId: "modal-user",
+          sleep: (ms) => {
+            paused.resolve();
+            return resume.promise.then(() => pending.deps.sleep(ms));
+          },
+        },
+      );
+      await pending.createDispatched;
+      act(() => testState.bodySubmit?.());
+      expect(testState.beforeStagedSend).toHaveBeenCalledOnce();
+      await act(async () => {
+        pending.resolveCreate(created);
+        await Promise.race([paused.promise, running]);
+      });
+      await act(async () => {
+        checked.resolve(
+          result === "allowed"
+            ? null
+            : {
+                kind: "refused",
+                message: "Insufficient credits.",
+                action: null,
+              },
+        );
+        await checked.promise;
+      });
+      await act(async () => {
+        resume.resolve();
+        await running;
+      });
+      expect(pending.auth.requests).toHaveLength(1);
+      if (result === "refused") {
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        expect(readStagedSandbox(SANDBOX_SURFACE)?.phase).toBe("handoff");
+        expect(draftSurvived()).toBe(true);
+        return;
+      }
+      const send = onlyPendingSend();
+      expect(send.epicId).toBe("epic-1");
+      expect(
+        readStagedSandbox(pendingSendSurfaceKey(send.id))?.createdSandboxId,
+      ).toBe(SANDBOX_ID);
+    },
+  );
+
   it("keeps a changed selection while the staged Send check is pending", async () => {
     const checked = deferred<ComposerHostNoticeState | null>();
     testState.beforeStagedSend.mockReturnValue(checked.promise);

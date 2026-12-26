@@ -208,6 +208,7 @@ import {
   handoffOwnerLive,
   preparingDraft,
   captureStagedSend,
+  withDraftSendCheck,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
@@ -2913,23 +2914,24 @@ function ComputerLandingComposer(
       ? captureStagedSend(composerSurfaceKey, stage)
       : null;
     const pressed = () => authority.current() && (early === null || early());
-    const result = admitThenSend(
-      () => {
-        const current = readStagedSandbox(composerSurfaceKey);
-        return current === null || current.phase === "handoff"
-          ? sendWithDeadline(null, true, authority)
-          : submitDraft({
-              capturedToolbar: null,
-              settled: null,
-              current: pressed,
-              scope: authority,
-            });
-      },
-      null,
-      pressed,
-    );
-    if (early === null) return result;
-    return Promise.resolve(result).then((accepted) => {
+    const submit = () =>
+      admitThenSend(
+        () => {
+          const current = readStagedSandbox(composerSurfaceKey);
+          return current === null || current.phase === "handoff"
+            ? sendWithDeadline(null, true, authority)
+            : submitDraft({
+                capturedToolbar: null,
+                settled: null,
+                current: pressed,
+                scope: authority,
+              });
+        },
+        null,
+        pressed,
+      );
+    if (early === null) return submit();
+    return withDraftSendCheck(stage, submit).then((accepted) => {
       if (
         !accepted &&
         !early() &&

@@ -124,6 +124,7 @@ import {
   terminalRequestRetireAnchor,
   trackStagedCreate,
   type TerminalPress,
+  stagedSandboxLineage,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   useStagedSandboxStore,
@@ -1934,11 +1935,27 @@ async function settleSettings(
       }
       if (!ready) return "settings";
     }
-    report(surfaceKey, "delivering", deps.now());
-    handOff(surfaceKey, started.hostId, deps, input.lifetime);
-    return "finished";
+    return handOffReadySandbox(input);
   }
   return "waiting";
+}
+
+function handOffReadySandbox(
+  input: SandboxSettlement,
+): "settings" | "finished" {
+  const { surfaceKey, started, deps } = input;
+  // Send will take the stage. On refusal recheck registration and settings
+  // on the next round before pinning this host to the unsent draft.
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    stage !== null &&
+    preparingDraft(stage) &&
+    stagedSandboxLineage(stage).draftSendChecks > 0
+  )
+    return "settings";
+  report(surfaceKey, "delivering", deps.now());
+  handOff(surfaceKey, started.hostId, deps, input.lifetime);
+  return "finished";
 }
 
 /**

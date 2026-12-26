@@ -310,6 +310,15 @@ describe("Always start when I type", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Start once" }));
     expect(run).not.toHaveBeenCalled();
+    for (const name of [
+      "Start once",
+      "Always start when I type",
+      "Start sandbox",
+    ]) {
+      const button = screen.getByRole("button", { name });
+      expect(button).toHaveProperty("disabled", true);
+      expect(within(button).getByTestId("draft-start-check")).toBeTruthy();
+    }
     await act(async () => {
       check.resolve(null);
       await check.promise;
@@ -358,6 +367,7 @@ describe("Always start when I type", () => {
       screen.getByRole("button", { name: "Always start when I type" }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Submit" }));
+    expect(screen.queryAllByTestId("draft-start-check")).toHaveLength(0);
     await act(async () => {
       check.resolve(null);
       await check.promise;
