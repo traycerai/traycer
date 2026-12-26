@@ -310,6 +310,8 @@ export function SkillsPage(props: {
           <OpenedOverTabs
             environment={environment}
             read={read}
+            tab={tab}
+            botInShared={tables.bot}
             selection={selection}
           />
         )}
@@ -446,12 +448,17 @@ function useSkillLists(environment: SkillsPickEnvironment) {
 function OpenedOverTabs(props: {
   readonly environment: SkillsPickEnvironment;
   readonly read: ReadList;
+  readonly tab: SkillsPageTab;
+  /** Whose list Shared has open; null for the whole one. */
+  readonly botInShared: TableBot | null;
   readonly selection: PageSelection;
 }): ReactNode {
   const { environment, read } = props;
   const { environmentId } = environment;
   const { shown, steps, askCount, openManually, onDecided, close, clear } =
     props.selection;
+  // Whose list the skill stands over.
+  const bot = props.tab === "shared" ? props.botInShared : null;
   // The arrows of the open review, and its decision, lead to one of these.
   useComparedChangesReadAhead(
     environmentId,
@@ -475,7 +482,8 @@ function OpenedOverTabs(props: {
       {shown?.kind === "traycer-skill" ? (
         <TraycerSkillDialog
           key={shown.skill.name}
-          environmentId={environmentId}
+          environment={environment}
+          bot={bot}
           skill={shown.skill}
           onClose={close}
         />
@@ -484,6 +492,7 @@ function OpenedOverTabs(props: {
         <SkillDialog
           key={`${shown.skill.skillId}:${askCount}`}
           environment={environment}
+          bot={bot}
           skill={shown.skill}
           historyAt={shown.historyAt}
           onClose={close}

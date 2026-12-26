@@ -36,6 +36,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  type BotPlace,
   authorName,
   authorNameInLine,
   ownerEnvironmentName,
@@ -92,6 +93,8 @@ export function SkillDialog(props: {
   /** The page's environment: in Personal a team's skill says whose it is. */
   readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
+  /** Whose list it was opened over; null over the whole one. */
+  readonly bot: BotPlace | null;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
   readonly onClose: () => void;
@@ -133,6 +136,7 @@ export function SkillDialog(props: {
           <SkillSwitchAndBin
             place="opened"
             environment={environment}
+            bot={props.bot}
             skill={skill}
             onDeleted={props.onClose}
           />
