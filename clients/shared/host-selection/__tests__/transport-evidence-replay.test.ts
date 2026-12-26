@@ -1,10 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type HostLeaseSnapshot,
+  type SelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
   CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
   RESTART_INTENT_EPISODE_MS,
   SelectionAuthorityEngineImpl,
   createIncrementingIncarnationIds,
@@ -22,6 +24,7 @@ import {
 } from "../in-process-selection-authority";
 import {
   createFakeAuthorityClock,
+  fleetHost,
   type FakeAuthorityClock,
 } from "./selection-authority-harness";
 
@@ -56,24 +59,26 @@ interface Fixture {
   dispose(): void;
 }
 
-function buildFixture(): Fixture {
+function buildFixture(local: boolean): Fixture {
   const clock = createFakeAuthorityClock(0);
   const fleet = new InMemoryHostFleetSource({
     revision: 0,
     identityGeneration: 0,
-    localHostId: null,
-    hosts: [
-      {
-        hostId: HOST_ID,
-        kind: "remote",
-        teamOwned: false,
-        route: "relay",
-      },
-    ],
+    localHostId: local ? HOST_ID : null,
+    hosts: local
+      ? [fleetHost(HOST_ID, "local")]
+      : [
+          {
+            hostId: HOST_ID,
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
   });
   const identity = new InMemoryAuthorityIdentitySource("acct-1");
   const engine = new SelectionAuthorityEngineImpl({
-    // No local host in the fleet: this is about a REMOTE pooled session, and a
+    // By default no local host in the fleet: this is about a REMOTE pooled session, and a
     // local host would drag D14's ensure machinery into a test that is not
     // about provisioning.
     fleet,
@@ -83,7 +88,7 @@ function buildFixture(): Fixture {
     clock,
     newIncarnationId: createIncrementingIncarnationIds(),
     log: silentAuthorityLog,
-    poolConfigured: false,
+    poolConfigured: local,
   });
   const clients: RotatingSelectionAuthorityClient[] = [];
   const kernels: SelectionEvidenceKernel[] = [];
@@ -113,6 +118,21 @@ function buildFixture(): Fixture {
       engine.dispose();
     },
   };
+}
+
+/** Every report of a host's own sign-in that reaches the engine. */
+function recordHostSignIns(
+  engine: SelectionAuthorityEngineImpl,
+): SelectionEvidenceReport[] {
+  const reports: SelectionEvidenceReport[] = [];
+  const ingest = engine.ingestEvidence.bind(engine);
+  vi.spyOn(engine, "ingestEvidence").mockImplementation(
+    (reporterId, incarnationId, report) => {
+      if (report.kind === "host-sign-in") reports.push(report);
+      ingest(reporterId, incarnationId, report);
+    },
+  );
+  return reports;
 }
 
 /** Flushes enough microtask turns for an attach to settle. */
@@ -157,7 +177,7 @@ function leaseFor(engine: SelectionAuthorityEngineImpl): HostLeaseSnapshot {
 
 describe("TransportEvidenceRelay - inventory replay across a kernel replacement", () => {
   it("carries a live session into the REPLACEMENT kernel's attach inventory, so refusals cannot kill a host that is answering", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const first = fixture.newKernel();
     fixture.relay.bind(first.kernel);
     await first.kernel.start();
@@ -188,7 +208,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("NEGATIVE: a session lost while UNBOUND is never replayed as live - phantom liveness is worse than the absence this fixes", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const first = fixture.newKernel();
     const release = fixture.relay.bind(first.kernel);
     await first.kernel.start();
@@ -218,7 +238,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("carries a restart tombstone observed while UNBOUND - the window a remount opens is exactly when a restart is invisible", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
 
     // No kernel bound: a host-runtime remount or an account switch. The host
     // announces it is going down deliberately, and before this fix the report
@@ -243,7 +263,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("NEGATIVE: a host that came back before the bind is not held restarting - the retention is cleared by its own proof of life", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
 
     fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
     // ...and then, still unbound, the host comes back. The condition the
@@ -261,8 +281,169 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     fixture.dispose();
   });
 
+  it("includes a local host's latest sign-in only with the live session that reported it", async () => {
+    const fixture = buildFixture(false);
+    const { relay } = fixture;
+    const hostSignIn = { userId: "acct-1", signedIn: false };
+    relay.reportHostSignIn(HOST_ID, "gone", hostSignIn);
+    relay.sessionEstablished(HOST_ID, "gone", "local-ws", null);
+    relay.sessionLost(HOST_ID, "gone", "local-ws");
+    relay.reportHostSignIn(HOST_ID, "live", hostSignIn);
+    relay.sessionEstablished(HOST_ID, "live", "local-ws", null);
+    const first = fixture.newKernel();
+    const release = relay.bind(first.kernel);
+    const attach = vi.spyOn(first.client, "attach");
+    await first.kernel.start();
+    expect(attach.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ sessionId: "live", hostSignIn }),
+    ]);
+    release();
+    const active = { ...hostSignIn, signedIn: true };
+    relay.reportHostSignIn(HOST_ID, "live", active);
+    const second = fixture.newKernel();
+    relay.bind(second.kernel);
+    const reattach = vi.spyOn(second.client, "attach");
+    await second.kernel.start();
+    expect(reattach.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ sessionId: "live", hostSignIn: active }),
+    ]);
+    fixture.dispose();
+  });
+
+  it("does not repeat an old sign-in when the person signs in to the app again", async () => {
+    const fixture = buildFixture(true);
+    const reports = recordHostSignIns(fixture.engine);
+    const { kernel, client } = fixture.newKernel();
+    await kernel.start();
+    kernel.sessionEstablished("pool", "pool", "pool-direct", null);
+    kernel.sessionEstablished(HOST_ID, "local", "local-ws", null);
+    kernel.reportHostSignIn(HOST_ID, "local", {
+      userId: "acct-1",
+      signedIn: false,
+    });
+    expect(reports.splice(0)).toHaveLength(1);
+
+    // Another window may have heard something newer by now.
+    const attach = vi.spyOn(client, "attach");
+    expect(fixture.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    let generation = 0;
+    for (const account of [null, "acct-2", "acct-1"]) {
+      attach.mockClear();
+      fixture.identity.set(account);
+      const last = attach.mock.results.at(-1);
+      if (last?.type !== "return") throw new Error("expected reattachment");
+      // The kernel installed its continuation before this await. This is the
+      // new incarnation, including any evidence flushed by the kernel.
+      expect(await last.value).toMatchObject({ ok: true });
+      fixture.fleet.publish(++generation, HOST_ID, [
+        fleetHost(HOST_ID, "local"),
+      ]);
+      expect(
+        attach.mock.calls[0][1].find((x) => x.hostId === HOST_ID),
+      ).not.toHaveProperty("hostSignIn");
+      if (account !== null) {
+        fixture.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+        expect(fixture.engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: HOST_ID,
+        });
+      }
+    }
+    expect(reports).toEqual([]);
+    fixture.dispose();
+  });
+
+  it("credits the new sign-in after sleep even when the old loss was held", async () => {
+    const fixture = buildFixture(true);
+    const { kernel } = fixture.newKernel();
+    await kernel.start();
+    kernel.sessionEstablished("pool", "pool", "pool-direct", null);
+    const local = { hostId: HOST_ID, transportKind: "local-ws" as const };
+    kernel.acceptSession({
+      ...local,
+      sessionId: "old",
+      hostSignIn: { userId: "acct-1", signedIn: false },
+    });
+    expect(fixture.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    kernel.noteSuspended();
+    kernel.sessionLost(HOST_ID, "old", "local-ws");
+    kernel.acceptSession({
+      ...local,
+      sessionId: "new",
+      hostSignIn: { userId: "acct-1", signedIn: true },
+    });
+    fixture.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(fixture.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    fixture.clock.advance(1);
+    expect(fixture.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: HOST_ID,
+    });
+    fixture.dispose();
+  });
+
+  it.each([true, false])(
+    "cannot reassert an old sign-in (%s) on rebind after another window heard a change",
+    async (signedIn) => {
+      const fixture = buildFixture(true);
+      const { relay, engine, clock } = fixture;
+      const first = fixture.newKernel();
+      const release = relay.bind(first.kernel);
+      await first.kernel.start();
+      relay.sessionEstablished("pool", "pool", "pool-direct", null);
+      relay.reportHostSignIn(HOST_ID, "local", { userId: "acct-1", signedIn });
+      relay.sessionEstablished(HOST_ID, "local", "local-ws", null);
+      const peer = engine.attach("other", {
+        attachSeq: engine.allocateAttachSeq("other"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: HOST_ID,
+            sessionId: "peer",
+            transportKind: "local-ws",
+            hostSignIn: { userId: "acct-1", signedIn: !signedIn },
+          },
+        ],
+      });
+      if (!peer.ok) throw new Error("expected peer attachment");
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      if (signedIn) {
+        engine.ingestEvidence("other", peer.incarnationId, {
+          kind: "session",
+          transition: "lost",
+          hostId: HOST_ID,
+          sessionId: "peer",
+          transportKind: "local-ws",
+          at: clock.now(),
+        });
+      }
+      release();
+      const next = fixture.newKernel();
+      relay.bind(next.kernel);
+      const attach = vi.spyOn(next.client, "attach");
+      await next.kernel.start();
+      if (!signedIn) {
+        engine.ingestEvidence("other", peer.incarnationId, {
+          kind: "host-sign-in",
+          hostId: HOST_ID,
+          sessionId: "peer",
+          hostSignIn: { userId: "acct-1", signedIn: true },
+          at: clock.now(),
+        });
+      }
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      expect(engine.snapshot().servingPeer).toEqual(
+        signedIn ? { kind: "pool" } : { kind: "computer", hostId: HOST_ID },
+      );
+      expect(
+        attach.mock.calls[0][1].find((x) => x.hostId === HOST_ID),
+      ).not.toHaveProperty("hostSignIn");
+      fixture.dispose();
+    },
+  );
+
   it("CONSUMED: the relay hands a retained tombstone over ONCE - a later bind does not re-open a settled episode", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
 
     const first = fixture.newKernel();
@@ -300,7 +481,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("CONSUMED: the kernel flushes a retained tombstone ONCE - a re-attach does not resurrect it for the incoming identity", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const kernel = fixture.newKernel();
     fixture.relay.bind(kernel.kernel);
     fixture.relay.reportRestartIntent(HOST_ID, "tomb-1", null);
@@ -336,7 +517,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("NEGATIVE: the KERNEL's retention is cleared by proof of life too - bound but not yet attached, a returning host flushes nothing", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const kernel = fixture.newKernel();
     // BOUND, so the relay forwards immediately rather than retaining - and
     // NOT yet started, which is the window the kernel's own retention exists
@@ -360,7 +541,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
   });
 
   it("NEGATIVE: replaying a tombstoneId the engine has already seen opens no second episode", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const first = fixture.newKernel();
     const release = fixture.relay.bind(first.kernel);
     await first.kernel.start();
@@ -394,7 +575,7 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
 
 describe("TransportEvidenceRelay - a computer nobody is signed in on", () => {
   it("moves the app to another computer, and back once a session to the first opens", async () => {
-    const fixture = buildFixture();
+    const fixture = buildFixture(false);
     const { kernel } = fixture.newKernel();
     fixture.relay.bind(kernel);
     await kernel.start();
