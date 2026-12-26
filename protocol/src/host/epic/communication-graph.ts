@@ -872,7 +872,10 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   is then the last row of a `before` page or the first of an `after` page.
  * - Go by `next`, never by the number of rows. Null alone means the start or
  *   the head was reached. Send it back with `includeCursor: false` to continue
- *   the same way: no row is repeated, and `next` always moves on.
+ *   the same way, and no row is repeated.
+ * - A read with `includeCursor: true` can return its own cursor as `next`: its
+ *   page then ends at that row. A read with `includeCursor: false` never does.
+ *   Its `next` is always further on, or null.
  * - A page can be short, or empty, and still have a `next`: a read judges a
  *   bounded number of rows, and a peer leaves out a row whose `kind` this
  *   version cannot represent.
@@ -880,14 +883,29 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   partial page is not a deletion, a missing entry is not a deleted chat,
  *   and `unknown` is not "no such agent".
  *
+ * ## Matching a row's ends to `chats`
+ *
+ * An entry is found by `taskId` and `chatId` together, both compared exactly:
+ * two tasks can hold a chat with the same id. The end `peerEnd` names is in
+ * the row's `peerEpicId`, and every other end is in the answer's `taskId`.
+ * That is the cloud's own spelling of the task id, and `epicId` can differ
+ * from it in case, so never match on the id the read was asked with. A row
+ * with a `peerEpicId` and a null `peerEnd` does not settle which end is where,
+ * and both its entries have a null `taskId`.
+ *
+ * A message between two tasks that was stored before computers recorded the
+ * other task names none, so it reads as a same-task row.
+ *
  * ## Joining the live feed
  *
  * The page read from the head (`before` with a null cursor) always returns
  * `resumeCursor`, read in one statement with its rows. Opening
- * `host.communicationGraph.subscribe` with it as `sinceCursor` delivers
- * exactly the rows ingested after the page, each once. On a feed with no rows
- * yet it is a position before the first one. No other page returns one, and
- * none moves a live cursor.
+ * `host.communicationGraph.subscribe` with it as `sinceCursor` delivers, each
+ * once, exactly the rows ingested after the page that the caller may read and
+ * the stream's negotiated version can represent. The stream moves its cursor
+ * past any other row without a frame. On a feed with no rows yet
+ * `resumeCursor` is a position before the first one. No other page returns
+ * one, and none moves a live cursor.
  *
  * Everything uploaded between the page and the open arrives on the stream,
  * oldest first and in any number, so a reader must hold a bounded number of
@@ -897,9 +915,10 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * ## Refusals
  *
  * OPTIONAL (`degrade: unsupported`), with nothing to read in its place. A
- * peer without the method and a cloud without the read are both the error
- * `E_HOST_UNSUPPORTED`. A denial and a transient failure are their usual
- * errors.
+ * peer without the method, a cloud without the read, and a cloud that answers
+ * `unavailable/upgrade-required` to the peer's wire version are all the error
+ * `E_HOST_UNSUPPORTED`. A denial and a transient failure keep their usual
+ * errors, and a peer never answers one of them as `E_HOST_UNSUPPORTED`.
  */
 
 export const hostCommunicationGraphFeedPageRequestSchemaV10 = lazySchema(() =>
@@ -924,8 +943,9 @@ export const hostCommunicationGraphFeedPageRequestSchemaV10 = lazySchema(() =>
 export const hostCommunicationGraphFeedPageEventSchemaV10 = lazySchema(() =>
   hostCommunicationGraphCloudFeedEventSchema.extend({
     /**
-     * Which end is in the other task (`peerEpicId`). Null on a same-task row,
-     * and when the cloud cannot tell.
+     * Which end is in the other task (`peerEpicId`), as the row's writer
+     * recorded it, whatever this reader may see. Null on a same-task row, and
+     * on one whose kind is not known to say.
      */
     peerEnd: z.enum(["sender", "receiver"]).nullable(),
   }),
@@ -951,7 +971,8 @@ export const hostCommunicationGraphFeedPageChatSchemaV10 = lazySchema(() =>
       named: z.boolean(),
       title: z.string().nullable(),
       tenantKind: z.enum(["chat", "tui-agent"]),
-      /** Null when the chat's computer never stated one. Never a guess. */
+      /** Null when the chat's computer never stated one, and for a stored kind
+       * this version does not know, as in the task's chat list. Never a guess. */
       kind: chatKindSchema.nullable(),
       parentChatId: z.string().nullable(),
       ownerUserId: z.string().min(1),
@@ -978,6 +999,9 @@ export type HostCommunicationGraphFeedPageChatV10 = z.infer<
 
 export const hostCommunicationGraphFeedPageResponseSchemaV10 = lazySchema(() =>
   z.object({
+    /** The task's id as the cloud spells it, on every page: the `taskId` of
+     * this task's own entries in `chats`. */
+    taskId: z.string().min(1),
     /** Oldest first in both directions; at most the request's `maxRows`. */
     events: z.array(hostCommunicationGraphFeedPageEventSchemaV10).max(1_000),
     /** Where the read continues in the asked direction. Null once the start

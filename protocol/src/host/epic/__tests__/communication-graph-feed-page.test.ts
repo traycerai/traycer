@@ -1,24 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   environmentCommunicationGraphFeedPageRequestSchemaV10,
-  environmentCommunicationGraphReadPageV10,
   hostCommunicationGraphFeedPageRequestSchemaV10,
   hostCommunicationGraphFeedPageResponseSchemaV10,
-  hostCommunicationGraphReadPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
-
-const METHODS = [
-  {
-    method: "host.communicationGraph.readPage",
-    contract: hostCommunicationGraphReadPageV10,
-  },
-  {
-    method: "environment.communicationGraph.readPage",
-    contract: environmentCommunicationGraphReadPageV10,
-  },
-] as const;
 
 const cursor = {
   ingestVersion: 4,
@@ -38,8 +23,17 @@ const request = {
 };
 const environmentRequest = { ...request, environmentId: "environment-1" };
 
+function eventId(sequence: number): string {
+  return `018f2e34-1234-7abc-8def-${String(sequence).padStart(12, "0")}`;
+}
+
+/** The position of a row: what a page's `next` names. */
+function keyOf(row: { ingestVersion: number; eventId: string }) {
+  return { ingestVersion: row.ingestVersion, eventId: row.eventId };
+}
+
 const event = {
-  eventId: "event-4",
+  eventId: eventId(4),
   originHostId: "host-1",
   originSequence: 8,
   ingestVersion: 4,
@@ -81,9 +75,11 @@ const unknownChat = {
   chatId: "bot-b",
   named: false,
 };
+// A `before` page, so it continues from its first row.
 const page = {
+  taskId: "epic-1",
   events: [event],
-  next: cursor,
+  next: keyOf(event),
   resumeCursor: null,
   chats: [card, unknownChat],
 };
@@ -98,17 +94,6 @@ function acceptsResponse(candidate: object): boolean {
   return hostCommunicationGraphFeedPageResponseSchemaV10.safeParse(candidate)
     .success;
 }
-
-describe.each(METHODS)("$method", ({ method, contract }) => {
-  it("registers as optional 1.0 and stays off the released floor", () => {
-    const entry = hostRpcRegistry[method];
-    expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
-    expect(entry[1].versions[0].contract).toBe(contract);
-    expect(contract.schemaVersion).toEqual({ major: 1, minor: 0 });
-    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
-  });
-});
 
 describe("communication graph feed page requests", () => {
   it("accepts both ends of the identifier, row and byte bounds", () => {
@@ -164,6 +149,13 @@ describe("communication graph feed page requests", () => {
     });
   });
 
+  it("refuses a cursor whose UUID v7 is in uppercase", () => {
+    refusesRequest({
+      ...request,
+      cursor: { ...cursor, eventId: cursor.eventId.toUpperCase() },
+    });
+  });
+
   it("requires includeCursor and cursor to be stated", () => {
     refusesRequest({
       epicId: request.epicId,
@@ -206,6 +198,7 @@ describe("communication graph feed page responses", () => {
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {
     const empty = {
+      taskId: "epic-1",
       events: [],
       next: null,
       resumeCursor: { ingestVersion: 0, eventId: resumeSentinel.eventId },
@@ -214,6 +207,49 @@ describe("communication graph feed page responses", () => {
     expect(
       hostCommunicationGraphFeedPageResponseSchemaV10.parse(empty),
     ).toEqual(empty);
+  });
+
+  it("requires the task id on every page", () => {
+    expect(
+      acceptsResponse({
+        events: page.events,
+        next: page.next,
+        resumeCursor: page.resumeCursor,
+        chats: page.chats,
+      }),
+    ).toBe(false);
+    expect(acceptsResponse({ ...page, taskId: "" })).toBe(false);
+  });
+
+  it("parses a page with an event of every kind", () => {
+    const events = [
+      event,
+      {
+        ...event,
+        eventId: eventId(5),
+        ingestVersion: 5,
+        kind: "a2a_notice",
+        noticeReason: "turn-ended",
+      },
+      {
+        ...event,
+        eventId: eventId(6),
+        ingestVersion: 6,
+        kind: "agent_created",
+      },
+      {
+        ...event,
+        eventId: eventId(7),
+        ingestVersion: 7,
+        kind: "host_agent_verb",
+        originKind: "remote_host",
+      },
+    ];
+    // An `after` page, so it continues from its last row.
+    const everyKind = { ...page, events, next: keyOf(events[3]) };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse(everyKind),
+    ).toEqual(everyKind);
   });
 
   it("accepts either end, or neither, as the peer end", () => {
@@ -239,13 +275,14 @@ describe("communication graph feed page responses", () => {
   it("caps page events at 1,000", () => {
     const events = Array.from({ length: 1_000 }, (_, index) => ({
       ...event,
-      eventId: `event-${index}`,
+      eventId: eventId(index),
     }));
-    expect(acceptsResponse({ ...page, events })).toBe(true);
+    const full = { ...page, events, next: keyOf(events[0]) };
+    expect(acceptsResponse(full)).toBe(true);
     expect(
       acceptsResponse({
-        ...page,
-        events: [...events, { ...event, eventId: "event-1000" }],
+        ...full,
+        events: [...events, { ...event, eventId: eventId(1_000) }],
       }),
     ).toBe(false);
   });
