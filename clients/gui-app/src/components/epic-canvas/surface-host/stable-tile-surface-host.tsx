@@ -1,3 +1,5 @@
+import { FirstChatSurface, CalmChatWait } from "../first-chat-wait";
+import { useFirstChatHidden } from "../first-chat-pending";
 /**
  * The fixed connected overlay plane itself.
  *
@@ -286,6 +288,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   // the input method's composition in the message box (Chromium moves focus
   // out with no blur): the word in it waits as the tile's other swaps do.
   const composing = useChatTileComposing(instanceId);
+  const covered = useFirstChatHidden(instanceId);
   const elementRef = useRef<HTMLDivElement | null>(null);
   // A paint hold (`holdTileSurfacePaint`) is mirrored onto the element as
   // `data-paint-held` outside React: it is taken and released around a
@@ -383,9 +386,10 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   return (
     <div
       ref={elementRef}
-      aria-hidden={!visible}
+      aria-hidden={!visible || covered}
       data-resting={hiding.resting || undefined}
       inert={
+        covered ||
         hiding.unpainted ||
         heldReadOnly(environment, opening === null, composing)
       }
@@ -398,7 +402,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
         // layers painted for several frames in Electron. Opacity makes the
         // retained record an atomic invisible compositor group while keeping
         // its last usable geometry available to the mounted body.
-        hiding.unpainted && "invisible opacity-0",
+        (covered || hiding.unpainted) && "invisible opacity-0",
         // A held paint only skips drawing: the record stays visible, focusable
         // and readable so its body lays out under it. It sets nothing a
         // descendant inherits: an inherited value (`pointer-events`) restyles
@@ -493,7 +497,11 @@ function useHostedDockContexts(environment: TileSurfaceEnvironment) {
   };
 }
 
-function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
+// Updating the cover changes the record's inert state. Its measured body
+// already has the right contents and must not draw twice for this change.
+const HostedTileRecordBody = memo(function HostedTileRecordBody(
+  props: HostedTileRecordBodyProps,
+): ReactNode {
   const { environment, instanceId, presented, opening } = props;
   const dock = useHostedDockPresentation(props);
   const paneVisible = usePaneVisible();
@@ -511,20 +519,22 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   }, [liveTranscriptListener, opening, openingHandoffActive]);
   // Catch failures in lazy bodies and reset only when their anchor changes.
   const body = hasLiveTileEnvironment(environment) ? (
-    <HostedTileBodyBoundary
-      instanceId={instanceId}
-      resetKey={environment.services.geometryAnchorElement}
-    >
-      <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
-        <Suspense fallback={null}>
-          <TranscriptShownContext
-            value={opening === null ? null : liveTranscriptListener}
-          >
-            {props.renderBody(environment)}
-          </TranscriptShownContext>
-        </Suspense>
-      </ConcealmentKeepsBoxContext>
-    </HostedTileBodyBoundary>
+    <FirstChatSurface instanceId={instanceId}>
+      <HostedTileBodyBoundary
+        instanceId={instanceId}
+        resetKey={environment.services.geometryAnchorElement}
+      >
+        <ConcealmentKeepsBoxContext value={props.appliedRectHasArea}>
+          <Suspense fallback={<CalmChatWait />}>
+            <TranscriptShownContext
+              value={opening === null ? null : liveTranscriptListener}
+            >
+              {props.renderBody(environment)}
+            </TranscriptShownContext>
+          </Suspense>
+        </ConcealmentKeepsBoxContext>
+      </HostedTileBodyBoundary>
+    </FirstChatSurface>
   ) : null;
   if (opening === null) return body;
   const readOnly = environment?.presentation.readOnly === true;
@@ -565,4 +575,4 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
       </PaneSurfaceActivityContext>
     </PaneVisibilityContext>
   );
-}
+});

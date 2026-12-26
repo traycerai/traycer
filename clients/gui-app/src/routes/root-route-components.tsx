@@ -1,3 +1,4 @@
+import { LaunchPanelReporter } from "@/components/host/launch-panel-reporter";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
@@ -168,6 +169,7 @@ export function RootComponent() {
           launch redirects ITSELF to (`requireSignedIn` fires while stored
           tokens are still validating), which is not user intent. */}
       {admission.admitted ? <TabNavigationRouteBridge /> : null}
+      {admission.admitted ? <LaunchPanelReporter /> : null}
       <StartupKeysBridge admitted={admission.admitted} />
       {/* The window narrator (D10). It MUST be outside HostReadyGate: the gate
           replaces its children during cold start, so a modal mounted inside it

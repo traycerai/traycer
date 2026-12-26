@@ -318,6 +318,8 @@ export interface IpcPerWindowState
       | "rollbackLandingDraftMove"
       | "beginLandingDraftRollback"
     > {
+  readonly launchPanel?: PerWindowState["launchPanel"];
+  readonly reportLaunchPanel?: PerWindowState["reportLaunchPanel"];
   readonly checkPendingLandingReturn?: PerWindowState["checkPendingLandingReturn"];
   get(windowId: string): PerWindowSnapshot;
   capabilities(): PerWindowStateCapabilities;

@@ -1,3 +1,4 @@
+import { FirstLanding } from "./first-landing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
@@ -31,7 +32,7 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
   // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
   // observes every live session - not just the active route.
   return (
-    <>
+    <FirstLanding {...props}>
       <EpicShell epicId={props.epicId} tabId={props.tabId} />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
@@ -43,7 +44,7 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
       <EpicSessionGate fallback={null}>
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>
-    </>
+    </FirstLanding>
   );
 }
 

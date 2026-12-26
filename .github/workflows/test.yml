@@ -122,9 +122,9 @@ jobs:
           test "$NODE_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$(node -p 'process.platform + "-" + process.arch')" = "$EXPECTED_PLATFORM"
-          test "$(node --version)" = v24.20.0
+          test "$(node --version)" = v24.24.0
           test "$(bun --version)" = 1.4.4
-          test "$(bunx --no-install node --version)" = v24.20.0
+          test "$(bunx --no-install node --version)" = v24.24.0
           buf --version
       - name: Restore GitHub access after the origin proof
         if: always() && matrix.origin == 'mirror'

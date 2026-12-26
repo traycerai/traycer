@@ -58,6 +58,7 @@ async function bundleCliSource({
     plugins: [...plugins, lateImportsThroughRequire],
     charset: "ascii",
     minifyWhitespace: true,
+    target: "node24",
   });
 
   // A function body takes no hashbang. Its line stays, empty: the source map
