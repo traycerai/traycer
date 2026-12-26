@@ -1,12 +1,8 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  FactoryDashboardTab,
-  HostFactoryMetricsRequest,
-} from "@traycer/protocol/host/factory-dashboard";
+import type { HostFactoryMetricsRequest } from "@traycer/protocol/host/factory-dashboard";
 import {
   agentsAnswer,
-  DASHBOARD_EPIC_ID,
   DASHBOARD_NOW,
   metricsAnswer,
   usageAnswer,
@@ -14,7 +10,6 @@ import {
   workItemsAnswer,
 } from "@/components/factory-dashboard/__tests__/dashboard-figures-fixture";
 import {
-  BUILT_IN_TABS,
   builtInTab,
   DASHBOARD_METHODS,
   ownTab,
@@ -31,6 +26,7 @@ import { resetTaskDashboard } from "@/components/factory-dashboard/__tests__/ren
 import {
   EpicUsageLabelledButton,
   EpicUsageMenuItem,
+  TaskDashboardAction,
 } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import {
   DropdownMenu,
@@ -308,46 +304,48 @@ describe("an older computer", () => {
 });
 
 describe("ways into the dashboard", () => {
-  const waysIn = (tabs: readonly FactoryDashboardTab[]) =>
-    openDashboard({
-      tabs,
-      surface: {
-        kind: "elements",
-        elements: (
-          <>
-            <DropdownMenu open>
-              <DropdownMenuContent>
-                <EpicUsageMenuItem
-                  epicId={DASHBOARD_EPIC_ID}
-                  onSelect={() => undefined}
-                />
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <EpicUsageLabelledButton
-              epicId={DASHBOARD_EPIC_ID}
-              onSelect={() => undefined}
-            />
-          </>
-        ),
-      },
-    });
-  const entries = () => [
-    screen.queryByTestId("epic-usage-menu-item") !== null,
-    screen.queryByTestId("epic-usage-labelled-button") !== null,
-  ];
+  it.each([
+    {
+      computer: "with a dashboard",
+      methods: DASHBOARD_METHODS,
+      way: "Dashboard",
+    },
+    {
+      computer: "with usage alone",
+      methods: DASHBOARD_METHODS.filter((it) => it !== "host.factory.metrics"),
+      way: "Usage",
+    },
+  ])(
+    "is one, in the menu and on the card, on a computer $computer",
+    async ({ methods, way }) => {
+      await openDashboard({
+        methods,
+        surface: {
+          kind: "elements",
+          elements: (
+            <>
+              <DropdownMenu open modal={false}>
+                <DropdownMenuContent>
+                  <TaskDashboardAction
+                    surface="menu"
+                    onSelect={() => undefined}
+                  />
+                  <EpicUsageMenuItem onSelect={() => undefined} />
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <TaskDashboardAction surface="card" onSelect={() => undefined} />
+              <EpicUsageLabelledButton onSelect={() => undefined} />
+            </>
+          ),
+        },
+      });
 
-  it("hides Usage in the menu and on the task card while that tab is removed", async () => {
-    // Both are shown first, so their absence is not just a read still due.
-    const dashboard = await waysIn(BUILT_IN_TABS);
-    await waitFor(() => expect(entries()).toEqual([true, true]));
-
-    await dashboard.agentChanges((current) => ({
-      ...current,
-      tabs: [builtInTab("overview")],
-    }));
-
-    await waitFor(() => expect(entries()).toEqual([false, false]));
-  });
+      const names = (role: "menuitem" | "button") =>
+        screen.queryAllByRole(role).map((entry) => entry.textContent);
+      await waitFor(() => expect(names("menuitem")).toEqual([way]));
+      expect(names("button")).toEqual([way]);
+    },
+  );
 
   it("opens a tile saved without a tab on the first one", async () => {
     await openDashboard({ surface: { kind: "tile", dashboardTabId: null } });

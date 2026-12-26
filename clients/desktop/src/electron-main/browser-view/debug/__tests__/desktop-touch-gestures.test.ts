@@ -6311,6 +6311,38 @@ describe("two fingers from a host that sends both in one step", () => {
     release();
   });
 
+  it("cuts a short paired step that comes 125 ms after the last one into parts 31.25 ms apart", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 380 },
+          { id: 2, x: 180, y: 380 },
+        ],
+        1.125,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual(
+      [1, 2, 3, 4].map((part) => ({
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 400 - 5 * part },
+          { id: 1, x: 180, y: 400 - 5 * part },
+        ],
+        timestamp: 1 + 0.03125 * part,
+      })),
+    );
+    release();
+  });
+
   it("sends one command for the same 60 px step from an older host", async () => {
     const harness = new TouchGesturesVmHarness();
     const release = await harness.ready();
@@ -6482,32 +6514,17 @@ describe("two fingers from a host that sends both in one step", () => {
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
 
-    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
-      {
+    // Six parts, as 187.5 ms passed since the landing.
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((part) => ({
         type: "touchMove",
         touchPoints: [
-          { id: 0, x: 100, y: 376 },
-          { id: 1, x: 180, y: 376 },
+          { id: 0, x: 100, y: 400 - 12 * part },
+          { id: 1, x: 180, y: 400 - 12 * part },
         ],
-        timestamp: 1.0625,
-      },
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 100, y: 352 },
-          { id: 1, x: 180, y: 352 },
-        ],
-        timestamp: 1.125,
-      },
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 100, y: 328 },
-          { id: 1, x: 180, y: 328 },
-        ],
-        timestamp: 1.1875,
-      },
-    ]);
+        timestamp: 1 + 0.03125 * part,
+      })),
+    );
     release();
   });
 
