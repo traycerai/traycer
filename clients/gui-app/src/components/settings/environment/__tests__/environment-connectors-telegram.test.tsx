@@ -401,6 +401,11 @@ function pickNames(menu: HTMLElement): string[] {
     .map(({ textContent }) => textContent);
 }
 
+/** Waits for the code itself: its panel opens before the claim is sent. */
+function codeDrawn(): Promise<HTMLElement> {
+  return screen.findByRole("img", { name: SCAN });
+}
+
 async function pressCancel(): Promise<void> {
   await setupConnectorUser().click(
     within(connectorNamed("Telegram")).getByRole("button", { name: "Cancel" }),
@@ -471,8 +476,8 @@ describe("Telegram in the list of connectors", () => {
 
     expect(search.value).toBe("");
     expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
-    expect(await screen.findByText(SCAN)).toBeTruthy();
-    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    expect(await codeDrawn()).toBeTruthy();
+    expect(server.sent("telegram.claim")).toHaveLength(1);
     const tileDrawn = watchForTile();
 
     // Create was pressed in Telegram, and the list is slow to count the bot.
@@ -535,7 +540,7 @@ describe("Telegram in the list of connectors", () => {
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    await screen.findByText(SCAN);
+    await codeDrawn();
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Close Telegram" }),
     );
@@ -554,7 +559,7 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
+    await codeDrawn();
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Close Telegram" }),
     );
@@ -587,8 +592,7 @@ describe("Telegram in the list of connectors", () => {
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
-    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    expect(await codeDrawn()).toBeTruthy();
     expect(
       server.requests
         .map((request) => request.op)
@@ -713,7 +717,7 @@ describe("Telegram in the list of connectors", () => {
         line === null ? telegramTile() : await addButton("1 bot"),
         /Build bot/u,
       );
-      await screen.findByText(SCAN);
+      await codeDrawn();
       await page.reread("telegram-bots");
       const expectEnded = (): void => {
         if (line === null)
@@ -787,7 +791,7 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
+    await codeDrawn();
     server.states.set(BUILD.botChatId, telegramConnected({}));
     await page.reread("telegram");
     await waitFor(() => expect(telegramLine()).toBe("Connected"));
@@ -798,7 +802,7 @@ describe("Telegram in the list of connectors", () => {
     const claims = server.sent("telegram.claim").length;
 
     await pickFrom(telegramTile(), /Build bot/u);
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     await settled(page.harness);
     expect(server.sent("telegram.claim")).toHaveLength(claims + 1);
   });
@@ -807,7 +811,7 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
+    await codeDrawn();
 
     server.cancelFails = true;
     await pressCancel();
@@ -852,7 +856,7 @@ describe("Telegram in the list of connectors", () => {
     await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
 
     await pickFrom(telegramTile(), /Build bot/u);
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     await page.reread("telegram");
     await settled(page.harness);
     expect(screen.queryByText(SCAN)).not.toBeNull();
@@ -976,7 +980,7 @@ describe("Telegram in the list of connectors", () => {
       await within(sheet).findByRole("button", { name: /Build bot/u }),
     );
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
   });
 
   async function pickUnreadable() {
@@ -1002,8 +1006,8 @@ describe("Telegram in the list of connectors", () => {
       screen.getByRole("button", { name: "Try again" }),
     );
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
-    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    expect(await codeDrawn()).toBeTruthy();
+    expect(server.sent("telegram.claim")).toHaveLength(1);
   });
 
   it("gives up on a bot that couldn't be read on Cancel", async () => {
@@ -1075,7 +1079,7 @@ describe("Telegram in the list of connectors", () => {
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
-    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
+    expect(await codeDrawn()).toBeTruthy();
+    expect(server.sent("telegram.claim")).toHaveLength(1);
   });
 });
