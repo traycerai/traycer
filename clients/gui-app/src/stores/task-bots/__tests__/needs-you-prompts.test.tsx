@@ -12,7 +12,12 @@ import {
 import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { setBotServiceNeeds } from "@/stores/task-bots/bot-service-needs-store";
-import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
+import { useNeedsYouConversations } from "@/components/layout/tabs/side-strip/task-needs-you-counts";
+import { useFiledNeedsYouItems } from "@/stores/notifications/needs-you-items";
+import {
+  useNeedsYouItemsUnsettled,
+  useNeedsYouPrompts,
+} from "@/stores/task-bots/needs-you-prompts";
 
 afterEach(() => {
   cleanup();
@@ -89,27 +94,38 @@ describe("useNeedsYouPrompts", () => {
     ]);
   });
 
-  it("keeps a bot that can't answer while its chat is live and waits on nothing", () => {
-    holdSession("chat-1", "host-a", []);
-    seedRows([
-      requestRow({
-        chatId: "chat-1",
-        requestKind: "permission",
-        epicId: EPIC,
-        resolvedAt: null,
-      }),
-      botServiceEntry({
-        epicId: EPIC,
-        chatId: "chat-1",
-        updatedAt: 10,
-        stop: { cause: "credits", account: null },
-      }),
-    ]);
+  it.each(["secret", "credits", "sign_in", "access_ended"] as const)(
+    "keeps a filed %s request in the task and bell when the live chat is idle",
+    (reason) => {
+      const chat = { epicId: EPIC, chatId: "chat-1" };
+      holdSession(chat.chatId, "host-a", []);
+      seedRows([
+        requestRow({ ...chat, requestKind: "permission", resolvedAt: null }),
+        reason === "secret"
+          ? requestRow({ ...chat, requestKind: reason, resolvedAt: null })
+          : botServiceEntry({
+              ...chat,
+              updatedAt: 10,
+              stop: { cause: reason, account: null },
+            }),
+      ]);
 
-    const { result } = renderHook(() => useNeedsYouPrompts(EPIC));
+      const { result } = renderHook(() => {
+        const filed = useFiledNeedsYouItems("all");
+        return {
+          task: useNeedsYouPrompts(EPIC).map((prompt) => prompt.reason),
+          bell: useNeedsYouItemsUnsettled(filed).map((item) => item.reason),
+          count: useNeedsYouConversations(filed).length,
+        };
+      });
 
-    expect(result.current.map((prompt) => prompt.reason)).toEqual(["credits"]);
-  });
+      expect(result.current).toEqual({
+        task: [reason],
+        bell: [reason],
+        count: 1,
+      });
+    },
+  );
 
   it("holds what a service keeps a task's bots out for, in that task alone", () => {
     const needs = [

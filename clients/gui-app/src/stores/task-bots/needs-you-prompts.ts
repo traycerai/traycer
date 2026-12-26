@@ -288,7 +288,11 @@ function settledLive(
 ): boolean {
   const epicId = needsYouItemEpicId(item);
   const chatId = needsYouItemChatId(item);
-  if (epicId === null || chatId === null || item.reason === "secret") {
+  if (
+    epicId === null ||
+    chatId === null ||
+    FILED_ONLY_REASONS.has(item.reason)
+  ) {
     return false;
   }
   const answer = answers.get(answerKey(epicId, chatId));
