@@ -1,6 +1,6 @@
 import type { Element, Root, Text } from "hast";
+import type { Transformer } from "unified";
 import { SKIP, visit } from "unist-util-visit";
-import type { VFile } from "vfile";
 import { artifactEpicIdFromLinkPath } from "../links/artifact-link-path";
 import { classifyHref } from "../links/classify-href";
 import { extractTextContent } from "./hast-utils";
@@ -224,9 +224,9 @@ export function rehypeTraycerArtifactReferences() {
  */
 export function rehypeStreamingTailTraycerArtifactReferences(options: {
   readonly tailCarry: StreamingTailCarry;
-}) {
+}): Transformer<Root, Root> {
   const { tailCarry } = options;
-  return (tree: Root, file: VFile) => {
+  return (tree, file) => {
     const blockSource = typeof file.value === "string" ? file.value : "";
     transformArtifactReferences(tree, blockSource, tailCarry);
   };

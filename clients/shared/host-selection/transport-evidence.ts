@@ -25,6 +25,8 @@
  * attempt itself produced.
  */
 import type {
+  HostSignIn,
+  LiveSessionAnnouncement,
   SelectionIncompatibility,
   SelectionTransportKind,
 } from "./selection-authority-contract";
@@ -134,6 +136,12 @@ export interface TransportEvidenceReporter {
  * host's door answered, which the app's one door observer reports.
  */
 export interface SelectionEvidenceTarget extends TransportEvidenceReporter {
+  acceptSession(session: LiveSessionAnnouncement): void;
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void;
   reportNobodySignedIn(hostId: string): void;
 }
 
@@ -214,13 +222,12 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * a different question (what is this host's session CALLED), and which no
    * caller may turn into a liveness test.
    */
-  private readonly liveSessions = new Map<
+  private readonly liveSessions = new Map<string, LiveSessionAnnouncement>();
+  // The local ACK precedes the ready announcement. Only that same connection
+  // can take its state, even if the leg dies while subscriptions reopen.
+  private readonly openingSignIns = new Map<
     string,
-    {
-      readonly hostId: string;
-      readonly transportKind: SelectionTransportKind;
-      readonly hostInstanceId: string | null | undefined;
-    }
+    { sessionId: string; hostSignIn: HostSignIn }
   >();
   /**
    * Hears a remote-relay dial attempt settle. A failure here is the same
@@ -305,14 +312,8 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    */
   bind(target: SelectionEvidenceTarget): () => void {
     this.target = target;
-    for (const [sessionId, session] of this.liveSessions) {
-      target.sessionEstablished(
-        session.hostId,
-        sessionId,
-        session.transportKind,
-        session.hostInstanceId,
-      );
-    }
+    for (const session of this.liveSessions.values())
+      this.forwardSession(target, session);
     // CONSUMED, not re-announced. The semantics are "this was dropped on the
     // floor; hand it to whoever binds next", not "re-open an episode on every
     // bind". A redundant delivery would be inert anyway - the engine dedups on
@@ -340,7 +341,18 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
     hostInstanceId: string | null | undefined,
   ): void {
-    this.liveSessions.set(sessionId, { hostId, transportKind, hostInstanceId });
+    const opening = this.openingSignIns.get(hostId);
+    const session: LiveSessionAnnouncement = {
+      hostId,
+      sessionId,
+      transportKind,
+      ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+    };
+    if (transportKind === "local-ws" && opening?.sessionId === sessionId) {
+      session.hostSignIn = opening.hostSignIn;
+      this.openingSignIns.delete(hostId);
+    }
+    this.liveSessions.set(sessionId, session);
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
     // one, and a verdict produced from here on names it.
@@ -351,12 +363,35 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // there - which is what makes this copy incapable of disagreeing with the
     // authority's.
     this.retainedRestartIntents.delete(hostId);
-    this.target?.sessionEstablished(
-      hostId,
-      sessionId,
-      transportKind,
-      hostInstanceId,
-    );
+    if (this.target) this.forwardSession(this.target, session);
+  }
+
+  private forwardSession(
+    target: SelectionEvidenceTarget,
+    session: LiveSessionAnnouncement,
+  ): void {
+    // A connection stays live across binds. Its sign-in is a one-time
+    // observation: another window may already have heard the opposite.
+    const announcement = { ...session };
+    delete session.hostSignIn;
+    target.acceptSession(announcement);
+  }
+
+  reportHostSignIn(
+    hostId: string,
+    sessionId: string,
+    hostSignIn: HostSignIn,
+  ): void {
+    const session = this.liveSessions.get(sessionId);
+    if (session === undefined) {
+      this.openingSignIns.set(hostId, { sessionId, hostSignIn });
+      return;
+    }
+    if (session.hostId !== hostId || session.transportKind !== "local-ws")
+      return;
+    if (this.target)
+      this.target.reportHostSignIn(hostId, sessionId, hostSignIn);
+    else session.hostSignIn = hostSignIn;
   }
 
   sessionLost(

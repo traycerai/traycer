@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -9,6 +9,7 @@ import {
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -286,6 +287,129 @@ describe("applyWindowedSnapshot: the bootstrap suppression (indexRevision: null)
     // The signal `chunkedDeliveryIncomplete()` reads, so the watchdog fires and
     // the window does not sit incomplete forever.
     expect(rebuilt.skeletonComplete).toBe(false);
+  });
+});
+
+describe("retired skeleton ordinal reads", () => {
+  it("fills a sparse index after an early tail update without indexing each prefix", () => {
+    const rowCount = 34_000;
+    const size = 1024;
+    const snapshot = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount,
+        indexRevision: null,
+        tail: { fromOrdinal: rowCount, messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    const prefix = applySkeletonChunk(snapshot, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: skeletonEntries(0, size),
+      isFinal: false,
+    });
+    const ordinal = rowCount - 1;
+    const entry = skeletonEntry(`row-${ordinal}`, ordinal);
+    let window = applyIndexChange(prefix, {
+      activeTurnId: null,
+      epoch: 1,
+      rowCount,
+      indexRevision: 1,
+      changes: [{ type: "updated", entries: [{ ordinal, entry }] }],
+    });
+    expect(window.skeleton[ordinal]).toBe(entry);
+    let builds = 0;
+    for (let from = size; from < rowCount; from += size) {
+      // The ordinal lookup visits the old array with forEach. Copying it
+      // for seating does not count as a lookup.
+      const scan = vi.spyOn(window.skeleton, "forEach");
+      window = applySkeletonChunk(window, {
+        epoch: 1,
+        fromOrdinal: from,
+        entries: skeletonEntries(from, Math.min(size, rowCount - from)),
+        isFinal: from + size >= rowCount,
+      });
+      builds += scan.mock.calls.length;
+      scan.mockRestore();
+    }
+    expect(window.skeletonComplete).toBe(true);
+    expect(window.skeleton[ordinal]).toBe(entry);
+    expect(builds).toBe(0);
+  });
+
+  it("reuses one exact retired map through the turn and releases it after the microtask", async () => {
+    const window = windowAtRevision(5);
+    const previousSkeleton = window.skeleton;
+    const previousOrdinals = skeletonOrdinalByRowId(previousSkeleton);
+
+    const voided = applyIndexChange(window, {
+      activeTurnId: null,
+      epoch: 5,
+      rowCount: 0,
+      indexRevision: 6,
+      changes: [{ type: "reindexed" }],
+    });
+    const previousOrdinalsAfterRetirement =
+      skeletonOrdinalByRowId(previousSkeleton);
+
+    expect(voided.carriedSkeleton).toEqual([]);
+    const duringTurn = previousOrdinalsAfterRetirement;
+    expect(duringTurn).not.toBe(previousOrdinals);
+    expect(skeletonOrdinalByRowId(previousSkeleton)).toBe(duringTurn);
+    expect(duringTurn.get("row-4")).toBe(4);
+
+    await Promise.resolve();
+
+    const afterIdle = skeletonOrdinalByRowId(previousSkeleton);
+    expect(afterIdle).not.toBe(duringTurn);
+    expect(afterIdle.get("row-4")).toBe(4);
+  });
+
+  it("keeps the first ordinal when an id appears twice and replaces equal-digest metadata", () => {
+    const duplicate = [
+      skeletonEntry("duplicate", 0),
+      { ...skeletonEntry("duplicate", 1), createdAt: 9_000 },
+    ];
+    expect(skeletonOrdinalByRowId(duplicate).get("duplicate")).toBe(0);
+
+    const window = windowAtRevision(5);
+    const previousEntry = window.skeleton[0];
+    if (previousEntry === undefined) throw new Error("expected a skeleton row");
+    const equalUpdate = applyIndexChange(window, {
+      activeTurnId: null,
+      epoch: window.epoch,
+      rowCount: window.rowCount,
+      indexRevision: 6,
+      changes: [
+        {
+          type: "updated",
+          entries: [{ ordinal: 0, entry: { ...previousEntry } }],
+        },
+      ],
+    });
+    expect(equalUpdate.skeleton[0]).toBe(previousEntry);
+
+    const changedEntry = {
+      ...previousEntry,
+      createdAt: previousEntry.createdAt + 1,
+      byteLength: previousEntry.byteLength + 1,
+    };
+    const positions = skeletonOrdinalByRowId(equalUpdate.skeleton);
+    const updated = applyIndexChange(equalUpdate, {
+      activeTurnId: null,
+      epoch: window.epoch,
+      rowCount: window.rowCount,
+      indexRevision: 7,
+      changes: [
+        { type: "updated", entries: [{ ordinal: 0, entry: changedEntry }] },
+      ],
+    });
+
+    expect(updated.skeleton[0]).toBe(changedEntry);
+    expect(skeletonOrdinalByRowId(updated.skeleton)).toBe(positions);
   });
 });
 
