@@ -24,7 +24,7 @@ import {
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
 import {
   usesCreditsClause,
-  teamPossessive,
+  paidFromLabel,
 } from "@/lib/sandboxes/sandbox-strings";
 
 export function canPrepareDraftSandbox(input: {
@@ -273,13 +273,15 @@ export function useDraftSandboxStart(input: DraftInput): {
   function controls(): ReactNode {
     if (offer === null) return null;
     const { configuration } = offer;
+    const credits =
+      configuration.kind === "personal"
+        ? "your credits"
+        : paidFromLabel(configuration);
     if (offer.waiting)
       return (
         <>
           <span className="min-w-40 flex-1 wrap-anywhere">
-            {configuration.kind === "team"
-              ? `Starting a sandbox with ${teamPossessive(configuration.teamName)} credits. You can keep typing.`
-              : "You can keep typing while the sandbox starts."}
+            Starting the sandbox with {credits}. You can keep typing.
           </span>
           {cancelButton}
         </>
@@ -298,9 +300,7 @@ export function useDraftSandboxStart(input: DraftInput): {
     return (
       <>
         <span className="min-w-40 flex-1 wrap-anywhere">
-          {configuration.kind === "team"
-            ? `Start a sandbox with ${teamPossessive(configuration.teamName)} credits?`
-            : "Start a sandbox for models and commands?"}
+          Start the sandbox now? Uses {credits}.
         </span>
         <Button type="button" size="sm" onClick={() => void start(false)}>
           Start once
