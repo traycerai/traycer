@@ -11,7 +11,10 @@ import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lan
 import {
   classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
+  isLaneWriteIntent,
+  LaneWriteHeldError,
   readWriteCommandIntent,
+  type LaneWriteStanding,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { bindTaskStreams } from "@/lib/perf/open-timing";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
@@ -400,6 +403,9 @@ export function createEpicSessionHandle(
         if (hostId === POOL_HOST_ID && transportClosed) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
+        const standing = (): LaneWriteStanding =>
+          created.store.getState().laneWriteStanding(commandId, narrowed);
+        if (standing() === "hold") throw new LaneWriteHeldError();
         const refusal = created.store
           .getState()
           .dispatchLaneWrite(commandId, attempt, narrowed);
@@ -411,7 +417,14 @@ export function createEpicSessionHandle(
         }
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
-          { epicId, requester: requesterForHandleHost, owner: userId },
+          {
+            epicId,
+            requester: requesterForHandleHost,
+            owner: userId,
+            ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
+              ? { standing }
+              : {}),
+          },
           commandId,
           narrowed,
         );

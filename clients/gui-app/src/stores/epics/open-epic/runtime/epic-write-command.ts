@@ -34,6 +34,14 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  * opened. Moving one to fit its signal must not silently move the other.
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
+
+/**
+ * First re-drive delay for a lane write main held back unsent
+ * ({@link LaneWriteHeldError}), doubled per attempt by the queue on the same
+ * clamp. Only main hears the index lane come back, so no event on the queue's
+ * side is owed. Short, because asking again reaches main and not the host.
+ */
+const LANE_WRITE_HELD_RETRY_BASE_MS = 500;
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -134,6 +142,16 @@ export function sightingShowsOwnArtifact(
     sameLaneIdentity(answer.identity, identity)
   );
 }
+
+/**
+ * Whether a write may go out as things stand now. `hold`: the task's record
+ * mode, its index lane or this person's role is not current, or the lane has
+ * not answered again for an artifact the write names, so nothing goes out and
+ * the write stays queued. `refuse`: access was lost, or the lane answers for
+ * another authority or shows an artifact gone or replaced, so the write never
+ * goes out. A write made on no index lane always reads `send`.
+ */
+export type LaneWriteStanding = "send" | "hold" | "refuse";
 
 export type EpicWriteCommandIntent =
   | {
@@ -563,6 +581,18 @@ export class EpicWriteCommandTransportUnavailableError extends Error {
 }
 
 /**
+ * A lane write held back before any of it left, while its standing reads
+ * `hold` (`LaneWriteStanding`). It stays queued with no replay deadline: no
+ * attempt of it is in doubt, however long the wait.
+ */
+export class LaneWriteHeldError extends Error {
+  constructor() {
+    super("The artifact's records are not current");
+    this.name = "LaneWriteHeldError";
+  }
+}
+
+/**
  * A failure that was already classified, on the other side of the bridge.
  *
  * `Error` does not survive structured clone, so a write command sent from the
@@ -593,6 +623,14 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  if (error instanceof LaneWriteHeldError) {
+    return {
+      kind: "queued",
+      reason: error.message,
+      boundedRetry: false,
+      retryAfterMs: LANE_WRITE_HELD_RETRY_BASE_MS,
+    };
+  }
   // Read off the helper, not the class: a session closed before the request
   // left ends it in the class an unattested post-send drop has. The retry
   // messenger wraps a later attempt's failure when an earlier attempt of the

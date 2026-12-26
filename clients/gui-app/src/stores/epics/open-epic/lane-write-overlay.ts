@@ -87,6 +87,7 @@ import {
   type LaneWriteAdmission,
   type LaneWriteBaseline,
   type LaneWriteIntent,
+  type LaneWriteStanding,
 } from "./runtime/epic-write-command";
 
 /**
@@ -239,6 +240,12 @@ export interface LaneWriteOverlay {
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void;
+  /** See `LaneWriteEvidence.standing`. */
+  standing(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): LaneWriteStanding;
   /** See `LaneWriteEvidence.dispatch`. */
   dispatch(
     commandId: string,
@@ -1012,6 +1019,8 @@ export function createLaneWriteOverlay(
         republish();
       }
     },
+    standing: (commandId, intent, lane) =>
+      evidence.standing(commandId, intent, lane),
     dispatch: (commandId, attempt, intent, lane) =>
       evidence.dispatch(commandId, attempt, intent, lane),
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),
