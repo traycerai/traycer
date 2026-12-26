@@ -14,7 +14,7 @@ import type {
   HostSandboxUsageSummaryRequest,
   HostSandboxUsageSummaryResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
@@ -120,7 +120,7 @@ const hostClient = {
       taskSandboxFixture.usageReport !== null
     )
       return Promise.resolve(
-        taskSandboxUsageAnswer(params, taskSandboxFixture.usageReport),
+        sandboxUsageAnswer(params, taskSandboxFixture.usageReport),
       );
     return Promise.reject(
       new HostRpcError({

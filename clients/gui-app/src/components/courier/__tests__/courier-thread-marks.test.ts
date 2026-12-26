@@ -344,14 +344,14 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ["bot bubble", row(bot(0, START, [text("seen")]))],
     ["person's message", row(person(0, START))],
   ])(
-    "counts exactly when a seen %s follows the only row not loaded",
+    "keeps a gap unknown when a seen %s follows the only row not loaded",
     (_label, seen) => {
       const marks = courierThreadMarks(
         [NOT_LOADED, seen, unseenReply],
         SEEN_ONE_MINUTE_IN,
       );
 
-      expect(marks.unreadMore).toBe(false);
+      expect(marks.unreadMore).toBe(true);
     },
   );
 

@@ -11,7 +11,12 @@ import {
   type TileIdentity,
 } from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
-import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findFixedPane,
+  findPaneById,
+  removePaneFromTree,
+} from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import {
@@ -23,7 +28,6 @@ import {
   tileCategoryOf,
   type ExplicitTilePlacement,
   type MobileTileOpenSlots,
-  type OneChatOpen,
   type TileOpenGesture,
   type TileOpenIntent,
   type TileOpenMode,
@@ -131,6 +135,15 @@ function emptyPaneId(canvas: EpicCanvasState): string | null {
     firstId ??= pane.id;
   }
   return firstId;
+}
+
+/** The canvas a new tile is placed on: all but its fixed pane. */
+function withoutFixedPane(canvas: EpicCanvasState): EpicCanvasState {
+  const { root, sizesByGroupId } = canvas;
+  const fixed = findFixedPane(root);
+  if (root === null || fixed === null) return canvas;
+  const rest = removePaneFromTree({ root, sizesByGroupId }, fixed.id);
+  return { ...canvas, root: rest?.root ?? null };
 }
 
 /** The pane an unanchored open lands in: the active one, else the first. */
@@ -407,48 +420,6 @@ function resolveDedupeHit(args: {
   };
 }
 
-/**
- * An open on a screen of one chat. The chat is the only tile of the canvas, so
- * an open of it never splits or adds a second view.
- */
-function resolveOneChatPlan(
-  open: OneChatOpen,
-  intent: TileOpenIntent,
-  canvas: EpicCanvasState,
-  tabId: string,
-): TileOpenPlan {
-  switch (open) {
-    case "modal":
-      return { kind: "show-in-modal", tabId };
-    case "float":
-      return { kind: "pip", tabId };
-    case "nothing":
-      return { kind: "noop" };
-    case "chat": {
-      const held = openTileHit(
-        { ...intent, dedupe: true, modifiers: null },
-        canvas,
-      );
-      if (held === null) {
-        return {
-          kind: "open-in-pane",
-          tabId,
-          paneId: anchorPaneId(canvas),
-          mode: "permanent",
-          index: null,
-        };
-      }
-      return {
-        kind: "focus-existing",
-        tabId,
-        paneId: held.pane.id,
-        instanceId: held.instanceId,
-        promote: held.pane.previewTabId === held.instanceId,
-      };
-    }
-  }
-}
-
 export function resolveTileOpen(input: {
   readonly intent: TileOpenIntent;
   readonly settings: TilePlacementSettings;
@@ -457,8 +428,6 @@ export function resolveTileOpen(input: {
   readonly singleTileViewport: boolean;
   /** `null` unless the phone shell has room for two tiles. */
   readonly mobileSlots: MobileTileOpenSlots | null;
-  /** `null` for every task but the assistant's, whose screen is one chat. */
-  readonly oneChat: OneChatOpen | null;
 }): TileOpenPlan {
   const { canvas, intent, mobileSlots, settings, singleTileViewport } = input;
 
@@ -468,16 +437,9 @@ export function resolveTileOpen(input: {
       ? intent.target.tabId
       : input.resolveTargetTabForEpic(intent.target.epicId);
 
-  // Before the dedupe, which would focus a tile the one-chat screen never
-  // draws.
-  if (input.oneChat !== null) {
-    return addressHeldByOtherOwner(intent, canvas)
-      ? { kind: "noop" }
-      : resolveOneChatPlan(input.oneChat, intent, canvas, tabId);
-  }
-
   const modifiers = intent.modifiers ?? NO_MODIFIERS;
-  const beside = anchoredBeside(intent.placement, canvas);
+  const placeable = withoutFixedPane(canvas);
+  const beside = anchoredBeside(intent.placement, placeable);
   const category: TilePlacementCategory =
     intent.placement?.kind === "beside"
       ? intent.placement.category
@@ -545,14 +507,14 @@ export function resolveTileOpen(input: {
     return {
       kind: "open-in-pane",
       tabId,
-      paneId: affinityPaneId(canvas, category) ?? anchorPaneId(canvas),
+      paneId: affinityPaneId(placeable, category) ?? anchorPaneId(placeable),
       mode,
       index: null,
     };
   }
 
   return resolveConfiguredPlan({
-    canvas,
+    canvas: placeable,
     settings,
     category,
     modifiers,

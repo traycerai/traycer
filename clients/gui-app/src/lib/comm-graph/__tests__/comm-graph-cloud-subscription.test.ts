@@ -698,6 +698,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
       playing: false,
       returnCursor: null,
       speed: 1,
+      jumps: 0,
     });
 
     handlers.onEvent(

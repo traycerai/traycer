@@ -103,6 +103,7 @@ vi.mock("@/hooks/ui/use-installed-app-level2-form", () => ({
       : null,
 }));
 
+const NONE_DRAWN: ReadonlySet<string> = new Set();
 const EPIC_ID = "epic-bots";
 const CHAT_ID = "c-bot";
 
@@ -922,7 +923,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
       failedHostIds: [HOST_A],
     });
     const { result: taskFailedCount } = renderHook(
-      () => useOpenTaskFailedCount(EPIC_ID),
+      () => useOpenTaskFailedCount(EPIC_ID, NONE_DRAWN),
       {
         wrapper: (props: { readonly children: ReactNode }) => (
           <NotificationIndicatorsContext.Provider value={indicators}>
@@ -1100,11 +1101,40 @@ describe("a task's count of failed conversations", () => {
     );
   }
 
+  it("leaves out the failed bot and thread that a row of their own shows", () => {
+    warmEpic(EPIC_ID, [
+      bot(CHAT_ID, HOST_A),
+      bot(OTHER_BOT_ID, HOST_A),
+      chatProjection(THREAD_ID, {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: HOST_A,
+        firstMessageAt: 5,
+      }),
+    ]);
+    answer([
+      failureOf(CHAT_ID, null),
+      failureOf(OTHER_BOT_ID, null),
+      failureOf(THREAD_ID, null),
+    ]);
+    const drawn: ReadonlySet<string> = new Set([CHAT_ID, THREAD_ID]);
+
+    const { result } = renderHook(
+      () => useOpenTaskFailedCount(EPIC_ID, drawn),
+      { wrapper: TaskScope },
+    );
+
+    expect(result.current).toBe(1);
+  });
+
   it("counts a failure as it comes and stops once it is read", () => {
     warmEpic(EPIC_ID, [bot(CHAT_ID, HOST_A)]);
-    const { result } = renderHook(() => useOpenTaskFailedCount(EPIC_ID), {
-      wrapper: TaskScope,
-    });
+    const { result } = renderHook(
+      () => useOpenTaskFailedCount(EPIC_ID, NONE_DRAWN),
+      {
+        wrapper: TaskScope,
+      },
+    );
     expect(result.current).toBe(0);
 
     answer([failureOf(CHAT_ID, null)]);
@@ -1121,7 +1151,7 @@ describe("a task's count of failed conversations", () => {
     const { result } = renderHook(
       () => {
         renders += 1;
-        return useOpenTaskFailedCount(EPIC_ID);
+        return useOpenTaskFailedCount(EPIC_ID, NONE_DRAWN);
       },
       { wrapper: TaskScope },
     );
@@ -1191,7 +1221,7 @@ describe("a task's count of failed conversations", () => {
       const { result } = renderHook(
         () => ({
           summaries: useOpenTaskBotSummaries(EPIC_ID),
-          count: useOpenTaskFailedCount(EPIC_ID),
+          count: useOpenTaskFailedCount(EPIC_ID, NONE_DRAWN),
         }),
         { wrapper: TaskScope },
       );
@@ -1216,7 +1246,7 @@ describe("a task's count of failed conversations", () => {
     const panel = renderHook(
       () => ({
         summaries: useOpenTaskBotSummaries(EPIC_ID),
-        count: useOpenTaskFailedCount(EPIC_ID),
+        count: useOpenTaskFailedCount(EPIC_ID, NONE_DRAWN),
       }),
       { wrapper: TaskScope },
     );

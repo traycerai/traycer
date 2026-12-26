@@ -38,7 +38,7 @@ import {
   ownTab,
 } from "@/components/factory-dashboard/__tests__/dashboard-host-fixture";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import type {
   UsageSummaryRequest,
   UsageSummaryResponse,
@@ -195,7 +195,7 @@ export function charge(dollars: readonly number[]): void {
 }
 
 function chargesAnswer(request: HostSandboxUsageSummaryRequest) {
-  return taskSandboxUsageAnswer(request, {
+  return sandboxUsageAnswer(request, {
     window: { fromAtMs: 0, toAtMs: 1 },
     coverage: "complete",
     sandboxes: host.charges.map((dollars) => ({

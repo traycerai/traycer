@@ -118,6 +118,7 @@ const fixture = vi.hoisted(() => ({
     | ((
         input: BrowserViewEnsureTab,
         webContents: { readonly session: object },
+        isWanted: () => boolean,
       ) => Promise<BrowserStorageState | null>)
     | null,
 }));
@@ -431,6 +432,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
         },
       },
       { session: remoteSession },
+      () => true,
     );
 
     expect(seeded).not.toBeNull();
@@ -475,6 +477,7 @@ describe("browser-view-ipc wrapObservedRemoteSeedSession self-seed suppression (
         },
       },
       { session: remoteSession },
+      () => true,
     );
     await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
     expect(deltas).toEqual([]);

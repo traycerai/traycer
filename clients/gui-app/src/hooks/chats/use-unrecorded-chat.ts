@@ -7,18 +7,13 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import {
   useCourierViewChoice,
   useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import { chatOldHistoryKey } from "@/stores/epics/open-epic/projection-helpers";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-/**
- * The most a loaded transcript waits for the list's answer. Short, since a
- * later answer moves nothing on screen.
- */
-const ANSWER_WAIT_MS = 2_000;
 
 /** What a chat is and what its history holds. */
 export type StatedChat = Pick<
@@ -63,7 +58,7 @@ export function useUnrecordedChat(chat: OpenChat): {
     isOthers(ownerUserId, viewerUserId);
   const late = useLoadDeadline(
     asked && snapshotLoaded ? chatId : null,
-    ANSWER_WAIT_MS,
+    CHAT_ANSWER_WAIT_MS,
   );
   const awaited = asked && !late;
   const drawnNow = snapshotLoaded && !awaited;

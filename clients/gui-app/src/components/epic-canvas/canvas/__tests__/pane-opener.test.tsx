@@ -16,6 +16,7 @@
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -187,6 +188,7 @@ import {
   requestPaneOpenerFocus,
   resetPaneOpenerFocusForTests,
 } from "@/lib/canvas/focus-pane-opener";
+import { setLandingHeld } from "@/stores/epics/canvas/held-landing-store";
 
 afterEach(() => {
   cleanup();
@@ -209,6 +211,27 @@ describe("PaneOpener", () => {
     expect(screen.getByTestId("pane-opener")).not.toBeNull();
     expect(screen.getByText("Open Leaf")).not.toBeNull();
     expect(screen.getByText("Category")).not.toBeNull();
+  });
+
+  it("shows that it is loading, not the opener, while its tab's landing is held", () => {
+    setLandingHeld("tab-held", true);
+    render(
+      <PaneOpener
+        epicId="epic-1"
+        tabId="tab-held"
+        groupId="group-held"
+        active={false}
+      />,
+    );
+
+    expect(screen.getByTestId("canvas-skeleton")).not.toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByText("Open Leaf")).toBeNull();
+
+    act(() => setLandingHeld("tab-held", false));
+
+    expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
+    expect(searchInput()).not.toBeNull();
   });
 
   it("fuzzy-finds deleted artifacts when recovery is available", () => {
