@@ -7,12 +7,7 @@ type RenameEditor =
 
 const CLOSED: RenameEditor = { state: "closed" };
 
-/**
- * Whether a row's rename editor is open. It closes as the rename is sent, and
- * opens again on that draft if the write is refused. An editor opened or
- * ended since then is left as it is.
- */
-export function useRenameEditor(): {
+export interface RenameEditorControl {
   readonly isOpen: boolean;
   /** Closed, with its rename still out. The row must stay to take it back. */
   readonly isSent: boolean;
@@ -21,7 +16,14 @@ export function useRenameEditor(): {
   readonly setOpen: (open: boolean) => void;
   /** Closes the editor. The caller reports how its write ended. */
   readonly send: (draft: string) => (refused: boolean) => void;
-} {
+}
+
+/**
+ * Whether a rename editor is open. It closes as the rename is sent, and opens
+ * again on that draft if the write is refused. An editor opened or ended since
+ * then is left as it is.
+ */
+export function useRenameEditor(): RenameEditorControl {
   const [editor, setEditor] = useState<RenameEditor>(CLOSED);
   const setOpen = useCallback(
     (open: boolean) =>

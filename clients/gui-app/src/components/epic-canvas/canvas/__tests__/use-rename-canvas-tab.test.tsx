@@ -386,7 +386,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "  Trimmed title  ");
+      result.current(artifactTile(id), "  Trimmed title  ", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -437,7 +437,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "Failed rename");
+      result.current(artifactTile(id), "Failed rename", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -481,7 +481,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "Unmount-race rename");
+      result.current(artifactTile(id), "Unmount-race rename", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -515,7 +515,7 @@ describe("useRenameCanvasTab", () => {
         value: "New spec",
         canEdit: true,
         isBlocked: () => readWriteFieldBusy(handle, "rename", id),
-        onCommit: (value) => rename(artifactTile(id), value),
+        onCommit: (value) => rename(artifactTile(id), value, null),
       });
       return (
         <>
@@ -524,7 +524,7 @@ describe("useRenameCanvasTab", () => {
           </button>
           <button
             type="button"
-            onClick={() => rename(artifactTile(id), "First")}
+            onClick={() => rename(artifactTile(id), "First", null)}
           >
             Save from another tab
           </button>
@@ -581,7 +581,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(chatTile(chatId), "New chat name");
+      result.current(chatTile(chatId), "New chat name", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -607,7 +607,7 @@ describe("useRenameCanvasTab", () => {
       useRenameCanvasTab(EPIC_ID, VIEW_TAB_ID),
     );
     await act(async () => {
-      result.current(chatTile(chatId), "New chat name");
+      result.current(chatTile(chatId), "New chat name", null);
       await handle.flush();
     });
     await act(async () => {
@@ -700,8 +700,8 @@ describe("useRenameCanvasTab", () => {
     // projection does not match), so both `mutateAsync` calls fire
     // synchronously within this `act`.
     act(() => {
-      result.current(crossHostTile, "First");
-      result.current(crossHostTile, "Second");
+      result.current(crossHostTile, "First", null);
+      result.current(crossHostTile, "Second", null);
     });
 
     expect(mocks.chatCalls).toEqual([
@@ -757,7 +757,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(terminalTile("session-1"), "New terminal name");
+      result.current(terminalTile("session-1"), "New terminal name", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -792,7 +792,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "New spec title");
+      result.current(artifactTile(id), "New spec title", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -826,7 +826,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "Rejected title");
+      result.current(artifactTile(id), "Rejected title", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -860,8 +860,8 @@ describe("useRenameCanvasTab", () => {
     );
     try {
       await act(async () => {
-        result.current(artifactTile(id), "B");
-        result.current(artifactTile(id), "C");
+        result.current(artifactTile(id), "B", null);
+        result.current(artifactTile(id), "C", null);
         await handle.flush();
       });
       expect(mocks.artifactCalls).toEqual([{ artifactId: id, title: "B" }]);
@@ -892,9 +892,9 @@ describe("useRenameCanvasTab", () => {
 
     try {
       await act(async () => {
-        first.result.current(artifactTile(id), "First title");
+        first.result.current(artifactTile(id), "First title", null);
         await handle.flush();
-        second.result.current(artifactTile(id), "Second title");
+        second.result.current(artifactTile(id), "Second title", null);
         await handle.flush();
       });
 
@@ -950,11 +950,11 @@ describe("useRenameCanvasTab", () => {
     try {
       mocks.settleAs = "error";
       await act(async () => {
-        result.current(artifactTile(id), "B");
+        result.current(artifactTile(id), "B", null);
         await handle.flush();
       });
       await act(async () => {
-        result.current(artifactTile(id), "C");
+        result.current(artifactTile(id), "C", null);
         await handle.flush();
         mocks.pendingSettles[0]?.();
         await handle.flush();
@@ -964,7 +964,7 @@ describe("useRenameCanvasTab", () => {
 
       mocks.settleAs = "success";
       await act(async () => {
-        result.current(artifactTile(id), "C");
+        result.current(artifactTile(id), "C", null);
         await handle.flush();
         mocks.pendingSettles[1]?.();
         await handle.flush();
@@ -1006,7 +1006,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "B");
+      result.current(artifactTile(id), "B", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -1039,7 +1039,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "C");
+      result.current(artifactTile(id), "C", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -1079,7 +1079,7 @@ describe("useRenameCanvasTab", () => {
     try {
       // The commit is a round trip through the worker's queue and bridge.
       await act(async () => {
-        result.current(artifactTile(id), "B");
+        result.current(artifactTile(id), "B", null);
         await handle.flush();
       });
       await act(async () => {
@@ -1130,7 +1130,7 @@ describe("useRenameCanvasTab", () => {
     );
     try {
       await act(async () => {
-        result.current(artifactTile(id), "First title");
+        result.current(artifactTile(id), "First title", null);
         await handle.flush();
       });
       await act(async () => handle.flush());
@@ -1164,7 +1164,7 @@ describe("useRenameCanvasTab", () => {
       });
 
       await act(async () => {
-        result.current(artifactTile(id), "Second title");
+        result.current(artifactTile(id), "Second title", null);
         await handle.flush();
       });
       expect(mocks.artifactCalls).toHaveLength(1);
@@ -1178,7 +1178,7 @@ describe("useRenameCanvasTab", () => {
       });
 
       await act(async () => {
-        result.current(artifactTile(id), "Second title");
+        result.current(artifactTile(id), "Second title", null);
         await handle.flush();
       });
       await waitFor(() => {
@@ -1249,7 +1249,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "B");
+      result.current(artifactTile(id), "B", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->
@@ -1328,7 +1328,7 @@ describe("useRenameCanvasTab", () => {
       // NOT awaited: the hook's callback is DECLARED void-returning, so
       // awaiting it is awaiting a non-promise. The work it starts is
       // driven by the pipe below instead.
-      result.current(artifactTile(id), "B");
+      result.current(artifactTile(id), "B", null);
       await handle.flush();
     });
     // The write command travels store -> worker queue ->

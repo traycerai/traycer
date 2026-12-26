@@ -26,6 +26,7 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
+import type { ArtifactRenameSettled } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
@@ -57,7 +58,11 @@ export interface TabStripContextMenuProps {
    * the rename is committed (Enter / blur), not by the menu itself - the menu
    * only triggers `onEditTitle` to enter edit mode.
    */
-  readonly onRename: (tab: EpicCanvasTileRef, title: string) => void;
+  readonly onRename: (
+    tab: EpicCanvasTileRef,
+    title: string,
+    onArtifactSettled: ArtifactRenameSettled,
+  ) => void;
   /** Whether this tab kind can be renamed (chat / artifact / terminal). */
   readonly canRename: boolean;
   /** Switches the tab title into the inline editable input. */

@@ -2,10 +2,6 @@ import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-re
 import { useHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  readWriteFieldBusy,
-  useWriteFieldBusy,
-} from "@/hooks/epic/use-write-field-busy";
 import { useBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
@@ -85,6 +81,7 @@ import {
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
+import { useTabRenameEditor } from "./use-rename-canvas-tab";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -939,16 +936,15 @@ function TerminalTabItem(
 }
 
 function useTabRenameAvailability(tab: EpicCanvasTileRef) {
-  const handle = useMaybeOpenEpicHandle();
-  const artifactId =
-    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
-  const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
+  const { startBlocked, ...rename } = useTabRenameEditor(
+    isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null,
+  );
   // A chat tab's rename is sent to the tab's host: while that computer cannot
   // take it, the title opens no editor, as the row's Rename is disabled.
   const hostCannotTake = useHostCannotTakeWrite(tabHostId(tab));
   return {
-    renameBlocked: titleBusy || (tab.type === "chat" && hostCannotTake),
-    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+    ...rename,
+    renameBlocked: startBlocked || (tab.type === "chat" && hostCannotTake),
   };
 }
 
@@ -1009,7 +1005,8 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
-  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
+  const { editor, renameBlocked, isBlocked, send } =
+    useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -1024,13 +1021,14 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(tab, next);
+    onRename(tab, next, send(next));
   };
   const rename = useInlineRename({
     value: displayTitle,
     canEdit: canRename && !renameBlocked,
-    isBlocked: isBusyNow,
+    isBlocked,
     onCommit: handleRename,
+    editor,
   });
   return {
     displayTitle,

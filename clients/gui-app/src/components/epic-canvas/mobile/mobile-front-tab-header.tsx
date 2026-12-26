@@ -105,8 +105,8 @@ function FrontTabButton(props: {
 }): ReactNode {
   const { title } = props;
   const rename = useTileTitleRename(props);
+  const { isOpen: editing, refusedDraft, setOpen } = rename.editor;
   const [menuOpen, setMenuOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
   // A press that began on the name while the menu was shut. The open menu
   // takes the page's presses, so a click with none before it is the one that
   // shut the menu, and must not open it again.
@@ -114,7 +114,7 @@ function FrontTabButton(props: {
   const longPress = useLongPress({
     onLongPress: () => {
       setMenuOpen(false);
-      setEditing(true);
+      setOpen(true);
     },
     disabled: !rename.editable || editing,
     acceptsMouse: true,
@@ -127,9 +127,11 @@ function FrontTabButton(props: {
         {icon}
         <InlineTitleInput
           value={title}
+          draft={refusedDraft}
           onCommit={rename.commit}
+          isBlocked={rename.isBlocked}
           onEnd={() => {
-            setEditing(false);
+            setOpen(false);
           }}
           inputLabel="Tab title"
           testId="mobile-front-tab-title"

@@ -270,12 +270,14 @@ function MobileTileTitleField(props: {
   readonly terminalHostClient: HostClient<HostRpcRegistry> | null;
   readonly className: string;
 }) {
-  const { editable, commit } = useTileTitleRename(props);
+  const { editable, commit, editor, isBlocked } = useTileTitleRename(props);
   return (
     <InlineTitleField
       value={props.title}
       editable={editable}
       onCommit={commit}
+      isBlocked={isBlocked}
+      editor={editor}
       inputLabel="Tab title"
       testId="mobile-current-tile-title"
       className={props.className}

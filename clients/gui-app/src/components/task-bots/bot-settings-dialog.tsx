@@ -977,6 +977,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               hostId,
             },
             trimmedName,
+            null,
           ),
       });
     }
