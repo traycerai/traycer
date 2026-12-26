@@ -534,6 +534,55 @@ it.each([
   },
 );
 
+it("maps a caret across shared opposite-end additions with one separator", () => {
+  const base = textDoc("old ");
+  const front = textDoc("please new ");
+  const today = textDoc("new today ");
+
+  const frontWriter = joinComposerEdits(base, front, caret(12), today);
+  expect(plainText(frontWriter.content)).toBe("please new today ");
+  expect(frontWriter.selection).toEqual(caret(18));
+
+  const atPrefixBoundary = joinComposerEdits(base, front, caret(11), today);
+  expect(atPrefixBoundary.selection).toEqual(caret(11));
+
+  const todayWriter = joinComposerEdits(base, today, caret(11), front);
+  expect(plainText(todayWriter.content)).toBe("please new today ");
+  expect(todayWriter.selection).toEqual(caret(18));
+});
+
+it("maps both writers around the start, interior and end of a retained multi-space separator", () => {
+  const base = textDoc("old   ");
+  const front = textDoc("please new   ");
+  const today = textDoc("new   today   ");
+  const joined = "please new   today   ";
+
+  for (const [position, mapped] of [
+    [11, 11],
+    [12, 20],
+    [13, 21],
+    [14, 22],
+  ] as const) {
+    const result = joinComposerEdits(base, front, caret(position), today);
+    expect(plainText(result.content)).toBe(joined);
+    expect(result.selection).toEqual(caret(mapped));
+  }
+
+  for (const [position, mapped] of [
+    [4, 11],
+    [5, 12],
+    [7, 14],
+    [12, 19],
+    [13, 20],
+    [14, 21],
+    [15, 22],
+  ] as const) {
+    const result = joinComposerEdits(base, today, caret(position), front);
+    expect(plainText(result.content)).toBe(joined);
+    expect(result.selection).toEqual(caret(mapped));
+  }
+});
+
 it("preserves the formatting around a shared correction with additions at opposite ends", () => {
   const marked = (text: string) =>
     doc(`<p>Reference</p><p><strong>${text}</strong></p>`);
@@ -544,4 +593,53 @@ it("preserves the formatting around a shared correction with additions at opposi
     marked("please file two"),
   );
   expect(result.content).toEqual(marked("please file two today"));
+});
+
+it.each([99, 100, 1000])(
+  "keeps only the extensions and the added word after Send for %i words",
+  (count) => {
+    const words = Array.from({ length: count }, (_, index) => `word${index}`);
+    const extended = words.map((word) => `${word}x`);
+    const base = textDoc(words.join(" "));
+
+    const middle = Math.floor(count / 2);
+    const suffixes = "x".repeat(count);
+    for (const [split, expected] of [
+      [0, "extra " + suffixes],
+      [middle, suffixes.slice(0, middle) + " extra" + suffixes.slice(middle)],
+      [count, suffixes + " extra"],
+    ] as const) {
+      const localWords = [...extended];
+      localWords.splice(split, 0, "extra");
+      const local = localWords.join(" ");
+      const result = joinComposerEdits(
+        base,
+        textDoc(local),
+        caret(local.length + 1),
+        textDoc(""),
+      );
+      expect(plainText(result.content)).toBe(expected);
+      expect(result.selection).toEqual(caret(expected.length + 1));
+    }
+  },
+);
+
+it("keeps the full edited block when one extended word is shortened", () => {
+  const words = Array.from({ length: 100 }, (_, index) => `word${index}`);
+  const localWords = words.map((word, index) =>
+    index === 22 ? "wor" : `${word}x`,
+  );
+  localWords.splice(50, 0, "extra");
+  const local = localWords.join(" ");
+
+  expect(
+    plainText(
+      joinComposerEdits(
+        textDoc(words.join(" ")),
+        textDoc(local),
+        null,
+        textDoc(""),
+      ).content,
+    ),
+  ).toBe(local);
 });
