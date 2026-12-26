@@ -3,22 +3,25 @@ import {
   useRouterState,
   type AnyRouter,
 } from "@tanstack/react-router";
-import { PendingLaunch } from "./host-boot-surface";
+import type { ReactNode } from "react";
 
-// The first match is loaded by RouterProvider itself. Keep the router
-// mounted throughout, including the commit with no matches yet.
-export function LaunchRouter({ router }: { readonly router: AnyRouter }) {
+/**
+ * The router loads its first match only once mounted, and draws nothing until
+ * then. The launch surface stays up for that gap and gives way to the whole
+ * app: the logo never shares the window with the tabs and panels.
+ */
+export function LaunchRouter(props: {
+  readonly router: AnyRouter;
+  readonly launchSurface: ReactNode;
+}) {
+  const { router, launchSurface } = props;
   const starting = useRouterState({
     router,
     select: (state) => state.matches.length === 0 && !state.resolvedLocation,
   });
   return (
     <>
-      {starting ? (
-        <div className="pointer-events-none fixed inset-0">
-          <PendingLaunch target={null} fallback={null} />
-        </div>
-      ) : null}
+      {starting ? launchSurface : null}
       <RouterProvider router={router} />
     </>
   );

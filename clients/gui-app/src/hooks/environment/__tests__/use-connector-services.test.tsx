@@ -1,5 +1,9 @@
 import "../../../../__tests__/test-browser-apis";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -692,6 +696,14 @@ describe("useConnectorServices", () => {
 });
 
 describe("useConnectorServices' reread", () => {
+  /** Runs a read until the view has heard its answer, a turn after it settles. */
+  async function heard(read: () => Promise<unknown>): Promise<void> {
+    await act(async () => {
+      await read();
+      await new Promise<void>((done) => notifyManager.schedule(done));
+    });
+  }
+
   async function drawn() {
     let served = connectorResponse("linear");
     route = (url, method) =>
@@ -715,14 +727,14 @@ describe("useConnectorServices' reread", () => {
     const { result, serve, sequence } = await drawn();
     const first = sequence();
 
-    await act(async () => {
+    await heard(async () => {
       expect(await result.current.reread()).toBe(false);
     });
     expect(connectorRequests()).toHaveLength(2);
     expect(sequence()).toBe(first);
 
     serve(connectorResponse("slack"));
-    await act(async () => {
+    await heard(async () => {
       expect(await result.current.reread()).toBe(true);
     });
     expect(result.current.data).toEqual(connectorResponse("slack"));
@@ -734,14 +746,14 @@ describe("useConnectorServices' reread", () => {
     const first = sequence();
 
     route = () => jsonResponse(503, { code: "server_error" });
-    await act(async () => {
+    await heard(async () => {
       expect(await result.current.reread()).toBe(false);
     });
     expect(result.current.isSuccess).toBe(true);
     expect(sequence()).toBe(first);
 
     route = () => jsonResponse(403, { code: "environment_action_forbidden" });
-    await act(() => result.current.reread());
+    await heard(() => result.current.reread());
     expect(result.current.isError).toBe(true);
     expect(result.current.accessRefused).toBe(true);
     expect(result.current.data).toBeUndefined();
@@ -769,12 +781,10 @@ describe("useConnectorServices' reread", () => {
 
   it("leaves a read that was asked for its new answer", async () => {
     const { result, sequence } = await drawn();
-    await act(async () => {
-      await result.current.reread();
-    });
+    await heard(() => result.current.reread());
     const kept = sequence();
 
-    await act(() => result.current.refetch());
+    await heard(() => result.current.refetch());
 
     expect(sequence()).not.toBe(kept);
   });
@@ -788,14 +798,14 @@ describe("useConnectorServices' reread", () => {
     });
     const pressed = press.execute(undefined);
 
-    await act(async () => {
+    await heard(async () => {
       expect(await result.current.reread()).toBe(false);
     });
     expect(connectorRequests()).toHaveLength(1);
 
     work.resolve();
     await pressed;
-    await act(() => result.current.reread());
+    await heard(() => result.current.reread());
     expect(connectorRequests()).toHaveLength(2);
   });
 });

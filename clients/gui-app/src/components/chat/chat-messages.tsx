@@ -337,6 +337,12 @@ import type { CourierExchangePeers } from "@/components/courier/courier-bot-exch
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import {
+  failureAtEnd,
+  FailureAtEndContext,
+  holdsTranscriptEnd,
+  joinFailuresAcrossRows,
+} from "@/components/courier/courier-failures";
+import {
   joinIncidentsAcrossRows,
   newestIncidentNews,
 } from "@/components/courier/courier-incidents";
@@ -3763,8 +3769,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       adjacent(earlier, later);
     const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
     return {
-      renderedMessages: joinIncidentsAcrossRows(
-        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
+      renderedMessages: joinFailuresAcrossRows(
+        joinIncidentsAcrossRows(
+          joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
+          adjacentNow,
+        ),
         adjacentNow,
       ),
       movedSandboxes: sandboxesJoined.moved,
@@ -4154,6 +4163,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const rowSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
   const connectionNotes = useNewestConnectionNotes(messages, transcriptWindow);
+  const failureEnd = useMemo(
+    () =>
+      courierSkin && holdsTranscriptEnd(messages, transcriptWindow)
+        ? failureAtEnd(renderedMessages)
+        : null,
+    [courierSkin, messages, renderedMessages, transcriptWindow],
+  );
   // The slice of the chat the list holds (`transcript-row-slice.ts`): bounded
   // by the browser's height cap, which a long chat's rows exceed. The mount
   // seats it around the restored row, or at the tail.
@@ -9749,7 +9765,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const usedDrawnScreen = useRef(false);
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
-  // `joinIncidentsAcrossRows` /
+  // `joinIncidentsAcrossRows` / `joinFailuresAcrossRows` /
   // `withoutHiddenRequestAnswers`), `listRows` keeps the same keys so
   // LegendList fires no viewability callback. Re-publish the extended visible
   // range from the committed list's current buffered bounds (or remapped
@@ -10311,7 +10327,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const transcript = (
     <NewestConnectionNotesContext value={connectionNotes}>
-      {timeline}
+      <FailureAtEndContext value={failureEnd}>{timeline}</FailureAtEndContext>
     </NewestConnectionNotesContext>
   );
 

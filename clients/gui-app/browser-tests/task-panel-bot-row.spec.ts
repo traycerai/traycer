@@ -236,7 +236,7 @@ test('Tab reaches the idle bot\'s open control, then its "…"', async () => {
   );
 });
 
-test("a failed bot's row carries the Failed ping beside its resting words, with no time of its own, and opens the bot", async () => {
+test("a failed bot's row carries the Failed ping in place of Idle and its time, and opens the bot", async () => {
   const page = getPage();
   const testInfo = test.info();
   const row = rowOf(page, FAILED_BOT_ID);
@@ -245,8 +245,8 @@ test("a failed bot's row carries the Failed ping beside its resting words, with 
   await expect(ping).toBeVisible();
   await expect(ping).toHaveAttribute("data-ping-count", "1");
   await expect(ping.locator(".sr-only")).toHaveText("Failed");
-  await expect(row.getByTestId("bot-activity-word")).toHaveText("Idle");
-  await expect(row.getByTestId("bot-activity-time")).toHaveText(/^\u00b7 \S/);
+  await expect(row.getByTestId("bot-activity-word")).toHaveCount(0);
+  await expect(row.getByTestId("bot-activity-time")).toHaveCount(0);
   await expect(row).not.toContainText("Stopped");
   await expect(row).not.toContainText("Failed \u00b7");
   const look = await ping.locator("[aria-hidden]").evaluate((node) => {

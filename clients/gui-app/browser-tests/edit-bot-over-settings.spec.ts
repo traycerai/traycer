@@ -173,12 +173,12 @@ const SIZES = [
   { name: "on a phone", width: 390, height: 844, hasTouch: true },
 ] as const;
 
-/** The app as it is on Home, or on the bot's task, with Settings then opened. */
+/** The app as it is on the Start Page, or on the bot's task, with Settings then opened. */
 async function openSettingsFromApp(
   page: Page,
-  behind: "home" | "task",
+  behind: "landing" | "task",
 ): Promise<Locator> {
-  await page.goto(`${fixture("edit-bot-over-settings")}?start=home`);
+  await page.goto(`${fixture("edit-bot-over-settings")}?start=landing`);
   await page.waitForFunction("window.__editBotOverSettings !== undefined");
   if (behind === "task") {
     await page.evaluate("window.__editBotOverSettings.openTask()");
@@ -219,10 +219,10 @@ for (const size of SIZES) {
       hasTouch: size.hasTouch,
     });
 
-    test("Ask in chat from Home ends on the bot's chat, its request written", async ({
+    test("Ask in chat from the Start Page ends on the bot's chat, its request written", async ({
       page,
     }, testInfo) => {
-      const row = await openSettingsFromApp(page, "home");
+      const row = await openSettingsFromApp(page, "landing");
 
       await askInChat(page, row);
 
@@ -233,10 +233,10 @@ for (const size of SIZES) {
       });
     });
 
-    test("a Listening link from Home ends on that chat in the task", async ({
+    test("a Listening link from the Start Page ends on that chat in the task", async ({
       page,
     }) => {
-      const row = await openSettingsFromApp(page, "home");
+      const row = await openSettingsFromApp(page, "landing");
       await editBot(page, row);
       await botWindow(page).getByRole("tab", { name: "Channels" }).click();
       await botWindow(page)

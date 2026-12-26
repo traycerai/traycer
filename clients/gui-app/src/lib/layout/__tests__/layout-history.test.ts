@@ -147,7 +147,7 @@ describe("rebasing the entry snapshot on an external write", () => {
       ...previous,
       overrides: {
         mic: { shown: "hidden" },
-        homeTab: { shown: "shown" },
+        timestamps: { shown: "hidden" },
       },
     };
 
@@ -155,7 +155,7 @@ describe("rebasing the entry snapshot on an external write", () => {
 
     expect(rebased.overrides).toEqual({
       model: { style: "bars" },
-      homeTab: { shown: "shown" },
+      timestamps: { shown: "hidden" },
     });
   });
 

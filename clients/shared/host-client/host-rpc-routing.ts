@@ -1192,6 +1192,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "pr.subscribeDetail": "target-host",
   "pr.subscribeListForEpic": "target-host",
   "providers.changed": "target-host",
+  "providers.mcpRemoteLogin": "target-host",
   "resources.subscribe": "target-host",
   "sandboxSetup.subscribe": "target-host",
   "sessionImport.run": "target-host",

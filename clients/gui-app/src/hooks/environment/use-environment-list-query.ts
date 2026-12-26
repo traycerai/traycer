@@ -28,7 +28,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import { useAttendedPaneWhile } from "@/hooks/ui/use-window-attended";
-import { compareAscending } from "@/lib/home-focus/focus-identity";
+import { compareAscending } from "@/lib/compare-ascending";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";

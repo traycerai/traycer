@@ -3,6 +3,11 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  failedRowAt,
+  rateLimit,
+  settledRow,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
@@ -70,6 +75,22 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
       cardTimeUnder({ ...decided, request: stampOf("request-1", null, null) }),
     ).toBeNull();
   });
+
+  it.each(["notice first", "error first"])(
+    "draws none under a failure routing could not save, written %s",
+    (order) => {
+      const failed = settledRow(failedRowAt(1, 0, rateLimit(1)), 1);
+      const segments =
+        order === "notice first"
+          ? failed.segments
+          : failed.segments.toReversed();
+      const { cardRunTime } = courierThreadMarks(
+        [row({ ...failed, segments })],
+        CONTEXT,
+      );
+      expect(cardRunTime.size).toBe(0);
+    },
+  );
 
   it("keeps the run's own time under an approval without a request, an interview and any other card", () => {
     const interview: MessageSegment = {

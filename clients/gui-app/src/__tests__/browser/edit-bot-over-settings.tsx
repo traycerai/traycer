@@ -93,8 +93,8 @@ import "@/index.css";
  * the connector list's fake cloud, and the bot's real window over it, holding
  * its task's session. Slack and Sentry are connected and one bot uses both. The
  * app is loaded on Settings, so the bot's task was never on screen: the
- * computer lists its chats once somebody asks. With `?start=home` it is loaded
- * on Home instead, and the spec opens Settings, or first the task's own tab.
+ * computer lists its chats once somebody asks. With `?start=landing` it is loaded
+ * on the Start Page instead, and the spec opens Settings, or first the task's own tab.
  * The bot also listens in one Slack channel, whose messages a thread of its
  * gets. With `?sentry=off` Sentry isn't connected at the start. The task's
  * surface stays mounted, hidden, once shown, as the app keeps an open tab, and
@@ -498,7 +498,7 @@ const router = createRouter({
     createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
-      component: () => <p className="p-4 text-foreground">Home</p>,
+      component: () => <p className="p-4 text-foreground">Start Page</p>,
     }),
     createRoute({
       getParentRoute: () => rootRoute,
@@ -519,7 +519,7 @@ const router = createRouter({
   ]),
   history: createMemoryHistory({
     initialEntries: [
-      query.get("start") === "home" ? "/" : "/settings/mcp-servers",
+      query.get("start") === "landing" ? "/" : "/settings/mcp-servers",
     ],
   }),
 });

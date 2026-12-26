@@ -868,7 +868,7 @@ function FilterButton(props: {
   );
 }
 
-/** The task the window shows, `null` on Home or any other surface. */
+/** The task the window shows, `null` outside a task. */
 function useOpenTaskId(): string | null {
   const tabId = useTabsStore((state) => {
     const focused = selectHostFocusedRef(state);

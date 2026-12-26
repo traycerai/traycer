@@ -120,7 +120,7 @@ export function navigateToSettingsAnchor(
 }
 
 /**
- * Move the Settings surface to Customization's Layout tab AND say where on
+ * Move the Settings surface to Appearance's Layout tab AND say where on
  * it to land: a region's row, or an area.
  *
  * The companion to {@link navigateToSettingsAnchor}, for the places no anchor

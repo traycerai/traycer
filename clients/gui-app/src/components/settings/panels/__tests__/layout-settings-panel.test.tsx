@@ -892,23 +892,6 @@ describe("Settings - Layout", () => {
     expect(useLayoutEditorStore.getState().selected).toBeNull();
   });
 
-  it("gives a non-disclosing row no aria-pressed here, and a click on it does nothing (item C)", async () => {
-    // Home tab has no disclosure at all (`rows: []`) - in the editor its label
-    // button selects it (`onSelectRow`), but this page passes `onSelectRow={null}`,
-    // so the same button here is inert and never claims to be a toggle.
-    const user = userEvent.setup();
-    renderPanel();
-    await goToSurfaceTab(user, "topBar");
-
-    const button = within(row("homeTab")).getByRole("button");
-    expect(button.hasAttribute("aria-pressed")).toBe(false);
-
-    await user.click(button);
-
-    expect(button.hasAttribute("aria-pressed")).toBe(false);
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
-  });
-
   it("picks the area an editor exit lands on, with no row touched (5.3)", () => {
     publishSettingsSurface(() => undefined);
     renderPanel();
@@ -1083,8 +1066,7 @@ describe("Settings - Layout", () => {
       setPhoneLayoutOnly(true);
       const user = userEvent.setup();
       renderPanel();
-      await goToSurfaceTab(user, "topBar");
-
+      expect(screen.queryByRole("tab", { name: /^Task tabs/ })).toBeNull();
       expect(
         screen.queryByRole("radiogroup", { name: "Tab placement" }),
       ).toBeNull();
@@ -1101,9 +1083,6 @@ describe("Settings - Layout", () => {
         "The editor needs a wider window",
       );
 
-      // Each of the rest lives on a different tab, so it has to be checked on
-      // ITS tab - on topBar's it would read as absent whether or not the
-      // mobile-app guard withheld it.
       await goToSurfaceTab(user, "sidebar");
       expect(
         screen.queryByRole("radiogroup", { name: "Sidebar side" }),
@@ -1123,21 +1102,6 @@ describe("Settings - Layout", () => {
       expect(
         screen.queryByRole("radiogroup", { name: "Minimap side" }),
       ).toBeNull();
-    });
-
-    it("says what the Home tab still decides on a phone, which has no tab strip", async () => {
-      setPhoneLayoutOnly(true);
-      const user = userEvent.setup();
-      renderPanel();
-      await goToSurfaceTab(user, "topBar");
-      const row = surface("topBar").querySelector(
-        '[data-sortable-id="homeTab"]',
-      );
-      if (!(row instanceof HTMLElement)) throw new Error("no Home tab row");
-
-      await user.click(within(row).getByRole("button", { name: /^Home tab/ }));
-
-      expect(row.textContent).toContain("Adds Home to the menu");
     });
 
     it.each(["vertical tabs", "side tabs"])(
@@ -1475,7 +1439,7 @@ describe("Settings - Layout", () => {
       const options = screen.getAllByRole("option");
       expect(options.map((option) => option.textContent)).toEqual([
         "Layout presetsHow much shows at once",
-        "Task tabsWhere tabs\u00a0sit, Home tab",
+        "Task tabsWhere tabs\u00a0sit",
         "SidebarSide, panels, their order",
         "Conversation, changedWidth, minimap, message details",
         "AgentWhen a bot’s message stands out",

@@ -41,7 +41,9 @@ async function renameAndConnect(page: Page): Promise<void> {
 }
 
 async function connectFromTask(page: Page): Promise<void> {
-  await page.goto(`${fixture("edit-bot-over-settings")}?start=home&sentry=off`);
+  await page.goto(
+    `${fixture("edit-bot-over-settings")}?start=landing&sentry=off`,
+  );
   await page.waitForFunction("window.__editBotOverSettings !== undefined");
   await page.evaluate("window.__editBotOverSettings.openTask()");
   await expect(page.locator("[data-task-view]")).toBeVisible();

@@ -155,6 +155,7 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
+  remoteMcpLogin: "runnerHost:remoteMcpLogin",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",
@@ -224,7 +225,6 @@ export const RunnerHostInvoke = {
   // unsynced-edits interception. Asked before authorizing that install.
   unsyncableWorkAcrossWindows:
     "runnerHost:appLifecycle:unsyncableWorkAcrossWindows",
-  windowsReportLaunchPanel: "runnerHost:windows:reportLaunchPanel",
   windowsList: "runnerHost:windows:list",
   windowsRequestNew: "runnerHost:windows:requestNew",
   windowsRequestFocus: "runnerHost:windows:requestFocus",

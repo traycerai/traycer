@@ -709,7 +709,6 @@ describe("MobileNavDrawer", () => {
     beforeEach(() => {
       useAuthStore.setState({ status: "signed-in" });
       useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
       testState.items = [
         historyItem({ id: "t1", title: "First task", updatedAtMs: NOW_MS }),
       ];
@@ -718,13 +717,12 @@ describe("MobileNavDrawer", () => {
       useAuthStore.setState({ status: "signed-out" });
     });
 
-    it("starts with the header's two buttons, then Home, New task and the task list", async () => {
+    it("starts with the header's two buttons, then New task and the task list", async () => {
       renderDrawer();
 
       const rows = [
         await screen.findByTestId("mobile-nav-close"),
         screen.getByTestId("mobile-notifications-button"),
-        screen.getByTestId("mobile-nav-home"),
         screen.getByTestId("mobile-nav-new-task"),
         await screen.findByTestId("mobile-nav-task-list"),
       ];
@@ -744,7 +742,6 @@ describe("MobileNavDrawer", () => {
         mountTestSelectionAuthority({ hosts: [] });
       });
 
-      expect(screen.getByTestId("mobile-nav-home")).toBeTruthy();
       expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
     });
 
@@ -1743,8 +1740,7 @@ describe("MobileNavDrawer", () => {
     });
   });
 
-  // The phone's replacement for Home's "In progress" group, which the mobile
-  // shell never mounts. The feed's order is pinned-first then `updatedAt`
+  // The feed's order is pinned-first then `updatedAt`
   // descending, and agent activity never touches `updatedAt` - so without this
   // the one task the user is watching sits wherever it last happened to be.
   describe("in-progress lift", () => {

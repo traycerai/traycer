@@ -30,6 +30,7 @@ import {
   fixtureTreeSlice,
 } from "./chat-tree-fixture-session";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { protectOwnedStartupText } from "@/lib/composer/protect-owned-startup-text";
@@ -138,6 +139,10 @@ interface UnlabelledClosedDriver {
   /** The same computer offers the migration's methods. */
   readonly runsCurrent: () => void;
   readonly sent: () => ReadonlyArray<string>;
+  /** The host's answer to an undo of this chat's edits. */
+  readonly restoreCompleted: (
+    results: ReadonlyArray<RestoreResultEntry>,
+  ) => void;
 }
 
 declare global {
@@ -1332,4 +1337,15 @@ window.__unlabelledClosed = {
     });
   },
   sent: () => [...sentFrames],
+  restoreCompleted: (results) => {
+    stream?.onRestoreCompleted({
+      kind: "restoreCompleted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      checkpointId: "checkpoint-1",
+      finishedAt: SENT_AT,
+      results: [...results],
+    });
+  },
 };

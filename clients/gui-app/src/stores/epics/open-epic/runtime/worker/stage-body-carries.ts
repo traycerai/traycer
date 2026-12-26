@@ -575,6 +575,7 @@ function nativeSequence<Placement extends BodyCarryPlacement>(
       !(source instanceof SequentialRendererCut) ||
       carry.authored === undefined ||
       carry.isCurrent?.() === false ||
+      carry.work.wasPlaced(carry.sourceBinding, source.includedLocalSequence) ||
       carry.work !== first.work ||
       carry.sourceBinding !== first.sourceBinding ||
       (last !== undefined &&
@@ -590,7 +591,7 @@ function nativeSequence<Placement extends BodyCarryPlacement>(
 function stageCarry(
   artifactId: string,
   carry: BodyCarryPlacement,
-  { candidate: doc, authority, attempt }: CarryCandidate,
+  { candidate: doc, authority, attempt, records }: CarryCandidate,
   {
     staging,
     output,
@@ -607,7 +608,10 @@ function stageCarry(
     doc,
     carry.source,
     (source, candidate, blocks) =>
-      stageArtifactBodyReplay(artifactId, candidate, source, blocks),
+      stageArtifactBodyReplay(artifactId, candidate, source, {
+        ...blocks,
+        keepAuthoredRanges: records?.opening !== undefined,
+      }),
     {
       attempt,
       readSource: (source) =>

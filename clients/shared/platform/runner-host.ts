@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { loggableIpcError } from "./desktop-state-fault";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
@@ -225,7 +229,6 @@ export interface IDeviceDictationHost {
 export type VisibleScreenKind =
   | "sign_in"
   | "onboarding"
-  | "home"
   | "new_task"
   | "task_history"
   | "tracy"
@@ -303,6 +306,9 @@ export type VisibleScreen =
  * register it through module-level globals.
  */
 export interface IRunnerHost extends SandboxSetupBuildCalls {
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   /**
    * Durable renderer-crash sink. Desktop forwards directly to its main-process
    * file logger so a dying renderer cannot lose the boundary's component stack.

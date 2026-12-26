@@ -127,6 +127,7 @@ const DIRECTORY = {
       ? null
       : (KNOWN_HOSTS.find((entry) => entry.hostId === hostId) ?? null),
   refresh: () => Promise.resolve(KNOWN_HOSTS),
+  awaitsFirstListing: () => false,
   refreshForEra: () => Promise.resolve(KNOWN_HOSTS),
   invalidateInFlightRefresh: () => undefined,
 };

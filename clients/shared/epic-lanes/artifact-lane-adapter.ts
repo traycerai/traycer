@@ -90,13 +90,15 @@ export interface ArtifactLaneStreamClient {
     docGuid: string,
     updateBytes: Uint8Array,
     placed: ArtifactPlacing | null,
-  ): void;
+    expires: number | null,
+  ): void | false;
   awareness(awarenessBytes: Uint8Array): void;
   needPublishedSeq?(docGuid: string, minPublishedSeq: number): boolean;
   needSessionRecords?(
     docGuid: string,
     requestId: string,
     sessions: readonly string[],
+    heldSince: number | undefined,
   ): boolean;
   close(): void;
 }
@@ -182,6 +184,8 @@ export interface ArtifactLaneAdapter
 export interface SessionRecordsQuestion {
   readonly docGuid: string;
   readonly sessions: readonly string[];
+  /** A saved version from before all held edits, or undefined. */
+  readonly heldSince?: number | undefined;
   readonly waitMs: number;
 }
 
@@ -498,12 +502,18 @@ export function createArtifactLaneAdapter(
     readSessionRecords({
       docGuid,
       sessions,
+      heldSince,
       waitMs,
     }): Promise<SessionRecordsAnswer> {
       const requestId = crypto.randomUUID();
       const sent =
         !finished &&
-        client?.needSessionRecords?.(docGuid, requestId, sessions) === true;
+        client?.needSessionRecords?.(
+          docGuid,
+          requestId,
+          sessions,
+          heldSince,
+        ) === true;
       if (!sent || host === null) return Promise.resolve([]);
       const { promise, resolve } =
         Promise.withResolvers<SessionRecordsAnswer>();
@@ -531,7 +541,15 @@ export function createArtifactLaneAdapter(
       }
       switch (request.kind) {
         case "apply-update":
-          active.applyUpdate(request.docGuid, request.update, request.placed);
+          if (
+            active.applyUpdate(
+              request.docGuid,
+              request.update,
+              request.placed,
+              request.placingExpires ?? null,
+            ) === false
+          )
+            return { kind: "dropped", reason: "placing-unavailable" };
           break;
         case "awareness":
           active.awareness(request.frame);

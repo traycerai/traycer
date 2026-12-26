@@ -27,7 +27,7 @@ it.each([
   { minor: 7, saved: ["published words theirs"], places: "nothing" },
   {
     minor: 6,
-    saved: ["published words theirs", "published words here"],
+    saved: ["published words theirs here"],
     places: "the word again",
   },
 ])(

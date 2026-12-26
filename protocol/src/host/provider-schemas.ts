@@ -3154,6 +3154,16 @@ export type ProvidersListRequestV1023 = z.infer<
   typeof providersListRequestSchemaV1023
 >;
 
+/** Only a scheduling hint on a scoped read. Never selects an account or requests material. */
+export const providersListRequestSchemaV1024 = lazySchema(() =>
+  providersListRequestSchemaV1023.extend({
+    waitingProfileId: z.string().min(1).optional(),
+  }),
+);
+export type ProvidersListRequestV1024 = z.infer<
+  typeof providersListRequestSchemaV1024
+>;
+
 /** Frozen 10.20 response before 10.21 added `provenance` on the provider row. */
 export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   providersListResponseSchemaV1019Preimage.extend({
@@ -3184,8 +3194,11 @@ export const providersListResponseSchemaV1022Preimage = lazySchema(() =>
   }),
 );
 // The 10.23 filter changes only the request. Keep the published 10.22 row frozen.
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1023Preimage = lazySchema(() =>
   providersListResponseSchemaV1022Preimage.clone(),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1023Preimage.clone(),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
 
