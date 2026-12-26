@@ -637,3 +637,102 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     });
   });
 });
+
+/** How much of the parked row's end stays in view, inside the (1, 4) asserted. */
+const SLIVER_PX = 2.5;
+
+/** Real wheels from the tail to `messageId`'s placeholder, seated so that only
+ *  its last `SLIVER_PX` are in view. Ranges must be held. */
+async function wheelToPlaceholderEnd(
+  page: Page,
+  messageId: string,
+): Promise<void> {
+  const read = () =>
+    page.evaluate((id) => {
+      const probe = window.__chatScrollProbe;
+      const reading = probe.readingRow()?.messageId ?? null;
+      return {
+        top: probe.rowTop(id),
+        row: probe.rowHeight?.(id) ?? null,
+        ordinal: probe.ordinalOf(id),
+        readingOrdinal: reading === null ? null : probe.ordinalOf(reading),
+      };
+    }, messageId);
+
+  await pointAtTranscript(page);
+  let at = await read();
+  // Long steps while far away, short ones once close enough not to overshoot.
+  for (let step = 0; step < MAX_WHEEL_STEPS && at.top === null; step += 1) {
+    if (at.ordinal === null || at.readingOrdinal === null)
+      throw new Error(`no ordinal on the way to ${messageId}`);
+    const rows = at.readingOrdinal - at.ordinal;
+    let size = 300;
+    if (Math.abs(rows) > 38) size = 6000;
+    else if (Math.abs(rows) > 6) size = 1500;
+    await wheel(page, [-Math.sign(rows) * size], 0);
+    await nextFrames(page, 2);
+    at = await read();
+  }
+  // One wheel by the measured error; a second takes up any re-measurement.
+  for (let step = 0; step < 2; step += 1) {
+    await settle(page, 4);
+    at = await read();
+    if (at.top === null || at.row === null)
+      throw new Error(`${messageId} is not mounted`);
+    const error = at.top + at.row.height - SLIVER_PX;
+    if (Math.abs(error) <= 1) return;
+    await wheel(page, [error], 0);
+    await nextFrames(page, 2);
+  }
+}
+
+/** The part of `messageId`'s row below the top of the pane, and its state. */
+async function rowEnd(
+  page: Page,
+  messageId: string,
+): Promise<{ readonly visible: number; readonly placeholder: boolean }> {
+  const end = await page.evaluate((id) => {
+    const probe = window.__chatScrollProbe;
+    const top = probe.rowTop(id);
+    const row = probe.rowHeight?.(id) ?? null;
+    return top === null || row === null
+      ? null
+      : { visible: top + row.height, placeholder: row.placeholder };
+  }, messageId);
+  if (end === null) throw new Error(`${messageId} is not mounted`);
+  return end;
+}
+
+test("R2: a row read by its last pixels, hydrated in place, is held through a narrow and widen", async ({
+  page,
+}) => {
+  const messageId = "assistant:turn-25";
+  await openAtRest(page, "");
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await wheelToPlaceholderEnd(page, messageId);
+
+  await settle(page, 12);
+  const cold = await rowEnd(page, messageId);
+  expect(cold.placeholder, "parked on the placeholder").toBe(true);
+  expect(cold.visible).toBeGreaterThan(1);
+  expect(cold.visible).toBeLessThan(4);
+
+  // No wheel from here on: the row hydrates under a reader who is not moving.
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  const landed = await restHydrated(page);
+  const warm = await rowEnd(page, messageId);
+  expect(warm.placeholder, "the parked row hydrated").toBe(false);
+  expect(warm.visible).toBeGreaterThan(1);
+  expect(warm.visible).toBeLessThan(4);
+  expect(landed.reading?.messageId).toBe(messageId);
+  const intent = intentOf(landed);
+
+  await withTimeline(page, async () => {
+    await narrowAndWidenBack(page);
+    await expectAtRest(
+      page,
+      intent,
+      "R2 hydrated by its end, narrow then wide",
+    );
+  });
+});
