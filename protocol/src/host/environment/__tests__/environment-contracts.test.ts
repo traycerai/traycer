@@ -11,6 +11,8 @@ import { decodeResponsePayload } from "@traycer/protocol/host-transport/remote/r
 import {
   environmentConfigurationA2aScreeningPolicyGetV10,
   environmentConfigurationA2aScreeningPolicyPutV10,
+  environmentConfigurationArtifactSharingPolicyGetV10,
+  environmentConfigurationArtifactSharingPolicyPutV10,
   ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
   environmentConfigurationRevisionV10,
   environmentConfigurationGuideGetUpgradeV10ToV11,
@@ -1239,6 +1241,38 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
       environmentId: TEAM.environmentId,
       revision: "03",
       change: { kind: "reset_guide" },
+    },
+    response: { outcome: "refused", reason: "team_only" },
+    badResponse: { outcome: "refused", reason: "denied" },
+  },
+  {
+    method: "environment.configuration.artifactSharingPolicy.get",
+    contract: environmentConfigurationArtifactSharingPolicyGetV10,
+    request: { environmentId: TEAM.environmentId },
+    badRequest: {},
+    response: {
+      enabled: true,
+      revision: "3",
+      verdict: { allowed: false, reason: "human-review" },
+    },
+    badResponse: {
+      enabled: true,
+      revision: "3",
+      verdict: { allowed: true, reason: "disabled" },
+    },
+  },
+  {
+    method: "environment.configuration.artifactSharingPolicy.put",
+    contract: environmentConfigurationArtifactSharingPolicyPutV10,
+    request: {
+      environmentId: TEAM.environmentId,
+      revision: "3",
+      enabled: false,
+    },
+    badRequest: {
+      environmentId: TEAM.environmentId,
+      revision: "03",
+      enabled: false,
     },
     response: { outcome: "refused", reason: "team_only" },
     badResponse: { outcome: "refused", reason: "denied" },

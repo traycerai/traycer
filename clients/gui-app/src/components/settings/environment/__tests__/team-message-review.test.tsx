@@ -27,13 +27,9 @@ import { useA2aReviewQueueStore } from "@/stores/a2a-review/a2a-review-queue-sto
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import type { A2aReviewScreeningStatusResponse } from "@traycer/protocol/host/a2a-review/schemas";
-import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   ConfigurationSourceContext,
@@ -45,13 +41,20 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import {
   mountSignedInTeamPage,
   personalPoolSource,
-  poolSource,
   requireTeamEnvironmentAuthnBinding,
   TEAM_TEST_VIEWER,
   requireTeamHostClient,
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import {
+  ENV_A,
+  screeningPolicyPath,
+  screeningStatusClient,
+  sharingPolicyPath,
+  teamSource,
+  writesSettled,
+} from "./team-message-review-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -59,19 +62,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
 }));
 
-// The status contract validates the id's shape.
-const ENV_A = "env_AAAAAAAAAAAAAAAAAAAAAAAAAA";
 const ENV_B = "env_BBBBBBBBBBBBBBBBBBBBBBBBBB";
 
-function teamSource(
-  role: "owner" | "admin" | "editor" | "viewer",
-): Extract<ConfigurationSource, { kind: "pool" }> {
-  const source = poolSource(role);
-  if (source.kind !== "pool") throw new Error("Expected a team pool");
-  return { ...source, environmentId: ENV_A };
-}
-
-const STATUS_HOST_ID = "22222222-2222-4222-8222-222222222222";
 /** The host the editor asks for the Auto status: the app's effective host. */
 const statusHost = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -126,29 +118,31 @@ const screeningStatus: {
 };
 
 /**
- * The page, with a host that negotiates `a2aReview.screening.status` and
- * answers it through the real contract, as the review queue's tests do.
+ * The page, with a host that negotiates `a2aReview.screening.status`, and
+ * artifact sharing set off, so choosing Auto asks nothing.
  */
 function mountWithStatus(source: ConfigurationSource): TeamPageHarness {
-  const { client } = buildEnvironmentClient({
-    hostId: STATUS_HOST_ID,
-    handlers: {
-      "a2aReview.screening.status": (request) => {
-        screeningStatus.asked.push(request.environmentId);
-        screeningStatus.arrival.resolve();
-        screeningStatus.arrival = deferred();
-        return screeningStatus.answer(request.environmentId);
-      },
-    },
-  });
-  statusHost.client = client;
-  if (screeningStatus.negotiated)
-    recordNegotiatedHostMethods(STATUS_HOST_ID, ["a2aReview.screening.status"]);
-  return mountSignedInTeamPage(source, {});
-}
-
-function policyPath(environmentId: string): string {
-  return `/api/v3/environments/${environmentId}/a2a-screening-policy`;
+  statusHost.client = screeningStatusClient((environmentId) => {
+    screeningStatus.asked.push(environmentId);
+    screeningStatus.arrival.resolve();
+    screeningStatus.arrival = deferred();
+    return screeningStatus.answer(environmentId);
+  }, screeningStatus.negotiated);
+  const harness = mountSignedInTeamPage(source, {});
+  for (const environmentId of [ENV_A, ENV_B]) {
+    harness.cloudResponses.set(
+      `GET ${sharingPolicyPath(environmentId)}`,
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          enabled: false,
+          revision: "1",
+          verdict: { allowed: false, reason: "disabled" },
+        }),
+      }),
+    );
+  }
+  return harness;
 }
 
 interface FakeAuthn {
@@ -229,28 +223,32 @@ function holdPolicy(
     status,
     text: JSON.stringify(body),
   });
-  harness.cloudResponses.set(`GET ${policyPath(environmentId)}`, async () => {
-    authn.gets += 1;
-    const found = authn.policy;
-    getArrival.resolve();
-    getArrival = deferred();
-    authn.getArrived = getArrival.promise;
-    if (authn.holdNextGet !== null) {
-      const held = authn.holdNextGet;
-      authn.holdNextGet = null;
-      await held;
-      const answer = authn.heldGetAnswer;
-      authn.heldGetAnswer = null;
-      if (answer === "throw") throw new Error("The transport did not answer.");
-      if (answer !== null) return json(answer.status, answer.body);
-      return json(200, found);
-    }
-    if (authn.failGets !== null)
-      return json(authn.failGets.status, authn.failGets.body);
-    return json(200, found);
-  });
   harness.cloudResponses.set(
-    `PUT ${policyPath(environmentId)}`,
+    `GET ${screeningPolicyPath(environmentId)}`,
+    async () => {
+      authn.gets += 1;
+      const found = authn.policy;
+      getArrival.resolve();
+      getArrival = deferred();
+      authn.getArrived = getArrival.promise;
+      if (authn.holdNextGet !== null) {
+        const held = authn.holdNextGet;
+        authn.holdNextGet = null;
+        await held;
+        const answer = authn.heldGetAnswer;
+        authn.heldGetAnswer = null;
+        if (answer === "throw")
+          throw new Error("The transport did not answer.");
+        if (answer !== null) return json(answer.status, answer.body);
+        return json(200, found);
+      }
+      if (authn.failGets !== null)
+        return json(authn.failGets.status, authn.failGets.body);
+      return json(200, found);
+    },
+  );
+  harness.cloudResponses.set(
+    `PUT ${screeningPolicyPath(environmentId)}`,
     async (request) => {
       const body = putBodySchema.parse(request.body);
       authn.puts.push(body);
@@ -399,29 +397,6 @@ async function refetchPolicy(harness: TeamPageHarness): Promise<void> {
   expect(harness.cloudRequests.length).toBeGreaterThan(before);
 }
 
-/**
- * Resolves once no write is in flight. A write's own callbacks run before the
- * mutation cache reports it settled, so anything it would draw has been drawn.
- */
-async function writesSettled(harness: TeamPageHarness): Promise<void> {
-  const { queryClient } = harness;
-  const cache = queryClient.getMutationCache();
-  await act(
-    () =>
-      new Promise<void>((resolve) => {
-        if (queryClient.isMutating() === 0) {
-          resolve();
-          return;
-        }
-        const unsubscribe = cache.subscribe(() => {
-          if (queryClient.isMutating() !== 0) return;
-          unsubscribe();
-          resolve();
-        });
-      }),
-  );
-}
-
 const originOf =
   (environmentId: string) =>
   (query: Query): boolean => {
@@ -473,8 +448,12 @@ function statusQueries(harness: TeamPageHarness): Query[] {
     );
 }
 
-/** The Auto segment, once the status read has made it choosable. */
+/**
+ * The Auto segment, once the status read has made it choosable and the sharing
+ * setting is read.
+ */
 async function enabledAuto(): Promise<HTMLElement> {
+  await screen.findByRole("switch", { name: "Artifact sharing" });
   await waitFor(() => {
     expect(
       screen.getByRole("button", { name: "Auto" }).hasAttribute("disabled"),
@@ -705,7 +684,7 @@ describe("TeamMessageReview", () => {
     it("hides the block when the read answers 403", async () => {
       const harness = mountWithStatus(teamSource("admin"));
       let reads = 0;
-      harness.cloudResponses.set(`GET ${policyPath(ENV_A)}`, () => {
+      harness.cloudResponses.set(`GET ${screeningPolicyPath(ENV_A)}`, () => {
         reads += 1;
         return { status: 403, text: "{}" };
       });

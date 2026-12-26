@@ -365,7 +365,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(49);
+    ).toHaveLength(51);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -409,7 +409,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
-    expect(accountWideMethods).toHaveLength(49);
+    expect(accountWideMethods).toHaveLength(51);
     expect(
       fixtures.map(
         (fixture) =>
