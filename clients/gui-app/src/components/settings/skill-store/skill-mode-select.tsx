@@ -17,6 +17,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { SkillSetting } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import { PickedLabel } from "./picked-label";
 import {
   LOCK_TOOLTIP_MEMBER,
   type SkillSettingOption,
@@ -27,27 +28,6 @@ import {
  * entry of the list, not a button in it: the arrows reach nothing else there.
  */
 const REVIEW = "review";
-
-/** A setting's name on the closed picker. In a table's row what follows a comma takes a line of its own. */
-function PickedSetting(props: {
-  readonly setting: SkillSetting;
-  readonly look: "boxed" | "quiet";
-}): ReactNode {
-  const label = skillModeLabel(props.setting);
-  const comma = label.indexOf(", ");
-  if (props.look === "boxed" || comma === -1) return label;
-  return (
-    <span className="flex min-w-0 flex-col text-left leading-tight">
-      <span>
-        {label.slice(0, comma)}
-        <span className="sr-only">, </span>
-      </span>
-      <span className="text-ui-xs text-muted-foreground">
-        {label.slice(comma + 2)}
-      </span>
-    </span>
-  );
-}
 
 /**
  * Dropdown for a skill's setting. `disabled`, while a write is on its way, is
@@ -145,7 +125,10 @@ export function SkillModeSelect<Setting extends SkillSetting>({
               data-testid="skill-mode-select"
             >
               <SelectValue>
-                <PickedSetting setting={props.value} look={props.look} />
+                <PickedLabel
+                  label={skillModeLabel(props.value)}
+                  look={props.look}
+                />
               </SelectValue>
             </SelectTrigger>
           </span>
