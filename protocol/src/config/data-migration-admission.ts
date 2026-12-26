@@ -652,6 +652,26 @@ export async function admitProcess(input: {
     },
   };
   currentAdmission = admission;
+  // Only the long-lived host does maintenance. Keep the sweep outside
+  // admission.lock, off the startup path and out of short-lived commands.
+  if (input.handshake.component === "host") {
+    setImmediate(() => {
+      if (released) return;
+      void import("./data-migration-admission-entries")
+        .then(({ reapStaleAdmissions }) =>
+          reapStaleAdmissions({
+            bootstrapDir,
+            ownEntryId: entryId,
+            ownStartIdentity: startIdentity,
+            platform: input.platform,
+            probe: input.probe,
+          }),
+        )
+        .catch(() => {
+          // An unreadable directory leaves everything for the migration survey.
+        });
+    }).unref();
+  }
   return { kind: "admitted", admission };
 }
 

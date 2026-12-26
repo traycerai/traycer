@@ -1,3 +1,4 @@
+import { FOLDED_TASK_RAIL_WIDTH_REM } from "@/lib/layout/rail-content-width";
 import {
   readTaskTitleBusy,
   useTaskTitleBusy,
@@ -112,10 +113,10 @@ import { cn } from "@/lib/utils";
 const MAX_SIDEBAR_DRAG_FRACTION = 0.5;
 const KEYBOARD_RESIZE_STEP_PX = 24;
 /**
- * The collapsed strip's width, nominally: its `w-12` is 3rem, 45px at the
- * default 15px root, so the collapse point it sets is approximate.
+ * Keep the drag threshold independent of the user's text size. The rail
+ * itself uses FOLDED_TASK_RAIL_WIDTH_REM.
  */
-const COLLAPSED_STRIP_WIDTH_PX = 48;
+const NOMINAL_COLLAPSED_STRIP_WIDTH_PX = 48;
 /** The panel's look while a release there would collapse it. */
 const COLLAPSE_ARMED_OPACITY = "0.5";
 
@@ -162,11 +163,14 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
   // actions pinned outside the menu sit at the foot of the strip.
   const collapsedRail = mainCollapsed ? (
     <TaskPanelDialogScope epicId={epicId} tabId={tabId} active={sessionReady}>
-      <div className="flex shrink-0 flex-col overflow-clip bg-background">
+      <div
+        className="flex shrink-0 flex-col overflow-clip bg-background"
+        style={{ width: FOLDED_TASK_RAIL_WIDTH_REM + "rem" }}
+      >
         {showPanels ? (
           <div
             data-testid="epic-sidebar-collapsed-menu"
-            className="flex w-12 shrink-0 justify-center pt-2"
+            className="flex w-full shrink-0 justify-center pt-2"
           >
             {sessionReady ? (
               <SidebarSnapshotScope>
@@ -635,7 +639,7 @@ export function SidebarWidthResizeHandle(props: {
         ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
-        collapseBelowPx: (minWidthPx + COLLAPSED_STRIP_WIDTH_PX) / 2,
+        collapseBelowPx: (minWidthPx + NOMINAL_COLLAPSED_STRIP_WIDTH_PX) / 2,
         latestWidth: startWidth,
         collapses: false,
       };

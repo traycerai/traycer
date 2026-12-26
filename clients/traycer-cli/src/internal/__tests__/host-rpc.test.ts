@@ -78,6 +78,7 @@ import {
   agentGetProviderProfileRateLimitsResponseSchemaV8,
 } from "@traycer/protocol/host/agent/profiles";
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
+import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
@@ -2829,6 +2830,16 @@ describe("versioned stream frame schemas in commands", () => {
         "directly. Confirm it is the registry's canonical latest for that " +
         "stream method with an identity assertion in this file.",
     ).toEqual(paired);
+  });
+});
+
+describe("canonical stream frame pairing (browser screencast)", () => {
+  it("browserScreencastServerFrameSchema is the canonical serverFrameSchema for browser.screencast", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["browser.screencast"],
+      ),
+    ).toBe(browserScreencastServerFrameSchema);
   });
 });
 

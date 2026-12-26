@@ -48,7 +48,7 @@ export function HostRuntimeBootFallback(props: {
       )}
       <DesktopMenuHeader variant="boot" />
       <div className="flex flex-1 items-center justify-center p-6">
-        <HostBootSurface testId="host-runtime-boot-surface" />
+        <HostBootSurface startup testId="host-runtime-boot-surface" />
       </div>
     </div>
   );

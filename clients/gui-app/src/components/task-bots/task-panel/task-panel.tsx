@@ -497,7 +497,7 @@ export function TaskCollapsedActionButtons(props: {
   return (
     <div
       data-testid="epic-sidebar-collapsed-actions"
-      className="flex w-12 shrink-0 flex-col items-center gap-1 pb-2 empty:hidden"
+      className="flex w-full shrink-0 flex-col items-center gap-1 pb-2 empty:hidden"
     >
       {chosen.map((id) => (
         <PinnableTaskAction

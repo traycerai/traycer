@@ -32,6 +32,8 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   /** What the arm holds before its first frame. */
   readonly initial: State;
+  /** Initial subscription interrupted before any answer. Recovery continues. */
+  readonly interrupted?: State;
   /** What it holds once it has ended (see `endsTheArm`). */
   readonly ended: State;
   /**
@@ -152,6 +154,13 @@ function openLane<State, Frame>(
         if (continuity !== "continued") newestGeneration = -1;
         return;
       }
+      if (
+        lane.state === spec.initial &&
+        spec.interrupted !== undefined &&
+        (status === "reconnecting" ||
+          (status === "closed" && !endsTheArm(reason)))
+      )
+        publish(spec.interrupted);
       if (status !== "closed") return;
       reopenFor = current;
       reopen.scheduleAfterClose(reason);

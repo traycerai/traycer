@@ -654,6 +654,28 @@ describe("BrowserPeekTile opening on the phone's size", () => {
     });
   });
 
+  it("keeps a same-size epoch gated while awaiting its own size without starting touch or sending a picture", () => {
+    const { stream } = openOnTheOldLayout();
+    const button = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    const send = vi.spyOn(stream, "sendClientFrame");
+
+    emitLayout(stream, 2, FIRST_LAYOUT);
+    fireEvent.pointerDown(button, touchEventInit(1));
+    fireEvent.pointerUp(button, touchEventInit(0));
+
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "pointer" && frame.type === "touchStart",
+      ),
+    ).toEqual([]);
+    expect(
+      send.mock.calls.filter(([, binaryPayload]) => binaryPayload !== null),
+    ).toEqual([]);
+    expect(loaderUp()).toBe(true);
+  });
+
   it("keeps the loader over the old layout's picture until the layout applied for this viewer is up, then never again", () => {
     const { stream, viewerId, show } = openOnTheOldLayout();
     const shown = { visible: true, focused: true };

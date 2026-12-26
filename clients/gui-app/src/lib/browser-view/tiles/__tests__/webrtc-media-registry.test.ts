@@ -456,6 +456,55 @@ describe("webrtc media registry", () => {
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
   });
 
+  it("allows one pending relay replacement across leases for the live port and round", async () => {
+    const key = nextKey();
+    const harness = peerHarness();
+    const port = recordingPort();
+    const first = acquireBrowserMediaEntry({
+      key,
+      createPeer: harness.createPeer,
+    });
+    const second = acquireBrowserMediaEntry({
+      key,
+      createPeer: harness.createPeer,
+    });
+
+    first.entry.acceptOffer({
+      negotiationId: 3,
+      sdp: "live-offer",
+      port,
+      iceServers: [],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const currentStream = fakeStream("current");
+    harness.peers[0]?.handlers.onStream(currentStream);
+    first.entry.reportFirstDecodedFrame();
+
+    expect(first.prepareRelay(recordingPort(), 3)).toBeNull();
+    expect(first.prepareRelay(port, 2)).toBeNull();
+    const firstPending = first.prepareRelay(port, 3);
+    expect(firstPending).not.toBeNull();
+    if (firstPending === null)
+      throw new Error("relay preparation was rejected");
+
+    expect(second.prepareRelay(port, 3)).toBeNull();
+    firstPending.cancel();
+    const secondPending = second.prepareRelay(port, 3);
+    expect(secondPending).not.toBeNull();
+    if (secondPending === null)
+      throw new Error("released preparation was not reusable");
+    secondPending.cancel();
+
+    expect(first.entry.getSnapshot().stream).toBe(currentStream);
+    expect(harness.peers).toHaveLength(1);
+    expect(harness.peers[0]?.closeCount).toBe(0);
+
+    first.release();
+    second.release();
+    await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
+    expect(harness.peers[0]?.closeCount).toBe(1);
+  });
+
   it("fails the round when the answer rejects", async () => {
     const key = nextKey();
     const port = recordingPort();

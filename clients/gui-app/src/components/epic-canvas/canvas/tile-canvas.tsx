@@ -1,3 +1,8 @@
+import { useFirstLanding } from "../first-landing-state";
+import { FirstLandingWait } from "../first-landing";
+import { layoutBesideFixedChat } from "./first-layout";
+import { FirstCanvasMounted } from "../first-chat-wait";
+import { FirstCanvasFallback } from "../first-canvas-fallback";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { markOpenGate } from "@/lib/perf/open-timing";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -15,9 +20,7 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   findFixedPane,
-  sizesForGroup,
   type TileLayoutNode,
-  type TilePane,
 } from "@/stores/epics/canvas/tile-tree";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
@@ -66,16 +69,6 @@ interface TileCanvasPaneContextValue {
 const TileCanvasPaneContext = createContext<TileCanvasPaneContextValue | null>(
   null,
 );
-
-/** Stands in the drawn layout for the panes {@link MergedTabGroupView} draws. */
-const MERGED_PANE: TilePane = {
-  kind: "pane",
-  id: "merged",
-  tabInstanceIds: [],
-  activeTabId: null,
-  previewTabId: null,
-  activationHistory: [],
-};
 
 interface TileCanvasProps {
   readonly epicId: string;
@@ -163,6 +156,7 @@ function TileCanvasBody(props: {
   readonly openingTask: boolean;
   readonly openingChat: boolean;
 }) {
+  const landing = useFirstLanding();
   if (props.snapshotFetchError !== null) {
     return (
       <SnapshotErrorBanner
@@ -171,18 +165,30 @@ function TileCanvasBody(props: {
       />
     );
   }
+  if (landing && !props.openingChat)
+    return (
+      <>
+        {props.renderLive ? (
+          <EmptyEpicRoot tabId={props.tabId} waiting />
+        ) : null}
+        <FirstLandingWait />
+      </>
+    );
   if (props.renderLive) {
     return (
-      <TileCanvasLive
-        epicId={props.epicId}
-        tabId={props.tabId}
-        hasActiveHandoff={props.hasActiveHandoff}
-        openingTask={props.openingTask}
-        openingChat={props.openingChat}
-      />
+      <>
+        <FirstCanvasMounted />
+        <TileCanvasLive
+          epicId={props.epicId}
+          tabId={props.tabId}
+          hasActiveHandoff={props.hasActiveHandoff}
+          openingTask={props.openingTask}
+          openingChat={props.openingChat}
+        />
+      </>
     );
   }
-  return <CanvasSkeleton />;
+  return <FirstCanvasFallback />;
 }
 
 const EMPTY_SIZES: SizesByGroupId = {};
@@ -312,7 +318,10 @@ function TileCanvasLive(
   return <BotTabStatesScope epicId={epicId}>{split}</BotTabStatesScope>;
 }
 
-function EmptyEpicRoot(props: { readonly tabId: string }) {
+function EmptyEpicRoot(props: {
+  readonly tabId: string;
+  readonly waiting?: boolean;
+}) {
   const ensureEmptyPaneInTab = useEpicCanvasStore(
     (s) => s.ensureEmptyPaneInTab,
   );
@@ -323,7 +332,7 @@ function EmptyEpicRoot(props: { readonly tabId: string }) {
     ensureEmptyPaneInTab(props.tabId);
   }, [ensureEmptyPaneInTab, props.tabId]);
 
-  return <CanvasSkeleton />;
+  return props.waiting ? null : <CanvasSkeleton />;
 }
 
 /**
@@ -341,37 +350,6 @@ function useAwaitsFixedChat(
   return (
     assistantTask && !shownAnyway && !listFailed && findFixedPane(root) === null
   );
-}
-
-/**
- * What a side-by-side task draws of a canvas with a fixed chat: the chat and,
- * to its right, one pane for all the others. `null` without a fixed chat. The
- * stored tree is only read, as in {@link MergedTabGroupView}.
- */
-function layoutBesideFixedChat(
-  root: TileLayoutNode | null,
-  sizesByGroupId: SizesByGroupId,
-) {
-  if (root === null || findFixedPane(root) === null) return null;
-  if (root.kind === "pane") {
-    return {
-      root,
-      sizesByGroupId,
-      merged: null,
-      storedSizes: (sizes: ReadonlyArray<number>) => sizes,
-    };
-  }
-  const [chat, ...others] = root.children;
-  const [chatSize, ...otherSizes] = sizesForGroup(sizesByGroupId, root);
-  return {
-    root: { ...root, children: [chat, MERGED_PANE] },
-    sizesByGroupId: { [root.id]: [chatSize, 1 - chatSize] },
-    merged: { ...root, children: others },
-    storedSizes: ([nextChat, next]: ReadonlyArray<number>) => [
-      nextChat,
-      ...otherSizes.map((size) => (size * next) / (1 - chatSize)),
-    ],
-  };
 }
 
 function TileCanvasPane(props: SplitPaneComponentProps) {

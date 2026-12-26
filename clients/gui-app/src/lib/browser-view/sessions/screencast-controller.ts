@@ -1,3 +1,4 @@
+import type { FrozenTouch } from "./displayed-picture";
 import type {
   ClipboardEvent as ReactClipboardEvent,
   CompositionEvent as ReactCompositionEvent,
@@ -1096,6 +1097,8 @@ type PendingTextFocusTap = {
  * (`nativeContactIsPress`).
  */
 interface NativeContact {
+  picture?: FrozenTouch;
+  sentStart?: { armEpoch: number; seq: number };
   secondFinger: boolean;
   /** A finger travelled past the tap slop. */
   travelled: boolean;
@@ -1463,6 +1466,14 @@ export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
+  readonly clearPictures?: () => void;
+  readonly freezeStart?: (
+    touchId: number,
+    y: number,
+    displayHeight: number,
+    valid: (arm: number) => boolean,
+  ) => FrozenTouch | null;
+  readonly changingVideoEpoch?: () => number | null;
   readonly listeners: ScreencastControllerListeners;
   /**
    * Whether the video plane has DECODED a frame - not merely attached a
@@ -1917,8 +1928,19 @@ export function createScreencastController(options: {
    * to navigation, navigation goes too, and so does a wheel that names no
    * surface: it scrolls nothing and only takes control, as navigation does.
    */
+  const clearPictures = options.clearPictures ?? (() => {});
+  const changingEpoch = (): number | null =>
+    captureMode === "video" && !geometryBlocked && inputAccess !== "none"
+      ? (options.changingVideoEpoch?.() ?? null)
+      : null;
+  const canStartPointer = (pointerType: string) =>
+    inputAccess === "all" ||
+    (pointerType === "touch" && readNativeTouch?.() === true && canAimTouch());
+  const canAimTouch = (): boolean =>
+    inputAccess === "all" || changingEpoch() !== null;
   const accessAdmits = (input: ControllerInput): boolean =>
     inputAccess === "all" ||
+    (input.kind === "touch" && changingEpoch() !== null) ||
     maySendWhileHeld(wireFrame(input)) ||
     (inputAccess === "navigation" &&
       (isNavigationFrame(input) ||
@@ -2084,7 +2106,18 @@ export function createScreencastController(options: {
     if (frame.kind === "insertText") engageControl();
     noteTouchMenuActionLeaving(input, { armEpoch, seq: inputSequence });
     if (input.kind !== "touch" || input.partner === null) {
+      const seq = inputSequence;
       sendWireFrame(frame, armEpoch, channel);
+      if (
+        input.kind === "touch" &&
+        input.frame.type === "touchStart" &&
+        !input.contact.secondFinger &&
+        options.freezeStart
+      ) {
+        if (input.contact.picture) {
+          input.contact.picture.admit(armEpoch, seq);
+        } else input.contact.sentStart = { armEpoch, seq };
+      }
       return;
     }
     sendWireFrame(
@@ -4776,6 +4809,7 @@ export function createScreencastController(options: {
     const heldKeys = preserveFieldOnLoss
       ? [...forwardedKeyDowns].filter(([identity]) => queuedKeys.has(identity))
       : [];
+    clearPictures();
     desiredArmEpoch = null;
     activeArmEpoch = null;
     sentTouches.clear();
@@ -5242,6 +5276,7 @@ export function createScreencastController(options: {
     for (const sent of sentTouches.values()) {
       if (sent.contact !== entry.contact) continue;
       sent.contact.cancelled = true;
+      sent.contact.picture?.cancel();
       sendInput({
         ...sent,
         frame: {
@@ -7160,6 +7195,7 @@ export function createScreencastController(options: {
     const first = nativeTouches.values().next().value;
     if (first === undefined) return;
     first.contact.cancelled = true;
+    first.contact.picture?.cancel();
     sendNativeTouch(
       first.contact,
       { ...first.last.frame, type: "touchCancel", clientTimeMs: at },
@@ -7407,7 +7443,12 @@ export function createScreencastController(options: {
       ? null
       : {
           ...mapped,
-          frame: { ...mapped.frame, touchId, clientTimeMs: event.timeStamp },
+          frame: {
+            ...mapped.frame,
+            viewportEpoch: changingEpoch() ?? mapped.frame.viewportEpoch,
+            touchId,
+            clientTimeMs: event.timeStamp,
+          },
         };
   };
 
@@ -7583,7 +7624,10 @@ export function createScreencastController(options: {
     }
     nextNativeTouchId = (touchId + 1) % NATIVE_TOUCH_ID_SLOTS;
     retiredTouches.delete(event.pointerId);
-    if (first !== undefined) first.contact.secondFinger = true;
+    if (first !== undefined) {
+      first.contact.secondFinger = true;
+      first.contact.picture?.cancel();
+    }
     const contact = first?.contact ?? landedContact();
     nativeTouches.set(event.pointerId, {
       capture: capturePointer(event),
@@ -7608,6 +7652,38 @@ export function createScreencastController(options: {
     });
     armForGesture();
     sendNativeTouch(contact, start.frame, null);
+    // An armed press has already left. For a locally held press freeze in
+    // this event too, then attach the original sequence at admission.
+    if (first === undefined)
+      freezeContact(
+        contact,
+        touchId,
+        start.frame.normalizedY,
+        start.painted.height,
+      );
+  };
+  const freezeContact = (
+    contact: NativeContact,
+    touchId: number,
+    y: number,
+    height: number,
+  ): void => {
+    if (!contact.cancelled && options.freezeStart) {
+      const frozen = options.freezeStart(
+        touchId,
+        y,
+        height,
+        (arm) =>
+          !contact.cancelled &&
+          !contact.secondFinger &&
+          (activeArmEpoch ?? desiredArmEpoch) === arm,
+      );
+      if (frozen) {
+        contact.picture = frozen;
+        if (contact.sentStart)
+          frozen.admit(contact.sentStart.armEpoch, contact.sentStart.seq);
+      }
+    }
   };
 
   // Only refine an independently established drag. A pinch shares a
@@ -7637,7 +7713,7 @@ export function createScreencastController(options: {
       if (
         nativeTouches.get(event.pointerId) !== touch ||
         !inputEnabled ||
-        inputAccess !== "all"
+        !canAimTouch()
       )
         return false;
     }
@@ -7697,7 +7773,7 @@ export function createScreencastController(options: {
     // The host ignores lift coordinates. Only a finger with no move yet
     // supplies a final sample, so a flick never steps back over its last move.
     return (
-      inputAccess === "all" &&
+      canAimTouch() &&
       !absorbed &&
       touch.last.frame.type === "touchStart" &&
       (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
@@ -7723,7 +7799,7 @@ export function createScreencastController(options: {
     // Decide at lift, before a queued gesture can outlive the restriction.
     // A cancel ends both fingers, so keep independent lifts for a pinch.
     const singleDrag = touch.contact.travelled && !touch.contact.secondFinger;
-    if (singleDrag && inputAccess !== "all") {
+    if (singleDrag && !canAimTouch()) {
       cancelNativeTouch(event.timeStamp);
       return;
     }
@@ -8598,7 +8674,9 @@ export function createScreencastController(options: {
         ? "navigation"
         : requestedAccess;
     if (inputAccess === access) return;
-    noteTouchAccess(access);
+    noteTouchAccess(
+      access === "navigation" && changingEpoch() !== null ? "all" : access,
+    );
     inputAccess = access;
     if (access !== "all") endMomentum();
     if (
@@ -8813,6 +8891,7 @@ export function createScreencastController(options: {
       if (geometryBlocked === blocked) return;
       geometryBlocked = blocked;
       if (blocked) {
+        clearPictures();
         moveInput.cancel();
         wheelInput.cancel();
         // Do not replay a press from a picture we can no longer trust.
@@ -9157,7 +9236,7 @@ export function createScreencastController(options: {
         // A contact joining a refused gesture is refused with it, whatever
         // the gate says by then.
         if (
-          inputAccess !== "all" ||
+          !canStartPointer(event.pointerType) ||
           (contact && (opening || refusedTouches.size > 0))
         ) {
           if (contact) refuseTouch(event);
@@ -9178,7 +9257,8 @@ export function createScreencastController(options: {
         if (
           refusedTouches.has(event.pointerId) ||
           !inputEnabled ||
-          inputAccess !== "all"
+          (inputAccess !== "all" &&
+            !(nativeTouches.has(event.pointerId) && canAimTouch()))
         ) {
           noteUnsentTravel(event);
           return;

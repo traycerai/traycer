@@ -904,8 +904,10 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   const initialZoomPercent = loadInitialZoomPercentSync(launchDisplay ?? null);
   let currentWindowGeometry = loadInitialWindowGeometrySync();
   const windowGeometryStore = createWindowGeometryStore();
-  const windowGeometryPersistence =
-    createWindowGeometryPersistence(windowGeometryStore);
+  const windowGeometryPersistence = createWindowGeometryPersistence(
+    windowGeometryStore,
+    currentWindowGeometry,
+  );
   // Set on the first before-quit pass. Ordinary window close remains a
   // separate lifecycle and takes one final browser capture first.
   const shellQuitState = new ShellQuitState();
@@ -1108,6 +1110,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
 
   const ownership = new EpicWindowOwnership(desktopStateStore);
   const perWindowState = new PerWindowState(desktopStateStore);
+  perWindowState.attachWindowPanels(windowGeometryPersistence.panels);
   perWindowState.on("change", ({ snapshot }) => {
     if (snapshot.landingAccountChanged === true) ownership.restoreMountedTabs();
   });
