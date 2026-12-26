@@ -59,6 +59,11 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
     agentIds: new Set(),
     workerIds: new Set(),
   }),
+  useCommGraphKnownAgents: () => ({
+    nodes: [],
+    namedOnlyIds: new Set(),
+    foreignEndOf: () => null,
+  }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
   useCommGraphTimelineProjection: () => ({
