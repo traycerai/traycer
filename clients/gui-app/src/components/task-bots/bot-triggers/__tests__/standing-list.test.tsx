@@ -165,6 +165,26 @@ describe("Without asking", () => {
     expect(button("Ask again: Set up in Sentry")).toBeTruthy();
   });
 
+  it("takes back the exact Jira project and connection shown in Triggers", async () => {
+    const action = `public:12345:${"a".repeat(64)}`;
+    const label = "Post for customers in Support on help.atlassian.net";
+    const other: ConnectorStandingRow = {
+      provider: "jira",
+      action: `public:12345:${"b".repeat(64)}`,
+      label: "Post for customers in Support on another.atlassian.net",
+      allowedBy: null,
+    };
+    server.rows = [{ ...other, action, label }, other];
+    drawSection();
+    const list = await screen.findByRole("region", { name: "Without asking" });
+    const user = userEvent.setup();
+    await user.click(
+      within(list).getByRole("button", { name: `Ask again: ${label}` }),
+    );
+    await within(list).findByText("Asks first");
+    expect(server.rows).toEqual([other]);
+  });
+
   it("says only Always when the task doesn't name who allowed it", async () => {
     server.rows = [{ ...RESOLVE_ROW, allowedBy: "user-gone" }];
     await drawList();

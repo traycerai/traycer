@@ -171,6 +171,23 @@ function sceneOf(name: string): Scene {
   const { change, done } = CHANGES.resolve;
   const url = change.url;
   switch (name) {
+    case "jira-post":
+      return {
+        change: {
+          provider: "jira",
+          question: "Post on HELP-42?",
+          subject: "HELP-42",
+          url: null,
+          always: {
+            action: `public:12345:${"a".repeat(64)}`,
+            label:
+              "Always post for customers in International support and customer relations on international-support-and-customer-relations.atlassian.net",
+          },
+        },
+        settlement: null,
+        line: undefined,
+        saved: [],
+      };
     case "change-done":
       return {
         change,
@@ -355,6 +372,18 @@ function ChangeQuestionScene(props: {
           <RequestChangeCard
             requestId={REQUEST_ID}
             change={run.sceneState.change}
+            post={
+              run.scene === "jira-post"
+                ? {
+                    kind: "post",
+                    post: {
+                      question: run.sceneState.change.question,
+                      sends: "x".repeat(1_100) + " last line",
+                    },
+                    input: null,
+                  }
+                : null
+            }
             line={run.sceneState.line}
             settlement={run.sceneState.settlement}
             session={session}

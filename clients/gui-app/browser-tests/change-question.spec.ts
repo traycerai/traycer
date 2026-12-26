@@ -166,6 +166,34 @@ for (const width of WIDTHS) {
 
 for (const width of WIDTHS) {
   test.describe(`at ${String(width)}px`, () => {
+    test("the full Jira project and site fit on Always", async ({ page }) => {
+      const card = await openPage(page, "jira-post", width, "dark");
+      await expect(card.locator("pre")).toHaveText(
+        "x".repeat(1_100) + " last line",
+      );
+      expect(
+        await card.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+      const always = card.getByRole("button", { name: /^Always post/ });
+      await expect(always).toBeVisible();
+      const fits = await always.evaluate((button) =>
+        [button, ...button.querySelectorAll("span")].every(
+          (node) =>
+            node.scrollWidth <= node.clientWidth &&
+            node.scrollHeight <= node.clientHeight,
+        ),
+      );
+      expect(fits).toBe(true);
+      if (width === PHONE_WIDTH)
+        expect((await boxOf(always)).height).toBeGreaterThanOrEqual(
+          PHONE_TARGET,
+        );
+      await always.click();
+      await expect
+        .poll(() => sent(page))
+        .toEqual([`allow:public:12345:${"a".repeat(64)}`, "allowOnce"]);
+    });
+
     test("Tab reaches No, Always and Yes in that order", async ({ page }) => {
       const card = await openPage(page, "change-ask", width, "dark");
       const order: string[] = [];

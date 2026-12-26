@@ -24,6 +24,7 @@ import type {
   ChatRequestChange,
   ConnectorLine,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -153,6 +154,14 @@ const OPEN: Drawing = {
 };
 
 function card(drawing: Drawing): ReactNode {
+  return drawCard(drawing, "bash", "Apply the migration");
+}
+
+function drawCard(
+  drawing: Drawing,
+  toolName: string,
+  description: string,
+): ReactNode {
   // An open question's change comes from the live request; a settled one's
   // from the block's stamp.
   const stamp = {
@@ -169,8 +178,8 @@ function card(drawing: Drawing): ReactNode {
               segment: {
                 id: "approval-block",
                 kind: "approval",
-                toolName: "bash",
-                description: "Apply the migration",
+                toolName,
+                description,
                 inputSummary: "psql -f 0042.sql",
                 inputDetail: null,
                 decision: null,
@@ -319,6 +328,115 @@ function settleOnStream(settled: ChatRequestSettlement): void {
 function decisions() {
   return session.sent.filter((frame) => frame.kind === "requestDecide");
 }
+
+describe("a Jira post customers can read", () => {
+  const action = `public:12345:${"a".repeat(64)}`;
+  const label = "Always post for customers in Support on help.atlassian.net";
+  const change = {
+    provider: "jira",
+    question: "Post on HELP-42?",
+    subject: "HELP-42",
+    url: null,
+    always: { action, label },
+  };
+  const key = { provider: "jira", action };
+  const text = "First line\n" + "x".repeat(1_100) + "\nLast line";
+
+  function showPost(conversation: boolean): PermissionRequest {
+    const toolName = "mcp__traycer_a2a__traycer_post";
+    const description = `${change.question}\n\n${text}`;
+    const base = permissionRequest(REQUEST_ID, { allowScopes: ["once"] });
+    const approval = base.payload.approval;
+    if (approval.kind !== "tool") throw new Error("expected a tool");
+    const post = {
+      ...base,
+      payload: {
+        ...base.payload,
+        change,
+        approval: {
+          ...approval,
+          card: { ...approval.card, toolName, description, input: { text } },
+        },
+      },
+    };
+    seatRequests(session, OWNER_ACCESS, [post]);
+    render(
+      <CourierSkinContext value={conversation}>
+        {drawCard({ ...OPEN, change }, toolName, description)}
+      </CourierSkinContext>,
+    );
+    return post;
+  }
+
+  it.each([
+    { conversation: true, answer: "Yes", decision: "allowOnce" },
+    { conversation: false, answer: "No", decision: "deny" },
+  ])(
+    "shows the whole post before $answer and sends only $decision",
+    ({ conversation, answer, decision }) => {
+      showPost(conversation);
+      expect(document.querySelector("pre")?.textContent).toBe(text);
+      expect(labels()).toEqual(["No", label, "Yes"]);
+      press(answer);
+      expect(decisions()).toEqual([expect.objectContaining({ decision })]);
+      expect(standing.allow).not.toHaveBeenCalled();
+    },
+  );
+
+  it("undoes a save when the card closes while Always is in flight", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    showPost(false);
+    press(label);
+    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
+    expect(decisions()).toEqual([]);
+    await act(async () => {
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: REQUEST_ID,
+      });
+      saved.resolve();
+      await saved.promise;
+    });
+    expect(decisions()).toEqual([]);
+    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(key);
+  });
+
+  it("saves before allowing this post and takes it back when another window denied it", async () => {
+    const saved = Promise.withResolvers<void>();
+    standing.allow.mockReturnValue(saved.promise);
+    const post = showPost(true);
+    press(label);
+    expect(standing.allow).toHaveBeenCalledExactlyOnceWith(key);
+    expect(decisions()).toEqual([]);
+    await act(async () => {
+      saved.resolve();
+      await saved.promise;
+    });
+    expect(decisions()).toEqual([
+      expect.objectContaining({ decision: "allowOnce" }),
+    ]);
+    const [{ clientActionId }] = decisions();
+    const undo = Promise.withResolvers<void>();
+    standing.askAgain.mockImplementationOnce(() => {
+      undo.resolve();
+      return undo.promise;
+    });
+    await act(async () => {
+      session.callbacks().onRequestFrame({
+        kind: "requestChanged",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        request: { ...post, settlement: settlement({ outcome: "denied" }) },
+      });
+      ackDecision(clientActionId, "rejected", "REQUEST_SETTLED");
+      await undo.promise;
+    });
+    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(key);
+  });
+});
 
 describe("the question before a change", () => {
   it("asks in the server's words with No, Always and Yes, and nothing of the ordinary card", () => {

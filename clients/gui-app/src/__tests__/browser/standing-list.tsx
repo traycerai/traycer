@@ -33,8 +33,6 @@ import { createPageQueryClient } from "./page-query-client";
 const PARAMS = new URLSearchParams(window.location.search);
 const SCENE = PARAMS.get("scene") ?? "one";
 const VIEWER_ID = "standing-viewer";
-const LONG =
-  "Resolve and reassign every issue the payments service raises ".repeat(3);
 const BOT = {
   taskId: "standing-task",
   botOwnerKey: "standing-owner",
@@ -52,9 +50,10 @@ const ROWS: Readonly<Record<string, readonly ConnectorStandingRow[]>> = {
   ],
   many: [
     {
-      provider: "sentry",
-      action: "resolve",
-      label: LONG.slice(0, 120),
+      provider: "jira",
+      action: `public:12345:${"a".repeat(64)}`,
+      label:
+        "Post for customers in International support and customer relations on international-support-and-customer-relations.atlassian.net",
       allowedBy: "user-alexandra",
     },
     {

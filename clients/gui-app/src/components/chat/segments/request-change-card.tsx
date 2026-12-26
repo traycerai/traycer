@@ -8,7 +8,11 @@ import type {
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { connectorCatalogueName } from "@/components/chat/segments/connector-proposal-policy";
-import { requestCardFindUnitId } from "@/components/chat/segments/request-card-text";
+import { PostApprovalDetails } from "@/components/chat/segments/composer-slot-approval-queue";
+import {
+  requestCardFindUnitId,
+  type ToolPermissionText,
+} from "@/components/chat/segments/request-card-text";
 import { outcomeLook } from "@/components/chat/segments/request-look";
 import {
   RequestShell,
@@ -46,13 +50,14 @@ import type { Offer } from "./answer-offer";
 export function RequestChangeCard(props: {
   readonly requestId: string;
   readonly change: ChatRequestChange;
+  readonly post: Extract<ToolPermissionText, { kind: "post" }> | null;
   readonly line: ConnectorLine | undefined;
   readonly settlement: ChatRequestSettlement | null;
   readonly session: RequestSession<"permission">;
   /** Whose question it is, when the card is drawn in another agent's chat. */
   readonly aside: ReactNode;
 }): ReactNode {
-  const { aside, ...question } = props;
+  const { aside, post, ...question } = props;
   const { change, line, requestId, session, settlement } = question;
   const find = useCardFind(requestId);
   return (
@@ -84,13 +89,23 @@ export function RequestChangeCard(props: {
         >
           {change.question}
         </p>
-        <p
-          data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
-          className="m-0 text-ui-xs wrap-anywhere text-muted-foreground"
-        >
-          {change.subject}
-        </p>
+        {post === null ? (
+          <p
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="m-0 text-ui-xs wrap-anywhere text-muted-foreground"
+          >
+            {change.subject}
+          </p>
+        ) : null}
       </ServiceCardHead>
+      {post === null ? null : (
+        <div
+          data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+          className="flex min-w-0 flex-col gap-2"
+        >
+          <PostApprovalDetails post={post.post} input={post.input} />
+        </div>
+      )}
     </RequestShell>
   );
 }
@@ -251,6 +266,7 @@ function ChangeAnswers(props: {
 }): ReactNode {
   const { always, change, onSavedAlways, requestId, session, settlement } =
     props;
+  const wrapLabel = change.provider === "jira";
   const [pressed, setPressed] = useState<ChangeAnswer | null>(null);
   const [unsaved, setUnsaved] = useState(false);
   const saving = useWriteSlot<"always">();
@@ -305,6 +321,7 @@ function ChangeAnswers(props: {
       {unsaved ? <Unsaved /> : null}
       <AnswerButton
         variant="ghost"
+        size="sm"
         gone={false}
         held={held}
         waiting={waiting === "no"}
@@ -315,16 +332,20 @@ function ChangeAnswers(props: {
       {always === null ? null : (
         <AnswerButton
           variant="outline"
+          size={wrapLabel ? "touch" : "sm"}
           gone={always.offer === "gone"}
           held={held}
           waiting={waiting === "always"}
           onPress={() => pressAlways(always)}
         >
-          <span className="truncate">{always.label}</span>
+          <span className={wrapLabel ? "min-w-0 wrap-anywhere" : "truncate"}>
+            {always.label}
+          </span>
         </AnswerButton>
       )}
       <AnswerButton
         variant="default"
+        size="sm"
         gone={false}
         held={held}
         waiting={waiting === "yes"}
@@ -345,6 +366,7 @@ const HELD_BUTTON =
 
 function AnswerButton(props: {
   readonly variant: "ghost" | "outline" | "default";
+  readonly size: "sm" | "touch";
   /** Not offered after all: its place stays, so the others keep theirs. */
   readonly gone: boolean;
   readonly held: boolean;
@@ -356,7 +378,7 @@ function AnswerButton(props: {
   return (
     <Button
       type="button"
-      size="sm"
+      size={props.size}
       variant={props.variant}
       className={cn(
         SERVICE_CARD_TARGET,
