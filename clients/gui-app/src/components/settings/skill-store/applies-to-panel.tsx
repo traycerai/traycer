@@ -252,35 +252,38 @@ function AppliesToPanel(props: {
           }
         />
       ) : null}
-      {line === null ? null : (
-        <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
-          {line}
-        </p>
-      )}
-      <div className="flex items-center justify-end gap-2">
-        {kind === "only" ? (
-          <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
-            {picked.length} chosen
-          </span>
-        ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={props.onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={choice === null}
-          onClick={() => {
-            if (choice !== null) props.onApply(choice);
-          }}
-        >
-          Apply
-        </Button>
+      {/* In view in a low window too, where the rest scrolls behind it. */}
+      <div className="sticky -bottom-2.5 -mb-2.5 flex flex-col gap-2.5 bg-popover pb-2.5">
+        {line === null ? null : (
+          <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
+            {line}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          {kind === "only" ? (
+            <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
+              {picked.length} chosen
+            </span>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={props.onCancel}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            disabled={choice === null}
+            onClick={() => {
+              if (choice !== null) props.onApply(choice);
+            }}
+          >
+            Apply
+          </Button>
+        </div>
       </div>
     </>
   );
