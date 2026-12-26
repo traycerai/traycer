@@ -847,6 +847,8 @@ export function createResetHost(options: Options) {
       actionId = frame.clientActionId;
     },
     range(cb: ChatStreamCallbacks, request: ChatLoadRangeRequest) {
+      if (workerHistory && epoch === 1 && through === rows.length)
+        pages.push([request.fromOrdinal, request.toOrdinal]);
       if (quietTail) {
         pages.push([request.fromOrdinal, request.toOrdinal]);
         pending++;

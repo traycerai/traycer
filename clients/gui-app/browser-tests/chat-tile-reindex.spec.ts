@@ -691,6 +691,13 @@ for (const indexQuery of ["", "&fullIndex=1"]) {
       await ready(page, "focused");
       await finish(page, "burst");
       const frames = await stop(track, info, "worker-lines");
+      // The opening tail has already filled the screen by the last chunk.
+      // Republishing the buffer then reads another page and moves the list
+      // just as the first reply arrives.
+      if (indexQuery !== "")
+        expect(
+          await page.evaluate(() => window.__resetTile.state().pages),
+        ).toEqual([]);
       const first = frames.findIndex(({ visible }) =>
         visible.some((row) => row.text.includes("Updated")),
       );

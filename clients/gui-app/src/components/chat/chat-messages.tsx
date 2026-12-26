@@ -680,6 +680,16 @@ function useBotTailStart(
 const EMPTY_DEPENDENT_OMITTED_ROW_IDS: ReadonlySet<string> = new Set();
 const NO_COURIER_ROWS: ReadonlyArray<ChatMessageModel> = [];
 
+function viewportRefresh(
+  mayExtendRange: boolean,
+  wasExtended: boolean,
+  wasHeld: boolean,
+  canFill: boolean,
+): "refresh" | "check-fill" | "skip" {
+  if (mayExtendRange || wasExtended || wasHeld) return "refresh";
+  return canFill ? "check-fill" : "skip";
+}
+
 function sameOrdinalRange(
   left: ViewportRange | null,
   right: ViewportRange | null,
@@ -9881,8 +9891,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
 
   const usedDrawnScreen = useRef(false);
-  const mayExtendRange =
-    canFill || dependentOmittedRowIds.size > 0 || lineEnds.size > 0;
+  const mayExtendRange = dependentOmittedRowIds.size > 0 || lineEnds.size > 0;
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
   // `joinIncidentsAcrossRows` / `joinFailuresAcrossRows` /
@@ -9902,14 +9911,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (last === null) return;
-    if (
-      !mayExtendRange &&
-      !last.extended &&
-      !wasHeld &&
-      chatRows === projectedRows
-    ) {
-      return;
-    }
+    const refresh = viewportRefresh(
+      mayExtendRange,
+      last.extended,
+      wasHeld,
+      canFill,
+    );
+    if (refresh === "skip") return;
     const bounds = resolveCommittedVisibleRowBounds({
       state: chatTimelineRef.current?.getState(),
       rows: listRows,
@@ -9940,6 +9948,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     });
     const effectiveRange = fill(demand);
     const extended = !sameOrdinalRange(baseRange, effectiveRange);
+    // A completed index can enable filling without exposing a gap. Leave
+    // ordinary bounds to the list's visibility callback. Reporting the
+    // buffer again here looks like a scroll up and fetches another page.
+    if (refresh === "check-fill" && !extended) return;
     const boundaryKeys = boundaryKeysForVisibleRows(
       listRows,
       bounds.fromIndex,
@@ -9965,6 +9977,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
     mayExtendRange,
+    canFill,
     fill,
     chatRows,
     projectedRows,
