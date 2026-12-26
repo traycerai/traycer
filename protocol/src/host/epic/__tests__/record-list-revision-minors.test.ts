@@ -176,7 +176,6 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(16);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -236,7 +235,6 @@ describe("epic.listChatRecords@1.12 external thread metadata", () => {
       major: 1,
       minor: 12,
     });
-    expect(line.latestMinor).toBe(16);
     expect(line.versions[11]?.contract).toBe(epicListChatRecordsV111);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(

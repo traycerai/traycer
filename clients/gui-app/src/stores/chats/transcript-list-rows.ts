@@ -1110,6 +1110,22 @@ function seatStaleRows(input: StaleRowSeats): void {
   }
 
   seatCarriedRows(input);
+
+  // A shorter history moves a reply into the replacement prefix before
+  // the index reaches its former position. Its old slot is not another
+  // missing reply. Leave any real model or new index entry there alone.
+  if (!window.skeletonComplete && window.carriedSkeleton.length > 0) {
+    const carried = skeletonOrdinalByRowId(window.carriedSkeleton);
+    for (const id of input.placedRowIds) {
+      const previous = carried.get(id);
+      if (
+        previous !== undefined &&
+        window.skeleton[previous] === undefined &&
+        input.skeletonOrdinals.has(id)
+      )
+        input.suppressedOrdinals.add(previous);
+    }
+  }
 }
 
 function seatCarriedRows(input: StaleRowSeats): void {

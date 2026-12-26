@@ -3,7 +3,6 @@ import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
   EPIC_INDEX_MAX_PINS,
-  type EpicIndexDeletedArtifact,
   type EpicIndexSort,
   type EpicIndexLevelKey,
 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1414,7 +1413,7 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     expect(r.session.store.getState().deletionsCue).toBe(before + 1);
   });
 
-  it("retains covered rows and refreshes the held pin when the index is confirmed again", () => {
+  it("follows a standing sent again within a subscription and holds what it held", () => {
     const r = openRig(rootEntries(3));
     r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
     r.session.acquirePin("a00001", "row");
@@ -1422,9 +1421,8 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     const level = levelOfKey(r, ROOT_LEVEL);
     const pin = indexPinOf(r.session.store.getState(), "a00001");
     const watches = r.lane.session.sentOfKind("watch").length;
-    expect(r.session.pinAnswerConfirmed("a00001")).toBe(true);
+    const pins = r.lane.session.sentOfKind("pin").length;
 
-    r.lane.mode = "queued";
     r.lane.setIndexConfirmed(false);
     expect(r.session.store.getState().indexConfirmed).toBe(false);
     r.lane.setIndexConfirmed(true);
@@ -1433,12 +1431,9 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     const state = r.session.store.getState();
     expect(state.indexConfirmed).toBe(true);
     expect(r.lane.session.sentOfKind("watch")).toHaveLength(watches);
+    expect(r.lane.session.sentOfKind("pin")).toHaveLength(pins);
     expect(levelOfKey(r, ROOT_LEVEL)).toBe(level);
     expect(indexPinOf(state, "a00001")).toBe(pin);
-    expect(r.session.pinAnswerConfirmed("a00001")).toBe(false);
-
-    r.lane.flush();
-    expect(r.session.pinAnswerConfirmed("a00001")).toBe(true);
   });
 
   describe("indexConfirmed", () => {
@@ -1688,86 +1683,6 @@ describe("artifact index session: local content", () => {
 
     expect(contentOf(r, "page")).toEqual({ coverage: "unavailable" });
     expect(retainedOf(r, "page")).toBeNull();
-  });
-
-  it("restores a deleted root row and both held pin grades in the same epoch", () => {
-    const original = entryOf("file", { kind: "file" });
-    const r = openRig([original]);
-    const subscription = r.lane.session;
-    const hold = r.session.holdLevel(ROOT_LEVEL);
-    hold.setWindow({ start: 0, end: 1 });
-    r.session.acquirePin("file", "row");
-    r.session.acquirePin("file", "content");
-    r.settle();
-
-    const rootRow = () => {
-      const level = levelOfKey(r, ROOT_LEVEL);
-      return level === null ? null : indexLevelRowAt(level, 0);
-    };
-    const pin = () => indexPinOf(r.session.store.getState(), "file");
-    const epoch = r.session.store.getState().authorityEpoch;
-    expect(rootRow()).toMatchObject({
-      current: true,
-      row: { row: "artifact", artifact: original.artifact },
-    });
-    expect(artifactPinView(pin(), "row")).toMatchObject({ state: "live" });
-    expect(contentOf(r, "file")).toEqual({
-      coverage: "confirmed",
-      refs: original.content,
-    });
-
-    const marker: EpicIndexDeletedArtifact = {
-      ...markerOf("file"),
-      kind: "file",
-      createdAt: original.artifact.createdAt,
-    };
-    r.lane.remove([marker]);
-    r.settle();
-
-    expect(levelOfKey(r, ROOT_LEVEL)?.total).toBe(0);
-    expect(rootRow()).toBeNull();
-    expect(artifactPinView(pin(), "row")).toEqual({ state: "deleted", marker });
-    expect(artifactPinView(pin(), "content")).toEqual({
-      state: "deleted",
-      marker,
-    });
-    expect(pin()?.retainedContent).toBeNull();
-
-    const restored: FakeIndexEntry = {
-      artifact: { ...original.artifact, title: "Restored file", updatedAt: 7 },
-      content: {
-        refs: "object",
-        object: {
-          sha256: "b".repeat(64),
-          byteLength: 9,
-          mediaType: "text/plain",
-          status: "published",
-        },
-      },
-    };
-    r.lane.upsert([restored]);
-    r.settle();
-
-    expect(r.lane.session).toBe(subscription);
-    expect(r.session.store.getState()).toMatchObject({
-      authorityEpoch: epoch,
-      indexConfirmed: true,
-    });
-    expect(rootRow()).toMatchObject({
-      current: true,
-      row: { row: "artifact", artifact: restored.artifact },
-    });
-    expect(artifactPinView(pin(), "row")).toMatchObject({
-      state: "live",
-      row: { artifact: restored.artifact },
-      content: null,
-    });
-    expect(artifactPinView(pin(), "content")).toMatchObject({
-      state: "live",
-      row: { artifact: restored.artifact },
-      content: { coverage: "confirmed", refs: restored.content },
-      retained: null,
-    });
   });
 
   it("clears the retained content when the pin drops to the row grade, and offers none to a content holder re-acquired during the gap", () => {

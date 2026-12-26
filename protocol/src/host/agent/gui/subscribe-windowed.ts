@@ -378,6 +378,58 @@ export const chatReadAccumulatedFileChangeV10 = defineRpcContract({
 });
 
 /**
+ * One read of a bot's replies in (after, upTo], in milliseconds. Both
+ * transcript views use the same row id. A long turn can hold several sends,
+ * so the first reply also names the block the person can jump to.
+ *
+ * A missing capability, a refused read and an incomplete walk give the
+ * caller no count. Only a complete read can return zero.
+ */
+export const chatUnreadRepliesRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    after: z.number().finite(),
+    upTo: z.number().finite(),
+  }),
+);
+export type ChatUnreadRepliesRequest = z.infer<
+  typeof chatUnreadRepliesRequestSchema
+>;
+
+export const UNKNOWN_UNREAD_REPLIES = {
+  count: null,
+  firstRowId: null,
+  firstBlockId: null,
+} as const;
+
+export const chatUnreadRepliesResponseSchema = lazySchema(() =>
+  z.union([
+    z.object({ count: z.null(), firstRowId: z.null(), firstBlockId: z.null() }),
+    z.object({
+      count: z.literal(0),
+      firstRowId: z.null(),
+      firstBlockId: z.null(),
+    }),
+    z.object({
+      count: z.number().int().positive(),
+      firstRowId: z.string().min(1),
+      firstBlockId: z.string().min(1),
+    }),
+  ]),
+);
+export type ChatUnreadRepliesResponse = z.infer<
+  typeof chatUnreadRepliesResponseSchema
+>;
+
+export const chatUnreadRepliesV10 = defineRpcContract({
+  method: "chat.unreadReplies",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatUnreadRepliesRequestSchema,
+  responseSchema: chatUnreadRepliesResponseSchema,
+});
+
+/**
  * The locator shape a `chat.locateRow` request carries, and its search.
  *
  * Re-exported here for the same reason the setup interruption is: a producer

@@ -85,11 +85,11 @@ describe("the card when Traycer cloud cannot open a task", () => {
     await waitFor(
       () =>
         expect(socketAt(1).subscriptions.map(({ method }) => method)).toContain(
-          "epic.status.subscribe",
+          "epic.state.subscribe",
         ),
       { timeout: 10_000 },
     );
-    await sendPoolTaskSnapshots(socketAt(1), "cloud-updated", "Task");
+    sendPoolTaskSnapshots(socketAt(1), "cloud-updated", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
     expect(result.queryByText(COMPUTER_COPY)).toBeNull();
   });
@@ -155,10 +155,10 @@ describe("the card when Traycer cloud cannot open a task", () => {
     await advance(1_500);
     await waitFor(() =>
       expect(socketAt(2).subscriptions.map(({ method }) => method)).toContain(
-        "epic.status.subscribe",
+        "epic.state.subscribe",
       ),
     );
-    await sendPoolTaskSnapshots(socketAt(2), "floor-met", "Task");
+    sendPoolTaskSnapshots(socketAt(2), "floor-met", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
     expect(result.queryByText(COMPUTER_COPY)).toBeNull();
   });
@@ -250,7 +250,7 @@ describe("the card when Traycer cloud cannot open a task", () => {
       resubscribedAt[0] - firstRefusalAt,
     );
 
-    await sendPoolTaskSnapshots(socket, "memory-freed", "Task");
+    sendPoolTaskSnapshots(socket, "memory-freed", "Task");
     await waitFor(() => expect(presentationKind()).toBe("ready"));
     expect(result.queryByText("Still connecting to Traycer cloud…")).toBeNull();
     expect(endpoint.sockets).toHaveLength(1);

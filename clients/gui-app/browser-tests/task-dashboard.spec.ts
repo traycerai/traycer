@@ -118,6 +118,14 @@ function wideControls(page: Page): readonly Locator[] {
   ];
 }
 
+/** A dialog's row has one control more than a tile's. */
+function dialogControls(page: Page): readonly Locator[] {
+  return [
+    ...wideControls(page),
+    page.getByRole("button", { name: "Open in panel" }),
+  ];
+}
+
 /** The task dialog's agent row, whose name is a link to its chat. */
 function agentName(page: Page): Locator {
   return page.getByTestId("dashboard-agent-agent-boot").first();
@@ -158,7 +166,7 @@ test.describe("with a mouse", () => {
     page,
   }) => {
     const dialog = await openDialog(page, "");
-    await expectSoundLayout(page, dialog, wideControls(page));
+    await expectSoundLayout(page, dialog, dialogControls(page));
   });
 
   test("a wide tile holds one sound row of tabs and controls in both themes", async ({
@@ -188,6 +196,7 @@ test.describe("with a mouse", () => {
       more,
       page.getByTestId("dashboard-period"),
       page.getByTestId("factory-dashboard-ask-bot"),
+      page.getByRole("button", { name: "Open in panel" }),
       page.getByTestId("dashboard-menu"),
     ]);
 
@@ -200,6 +209,30 @@ test.describe("with a mouse", () => {
     await page.keyboard.press("Shift+Tab");
     await expect(open).toBeFocused();
     await expect(tooltip).toHaveText("What the customers asked for, part 4");
+  });
+
+  test("the open tab clears N more at the dialog's narrowest wide row", async ({
+    page,
+  }) => {
+    // The dialog is 92% of this and pads 16px a side, leaving its row 512px.
+    await page.setViewportSize({ width: 592, height: 844 });
+    const dialog = await openDialog(page, "tabs=many&open=customers");
+    const row = page.getByTestId("dashboard-tab-row").locator("xpath=..");
+    const width = await row.evaluate((node) => node.clientWidth);
+    expect(width).toBeGreaterThanOrEqual(512);
+    expect(width).toBeLessThan(515);
+    const openInPanel = page.getByRole("button", { name: "Open in panel" });
+    await expect(openInPanel).toBeVisible();
+
+    const open = tabNamed(page, "Customers");
+    await expect(open).toHaveAttribute("aria-selected", "true");
+    await expectOneRow(dialog, [
+      open,
+      page.getByTestId("dashboard-more-tabs"),
+      page.getByTestId("dashboard-new-tab"),
+      page.getByTestId("dashboard-period"),
+      openInPanel,
+    ]);
   });
 
   test("nothing covers New tab when long titles fold", async ({ page }) => {
@@ -284,6 +317,7 @@ test.describe("with a mouse", () => {
       page.getByTestId("dashboard-new-tab"),
       page.getByTestId("dashboard-period"),
       page.getByTestId("factory-dashboard-ask-bot"),
+      page.getByRole("button", { name: "Open in panel" }),
       page.getByTestId("dashboard-menu"),
       chartMenu("Work"),
       page.getByTestId("dashboard-open-work"),

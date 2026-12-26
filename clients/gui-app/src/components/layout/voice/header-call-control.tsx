@@ -10,11 +10,9 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { callStateWord } from "@/lib/voice/call-state-word";
 import {
-  useCallBarOffScreen,
   useCallEndOffScreen,
   useCallOffScreen,
   useCallRunning,
-  useReportCallInModal,
 } from "@/stores/voice/call-bar-on-screen-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
@@ -60,16 +58,6 @@ export function HeaderlessCallRow(): ReactNode {
  */
 export function RaisedSurfaceCallControl(): ReactNode {
   return useCallRunning() ? <CallControl place="raised" /> : null;
-}
-
-/**
- * The running call in the title row of the modal over a task's chat, in place
- * of the header's control, which the modal covers. The modal can hold a chat
- * whose own box draws the bar.
- */
-export function TileModalCallControl(): ReactNode {
-  useReportCallInModal();
-  return useCallBarOffScreen() ? <CallControl place="raised" /> : null;
 }
 
 /** On the phone header's ground; a desktop window's header has none of its own. */

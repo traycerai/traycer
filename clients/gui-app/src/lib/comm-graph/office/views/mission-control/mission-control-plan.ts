@@ -2061,11 +2061,9 @@ function podByTileOf(
 /**
  * `-/civic/<kind>`, the hall's four rooms.
  *
- * This producer already took the kind alone and was the one read X found
- * stable - a single hall, `every-host` scope, one room of each kind for the
- * whole world. The `FLOOR_INDEX` constant is dropped from the SPELLING so all
- * four producers agree that an id is what the room is; the hall still reports
- * that index on the room and its seats, which is where a consumer reads it.
+ * One hall serves every host, with one room of each kind, so the kind alone
+ * names a room. Its floor is no part of the id, as in every other view: a
+ * consumer reads `FLOOR_INDEX` off the room and its seats.
  */
 function civicRoomIdOf(kind: OfficeCivicKind): string {
   return [SEAT_ID_NONE, "civic", kind].join("/");
@@ -2200,14 +2198,9 @@ function buildHallCivic(packing: Packing, agents: number): HallCivic {
       name: "Medbay",
       seatIds: beds.map((seat) => seat.seatId),
       floorIndex: FLOOR_INDEX,
-      hostId: null,
       // ONE HALL FOR EVERY HOST, which is this view's whole shape: a single
       // storey the entire epic is dispatched from, so its ward is every host's
-      // ward. `hostId: null` here is "no host owns this room", NOT "the
-      // unattributed host's room" - and since `null` is a real host elsewhere,
-      // the scope has to say so rather than be read off that field. All four of
-      // this hall's rooms are the same and say it the same way.
-      hostScope: "every-host",
+      // ward. All four of this hall's rooms are the same.
       // OPEN. Mission control is ONE AMPHITHEATRE and none of its four rooms is
       // a building: the medbay is an area of the hall floor (0 of 16 tiles
       // blocked across its top row at 309 agents), the gallery is seating, the
@@ -2232,8 +2225,6 @@ function buildHallCivic(packing: Packing, agents: number): HallCivic {
       name: "Gallery",
       seatIds: chairs.map((seat) => seat.seatId),
       floorIndex: FLOOR_INDEX,
-      hostId: null,
-      hostScope: "every-host",
       // OPEN. Mission control is ONE AMPHITHEATRE and none of its four rooms is
       // a building: the medbay is an area of the hall floor (0 of 16 tiles
       // blocked across its top row at 309 agents), the gallery is seating, the
@@ -2265,8 +2256,6 @@ function buildHallCivic(packing: Packing, agents: number): HallCivic {
       // Standing at a counter is not sitting down.
       seatIds: [],
       floorIndex: FLOOR_INDEX,
-      hostId: null,
-      hostScope: "every-host",
       // OPEN. Mission control is ONE AMPHITHEATRE and none of its four rooms is
       // a building: the medbay is an area of the hall floor (0 of 16 tiles
       // blocked across its top row at 309 agents), the gallery is seating, the
@@ -2293,11 +2282,6 @@ function buildHallCivic(packing: Packing, agents: number): HallCivic {
       name: "Records",
       seatIds: [],
       floorIndex: FLOOR_INDEX,
-      hostId: null,
-      // THE COUNTER ON THIS DOOR SUMS EVERY HOST. One hall archives for the
-      // whole epic, so `Records - 7` means seven records, not seven of whoever
-      // happens to be unattributed.
-      hostScope: "every-host",
       // OPEN. Mission control is ONE AMPHITHEATRE and none of its four rooms is
       // a building: the medbay is an area of the hall floor (0 of 16 tiles
       // blocked across its top row at 309 agents), the gallery is seating, the

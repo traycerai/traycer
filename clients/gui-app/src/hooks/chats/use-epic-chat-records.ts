@@ -20,6 +20,13 @@ import type {
   RecordListRevision,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
+import {
+  chatWantSeq,
+  noteChatListAnswered,
+  rowsBesideList,
+  type ListRequestMark,
+  type RowsBesideList,
+} from "@/lib/chats/ensure-chats-held";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -101,6 +108,8 @@ interface ListDispatch {
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
+  // Where the chats wanted by id stood: see `rowsBesideList`.
+  readonly wantSeq: number;
   readonly refsViewerGeneration: number;
   readonly generation: string;
   // The generation without its gaps: what a pending snapshot must match.
@@ -267,6 +276,8 @@ interface ChatRecordListAnswer {
    * written while it was in flight. `null` when no session existed.
    */
   readonly refsIssuedAtSeq: number | null;
+  /** What tells which held rows this answer may end. `null` with no session. */
+  readonly listRequest: ListRequestMark | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
   readonly publicIdStated: boolean;
   /** The viewer the request was asked for; the store drops the rows for anyone else. */
@@ -302,6 +313,7 @@ function stampAfterAnswer(
 function applyChatRecordAnswer(
   state: OpenEpicState,
   answer: ChatRecordListAnswer,
+  { kept, ended }: RowsBesideList,
 ): void {
   if (answer.chats !== null) {
     state.applyChatRecordSnapshot({
@@ -328,6 +340,8 @@ function applyChatRecordAnswer(
       refsIssuedAtSeq: answer.refsIssuedAtSeq,
       publicIdStated: answer.publicIdStated,
       askedForViewer: answer.askedForViewer,
+      kept,
+      ended,
     });
   } else {
     state.recordChatPublicationRedirectRevision(
@@ -347,6 +361,7 @@ function applyChatRecordAnswer(
     if (answer.touched.length > 0) {
       state.applyChatRecordTouches(answer.touched);
     }
+    if (ended.length > 0) state.applyChatRowsReadById([], ended);
   }
 }
 
@@ -581,7 +596,8 @@ export function useEpicSyncChatRecords(
     // in flight advances the counter past this value, which is exactly how
     // the store knows the answer could not have carried that row.
     captureRequestContext: () => {
-      if (store === null) return null;
+      if (handle === null) return null;
+      const { store } = handle;
       const state = store.getState();
       const generation = readGeneration();
       const version = readListVersion();
@@ -593,6 +609,7 @@ export function useEpicSyncChatRecords(
         // `ChatRecordListAnswer.snapshotIncompleteSeqAtDispatch`.
         snapshotIncompleteSeq: state.chatSnapshotIncompleteSeq,
         refsSeq: state.chatRecordRefs.seq,
+        wantSeq: chatWantSeq(handle),
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
         generation,
         source: readSource(),
@@ -609,6 +626,9 @@ export function useEpicSyncChatRecords(
       return dispatch;
     },
     mapResponse: ({ response, requestContext }) => {
+      if (response.kind === "rows") {
+        throw new Error("A read of the chat list was answered by id.");
+      }
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
       const version = answerVersion(context, hostId);
@@ -631,6 +651,7 @@ export function useEpicSyncChatRecords(
         snapshotIncompleteSeqAtDispatch:
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
+        listRequest: context,
         refsViewerGenerationAtDispatch:
           context === null ? null : context.refsViewerGeneration,
         publicIdStated: listStatesPublicIds(version),
@@ -751,7 +772,8 @@ export function useEpicSyncChatRecords(
     viewerUserId,
   ]);
   useEffect(() => {
-    if (store === null || !recordListAuthoritative || answer === null) return;
+    if (handle === null || !recordListAuthoritative || answer === null) return;
+    const { store } = handle;
     // A stale RENDER: the store emptied the chat references for a viewer
     // change after this render. Only the render for the current rows applies
     // the answer.
@@ -768,7 +790,8 @@ export function useEpicSyncChatRecords(
     // its stamp. Neither the rows nor the stamp may be replayed.
     const state = store.getState();
     if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
-      applyChatRecordAnswer(state, answer);
+      const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
+      applyChatRecordAnswer(state, answer, beside);
       // The worker can still fence out a row. The dispatch counters keep
       // the stamp provisional until the next read checks the projection.
       stamp.hold(
@@ -781,6 +804,11 @@ export function useEpicSyncChatRecords(
         answer.snapshotFacts,
       );
       store.getState().markChatRecordListAuthoritative();
+      noteChatListAnswered(
+        handle,
+        answer.listStamp,
+        answer.chats === null ? null : beside.kept,
+      );
     }
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
@@ -794,12 +822,12 @@ export function useEpicSyncChatRecords(
     }
   }, [
     answer,
+    handle,
     readSnapshotFacts,
     recordListAuthoritative,
     readRefsViewerGeneration,
     refsViewerGeneration,
     stamp,
-    store,
   ]);
 
   // The pool lists the viewer's chats and task-visible collaborator chats in

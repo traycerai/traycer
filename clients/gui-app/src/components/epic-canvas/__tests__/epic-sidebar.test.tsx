@@ -1499,18 +1499,28 @@ describe("<EpicLeftPanelRail />", () => {
       ).toBe("false");
     });
 
-    it("lists no folder or sharing panel in the assistant task", () => {
+    it("lists no Bots, folder or sharing panel in the assistant task", () => {
       assistant.task = true;
       renderRail();
       openRailMenu();
 
       expect(menuPanelNames()).toEqual([
-        "Bots",
         "Artifacts",
         "Terminals",
         "Browsers",
         "Comments",
       ]);
+    });
+
+    it("shows Artifacts in the assistant task whose stored panel is Bots", () => {
+      assistant.task = true;
+      useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "bots");
+      renderRail();
+
+      expect(
+        screen.getByTestId("epic-rail-artifacts").getAttribute("aria-current"),
+      ).toBe("true");
+      expect(screen.queryByTestId("epic-rail-bots")).toBeNull();
     });
 
     it("follows the rail when a panel is moved", () => {

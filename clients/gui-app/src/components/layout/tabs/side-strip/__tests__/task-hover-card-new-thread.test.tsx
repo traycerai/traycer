@@ -445,17 +445,28 @@ describe("the hover card's links to the task's column panels", () => {
     ).not.toBeNull();
   });
 
-  it("offers no Add a bot in the assistant task, and keeps the other links", () => {
-    assistant.task = true;
+  it("offers no Add a bot, New thread or Threads row in the assistant task, and keeps the other links", () => {
     openTaskWithMoreBotsAndAThread();
     renderCard(OPEN_TASK);
+    expect(
+      screen.queryAllByRole("button", { name: "New thread" }),
+    ).not.toHaveLength(0);
+    expect(screen.getByText("Threads")).not.toBeNull();
+    cleanup();
+
+    assistant.task = true;
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryAllByRole("button", { name: "New thread" }).length).toBe(
+      0,
+    );
 
     expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Open the full panel" }),
     ).not.toBeNull();
     expect(screen.getByText("1 more bot")).not.toBeNull();
-    expect(screen.getByText("Threads")).not.toBeNull();
+    expect(screen.queryByText("Threads")).toBeNull();
   });
 
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {

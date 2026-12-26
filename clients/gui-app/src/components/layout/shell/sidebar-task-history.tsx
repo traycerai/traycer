@@ -27,11 +27,20 @@ import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-stri
 import { useSideTabLiveAgents } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
 import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent-group";
-import { LiveAgentsListedContext } from "@/components/layout/tabs/side-strip/strip-agents-mode";
+import {
+  LiveAgentsListedContext,
+  useBotsUnderTasks,
+} from "@/components/layout/tabs/side-strip/strip-agents-mode";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
+import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import {
+  failuresDrawnIn,
+  readingLeft,
+  stripGroupSays,
   stripTaskRowId,
   useStripTaskGroup,
+  type StripGroupSays,
   type StripTaskGroup,
 } from "@/components/layout/tabs/side-strip/strip-task-group";
 import type { TaskFailures } from "@/components/layout/tabs/side-strip/task-failures";
@@ -157,16 +166,26 @@ function DrawerRowProvenanceLabel(props: {
  * the amber pill is a flag too (`useTaskNeedsYouReading`), so the row never
  * loses its mark: its icon gives the waiting state to the pills.
  */
-function DrawerTaskPings(props: { readonly epicId: string }): ReactNode {
+function DrawerTaskPings(props: {
+  readonly epicId: string;
+  /** What the rows nested under the task already say. */
+  readonly says: StripGroupSays;
+}): ReactNode {
+  const { says } = props;
   const indicator = useSurfaceNotificationIndicatorState(
     { epicId: props.epicId },
     null,
   );
-  const needsYou = useTaskNeedsYouReading(props.epicId, indicator);
+  const needsYou = readingLeft(
+    useTaskNeedsYouReading(props.epicId, indicator),
+    says.needsYou,
+    says.needsYouSaid,
+  );
   return (
     <TaskFailedRead
       taskId={props.epicId}
       fallback={hasUnreadNonTerminalFailure(indicator)}
+      drawn={says.failed}
     >
       {drawerPingsFor(needsYou)}
     </TaskFailedRead>
@@ -286,6 +305,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   });
   const openTabs = useOpenTaskTabs();
   const openTaskId = useOpenTaskId();
+  const botsUnderTasks = useBotsUnderTasks();
 
   // A phase row's `epicId` is a phase id and names no epic, so it is left out
   // of the indicators' question. The open tabs' tasks are in it whether or not
@@ -425,6 +445,16 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           createdSortAvailable={createdSortAvailable}
           relevanceAvailable={searching}
           compact
+          viewItems={
+            <DropdownMenuCheckboxItem
+              checked={botsUnderTasks}
+              onCheckedChange={(checked) => {
+                writeArrangementField("sideTabView", checked ? "bots" : "tabs");
+              }}
+            >
+              Show bots and threads
+            </DropdownMenuCheckboxItem>
+          }
         />
         <FilterButton
           count={historyFilterActiveCount(search)}
@@ -681,6 +711,9 @@ function TaskHistoryRow(props: {
   readonly onOpen: (item: HistoryItem) => void;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
+  const group = useOpenTaskAgents(tab ?? null, isOpenTask);
+  // Marks show on the bot rows alone: the task's row leaves out what they say.
+  const says = stripGroupSays(group);
   return (
     <div className="flex flex-col">
       <Button
@@ -720,8 +753,8 @@ function TaskHistoryRow(props: {
         <TaskRowName item={item} />
         {item.taskType === "epic" ? (
           <>
-            <TaskRowMeter epicId={item.epicId} />
-            <DrawerTaskPings epicId={item.epicId} />
+            {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
+            <DrawerTaskPings epicId={item.epicId} says={says} />
           </>
         ) : null}
         {/* The time, then the provenance words: each shows whole or not
@@ -752,9 +785,7 @@ function TaskHistoryRow(props: {
           </span>
         </span>
       </Button>
-      {tab === undefined ? null : (
-        <OpenTaskAgents tab={tab} active={isOpenTask} />
-      )}
+      <StripAgentGroup group={group} caption={null} />
     </div>
   );
 }
@@ -875,13 +906,12 @@ type TaskTab = Extract<HeaderTab, { readonly kind: "epic" }>;
  * the person, whatever was expanded elsewhere: a row here has no chevron to
  * fold it again.
  */
-function OpenTaskAgents(props: {
-  readonly tab: TaskTab;
-  readonly active: boolean;
-}): ReactNode {
-  const { active } = props;
-  const group = useStripTaskGroup(props.tab, active, null);
-  const shown = useMemo((): StripTaskGroup | null => {
+function useOpenTaskAgents(
+  tab: TaskTab | null,
+  active: boolean,
+): StripTaskGroup | null {
+  const group = useStripTaskGroup(tab, active, null, "never");
+  return useMemo((): StripTaskGroup | null => {
     if (group === null || active) return group;
     const waiting = group.rows.filter((row) => row.agent.status === "waiting");
     return {
@@ -891,9 +921,14 @@ function OpenTaskAgents(props: {
       // waiting rows.
       more: waiting.length === group.rows.length ? group.more : 0,
       disclosure: null,
+      says: {
+        needsYou: group.says.needsYou,
+        needsYouSaid: waiting.length > 0,
+        failed: failuresDrawnIn(waiting),
+        working: false,
+      },
     };
   }, [group, active]);
-  return <StripAgentGroup group={shown} caption={null} />;
 }
 
 /**

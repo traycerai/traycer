@@ -60,6 +60,7 @@ import {
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { NO_DRAWN_FAILURES } from "@/components/layout/tabs/side-strip/task-failures";
 
 /**
  * THE MARKS ON LISTS, THE DOCK, REPLY QUOTES AND DIALOGS, in real Chrome.
@@ -393,10 +394,11 @@ function Item(props: {
 function stripAgent(id: string, title: string): StripAgent {
   return {
     id,
+    openId: id,
     title,
     titleKind: "agent",
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -419,6 +421,12 @@ function stripGroup(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
+    says: {
+      needsYou: 0,
+      needsYouSaid: false,
+      failed: NO_DRAWN_FAILURES,
+      working: false,
+    },
   };
 }
 
@@ -472,10 +480,15 @@ function StripRows(): ReactNode {
               {
                 agent: {
                   id: PROMPT_FEED_ID,
+                  openId: PROMPT_FEED_ID,
                   title: "Needs approval",
                   titleKind: "agent",
                   status: "waiting",
-                  kind: "approval",
+                  marks: {
+                    activity: "idle",
+                    needsYou: "approval",
+                    failed: false,
+                  },
                   since: 0,
                   unread: false,
                 },
