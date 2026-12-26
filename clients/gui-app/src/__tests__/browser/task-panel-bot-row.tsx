@@ -1343,7 +1343,8 @@ const TRIGGER_WORLD =
         workerId: SETTINGS_WORKER_ID,
       });
 /** The Slack rules as the server holds them: the dialog sends each change. */
-let slackBindings: ConnectorBindingDetails[] = SLACK_BINDINGS;
+let slackBindings: ConnectorBindingDetails[] =
+  SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS;
 /** `&settings-slow-writes` holds each channel write until the probe lets it go. */
 const SETTINGS_SLOW_WRITES = PARAMS.has("settings-slow-writes");
 const heldWrites: Array<() => void> = [];
@@ -1477,6 +1478,14 @@ function connectorAppAnswer(
       return {
         kind: "ok",
         answer: { op: request.op, slackApp: slackAppOf(SETTINGS_SLACK_APP) },
+      };
+    case "telegram.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          telegram: { canEdit: true, state: { kind: "none" }, notices: [] },
+        },
       };
     case "teams-app.get":
       return {

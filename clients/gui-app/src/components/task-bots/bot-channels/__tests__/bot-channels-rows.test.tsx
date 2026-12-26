@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   ConnectorChatMention,
@@ -11,7 +11,9 @@ import type {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  buttonNamed,
   addTile,
+  binding,
   BOT,
   chatMention,
   connectRequests,
@@ -19,6 +21,7 @@ import {
   DISABLED_SLACK,
   EDITABLE,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   GITLAB_DESCRIPTOR,
   GITLAB_INSTALL,
   isChecked,
@@ -26,13 +29,39 @@ import {
   NOT_CONNECTED_SLACK,
   opsOf,
   pendingFields,
+  buttonOf,
+  telegramConnected,
+  telegramRead,
+  TELEGRAM_INSTALL_KEY,
+  TELEGRAM_SETUP_ID,
   sectionLoaded,
   UNCONNECTED_GITHUB,
+  type HarnessOptions,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { setupBotChannelsHooks } from "./bot-channels-support";
+import {
+  PERSON_LINK,
+  personLinkCloud,
+  resetPersonLinkCloud,
+} from "./person-link-cloud-mock";
+
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: (await import("./person-link-cloud-mock"))
+      .useEnvironmentCloud,
+  }),
+);
 
 setupBotChannelsHooks();
+
+beforeEach(resetPersonLinkCloud);
 
 const LINEAR_INSTALL = "account-a";
 const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
@@ -44,13 +73,6 @@ const LINEAR_CHOICE: ConnectorMentionChoice = {
   provider: "linear",
   state: "everywhere",
   scopes: [],
-};
-const TELEGRAM: BotChannel = {
-  provider: "telegram",
-  state: "connected",
-  installKey: "TG1",
-  enabled: true,
-  handle: "triage_bot",
 };
 
 /** Teams connected, with a name that can be read for editing. */
@@ -102,7 +124,7 @@ describe("the channel list", () => {
   it("draws the services the bot is in as rows in one order, and the rest as tiles to add", async () => {
     const server = createServer({
       channels: [
-        TELEGRAM,
+        ENABLED_TELEGRAM,
         connectedChat("teams"),
         { provider: "discord", state: "not_connected" },
         NOT_CONNECTED_SLACK,
@@ -132,7 +154,7 @@ describe("the channel list", () => {
         .getAllByRole("button")
         .map((tile) => tile.getAttribute("aria-label")),
     ).toEqual(["Add to Slack", "Add to Jira", "Add to Discord"]);
-    expect(screen.queryByRole("switch", { name: "Telegram" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "Telegram" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Add to Discord" }));
 
@@ -252,16 +274,18 @@ describe("the channel list", () => {
 
   it("keeps Slack and Telegram when the mentions read fails", async () => {
     const server = createServer({
-      channels: [ENABLED_SLACK, TELEGRAM],
+      channels: [ENABLED_SLACK, ENABLED_TELEGRAM],
       descriptors: [UNCONNECTED_GITHUB],
       mentionsFailure: { kind: "unavailable" },
     });
     mount(server, EDITABLE);
     await sectionLoaded();
     await screen.findByText("Couldn't load Channels.");
-
+    expect(buttonNamed("Retry")).toBeTruthy();
     expect(switchNamed("Slack")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Telegram" })).toBeTruthy();
+    expect(
+      await screen.findByRole("switch", { name: "Telegram" }),
+    ).toBeTruthy();
     expect(screen.queryByText("GitHub")).toBeNull();
   });
 
@@ -349,6 +373,7 @@ describe("an owner who may not change the connectors", () => {
       descriptors: [UNCONNECTED_GITHUB],
       chatMentions: [chatMention("teams")],
       canEditMentions: false,
+      telegram: { canEdit: false, state: { kind: "none" }, notices: [] },
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
@@ -358,7 +383,9 @@ describe("an owner who may not change the connectors", () => {
     expect(switchNamed("Teams").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Teams" })).toBeNull();
     expect((await addTile(user, "Slack")).disabled).toBe(false);
-    expect((await addTile(user, "Telegram")).disabled).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Add to Telegram" }),
+    ).toBeNull();
   });
 });
 
@@ -865,4 +892,481 @@ describe("a GitLab project the bot names that is not connected", () => {
     expect(within(panel).getByText("Project 42")).toBeTruthy();
     expect(within(panel).getByText("Project 43")).toBeTruthy();
   });
+});
+
+const NOT_IN_TELEGRAM: BotChannel = {
+  provider: "telegram",
+  state: "not_connected",
+};
+const TELEGRAM_WAITING = telegramRead({
+  kind: "waiting",
+  setupId: TELEGRAM_SETUP_ID,
+  endsAt: Date.now() + 60 * 60_000,
+  startedByMe: true,
+  startedByName: "Sam",
+});
+
+function telegramTile(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Add to Telegram" });
+}
+
+async function idle(queryClient: QueryClient): Promise<void> {
+  await waitFor(() => {
+    expect(queryClient.isMutating()).toBe(0);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+describe("Telegram's tile", () => {
+  it("is in the group Add with the other services' tiles", async () => {
+    mount(
+      createServer({
+        channels: [NOT_CONNECTED_SLACK, NOT_IN_TELEGRAM],
+        descriptors: [{ ...GITLAB_DESCRIPTOR, provider: "jira", installs: [] }],
+      }),
+      EDITABLE,
+    );
+    await sectionLoaded();
+    await screen.findByRole("button", { name: "Add to Telegram" });
+
+    const group = within(screen.getByRole("group", { name: "Add" }));
+    expect(
+      group
+        .getAllByRole("button")
+        .map((tile) => tile.getAttribute("aria-label")),
+    ).toEqual(["Add to Slack", "Add to Jira", "Add to Telegram"]);
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+  });
+
+  it("waits behind Add once the bot is in a chat service", async () => {
+    const user = userEvent.setup();
+    mount(
+      createServer({ channels: [ENABLED_SLACK, NOT_IN_TELEGRAM] }),
+      EDITABLE,
+    );
+    await sectionLoaded();
+    const add = await screen.findByRole("button", { name: "Add" });
+    expect(telegramTile()).toBeNull();
+
+    await user.click(add);
+
+    expect(telegramTile()).not.toBeNull();
+  });
+
+  it.each([
+    ["while Telegram waits", { telegram: TELEGRAM_WAITING }, true],
+    [
+      "once it is connected",
+      { telegram: telegramRead(telegramConnected({})) },
+      true,
+    ],
+    ["for someone who can't edit", {}, false],
+  ])("is not drawn %s", async (_name, init, canEdit) => {
+    const server = createServer({ channels: [NOT_IN_TELEGRAM], ...init });
+    const { queryClient } = mount(server, { ...EDITABLE, canEdit });
+    await sectionLoaded();
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(telegramTile()).toBeNull();
+  });
+});
+
+describe("Telegram's first read failing", () => {
+  const FAILED = "Couldn't load Channels.";
+
+  function retry(): HTMLButtonElement {
+    return buttonOf(screen.getByRole("button", { name: /^Retry/ }));
+  }
+
+  it("says so with Retry, which keeps its place while it reads", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      telegramReadFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByText(FAILED);
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramReadFailure = null;
+    server.state.telegramReadGate = gate.promise;
+    const button = retry();
+
+    await user.click(button);
+
+    expect(retry()).toBe(button);
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(FAILED)).not.toBeNull();
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    expect(
+      await screen.findByRole("button", { name: "Add to Telegram" }),
+    ).not.toBeNull();
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("draws nothing at all for a refusal", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      telegramReadFailure: { kind: "not_found" },
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(telegramTile()).toBeNull();
+  });
+
+  it("says it once when the mentions failed too", async () => {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      descriptors: [UNCONNECTED_GITHUB],
+      telegramReadFailure: { kind: "unavailable" },
+      mentionsFailure: { kind: "unavailable" },
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByText(FAILED);
+    await idle(queryClient);
+
+    expect(screen.getAllByText(FAILED)).toHaveLength(1);
+  });
+});
+
+describe.each([
+  ["as the task says too", false],
+  ["as only the server says", true],
+])("a teammate who can't edit the bot, %s", (_name, canEdit) => {
+  const NOT_FOUND = { kind: "not_found" } as const;
+  const TEAMMATE: HarnessOptions = { ...EDITABLE, canEdit };
+
+  /** Refuses them the channel list and the mention reads, as for any bot. */
+  function teammateServer(telegram: Partial<Server["state"]>): Server {
+    return createServer({
+      channelsFailure: NOT_FOUND,
+      descriptorsFailure: NOT_FOUND,
+      mentionsFailure: NOT_FOUND,
+      ...telegram,
+    });
+  }
+
+  const IN_TELEGRAM = {
+    telegram: { ...telegramRead(telegramConnected({})), canEdit: false },
+    places: placesPage({}),
+  };
+  const IN_NOTHING = {
+    telegram: { ...telegramRead({ kind: "none" }), canEdit: false },
+  };
+
+  it("reads that the channels couldn't load when the server is out", async () => {
+    const out = { kind: "unavailable" } as const;
+    mount(
+      createServer({
+        channelsFailure: out,
+        descriptorsFailure: out,
+        telegramReadFailure: out,
+      }),
+      TEAMMATE,
+    );
+
+    expect(
+      await screen.findAllByText("Couldn't load Channels."),
+    ).not.toHaveLength(0);
+  });
+
+  it("sees the bot's Telegram with Open in Telegram, and nothing to change", async () => {
+    const server = teammateServer(IN_TELEGRAM);
+    const { queryClient } = mount(server, TEAMMATE);
+    await screen.findByText("@triage_bot");
+    await idle(queryClient);
+
+    const section = within(screen.getByRole("region", { name: "Channels" }));
+    expect(section.getAllByRole("button")).toEqual([
+      section.getByRole("button", { name: "Open in Telegram" }),
+    ]);
+    expect(section.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    expect(opsOf(server, "places.list")).toEqual([]);
+  });
+
+  it("opens their own link into the bot's Telegram", async () => {
+    const installed = vi
+      .spyOn(MockRunnerHost.prototype, "getRegisteredUrlSchemes")
+      .mockResolvedValue(["tg"]);
+    onTestFinished(() => {
+      installed.mockRestore();
+    });
+    const user = userEvent.setup();
+    const { queryClient, runnerHost } = mount(
+      teammateServer(IN_TELEGRAM),
+      TEAMMATE,
+    );
+    const open = await screen.findByRole("button", {
+      name: "Open in Telegram",
+    });
+    await idle(queryClient);
+
+    await user.click(open);
+
+    await waitFor(() =>
+      expect(runnerHost.openedExternalLinks).toEqual([PERSON_LINK]),
+    );
+    expect(personLinkCloud.requests.map((request) => request.body)).toEqual([
+      { installKey: TELEGRAM_INSTALL_KEY },
+    ]);
+  });
+
+  it.each([
+    ["the bot isn't in Telegram", IN_NOTHING],
+    ["Telegram answers not found too", { telegramReadFailure: NOT_FOUND }],
+    [
+      "Telegram alone would let them add it",
+      { telegram: telegramRead({ kind: "none" }) },
+    ],
+  ])("sees nothing where %s", async (_case, telegram) => {
+    const server = teammateServer(telegram);
+    const { queryClient } = mount(server, TEAMMATE);
+    await screen.findByText("channels failed");
+    await waitFor(() => expect(opsOf(server, "telegram.get")).not.toEqual([]));
+    await idle(queryClient);
+
+    expect(screen.queryByRole("region", { name: "Channels" })).toBeNull();
+    expect(telegramTile()).toBeNull();
+    expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+  });
+});
+
+describe("an editor whose bot was once not found", () => {
+  const NOT_FOUND = { kind: "not_found" } as const;
+
+  it("asks again on return only for someone who can edit the bot", async () => {
+    const server = createServer({
+      channelsFailure: NOT_FOUND,
+      descriptorsFailure: NOT_FOUND,
+    });
+    const { queryClient } = mount(server, { ...EDITABLE, canEdit: false });
+    await screen.findByText("channels failed");
+    await idle(queryClient);
+    const reads = opsOf(server, "channels.list").length;
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(screen.queryByText("Loading mentions…")).toBeNull();
+    await waitFor(() =>
+      expect(opsOf(server, "channels.list").length).toBeGreaterThan(reads),
+    );
+    await idle(queryClient);
+    expect(opsOf(server, "descriptors.list")).toHaveLength(1);
+  });
+
+  it.each([
+    ["from the start", true],
+    ["after it had loaded", false],
+  ])("has every row again on return, %s", async (_name, fromTheStart) => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [
+        binding("b1", "channel:C1", [{ kind: "mention", parameters: {} }]),
+      ],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
+    });
+    const refuse = (failure: typeof NOT_FOUND | null): void => {
+      server.state.channelsFailure = failure;
+      server.state.bindingsFailure = failure;
+      server.state.descriptorsFailure = failure;
+      server.state.mentionsFailure = failure;
+    };
+    if (fromTheStart) refuse(NOT_FOUND);
+    const { queryClient } = mount(server, EDITABLE);
+    if (!fromTheStart) {
+      await screen.findByRole("switch", { name: "Linear" });
+      await idle(queryClient);
+      refuse(NOT_FOUND);
+      await act(() => queryClient.invalidateQueries());
+    }
+    await screen.findByText("channels failed");
+    await idle(queryClient);
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    refuse(null);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByRole("switch", { name: "Linear" })).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Slack" }));
+    expect(
+      await screen.findByRole("button", { name: /^Starts on for #general:/ }),
+    ).toBeTruthy();
+  });
+});
+
+describe("Telegram while the channel list can't be read", () => {
+  it.each([
+    [
+      "row",
+      telegramRead(telegramConnected({})),
+      { role: "switch", name: "Telegram" },
+    ],
+    [
+      "tile",
+      telegramRead({ kind: "none" }),
+      { role: "button", name: "Add to Telegram" },
+    ],
+  ])("keeps its %s for an editor", async (_name, telegram, { role, name }) => {
+    mount(
+      createServer({ channelsFailure: { kind: "unavailable" }, telegram }),
+      EDITABLE,
+    );
+    await screen.findByText("channels failed");
+
+    expect(await screen.findByRole(role, { name })).not.toBeNull();
+    expect(screen.getByText("Couldn't load Channels.")).not.toBeNull();
+  });
+});
+
+describe("what a Telegram press reads again", () => {
+  const WAITING = { telegram: TELEGRAM_WAITING };
+  const RAN_OUT = {
+    telegram: telegramRead({ kind: "ran_out", setupId: TELEGRAM_SETUP_ID }),
+  };
+  const UNFINISHED = {
+    telegram: telegramRead({
+      kind: "unfinished",
+      setupId: TELEGRAM_SETUP_ID,
+      username: "triage_bot",
+    }),
+  };
+  const CONNECTED = { telegram: telegramRead(telegramConnected({})) };
+
+  type Press = (user: UserEvent, server: Server) => Promise<void>;
+
+  const press =
+    (name: string): Press =>
+    async (user) => {
+      await user.click(await screen.findByRole("button", { name }));
+    };
+
+  async function pressCopyLink(user: UserEvent): Promise<void> {
+    await press("Having trouble?")(user, createServer({}));
+    await user.click(screen.getByRole("menuitem", { name: "Copy link" }));
+  }
+
+  async function confirmRemove(user: UserEvent): Promise<void> {
+    await user.click(
+      await screen.findByRole("button", { name: "More for Telegram" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+  }
+
+  async function cancelAfterItConnected(
+    user: UserEvent,
+    server: Server,
+  ): Promise<void> {
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    server.state.telegram = CONNECTED.telegram;
+    await user.click(cancel);
+  }
+
+  async function pressSwitch(user: UserEvent): Promise<void> {
+    await user.click(await screen.findByRole("switch", { name: "Telegram" }));
+  }
+
+  async function opsAfter(init: Partial<Server["state"]>, act: Press) {
+    const server = createServer({
+      channels: [NOT_IN_TELEGRAM],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
+      ...init,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await idle(queryClient);
+    const before = server.requests.length;
+
+    await act(user, server);
+    await waitFor(() =>
+      expect(
+        server.requests.slice(before).map((request) => request.op),
+      ).toContain("telegram.get"),
+    );
+    await idle(queryClient);
+    return server.requests.slice(before).map((request) => request.op);
+  }
+
+  function otherReads(ops: readonly string[]): readonly string[] {
+    return ops.filter(
+      (op) => !op.startsWith("telegram.") && op !== "channels.update",
+    );
+  }
+
+  it.each<[string, Partial<Server["state"]>, Press]>([
+    ["a code", {}, press("Add to Telegram")],
+    ["Copy link", WAITING, pressCopyLink],
+    ["Cancel", WAITING, press("Cancel")],
+    ["Dismiss", RAN_OUT, press("Dismiss")],
+  ])("is Telegram's alone after %s", async (_name, init, act) => {
+    expect(otherReads(await opsAfter(init, act))).toEqual([]);
+  });
+
+  it.each<[string, Partial<Server["state"]>, Press]>([
+    ["Finish", UNFINISHED, press("Finish")],
+    ["Remove", CONNECTED, confirmRemove],
+    ["the switch", CONNECTED, pressSwitch],
+    ["a Cancel answered with a connected bot", WAITING, cancelAfterItConnected],
+  ])("is the bot's others too after %s", async (_name, init, act) => {
+    expect(otherReads(await opsAfter(init, act))).toContain("channels.list");
+  });
+});
+
+describe("coming back to the channel list", () => {
+  it.each([
+    ["not in Telegram", {}],
+    ["waiting for Telegram", { telegram: TELEGRAM_WAITING }],
+    ["in Telegram", { telegram: telegramRead(telegramConnected({})) }],
+  ])(
+    "reads it again on focus and on an unlocked resume, with a bot %s",
+    async (_name, init) => {
+      const server = createServer({ channels: [NOT_IN_TELEGRAM], ...init });
+      const { queryClient, runnerHost } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await idle(queryClient);
+      const reads = () => opsOf(server, "channels.list").length;
+      const first = reads();
+
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(reads()).toBe(first + 1));
+      await idle(queryClient);
+
+      act(() => {
+        runnerHost.emitSystemResumed({
+          screenLocked: true,
+          backgroundedForMs: null,
+        });
+      });
+      await idle(queryClient);
+      expect(reads()).toBe(first + 1);
+
+      act(() => {
+        runnerHost.emitSystemResumed({
+          screenLocked: false,
+          backgroundedForMs: null,
+        });
+      });
+      await waitFor(() => expect(reads()).toBe(first + 2));
+    },
+  );
 });

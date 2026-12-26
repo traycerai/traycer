@@ -27,6 +27,7 @@ import { botDeletePlan } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { settleBotDelete } from "@/lib/task-bots/bot-leaving";
+import { staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
 import { beginBotLeaving } from "@/stores/task-bots/bot-leaving-store";
 import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store";
 
@@ -37,8 +38,8 @@ import type { UnaskedBotLeave } from "@/stores/task-bots/unasked-bot-leave-store
  * anything that changes the bot's chats while it runs: each delete is checked
  * against the task as it is then, and a delete stopped partway says how far
  * it got. Everything a service keeps in the bot goes with it. With `unasked`
- * it draws no window and deletes at once; what blocks or stops it is then a
- * toast.
+ * it draws no window and deletes once what stays elsewhere is read; that, and
+ * what blocks or stops it, is then a toast.
  */
 export function DeleteBotDialog(props: {
   readonly epicId: string;
@@ -59,7 +60,7 @@ export function DeleteBotDialog(props: {
   const blockedReason = useAgentSubtreeDeleteBlocker(offer.ids);
   const deletion = useEpicDeleteAgentSubtree();
   const botKey = connectorBotKeyOf(epicId, bot);
-  const inUse = useBotInUseQuery(botKey, unasked === null);
+  const inUse = useBotInUseQuery(botKey, true);
   const rules = inUse.data ?? [];
   const listChoice = useBotRulesListChoice("delete");
   const handle = useOpenEpicHandle();
@@ -75,6 +76,7 @@ export function DeleteBotDialog(props: {
     }
     listChoice.keep();
     const confirmed = offer.ids;
+    const stays = staysInTelegram(rules);
     settleDetachedEpicMutation(
       deletion
         .deleteSubtree(bot.id, confirmed, recheckBotDelete(bot.id, confirmed))
@@ -86,8 +88,10 @@ export function DeleteBotDialog(props: {
               handle.store,
               result.deletedIds.has(bot.id),
             );
-            if (result.complete) props.onDeleted();
-            else if (unasked !== null) {
+            if (result.complete) {
+              props.onDeleted();
+              if (unasked !== null) stays.forEach((line) => toast(line));
+            } else if (unasked !== null) {
               tell(result.error === null ? null : failureText(result.error));
             }
           },
@@ -109,7 +113,12 @@ export function DeleteBotDialog(props: {
     return (
       <ConfirmUnasked
         leave={unasked}
-        ready
+        ready={
+          refusal !== null ||
+          botKey === null ||
+          inUse.isSuccess ||
+          inUse.isError
+        }
         onConfirm={() => {
           if (refusal === null) confirm();
           else tell(refusal);

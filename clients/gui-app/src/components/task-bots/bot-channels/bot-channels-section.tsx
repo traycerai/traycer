@@ -73,11 +73,10 @@ import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
 import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
 import type { DiscordRows } from "./discord/use-discord-rows";
-import { ServiceRow } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TeamsAppChannel } from "./teams-app-channel";
 import { addedTeams, teamsAppInTeams } from "./teams-row";
-import { TelegramChannel } from "./telegram-channel";
+import { useTelegramChannel, type TelegramChannel } from "./telegram-channel";
 import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
@@ -556,13 +555,16 @@ function offersNothing(form: BotChannelsForm): boolean {
 }
 
 /** Whether a read other than the channels one has something to draw. */
-function drawsOtherChats({ discord, mentions }: ChannelSectionProps): boolean {
+function drawsOtherChats(
+  { discord, mentions }: ChannelSectionProps,
+  mentionsUnread: boolean,
+): boolean {
   return (
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     mentions.services.length > 0 ||
     mentions.unavailable ||
-    mentions.failed ||
+    mentionsUnread ||
     mentions.pending
   );
 }
@@ -574,14 +576,30 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     form.bot,
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
-  // Slack and Telegram draw from the channels read, the rest from the
-  // mentions read, so neither hides the other by failing.
+  const { sandboxRemoved } = channelLocks(props);
+  const telegram = useTelegramChannel({
+    bot: form.bot,
+    botName: props.profile ?? "",
+    canEdit: form.canEdit,
+    locked: props.disabled,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+  });
+  // Slack draws from the channels read, and the rest from reads of their own:
+  // none hides another by failing.
   const chats = channels.isError ? null : (channels.data ?? null);
+  const mentionsUnread =
+    mentions.failed && !mentionsRefused(form, mentions, sandboxRemoved);
   // A bot's own Teams app keeps its row through a reload that fails: what the
   // server said of this person still stands.
   const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !drawsOtherChats(props) &&
+    !drawsOtherChats(props, mentionsUnread) &&
+    !telegramDraws(telegram) &&
     !keepsTeams &&
     (chats === null || offersNothing(form))
   )
@@ -596,8 +614,18 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList {...props} channels={chats ?? []} chatsRead={chats !== null} />
+    <ChannelList
+      {...props}
+      telegram={telegram}
+      mentionsUnread={mentionsUnread}
+      channels={chats ?? []}
+      chatsRead={chats !== null}
+    />
   );
+}
+
+function telegramDraws({ row, tile, unread }: TelegramChannel): boolean {
+  return row !== null || tile !== null || unread !== null;
 }
 
 /**
@@ -616,20 +644,19 @@ function mentionsRefused(
 
 function MentionStatus({
   mentions,
-  refused,
+  unread,
   locked,
   sandboxRemoved,
 }: {
   mentions: BotMentionsForm;
-  /** The read's own answer for this person or bot, which no retry changes. */
-  refused: boolean;
+  unread: boolean;
   locked: boolean;
   sandboxRemoved: boolean;
 }) {
   return (
     <>
       {sandboxRemoved ? <SandboxRemovedLine /> : null}
-      {mentions.failed && !refused ? (
+      {unread ? (
         <LoadFailed fetching={mentions.pending} onRetry={mentions.retry} />
       ) : null}
       {mentions.pending && mentions.services.length === 0 ? (
@@ -756,14 +783,31 @@ function useChatListening(args: {
   };
 }
 
-function ChannelList(
-  props: ChannelSectionProps & {
-    readonly channels: readonly BotChannel[];
-    /** The channels read has a usable answer; without one only mentions draw. */
-    readonly chatsRead: boolean;
-  },
-): ReactNode {
-  const { form, slack, github, discord, channels, mentions, chatsRead } = props;
+type ChannelListProps = ChannelSectionProps & {
+  readonly telegram: TelegramChannel;
+  /** The mentions read failed, and may answer when it is tried again. */
+  readonly mentionsUnread: boolean;
+  readonly channels: readonly BotChannel[];
+  /** The channels read has a usable answer; without one the rest still draws. */
+  readonly chatsRead: boolean;
+};
+
+/** Whether the bot is in any chat service, by an account of its own or not. */
+function inAnyChat(
+  { channels, mentions, telegram, discord }: ChannelListProps,
+  ownApps: ReadonlyArray<ListedService | AddableService>,
+): boolean {
+  return (
+    telegram.connected ||
+    discord.rows.length > 0 ||
+    ownApps.some((app) => "row" in app) ||
+    inChatService(channels, mentions)
+  );
+}
+
+function ChannelList(props: ChannelListProps): ReactNode {
+  const { form, slack, github, discord, telegram, channels, mentions } = props;
+  const { chatsRead, mentionsUnread } = props;
   const { panel } = form;
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
@@ -845,36 +889,10 @@ function ChannelList(
     // Until the two reads agree, the mentions' row is the only one.
     if (mentions.services.some((service) => service.provider === provider))
       return null;
+    // Drawn from a read of its own.
+    if (provider === "telegram") return null;
     if (sandboxRemoved && entry.state === "connected" && !entry.enabled)
       return null;
-    if (entry.state === "connected" && provider === "telegram")
-      return {
-        provider,
-        row: (
-          <ChannelRow provider={provider} menu={chatMenu(provider)}>
-            <ChannelRowDetails>
-              <TypedText {...handleTextOf(entry.handle)} />
-            </ChannelRowDetails>
-          </ChannelRow>
-        ),
-      };
-    if (provider === "telegram") {
-      const menu = chatMenu(provider);
-      return menu.expanded && !sandboxRemoved
-        ? {
-            provider,
-            row: (
-              <ServiceRow
-                provider={provider}
-                status={{ text: "Not in Telegram yet", tone: "plain" }}
-                menu={menu}
-              >
-                {null}
-              </ServiceRow>
-            ),
-          }
-        : addable(provider, locked || menu.disabled, menu.onPress);
-    }
     if (entry.state === "connected" && provider === "slack")
       return {
         provider,
@@ -1034,6 +1052,9 @@ function ChannelList(
   }
   const ownApps = [ownSlack(), ownTeams()].filter((app) => app !== null);
   const others = [
+    telegram.row === null
+      ? telegram.tile
+      : { provider: "telegram" as const, row: telegram.row },
     ownDiscord(),
     ...channels
       .filter(older)
@@ -1061,17 +1082,20 @@ function ChannelList(
       {chatsRead ? null : <ChannelsReadStatus channels={form.channels} />}
       <MentionStatus
         mentions={mentions}
-        refused={mentionsRefused(form, mentions, sandboxRemoved)}
+        unread={mentionsUnread}
         locked={removeLocked}
         sandboxRemoved={sandboxRemoved}
       />
+      {/* While the mentions failed too, their Retry reads Telegram again. */}
+      {telegram.unread === null || mentionsUnread ? null : (
+        <LoadFailed
+          fetching={telegram.unread.fetching}
+          onRetry={telegram.unread.retry}
+        />
+      )}
       <AddServices
         services={services.filter((service) => "onPress" in service)}
-        inChatService={
-          ownApps.some((app) => "row" in app) ||
-          discord.rows.length > 0 ||
-          inChatService(channels, mentions)
-        }
+        inChatService={inAnyChat(props, ownApps)}
       >
         {rows.map(({ key, row }) => (
           <Fragment key={key}>{row}</Fragment>
@@ -1502,18 +1526,6 @@ function channelDetails({
   readonly onRules: ((id: string) => void) | null;
   readonly back: () => void;
 }): ReactNode {
-  if (entry.provider === "telegram")
-    return (
-      <TelegramChannel
-        form={form}
-        entry={entry}
-        locked={locked}
-        // The switch is also how a running Telegram bot is turned off.
-        switchLocked={
-          entry.state === "connected" && entry.enabled ? removeLocked : locked
-        }
-      />
-    );
   if (entry.state !== "connected" || entry.provider !== "slack") return null;
   if (row === undefined)
     return (

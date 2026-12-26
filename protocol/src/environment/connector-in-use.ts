@@ -25,6 +25,8 @@ const inUseItemSchema = lazySchema(() =>
     bindingId: identifier.nullable(),
     name: z.string().min(1).max(255),
     kind: z.enum(["channel", "trigger"]),
+    /** The username of the bot's own Telegram bot, which nothing here deletes. */
+    stays: identifier.optional(),
   }),
 );
 export type ConnectorInUseItem = z.infer<typeof inUseItemSchema>;

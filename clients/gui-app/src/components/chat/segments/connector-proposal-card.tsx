@@ -19,6 +19,7 @@ const COPY = {
   connect: "Connect",
   reconnect: "Reconnect",
   connected: "Connected",
+  added: "Added",
   dismiss: "Not now",
 } as const;
 
@@ -29,6 +30,15 @@ interface ConnectorProposalCardProps {
   readonly environmentLabel: string | undefined;
   readonly renderRequest: RenderProposalRequest | undefined;
   readonly name: string;
+  /** The bot this adds to the service, where each bot has its own place there. */
+  readonly addedBot: string | undefined;
+  /**
+   * `name` is one place in a service the bot is in already, and the press
+   * leads the person to where they add it. The card is headed by the service.
+   */
+  readonly place:
+    | { readonly service: "Telegram"; readonly press: ReactNode }
+    | undefined;
   /** How connecting stands, with what can be done about it. */
   readonly standing: ReactNode;
   /** `standing` has the card's buttons, in place of Connect and "Not now". */
@@ -44,11 +54,13 @@ interface ConnectorProposalCardProps {
   readonly reconnect: boolean;
   readonly connectDisabled: boolean;
   readonly dismissDisabled: boolean;
-  readonly onConnect: () => void;
+  readonly onConnect: (button: HTMLButtonElement) => void;
   readonly onDismiss: () => void;
 }
 
-function connectVerb(props: ConnectorProposalCardProps): string {
+function connectVerb(props: ConnectorProposalCardProps): ReactNode {
+  if (props.place !== undefined) return props.place.press;
+  if (props.addedBot !== undefined) return `Add to ${props.name}`;
   return props.reconnect ? COPY.reconnect : COPY.connect;
 }
 
@@ -58,9 +70,15 @@ function ConnectorCardTitle(props: ConnectorProposalCardProps): ReactNode {
       {props.name}
     </span>
   );
-  return props.readOnly || !props.environmentLabel ? (
-    name
-  ) : (
+  if (props.readOnly) return name;
+  if (props.addedBot !== undefined)
+    return (
+      <>
+        Add {props.addedBot} to {name}
+      </>
+    );
+  if (!props.environmentLabel) return name;
+  return (
     <>
       {connectVerb(props)} {name} to {props.environmentLabel}
     </>
@@ -73,9 +91,13 @@ export function ConnectorProposalCard(
   if (props.dismissed) return null;
   const { readOnly, connected } = props;
   const focused = props.renderRequest !== undefined;
+  const done = props.place === undefined ? COPY.connected : COPY.added;
   const content = (
     <>
-      <ServiceCardHead name={props.name} catalogueId={props.catalogueId}>
+      <ServiceCardHead
+        name={props.place?.service ?? props.name}
+        catalogueId={props.catalogueId}
+      >
         <span
           data-testid={focused ? "connector-proposal" : undefined}
           className="font-medium wrap-anywhere"
@@ -83,19 +105,7 @@ export function ConnectorProposalCard(
           <ConnectorCardTitle {...props} />
         </span>
       </ServiceCardHead>
-      {connected ? (
-        <ServiceCardActions>
-          <span
-            role="status"
-            className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
-          >
-            <Check className="size-3.5 shrink-0" aria-hidden />
-            {CONNECTOR_LIST_COPY.connected(
-              readOnly ? null : (props.workspace ?? null),
-            )}
-          </span>
-        </ServiceCardActions>
-      ) : null}
+      {connected ? <ConnectorDone {...props} /> : null}
       {readOnly ? null : props.standing}
     </>
   );
@@ -105,10 +115,10 @@ export function ConnectorProposalCard(
     );
   if (props.renderRequest !== undefined) {
     return props.renderRequest({
-      kind: "Connector",
+      kind: props.place?.service ?? "Connector",
       readOnly,
       subject: props.name,
-      verdict: connected ? COPY.connected : null,
+      verdict: connected ? done : null,
       body: <div className="flex min-w-0 flex-col gap-3.5">{content}</div>,
       footer: actions,
     });
@@ -124,6 +134,51 @@ export function ConnectorProposalCard(
       </ServiceCardFrame>
     </div>
   );
+}
+
+/** Says that nothing is left to do, and which workspace it is. */
+function ConnectorDone(props: ConnectorProposalCardProps): ReactNode {
+  return (
+    <ServiceCardActions>
+      <span
+        role="status"
+        className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
+      >
+        <Check className="size-3.5 shrink-0" aria-hidden />
+        {props.place === undefined
+          ? CONNECTOR_LIST_COPY.connected(
+              props.readOnly ? null : (props.workspace ?? null),
+            )
+          : COPY.added}
+      </span>
+    </ServiceCardActions>
+  );
+}
+
+/** A bot's conversation keeps one line of a proposal the person dismissed. */
+export function DismissedConnectorProposal(props: {
+  readonly blockId: string;
+  readonly kind: "Connector" | "Telegram";
+  /** Null for a service that isn't known here, which has no line. */
+  readonly name: string | null;
+  readonly renderRequest: RenderProposalRequest | undefined;
+}): ReactNode {
+  if (props.renderRequest === undefined || props.name === null) return null;
+  return props.renderRequest({
+    kind: props.kind,
+    readOnly: true,
+    subject: props.name,
+    verdict: "Dismissed",
+    body: (
+      <span
+        data-testid="connector-proposal"
+        data-chat-find-unit={proposalFindUnitId(props.blockId)}
+      >
+        {props.name}
+      </span>
+    ),
+    footer: null,
+  });
 }
 
 function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
@@ -149,7 +204,9 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
         size="sm"
         className={cn(SERVICE_CARD_TARGET, "min-w-24")}
         disabled={props.connectDisabled}
-        onClick={props.onConnect}
+        onClick={(event) => {
+          props.onConnect(event.currentTarget);
+        }}
       >
         {connectVerb(props)}
       </OfferedButton>

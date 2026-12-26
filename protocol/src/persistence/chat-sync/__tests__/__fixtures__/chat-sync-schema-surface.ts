@@ -2458,6 +2458,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "string",
                                     "const": "external"
                                   },
+                                  "before": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 65536
+                                  },
                                   "content": {
                                     "$ref": "#/$defs/__schema0"
                                   },

@@ -349,7 +349,13 @@ function renderTriggerProposal(props: ToolSegmentProps) {
 
 function renderConnectorProposal(
   props: ToolSegmentProps,
-  { catalogueId, channel, dismissed, repository }: ConnectorProposalStamp,
+  {
+    catalogueId,
+    channel,
+    dismissed,
+    place,
+    repository,
+  }: ConnectorProposalStamp,
 ) {
   if (channel !== undefined) {
     return (
@@ -375,6 +381,7 @@ function renderConnectorProposal(
       catalogueId={catalogueId}
       dismissed={dismissed}
       repository={repository}
+      place={place}
       environmentResolver={undefined}
       connect={undefined}
       dismiss={undefined}

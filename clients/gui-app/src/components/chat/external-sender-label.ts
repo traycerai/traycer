@@ -6,10 +6,11 @@ import type {
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   conversationName,
   conversationNumber,
+  placeAndThread,
   placeName,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
@@ -131,10 +132,23 @@ export function externalEventLines(event: ExternalEvent): {
 type NamedPlace = Pick<ExternalMessagePlace, "kind" | "name" | "thread">;
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(place: NamedPlace): string {
+export function outsidePlaceLabel(place: NamedPlace, provider: string): string {
   return place.kind === "direct"
-    ? "direct message"
+    ? listeningWords(provider).direct
     : conversationName(connectorHeaderLabel(place.name), place.thread);
+}
+
+/** Where a message stands: its place, and its thread where threads have names. */
+function messagePlaceLabel(place: HeardPlace, provider: string): string {
+  const label = outsidePlaceLabel(place, provider);
+  const { threadOf } = listeningWords(provider);
+  return threadOf === null
+    ? label
+    : placeAndThread(
+        label,
+        connectorHeaderLabel(place.threadTitle ?? ""),
+        threadOf,
+      );
 }
 
 /** The writer and the place, "Priya Shah · #eng". */
@@ -142,7 +156,7 @@ export function externalWriterAndPlace(external: ExternalMessage): string {
   const { sender, place } = external;
   return [
     externalSenderName(sender),
-    place === undefined ? "" : outsidePlaceLabel(place),
+    place === undefined ? "" : messagePlaceLabel(place, sender.provider),
   ]
     .filter((part) => part.length > 0)
     .join(" · ");
@@ -165,7 +179,9 @@ function writerDetail(sender: ExternalMessage["sender"]): string {
 /** What follows the writer's name on a message's row: the place, then what the service says about the writer. */
 export function externalHeadDetail(external: ExternalMessage): string {
   return [
-    external.place === undefined ? "" : outsidePlaceLabel(external.place),
+    external.place === undefined
+      ? ""
+      : messagePlaceLabel(external.place, external.sender.provider),
     writerDetail(external.sender),
   ]
     .filter((part) => part.length > 0)
@@ -193,12 +209,13 @@ export function externalNoteSentence(
   content: string,
 ): ExternalNoteSentence {
   const { place } = external;
+  const { provider } = external.sender;
   const who = externalSenderName(external.sender);
   switch (note.kind) {
     case "paused":
       return {
         who: null,
-        words: `${connectorProviderLabel(external.sender.provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
+        words: `${connectorProviderLabel(provider)} paused messages from ${courierClockLabel(note.from)} to ${courierClockLabel(note.to)}. Mentions in between may be missing.`,
       };
     case "missed":
       return {
@@ -208,57 +225,68 @@ export function externalNoteSentence(
     case "given_back":
       return {
         who: null,
-        words: `${heardPlaceFirst(place)} is ${botName}’s again`,
+        words: `${heardPlaceFirst(place, provider)} is ${botName}’s again`,
       };
     case "told":
       return { who: null, words: content };
     case "edited":
-      return { who, words: `edited ${messageIn(place)}` };
+      return { who, words: `edited ${messageIn(place, provider)}` };
     case "deleted":
-      return { who, words: `deleted ${messageIn(place)}` };
+      return { who, words: `deleted ${messageIn(place, provider)}` };
     case "reaction":
       return {
         who,
         words: note.removed
-          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place)}`
-          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place)}`,
+          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place, provider)}`
+          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place, provider)}`,
       };
     case "press": {
       const label = connectorHeaderLabel(note.label);
       const button = label.length === 0 ? "a button" : `“${label}”`;
-      return { who, words: `pressed ${button}${inPlace(place)}` };
+      return { who, words: `pressed ${button}${inPlace(place, provider)}` };
     }
     case "added":
-      return { who, words: `added ${botName} to ${heardPlace(place)}` };
+      return {
+        who,
+        words: `added ${botName} to ${heardPlace(place, provider)}`,
+      };
     case "removed":
-      return { who, words: `removed ${botName} from ${heardPlace(place)}` };
+      return {
+        who,
+        words: `removed ${botName} from ${heardPlace(place, provider)}`,
+      };
     case "stopped":
-      return { who, words: `stopped the thread${inPlace(place)}` };
+      return { who, words: `stopped the thread${inPlace(place, provider)}` };
     case "level":
-      return { who, words: levelWords(note, place) };
+      return { who, words: levelWords(note, place, provider) };
   }
 }
 
 function levelWords(
   note: Extract<ExternalMessageNote, { readonly kind: "level" }>,
   place: ExternalMessagePlace | undefined,
+  provider: string,
 ): string {
   return note.level === null
-    ? `set ${heardPlace(place)} back to the default`
-    : `set ${heardPlace(place)} to ${LEVEL_LABELS[note.level]}`;
+    ? `set ${heardPlace(place, provider)} back to the default`
+    : `set ${heardPlace(place, provider)} to ${listeningWords(provider).levels[note.level]}`;
 }
 
 /** " in #eng", or nothing where the message names no place. */
-function inPlace(place: NamedPlace | undefined): string {
+function inPlace(place: HeardPlace | undefined, provider: string): string {
   if (place === undefined) return "";
-  if (place.kind === "direct") return " in a direct message";
-  return ` in ${placeName(outsidePlaceLabel(place), place.kind)}`;
+  if (place.kind === "direct")
+    return ` in a ${listeningWords(provider).direct}`;
+  return ` in ${placeName(messagePlaceLabel(place, provider), place.kind)}`;
 }
 
-function messageIn(place: ExternalMessagePlace | undefined): string {
+function messageIn(
+  place: ExternalMessagePlace | undefined,
+  provider: string,
+): string {
   return place?.kind === "direct"
-    ? "a direct message"
-    : `a message${inPlace(place)}`;
+    ? listeningWords(provider).directMessage
+    : `a message${inPlace(place, provider)}`;
 }
 
 /** What came in where a bot hears everything: "214 posts in 24 h". */
@@ -271,25 +299,32 @@ export function postsIn24h(posts: OutsidePostCount): string {
 type HeardPlace = NamedPlace & Pick<ExternalMessagePlace, "threadTitle">;
 
 /** The place a level is set for: the thread by its first message, else the channel. */
-export function heardPlace(place: HeardPlace | undefined): string {
+export function heardPlace(
+  place: HeardPlace | undefined,
+  provider: string,
+): string {
   if (place === undefined) return placeName("", null);
   if (place.thread !== null) {
     const title = connectorHeaderLabel(place.threadTitle ?? "");
-    if (title.length > 0) return `“${title}”${inPlace(place)}`;
+    const within = inPlace({ ...place, threadTitle: null }, provider);
+    if (title.length > 0) return `“${title}”${within}`;
     // Its number names the conversation; another thread has no name of its own.
     return conversationNumber(place.thread) === null
-      ? `a thread${inPlace(place)}`
-      : outsidePlaceLabel(place);
+      ? `a thread${within}`
+      : outsidePlaceLabel(place, provider);
   }
   return place.kind === "direct"
-    ? "direct messages"
-    : placeName(outsidePlaceLabel(place), place.kind);
+    ? `${listeningWords(provider).direct}s`
+    : placeName(outsidePlaceLabel(place, provider), place.kind);
 }
 
 /** {@link heardPlace} where it begins its line. A name stays as it is written. */
-export function heardPlaceFirst(place: HeardPlace | undefined): string {
-  const words = heardPlace(place);
-  return place !== undefined && words === outsidePlaceLabel(place)
+export function heardPlaceFirst(
+  place: HeardPlace | undefined,
+  provider: string,
+): string {
+  const words = heardPlace(place, provider);
+  return place !== undefined && words === outsidePlaceLabel(place, provider)
     ? words
     : capitalized(words);
 }

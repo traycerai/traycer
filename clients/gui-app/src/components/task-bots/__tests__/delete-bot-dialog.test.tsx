@@ -28,6 +28,7 @@ import {
   signOut,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import {
+  TELEGRAM_IN_USE,
   BOT_OWNER,
   createRulesServer,
   createSpine,
@@ -256,6 +257,15 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     expect(screen.getByText("This can't be undone.")).not.toBeNull();
   });
 
+  it("says that a Telegram bot stays in Telegram", async () => {
+    mountDialog([BOT], createRulesServer(TELEGRAM_IN_USE), () => undefined);
+    expect(
+      await screen.findByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
+  });
+
   it.each([
     { chats: [BOT, WORKER], counts: "1 worker" },
     { chats: [BOT], counts: undefined },
@@ -326,8 +336,10 @@ describe("<DeleteBotDialog /> Don't ask again", () => {
 });
 
 describe("<DeleteBotDialog /> with no window", () => {
-  it("deletes once, at once, reading nothing about the services", async () => {
-    const server = createRulesServer([webhookRule("rule-1", "Alerts")]);
+  it("deletes once, only after what services keep in it is read", async () => {
+    const hold = Promise.withResolvers<void>();
+    const server = createRulesServer(TELEGRAM_IN_USE);
+    server.inUseHold = hold.promise;
     const onDeleted = vi.fn<() => void>();
     const mounted = mountDelete(
       [BOT, WORKER],
@@ -335,15 +347,33 @@ describe("<DeleteBotDialog /> with no window", () => {
       onDeleted,
       pressedAt(Date.now()),
     );
+    await waitFor(() => expect(server.count(IN_USE_LIST)).toBe(1));
     expectNoWindow();
-    await waitFor(() => expect(onDeleted).toHaveBeenCalled());
+    expect(deletes(server)).toEqual([]);
+    await act(() => {
+      hold.resolve();
+      return Promise.resolve();
+    });
+    expect(
+      await screen.findByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
     mounted.show(mounted.dialog);
-    expect(server.count(IN_USE_LIST)).toBe(0);
     expect(deletes(server)).toEqual([
       `delete:${WORKER_ID}`,
       `delete:${BOT_ID}`,
     ]);
     expect(onDeleted).toHaveBeenCalledTimes(1);
+  });
+
+  it("deletes where that can't be read", async () => {
+    const server = createRulesServer([]);
+    server.inUseFailure = { kind: "not_found" };
+    const onDeleted = vi.fn<() => void>();
+    mountDelete([BOT], server, onDeleted, pressedAt(Date.now()));
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledTimes(1));
+    expect(deletes(server)).toEqual([`delete:${BOT_ID}`]);
   });
 
   it.each([

@@ -4,9 +4,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 const EMPTY_HINT = "Enter a handle like triage-bot.";
 const RULES_HINT =
   "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  addTile,
   isChecked,
   BOT,
   DISABLED_SLACK,
@@ -21,21 +20,20 @@ import {
   connectRequests,
   handleInput,
   pendingFields,
-  signIn,
-  signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
-const BOT_B = { ...BOT, botChatId: "chat-2" };
 setupBotChannelsHooks();
 
-async function createTelegramBot(user: UserEvent): Promise<void> {
-  await user.click(await addTile(user, "Telegram"));
-  await user.click(await screen.findByRole("button", { name: "Create bot" }));
+/** The person comes back to the window, which reads the channel list again. */
+function returnToWindow(): void {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
 }
 
 describe("Channels section visibility", () => {
-  it("draws nothing when Slack is not offered, and reads only the channel list, the Slack and Teams apps, the Discord servers and trigger choices", async () => {
+  it("draws nothing when neither Slack nor Telegram is offered, and reads only Telegram, the channel list, the Slack and Teams apps, the Discord servers and trigger choices", async () => {
     const server = createServer({ channels: [] });
     mount(server, EDITABLE);
 
@@ -43,6 +41,7 @@ describe("Channels section visibility", () => {
 
     expect(screen.queryByRole("region")).toBeNull();
     expect(server.requests.map((request) => request.op)).toEqual([
+      "telegram.get",
       "descriptors.list",
       "channels.list",
       "slack-app.get",
@@ -99,186 +98,7 @@ describe("Channels section visibility", () => {
 });
 
 describe("multiple channel providers", () => {
-  it("claims Telegram, opens the returned link, and polls until the entry connects", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = createServer({
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "telegram", state: "not_connected" },
-      ],
-    });
-    const user = userEvent.setup({
-      advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-    });
-    const view = mount(server, EDITABLE);
-    await sectionLoaded();
-
-    await createTelegramBot(user);
-    await waitFor(() =>
-      expect(opsOf(server, "channels.claim")).toHaveLength(1),
-    );
-    await screen.findByRole("button", { name: "Open Telegram" });
-    expect(view.runnerHost.openedExternalLinks).toEqual([]);
-    await user.click(
-      await screen.findByRole("button", { name: "Open Telegram" }),
-    );
-    expect(view.runnerHost.openedExternalLinks).toEqual([
-      server.state.claimUrl,
-    ]);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
-    await waitFor(() =>
-      expect(opsOf(server, "channels.list").length).toBeGreaterThan(1),
-    );
-    expect(opsOf(server, "channels.claim")).toEqual([
-      { op: "channels.claim", bot: BOT },
-    ]);
-
-    server.state.channels = [
-      NOT_CONNECTED_SLACK,
-      {
-        provider: "telegram",
-        state: "connected",
-        installKey: "TG1",
-        enabled: true,
-        handle: "triage_bot",
-      },
-    ];
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3_000);
-    });
-    await waitFor(() =>
-      expect(screen.getAllByText("@triage_bot").length).toBeGreaterThan(0),
-    );
-    const count = opsOf(server, "channels.list").length;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6_000);
-    });
-    expect(opsOf(server, "channels.list")).toHaveLength(count);
-  });
-
-  it("offers Create bot again when the Telegram claim expires", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const server = createServer({
-      channels: [{ provider: "telegram", state: "not_connected" }],
-    });
-    const user = userEvent.setup({
-      advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-    });
-    mount(server, EDITABLE);
-    await sectionLoaded();
-    await createTelegramBot(user);
-    await screen.findByRole("button", { name: "Open Telegram" });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-    });
-
-    expect(
-      await screen.findByRole("button", { name: "Create bot" }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Open Telegram" })).toBeNull();
-  });
-
-  it("does not open a late claim link or refresh after the sign-in session changes", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = createServer({
-      claimGate: gate.promise,
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "telegram", state: "not_connected" },
-      ],
-    });
-    const user = userEvent.setup();
-    const view = mount(server, EDITABLE);
-    await sectionLoaded();
-    await createTelegramBot(user);
-    await waitFor(() =>
-      expect(opsOf(server, "channels.claim")).toHaveLength(1),
-    );
-
-    signOut();
-    signIn("user-2");
-    await waitFor(() => expect(opsOf(server, "channels.list")).toHaveLength(2));
-    const readsBeforeClaimAnswer = opsOf(server, "channels.list").length;
-    await act(async () => {
-      gate.resolve();
-      await gate.promise;
-    });
-    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
-
-    expect(view.runnerHost.openedExternalLinks).toEqual([]);
-    expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
-  });
-
-  it("does not open a late claim link or refresh after the settings dialog closes", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = createServer({
-      claimGate: gate.promise,
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "telegram", state: "not_connected" },
-      ],
-    });
-    const user = userEvent.setup();
-    const view = mount(server, EDITABLE);
-    await sectionLoaded();
-    await createTelegramBot(user);
-    await waitFor(() =>
-      expect(opsOf(server, "channels.claim")).toHaveLength(1),
-    );
-    const readsBeforeClose = opsOf(server, "channels.list").length;
-
-    view.unmount();
-    await act(async () => {
-      gate.resolve();
-      await gate.promise;
-    });
-    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
-
-    expect(view.runnerHost.openedExternalLinks).toEqual([]);
-    expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClose);
-  });
-
-  it("does not open a late claim link or refresh after the dialog changes bots", async () => {
-    const gate = Promise.withResolvers<void>();
-    const server = createServer({
-      claimGate: gate.promise,
-      channels: [
-        NOT_CONNECTED_SLACK,
-        { provider: "telegram", state: "not_connected" },
-      ],
-    });
-    const user = userEvent.setup();
-    const view = mount(server, EDITABLE);
-    await sectionLoaded();
-    await createTelegramBot(user);
-    await waitFor(() =>
-      expect(opsOf(server, "channels.claim")).toHaveLength(1),
-    );
-
-    view.rerender({ ...EDITABLE, bot: BOT_B }, server);
-    await waitFor(() =>
-      expect(
-        opsOf(server, "channels.list").some(
-          (request) => request.bot.botChatId === BOT_B.botChatId,
-        ),
-      ).toBe(true),
-    );
-    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
-    const readsBeforeClaimAnswer = opsOf(server, "channels.list").length;
-    await act(async () => {
-      gate.resolve();
-      await gate.promise;
-    });
-    await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
-
-    expect(view.runnerHost.openedExternalLinks).toEqual([]);
-    expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
-  });
-
-  it("shows Telegram's handle and turns direct messages off with the minimal install write", async () => {
+  it("turns Telegram off at once with the minimal install write", async () => {
     const server = createServer({
       channels: [
         {
@@ -293,14 +113,9 @@ describe("multiple channel providers", () => {
     const user = userEvent.setup();
     const region = (mount(server, EDITABLE), await sectionLoaded());
 
-    expect(within(region).getByText("@triage_bot")).not.toBeNull();
-    await user.click(within(region).getByRole("button", { name: "Telegram" }));
     await user.click(
-      await screen.findByRole("switch", { name: "Direct messages" }),
+      await within(region).findByRole("switch", { name: "Telegram" }),
     );
-    expect(opsOf(server, "channels.update")).toEqual([]);
-    await user.click(buttonNamed("Close Telegram"));
-    await user.click(buttonNamed("Save"));
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
     );
@@ -558,9 +373,8 @@ describe("adding Slack", () => {
   });
 
   it.each(["edit", "install change"] as const)(
-    "keeps a refused Slack rename through a Telegram refresh, then clears it on %s",
+    "keeps a refused Slack rename through a reread on window focus, then clears it on %s",
     async (change) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       const server = createServer({
         channels: [
           ENABLED_SLACK,
@@ -571,10 +385,8 @@ describe("adding Slack", () => {
           code: "handle_taken",
         },
       });
-      const user = userEvent.setup({
-        advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-      });
-      mount(server, EDITABLE);
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
       await sectionLoaded();
       await editHandle(user, "new-handle");
       await user.click(buttonNamed("Save"));
@@ -582,21 +394,14 @@ describe("adding Slack", () => {
       await openSlack(user);
       await screen.findByText("That handle is taken in Slack.");
       await user.click(buttonNamed("Close Slack"));
-      const readsBeforeClaim = opsOf(server, "channels.list").length;
+      const readsBeforeFocus = opsOf(server, "channels.list").length;
 
-      await createTelegramBot(user);
-      await waitFor(() =>
-        expect(opsOf(server, "channels.claim")).toHaveLength(1),
-      );
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3_000);
-      });
+      returnToWindow();
       await waitFor(() =>
         expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-          readsBeforeClaim,
+          readsBeforeFocus,
         ),
       );
-      await user.click(buttonNamed("Close Telegram"));
       await openSlack(user);
       expect(screen.getByText("That handle is taken in Slack.")).not.toBeNull();
       expect(handleInput().getAttribute("aria-invalid")).toBe("true");
@@ -615,7 +420,9 @@ describe("adding Slack", () => {
           { provider: "telegram", state: "not_connected" },
         ];
         await act(async () => {
-          await vi.advanceTimersByTimeAsync(3_000);
+          await queryClient.invalidateQueries({
+            queryKey: ["bot-connector-settings", "channels"],
+          });
         });
         await screen.findByText(/Connection changed/);
         await user.click(buttonNamed("Discard unavailable edits"));
@@ -632,9 +439,8 @@ describe("adding Slack", () => {
       "Ask a Slack admin to allow managing user groups.",
     ],
   ] as const)(
-    "keeps Slack's %s guidance visible through a Telegram refresh",
+    "keeps Slack's %s guidance visible through a reread on window focus",
     async (code, guidance) => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       const server = createServer({
         channels: [
           DISABLED_SLACK,
@@ -642,9 +448,7 @@ describe("adding Slack", () => {
         ],
         channelUpdateFailure: { kind: "channel_refused", code },
       });
-      const user = userEvent.setup({
-        advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
-      });
+      const user = userEvent.setup();
       mount(server, EDITABLE);
       await sectionLoaded();
       await addSlackAndSave(user);
@@ -652,21 +456,14 @@ describe("adding Slack", () => {
       await openSlack(user);
       await screen.findByText(guidance);
       await user.click(buttonNamed("Close Slack"));
-      const readsBeforeTelegram = opsOf(server, "channels.list").length;
+      const readsBeforeFocus = opsOf(server, "channels.list").length;
 
-      await createTelegramBot(user);
-      await waitFor(() =>
-        expect(opsOf(server, "channels.claim")).toHaveLength(1),
-      );
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3_000);
-      });
+      returnToWindow();
       await waitFor(() =>
         expect(opsOf(server, "channels.list").length).toBeGreaterThan(
-          readsBeforeTelegram,
+          readsBeforeFocus,
         ),
       );
-      await user.click(buttonNamed("Close Telegram"));
       await openSlack(user);
       expect(screen.getByText(guidance)).not.toBeNull();
     },
@@ -741,13 +538,20 @@ describe("adding Slack", () => {
   );
 
   it.each([
-    { says: "refuses their changes", mayChange: false, locked: true },
-    { says: "takes their changes", mayChange: true, locked: false },
-    { says: "doesn't say", mayChange: undefined, locked: false },
+    { says: "refuses their changes", mayChange: false, offered: ["Slack"] },
+    {
+      says: "takes their changes",
+      mayChange: true,
+      offered: ["Slack", "Telegram"],
+    },
+    {
+      says: "doesn't say",
+      mayChange: undefined,
+      offered: ["Slack", "Telegram"],
+    },
   ])(
-    "offers Slack's tile, and Telegram's locked $locked, where the server $says",
-    async ({ mayChange, locked }) => {
-      const user = userEvent.setup();
+    "offers $offered where the server $says",
+    async ({ mayChange, offered }) => {
       const server = createServer({
         channels: [
           NOT_CONNECTED_SLACK,
@@ -759,8 +563,14 @@ describe("adding Slack", () => {
 
       await sectionLoaded();
       // Slack's only opens the Connectors page, which says who can connect it.
-      expect((await addTile(user, "Slack")).disabled).toBe(false);
-      expect((await addTile(user, "Telegram")).disabled).toBe(locked);
+      await waitFor(() => {
+        expect(
+          screen
+            .getAllByRole<HTMLButtonElement>("button", { name: /^Add to / })
+            .filter((tile) => !tile.disabled)
+            .map((tile) => tile.getAttribute("aria-label")),
+        ).toEqual(offered.map((service) => `Add to ${service}`));
+      });
     },
   );
 });

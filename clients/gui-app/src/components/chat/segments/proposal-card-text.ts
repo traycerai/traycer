@@ -119,10 +119,10 @@ export function proposalFindText(
     return [words.name, words.instruction].join("\n");
   }
   if (connectorProposal !== undefined) {
-    const { catalogueId, dismissed, repository } = connectorProposal;
+    const { catalogueId, dismissed, place, repository } = connectorProposal;
     if (dismissed && !isBotConversation) return null;
     return repository === undefined
-      ? connectorCatalogueName(catalogueId)
+      ? (place?.name ?? connectorCatalogueName(catalogueId))
       : proposedRepositoryTitle(repository);
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;

@@ -553,6 +553,7 @@ export const RunnerHostEvent = {
   sandboxArtifactRequest: "runnerHost:event:sandboxArtifact:request",
   authCallback: "runnerHost:event:authCallback",
   connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
+  connectorAppLinkAvailable: "runnerHost:event:connectorAppLinkAvailable",
   webhookLinkAvailable: "runnerHost:event:webhookLinkAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
@@ -749,6 +750,7 @@ export const RunnerHostSync = {
   connectorReturnScheme: "runnerHost:sync:connectorReturnScheme",
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
+  takeConnectorAppLink: "runnerHost:sync:takeConnectorAppLink",
   takeWebhookLink: "runnerHost:sync:takeWebhookLink",
   windowId: "runnerHost:sync:windowId",
   initialRoute: "runnerHost:sync:initialRoute",

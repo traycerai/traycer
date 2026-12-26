@@ -257,7 +257,8 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.accounts = [githubAccount(1, "acme", {})];
     world.setBots("webhook", 1);
     for (const { id } of CONNECTOR_LIST_SERVICES)
-      if (id !== "github" && id !== "webhook") world.connect(id, null, 0);
+      if (id !== "github" && id !== "webhook" && id !== "telegram")
+        world.connect(id, null, 0);
   },
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });
@@ -653,6 +654,7 @@ function shownPage(): ReactNode {
                   owner: "acme",
                   name: "billing",
                 }}
+                place={undefined}
                 environmentResolver={CARD_ENVIRONMENT}
                 connect={undefined}
                 dismiss={(request) =>

@@ -76,6 +76,18 @@ describe("reading a bot's places", () => {
     expect(connectorPlacesResponseReaderSchema.parse(answer)).toEqual(answer);
   });
 
+  it("keeps whether the reader set the level, and a server's answer without it", () => {
+    const answer = {
+      ...ANSWER,
+      places: [
+        ROW,
+        { ...ROW, setBy: { how: "set", name: "Priya", you: true } },
+      ],
+    };
+
+    expect(connectorPlacesResponseReaderSchema.parse(answer)).toEqual(answer);
+  });
+
   it("keeps the group of a place that the service lists under one", () => {
     const answer = {
       ...ANSWER,

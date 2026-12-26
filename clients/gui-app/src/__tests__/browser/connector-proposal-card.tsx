@@ -361,6 +361,7 @@ export function ConnectorProposalFixture(): ReactNode {
                           catalogueId={state.catalogueId}
                           dismissed={false}
                           repository={undefined}
+                          place={undefined}
                           environmentResolver={RESOLVER}
                           connect={undefined}
                           dismiss={() => undefined}

@@ -7,15 +7,20 @@ import {
   placeName,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 
-/** Where a post went, as its line names it: the service, for a place it gave no name. */
+/**
+ * Where a post went, as its line names it: the service, for a place it gave no
+ * name and for a private chat in Telegram.
+ */
 export function postPlaceName({
   place,
   provider,
   thread,
 }: ConnectorPostStamp): string {
-  return (
-    conversationName(place.name, thread) || connectorProviderLabel(provider)
-  );
+  const name =
+    provider === "telegram" && place.kind === "direct"
+      ? ""
+      : conversationName(place.name, thread);
+  return name || connectorProviderLabel(provider);
 }
 
 /** Why a post did not go out, as its line says it. */

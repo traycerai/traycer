@@ -1,6 +1,7 @@
 import {
   Fragment,
   useId,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -32,9 +33,11 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
+import { leaveFocusInPanel } from "./leave-focus-in-panel";
 
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
@@ -284,6 +287,32 @@ interface ServiceRowActionsProps {
   /** The bot's name in the service, over the actions on a phone. */
   readonly handle: string;
   readonly actions: readonly ServiceRowAction[];
+  /** Takes the "⋯" button, where the focus goes back to after an action. */
+  readonly setButton: ((element: HTMLButtonElement | null) => void) | undefined;
+}
+
+/** What names a phone's sheet: the service over the bot's name there. */
+function ServiceSheetTitle(props: {
+  readonly provider: ChannelService;
+  readonly handle: string;
+}): ReactNode {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5 pl-1">
+      <span aria-hidden className="contents">
+        <ConnectorMarkImage
+          id={props.provider}
+          className="size-5"
+          fallback={null}
+        />
+      </span>
+      <span className="flex min-w-0 flex-col">
+        {connectorProviderLabel(props.provider)}
+        <span className="text-ui-xs font-normal wrap-anywhere text-muted-foreground">
+          {props.handle}
+        </span>
+      </span>
+    </span>
+  );
 }
 
 /** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
@@ -295,13 +324,17 @@ export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
   );
 }
 
-function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+function ActionsMenu({
+  setButton,
+  ...props
+}: ServiceRowActionsProps): ReactNode {
   const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          ref={opener}
+          ref={button}
           type="button"
           variant="muted"
           size="icon"
@@ -313,15 +346,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
       <DropdownMenuContent
         align="end"
         className="w-auto"
-        onCloseAutoFocus={(event) => {
-          // An action that opened a panel beside the row leaves the focus there.
-          const panel = document.querySelector<HTMLElement>(
-            "[data-channel-submenu]",
-          );
-          if (panel === null) return;
-          event.preventDefault();
-          if (!panel.contains(document.activeElement)) panel.focus();
-        }}
+        onCloseAutoFocus={leaveFocusInPanel}
       >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
           <Fragment key={action.label}>
@@ -342,14 +367,18 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
   );
 }
 
-function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
+function ActionsSheet({
+  setButton,
+  ...props
+}: ServiceRowActionsProps): ReactNode {
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
       <Button
-        ref={opener}
+        ref={button}
         type="button"
         variant="muted"
         size="icon-sm-touch"
@@ -364,21 +393,10 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
       {open ? (
         <BotEditorOverlay
           title={
-            <span className="flex min-w-0 items-center gap-2.5 pl-1">
-              <span aria-hidden className="contents">
-                <ConnectorMarkImage
-                  id={props.provider}
-                  className="size-5"
-                  fallback={null}
-                />
-              </span>
-              <span className="flex min-w-0 flex-col">
-                {name}
-                <span className="text-ui-xs font-normal wrap-anywhere text-muted-foreground">
-                  {props.handle}
-                </span>
-              </span>
-            </span>
+            <ServiceSheetTitle
+              provider={props.provider}
+              handle={props.handle}
+            />
           }
           onClose={() => setOpen(false)}
         >

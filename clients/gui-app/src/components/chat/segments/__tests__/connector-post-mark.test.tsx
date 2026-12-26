@@ -246,6 +246,28 @@ describe("ConnectorPostMark", () => {
     },
   );
 
+  it.each([
+    { provider: "telegram", words: "Sent to Telegram" },
+    { provider: "slack", words: "Sent to Priya Shah" },
+  ])(
+    "names a private chat in $provider as its people know it: $words",
+    ({ provider, words }) => {
+      const { container } = render(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...POSTED,
+            provider,
+            url: null,
+            place: { id: "D-1", name: "Priya Shah", kind: "direct" },
+          }}
+        />,
+      );
+
+      expect(container.textContent).toBe(words);
+    },
+  );
+
   it("draws nothing for a failed post a person closed", () => {
     const { container } = render(
       <ConnectorPostMark

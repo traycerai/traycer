@@ -112,9 +112,10 @@ function GithubTriggerRow(props: {
         ) : (
           <ReceiverLine
             bot={bot}
+            provider="github"
             receiverChatId={binding.receiverChatId ?? null}
             beside={place}
-            cut
+            cut="first"
           />
         )}
       </div>

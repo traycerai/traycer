@@ -182,7 +182,12 @@ function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
   return (
     <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
       {state.menu === null ? null : (
-        <ServiceRowActions provider="slack" handle={handle} actions={actions} />
+        <ServiceRowActions
+          provider="slack"
+          handle={handle}
+          actions={actions}
+          setButton={undefined}
+        />
       )}
       {state.leave === null ? null : (
         <Button

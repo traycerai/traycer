@@ -75,6 +75,7 @@ import {
   githubRow,
   releasedGithubRow,
   confirmDisconnect,
+  pageReadsUnderWay,
 } from "./environment-connectors-support";
 import {
   LAUNCH_PATH,
@@ -1727,7 +1728,7 @@ describe("the Teams row's add-to-team link", () => {
 
     fireEvent.focus(window);
     // A reread is under way as soon as it is asked for, which the last focus relies on.
-    expect(harness.queryClient.isFetching()).toBe(1);
+    expect(pageReadsUnderWay(harness)).toBe(1);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 1);
     expect(offeredBy(await rowFor("Teams"))).toEqual(PENDING_ACTIONS);
@@ -1745,7 +1746,7 @@ describe("the Teams row's add-to-team link", () => {
     expect(serviceReads(harness)).toBe(reads + 2);
 
     fireEvent.focus(window);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 2);
   });
@@ -1772,9 +1773,9 @@ describe("the Teams row's add-to-team link", () => {
     const reads = serviceReads(harness);
 
     resume(true);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
     resume(false);
-    expect(harness.queryClient.isFetching()).toBe(1);
+    expect(pageReadsUnderWay(harness)).toBe(1);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads + 1);
   });
@@ -1792,7 +1793,7 @@ describe("the Teams row's add-to-team link", () => {
 
     fireEvent.focus(window);
 
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads);
   });
@@ -1814,7 +1815,7 @@ describe("the Teams row's add-to-team link", () => {
     cleanup();
     fireEvent.focus(window);
 
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads);
   });

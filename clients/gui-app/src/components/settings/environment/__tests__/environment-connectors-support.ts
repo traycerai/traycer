@@ -228,6 +228,13 @@ export async function withHeldConnectorNotifications(run: () => Promise<void>) {
 
 export const BASE = "/api/v3/environments/env-a";
 
+/** The reads under way, but those of the bots' own lists. */
+export function pageReadsUnderWay({ queryClient }: TeamPageHarness): number {
+  return queryClient.isFetching({
+    predicate: ({ queryKey }) => queryKey[0] !== "bot-connector-settings",
+  });
+}
+
 /** Where in the request log a request first appears, so two can be ordered. */
 export function requestIndex(
   harness: TeamPageHarness,

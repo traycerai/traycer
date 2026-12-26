@@ -1,11 +1,7 @@
 import {
-  parseChatLink,
-  type ChatLink,
-} from "@traycer-clients/shared/platform/chat-link";
-import {
-  parseConnectorLink,
-  type ConnectorLink,
-} from "@traycer-clients/shared/platform/connector-link";
+  parseAppLink,
+  type AppLink,
+} from "@traycer-clients/shared/platform/app-link";
 import {
   parseConnectorReturn,
   type ConnectorReturnDelivery,
@@ -47,9 +43,6 @@ const AUTH_CALLBACK_PATH = "auth/callback";
  * optimization. Login still completes poll-only if it never fires.
  */
 export type AuthReturnSignalHandler = () => void;
-
-/** A link that opens a place in the app. */
-export type AppLink = ChatLink | ConnectorLink;
 
 /**
  * Whether `uri` is a `traycer://auth/callback` deep link (ignoring any query).
@@ -138,9 +131,7 @@ export function registerDeepLinkHandling(
       handler();
       return;
     }
-    const link =
-      parseChatLink(uri, PROTOCOL_SCHEME) ??
-      parseConnectorLink(uri, PROTOCOL_SCHEME);
+    const link = parseAppLink(uri, PROTOCOL_SCHEME);
     if (link !== null) {
       onAppLink(link);
       return;

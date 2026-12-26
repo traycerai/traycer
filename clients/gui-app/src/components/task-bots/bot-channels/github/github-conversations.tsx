@@ -198,9 +198,9 @@ function Rows(
         <ListeningRow
           key={rowKey(row)}
           bot={bot}
+          provider="github"
           row={row}
           dense={dense}
-          thread="place-and-number"
         >
           <ListeningLevelSelect
             bot={bot}

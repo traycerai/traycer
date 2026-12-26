@@ -8,8 +8,36 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { connectorProposalMutationKeys } from "@/lib/query-keys";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 
-export function chatIdOf(address: ChatSessionAddress): string {
+function chatIdOf(address: ChatSessionAddress): string {
   return typeof address === "string" ? address : address.chatId;
+}
+
+/** The task and chat a proposal's card is drawn in. */
+export function proposalSubjectOf(session: ChatTileSessionValue | null): {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly ownerUserId: null;
+} {
+  if (session === null) {
+    return { taskId: "", chatId: "", ownerUserId: null };
+  }
+  return {
+    taskId: session.epicId,
+    chatId: chatIdOf(session.address),
+    ownerUserId: null,
+  };
+}
+
+export function proposalDismissRequest(
+  session: ChatTileSessionValue,
+  blockId: string,
+): ChatConnectorProposalRequest {
+  return {
+    epicId: session.epicId,
+    chatId: chatIdOf(session.address),
+    blockId,
+    action: "dismiss",
+  };
 }
 
 /**
@@ -21,6 +49,7 @@ export function useProposalDismiss(
   blockId: string,
 ) {
   const binding = useHostBinding();
+  const { taskId, chatId } = proposalSubjectOf(session);
   const sessionHostId = session === null ? null : session.hostId;
   const client = useMemo(
     () =>
@@ -41,8 +70,8 @@ export function useProposalDismiss(
     options: {
       mutationKey: connectorProposalMutationKeys.dismiss({
         hostId: sessionHostId ?? "",
-        epicId: session === null ? "" : session.epicId,
-        chatId: session === null ? "" : chatIdOf(session.address),
+        epicId: taskId,
+        chatId,
         blockId,
       }),
     },

@@ -43,7 +43,7 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   const { key, name, saved } = bot;
   // This read is what tells whether the server takes this person's changes,
   // so until it has answered the row offers and sends nothing.
-  const read = useBotChannelsQuery(key, false).data !== undefined;
+  const read = useBotChannelsQuery(key).data !== undefined;
   const mayChange = useMayChangeBotChannels(key);
   const canEdit = props.canEdit && read && mayChange;
   const viewer = useBotConnectorViewer();

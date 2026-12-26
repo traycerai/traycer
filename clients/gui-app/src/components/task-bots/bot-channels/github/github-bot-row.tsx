@@ -128,6 +128,7 @@ export function GithubBotRow(props: {
             busy,
             renames: answers,
           })}
+          setButton={undefined}
         />
       )}
     </GithubStatusRow>

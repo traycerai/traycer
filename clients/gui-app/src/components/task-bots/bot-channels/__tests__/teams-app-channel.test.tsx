@@ -34,6 +34,7 @@ import { bindUnifiedConnectorConnectRuntime } from "@/components/settings/enviro
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import {
+  ENABLED_SLACK,
   BOT,
   chatMention,
   createServer,
@@ -1120,30 +1121,22 @@ describe("listening in Teams", () => {
     expect(screen.queryByRole("button", { name: "More for Teams" })).toBeNull();
   });
 
-  it("keeps the list of teams and its tick when it closes Telegram's panel", async () => {
+  it("keeps the list of teams and its tick when it closes Slack's panel", async () => {
     beginTeamsAdding(environmentId, BOT);
     const server = teamsServer(ASKED, {
-      channels: [
-        {
-          provider: "telegram",
-          state: "connected",
-          installKey: "TG1",
-          enabled: true,
-          handle: "reviewer_bot",
-        },
-      ],
+      channels: [ENABLED_SLACK],
     });
     const user = userEvent.setup();
     const view = open(server);
-    await press(user, "Telegram");
-    await screen.findByRole("dialog", { name: "Telegram" });
+    await press(user, "Slack");
+    await screen.findByRole("dialog", { name: "Slack" });
 
     server.state.teamsApp = NONE_FULL;
     await readAgain(view);
     await teamBox(ENGINEERING.name);
     // A bare click: a pointer press would dismiss the list by itself.
-    fireEvent.click(screen.getByRole("button", { name: "Close Telegram" }));
-    expect(screen.queryByRole("dialog", { name: "Telegram" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close Slack" }));
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
     await user.click(await teamBox(ENGINEERING.name));
 
     expect((await teamBox(ENGINEERING.name)).getAttribute("aria-checked")).toBe(
@@ -1326,9 +1319,13 @@ describe("which Teams row a bot has", () => {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
+    // The channel list is read on every return.
+    await vi.waitFor(() => {
+      expect(opsOf(server, "channels.list")).toHaveLength(2);
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
 
     expect(opsOf(server, "teams-app.get")).toHaveLength(1);
-    expect(view.queryClient.isFetching()).toBe(0);
   });
 
   it.each([
