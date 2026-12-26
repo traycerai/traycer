@@ -1,3 +1,4 @@
+import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
@@ -3885,10 +3886,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const { openTile } = useEpicTileNavigation();
   const { issuedScrollRequest, setIssuedScrollRequest } = props;
   const transcriptEpoch = view.transcriptWindow?.epoch ?? 0;
-  const focusedLocate = useFocusedLocate(
-    view.transcriptWindow,
-    useStore(transcriptSession, (s) => s.transcriptBaselineEpoch),
-  );
+  const stream = useStore(transcriptSession, (s) => s.transcriptBaselineEpoch);
+  const focusedLocate = useFocusedLocate(view.transcriptWindow, stream);
   const backgroundScrollRequestIdRef = useRef(0);
   const nextScrollRequestId = useCallback((): number => {
     backgroundScrollRequestIdRef.current += 1;
@@ -4967,7 +4966,23 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            <ChatUnreadScope chatId={view.node.id} bot={courierChat}>
+            <ChatUnreadScope
+              chatId={view.node.id}
+              bot={courierChat}
+              source={unreadSource({
+                bot: courierChat,
+                transcript: view.transcriptWindow,
+                currentSnapshot,
+                canAskHost,
+                live: props.isLiveSession,
+                peer: readerSession,
+                client: tabHostClient,
+                chatId: view.node.id,
+                epicId: view.currentEpicId,
+                focused: focusedLocate,
+                stream,
+              })}
+            >
               {tile}
             </ChatUnreadScope>
           </ChatHoldDetailedRowContext>
