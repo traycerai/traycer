@@ -64,6 +64,20 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
+const JIRA: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: "jira-1", accountDisplayName: "Acme" }],
+};
+
 // Which environment the bot's computer is in, and what that environment's
 // connector read answers.
 const workspace = vi.hoisted(
@@ -499,6 +513,40 @@ describe("Linear's row", () => {
       expect(reads(server)).toBe(before);
     });
 
+    it("accepts Linear's new name when Jira fails after its name settled", async () => {
+      const jira = (name: string): ConnectorMentionChoice => ({
+        ...named(name),
+        provider: "jira",
+        names: named(name).names?.map((entry) => ({
+          ...entry,
+          installKey: "jira-1",
+        })),
+      });
+      const server = createServer({
+        channels: [],
+        descriptors: [JIRA, INSTALLED],
+        mentions: [jira("Reviewer"), named("Reviewer")],
+      });
+      await showOnFakeTime(server);
+      server.state.mentions = [jira("Release Bot"), named("Reviewer")];
+      act(() => {
+        useBotRenameStore
+          .getState()
+          .note(BOT.taskId, BOT.botChatId, "Release Bot");
+      });
+      await advance(1_100);
+
+      server.state.mentionsFailed = ["jira"];
+      server.state.mentions = [named("Release Bot")];
+      await advance(1_000);
+
+      expect(screen.getByText("Couldn't load Jira.")).toBeTruthy();
+      expect(screen.getByText("@traycerai Release Bot")).toBeTruthy();
+      const settled = reads(server);
+      await advance(3_000);
+      expect(reads(server)).toBe(settled);
+    });
+
     it("still reads the new name after one read fails following a rename", async () => {
       const server = linearServer({ ...ADDED, choice: named("Reviewer") });
       await showOnFakeTime(server);
@@ -861,19 +909,6 @@ describe("Linear's tile", () => {
 });
 
 describe("Linear, connected elsewhere while the bot's window is open", () => {
-  const JIRA: ConnectorTriggerDescriptor = {
-    provider: "jira",
-    bindingSchema: {
-      triggers: [],
-      scopeKinds: ["project"],
-      mentionScope: {
-        key: "all",
-        label: "All projects",
-        narrowKind: "project",
-      },
-    },
-    installs: [{ installKey: "jira-1", accountDisplayName: "Acme" }],
-  };
   const JIRA_CHOICE: ConnectorMentionChoice = {
     ...EVERYWHERE,
     provider: "jira",

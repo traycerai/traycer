@@ -10,6 +10,7 @@ import {
   mentionListing,
   mergeMentionListing,
   mentionNamesFollow,
+  nameFollowsTitle,
   mentionServices,
   type MentionListing,
 } from "@/components/task-bots/bot-channels/mention-model";
@@ -52,7 +53,11 @@ function waitingOnFailedName(
       (choice) =>
         serviceUnread(listing, choice.provider) &&
         choice.state !== "removed" &&
-        choice.names?.some((name) => name.followsDisplayName === true),
+        choice.names?.some(
+          (name) =>
+            name.followsDisplayName === true &&
+            !nameFollowsTitle(name.mentionName, rename.title),
+        ),
     )
   );
 }
