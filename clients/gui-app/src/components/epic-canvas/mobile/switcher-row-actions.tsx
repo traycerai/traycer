@@ -1,5 +1,5 @@
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   readWriteFieldBusy,
   useWriteFieldBusy,
@@ -350,8 +350,8 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
   const canMutate = isEditableRole(useEpicPermissionRole());
   const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (props.kind === "artifact" && session === null && !projected) return null;
   if (!canMutate && props.kind !== "artifact") return null;
@@ -433,9 +433,8 @@ function SwitcherRowActionsBody(
   const laneDeleteSession = isArtifact ? indexSession : null;
   const renameAvailable =
     !isArtifact ||
-    (laneDeleteSession === null
-      ? projectionHasArtifactRecords(epicHandle.store.getState())
-      : activeIndex === laneDeleteSession);
+    laneDeleteSession === null ||
+    activeIndex === laneDeleteSession;
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   // The sentence the sidebar row gives for the same tree, and subscribed to
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
@@ -531,7 +530,7 @@ function SwitcherRowActionsBody(
     if (
       laneDeleteSession !== null ||
       (kind === "artifact" &&
-        !projectionHasArtifactRecords(epicHandle.store.getState()))
+        !projectionDisplaysArtifactRecords(epicHandle.store.getState()))
     )
       return;
     if (kind === "chat")

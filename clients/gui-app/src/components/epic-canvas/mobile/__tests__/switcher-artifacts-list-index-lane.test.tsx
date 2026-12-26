@@ -329,7 +329,7 @@ afterEach(() => {
 });
 
 describe("the phone artifact category on the index lane", () => {
-  it("keeps the warm whole-list rows when the task status is held", async () => {
+  it("keeps the warm whole-list rows and their actions when the task status is held", async () => {
     taskSelection.enabled = true;
     disposeIndexLaneRig();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
@@ -397,10 +397,10 @@ describe("the phone artifact category on the index lane", () => {
     expect(wholeList.store.getState().artifactRecordMode).toBeNull();
     expect(screen.getByTestId("switcher-artifact-node-a-1")).toBe(row);
     expect(screen.queryByText("Loading artifacts…")).toBeNull();
-    expect(screen.queryByTestId("new-artifact-action")).toBeNull();
+    expect(screen.getByTestId("new-artifact-action")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Actions for Spec one" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Actions for Spec one" }),
+    ).toBeTruthy();
   });
 
   it("draws the lane's root rows when the projection holds no artifact", async () => {

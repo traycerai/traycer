@@ -53,10 +53,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
-import {
-  projectionDisplaysArtifactRecords,
-  projectionHasArtifactRecords,
-} from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -146,8 +143,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   const active = useArtifactIndexSession();
   const projected = useEpicStore(projectionDisplaysArtifactRecords);
   const hasSource = session !== null || projected;
-  const hasCurrentSource =
-    useEpicStore(projectionHasArtifactRecords) || active !== null;
+  const hasCurrentSource = projected || active !== null;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // Read once here: a subscription per row adds up in a long list.
   const pressOpensMenu = useCoarsePointer();

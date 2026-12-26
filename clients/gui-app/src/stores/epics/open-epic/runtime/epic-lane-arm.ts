@@ -341,6 +341,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   let stateMajor: number | null = null;
   let statusOpen = false;
   let statusHeld = false;
+  let statusClosed = false;
+  /** Whether this status cycle has named what records the task has. */
+  let statusAnswered = false;
+  let statusSecurityEpoch: number | null = null;
   let recordsOpen = false;
   let recordsLead: LaneCursor | null = null;
   let cycle = 0;
@@ -431,6 +435,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
   function forgetStatusCycle(): void {
     statusCycle += 1;
+    statusAnswered = false;
     statusAttestedPair = null;
     legacyStatusEpoch = null;
     statusServesPair = null;
@@ -492,6 +497,34 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return true;
   }
 
+  function closeSelectedRecords(): void {
+    activeTaskSelection = null;
+    recordsOpen = false;
+    stateAdapter.closeTransport();
+    forgetRecordsLead();
+  }
+
+  /**
+   * A whole list keeps its stream while the status stream alone reconnects.
+   * Its rows are complete, so the status answering for the same records puts
+   * them back in force without another subscription; until then no frame is
+   * applied and no mode published. An indexed task's records are matched to an
+   * index session as well, so they always reopen.
+   */
+  function keepsRecordsForStatusAnswer(): boolean {
+    return (
+      !statusAnswered &&
+      !statusClosed &&
+      activeTaskSelection?.pair === "state1" &&
+      recordsLead?.authorityEpoch === activeTaskSelection.authorityEpoch
+    );
+  }
+
+  /** For kept records that may miss a row: a new subscription owes it. */
+  function releaseKeptRecords(): void {
+    if (!statusAnswered && activeTaskSelection !== null) closeSelectedRecords();
+  }
+
   function syncTaskStateSelection(): void {
     if (
       sources.taskSelectedState === undefined ||
@@ -504,12 +537,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       ? readAttestedTaskState()
       : readTaskStateSelection();
     if (selected !== null && hasActiveTaskSelection(selected)) return;
-    if (activeTaskSelection !== null) {
-      activeTaskSelection = null;
-      recordsOpen = false;
-      stateAdapter.closeTransport();
-      forgetRecordsLead();
-    }
+    if (selected === null && keepsRecordsForStatusAnswer()) return;
+    if (activeTaskSelection !== null) closeSelectedRecords();
     if (
       !statusHeld &&
       selected !== null &&
@@ -546,6 +575,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
 
   function noteStatusPair(event: EpicStatusArtifactPairEvent): void {
     statusServesPair = true;
+    if (event.kind === "snapshot") statusAnswered = true;
     if (
       event.kind === "selected" &&
       (statusAttestedPair?.authorityEpoch !== event.authorityEpoch ||
@@ -627,7 +657,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       ? matchesStatePair(cursor)
       : legacyStatusEpoch === cursor.authorityEpoch;
     if (!matchesStatus) {
-      if (sources.taskSelectedState !== undefined) return false;
+      if (sources.taskSelectedState !== undefined) {
+        releaseKeptRecords();
+        return false;
+      }
       if (kind === "snapshot" || kind === "resumed") missedLead = true;
       forgetRecordsLead();
       return false;
@@ -738,9 +771,11 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
     onArtifactPair: noteStatusPair,
     onLegacySnapshot: (authorityEpoch) => {
+      statusAnswered = true;
       legacyStatusEpoch = authorityEpoch;
       if (sources.taskSelectedState !== undefined) {
         syncTaskStateSelection();
+        publishArtifactMode();
         return;
       }
       if (
@@ -816,7 +851,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // here, exactly as the `@1` arm routes it.
       reportStatus: (status) => {
         recordsOpen = status.connection === "open";
-        if (status.continuity === null) forgetRecordsLead();
+        if (status.continuity === null) {
+          forgetRecordsLead();
+          releaseKeptRecords();
+        }
         publishArtifactMode();
         const fatalCode =
           status.closeReason?.kind === "fatalError"
@@ -932,6 +970,11 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // permission role is re-parsed), so folding the translated event would
         // hand the policy a different set of facts than its contract names.
         workspaceContext.noteControlEvent(event);
+        if (event.kind === "permission-changed") {
+          // Access may have been taken away and given back in the gap.
+          if (event.securityEpoch !== statusSecurityEpoch) releaseKeptRecords();
+          statusSecurityEpoch = event.securityEpoch;
+        }
         if (
           (event.kind === "permission-changed" && event.role === null) ||
           event.kind === "epic-deleted"
@@ -958,6 +1001,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       reportStatus: (status) => {
         statusOpen = status.connection === "open";
         statusHeld = status.continuity === "held";
+        statusClosed = status.connection === "closed";
         if (status.continuity === null) {
           forgetStatusCycle();
           syncTaskStateSelection();
