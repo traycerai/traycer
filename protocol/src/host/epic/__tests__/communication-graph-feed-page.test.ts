@@ -5,9 +5,20 @@ import {
   hostCommunicationGraphFeedPageResponseSchemaV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 
-const cursor = {
+/** A position in a page's order: when a row was sent. */
+const position = {
+  capturedAt: 123,
+  eventId: "018f2e34-1234-7abc-8def-0123456789a4",
+};
+/** A position in the live feed's order: when a row arrived. */
+const arrival = {
   ingestVersion: 4,
   eventId: "018f2e34-1234-7abc-8def-0123456789a4",
+};
+/** Sorts before every real id, so a read from it starts at its time. */
+const atTime = {
+  capturedAt: 123,
+  eventId: "00000000-0000-7000-8000-000000000000",
 };
 const resumeSentinel = {
   ingestVersion: 9,
@@ -28,8 +39,8 @@ function eventId(sequence: number): string {
 }
 
 /** The position of a row: what a page's `next` names. */
-function keyOf(row: { ingestVersion: number; eventId: string }) {
-  return { ingestVersion: row.ingestVersion, eventId: row.eventId };
+function keyOf(row: { capturedAt: number; eventId: string }) {
+  return { capturedAt: row.capturedAt, eventId: row.eventId };
 }
 
 const event = {
@@ -81,7 +92,7 @@ const page = {
   taskId: "epic-1",
   events: [event],
   next: keyOf(event),
-  resumeCursor: null,
+  resumeCursor: resumeSentinel,
   chats: [card, unknownChat],
 };
 
@@ -124,36 +135,50 @@ describe("communication graph feed page requests", () => {
     }
   });
 
-  it("accepts both directions from a null cursor, a position or the resume sentinel", () => {
+  it("accepts both directions from a null cursor, a position or the start of a time", () => {
     for (const direction of ["before", "after"]) {
-      for (const position of [null, cursor, resumeSentinel]) {
+      for (const cursor of [null, position, atTime]) {
         const parsed = hostCommunicationGraphFeedPageRequestSchemaV10.parse({
           ...request,
           direction,
-          cursor: position,
-          includeCursor: true,
+          cursor,
+          includeCursor: false,
         });
-        expect(parsed).toMatchObject({ direction, cursor: position });
+        expect(parsed).toMatchObject({ direction, cursor });
       }
     }
     refusesRequest({ ...request, direction: "around" });
   });
 
-  it("refuses a cursor that is not a position", () => {
+  it("refuses an arrival cursor as the position to read from", () => {
+    refusesRequest({ ...request, cursor: arrival });
+  });
+
+  it("accepts a time from 0 to the largest safe integer, and no other", () => {
+    for (const capturedAt of [0, Number.MAX_SAFE_INTEGER]) {
+      expect(
+        hostCommunicationGraphFeedPageRequestSchemaV10.safeParse({
+          ...request,
+          cursor: { ...position, capturedAt },
+        }).success,
+      ).toBe(true);
+    }
+    for (const capturedAt of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      refusesRequest({ ...request, cursor: { ...position, capturedAt } });
+    }
+  });
+
+  it("refuses a cursor whose id is not a UUID v7", () => {
     refusesRequest({
       ...request,
-      cursor: { ingestVersion: -1, eventId: cursor.eventId },
-    });
-    refusesRequest({
-      ...request,
-      cursor: { ingestVersion: 4, eventId: "event-4" },
+      cursor: { ...position, eventId: "event-4" },
     });
   });
 
   it("refuses a cursor whose UUID v7 is in uppercase", () => {
     refusesRequest({
       ...request,
-      cursor: { ...cursor, eventId: cursor.eventId.toUpperCase() },
+      cursor: { ...position, eventId: position.eventId.toUpperCase() },
     });
   });
 
@@ -218,6 +243,15 @@ describe("communication graph feed page responses", () => {
     expect(
       hostCommunicationGraphFeedPageResponseSchemaV10.parse(unplaced),
     ).toEqual(unplaced);
+  });
+
+  it("refuses an arrival cursor as next and a page position as resumeCursor", () => {
+    expect(acceptsResponse({ ...page, next: arrival })).toBe(false);
+    expect(acceptsResponse({ ...page, resumeCursor: position })).toBe(false);
+  });
+
+  it("requires a resume cursor on every page", () => {
+    expect(acceptsResponse({ ...page, resumeCursor: null })).toBe(false);
   });
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {

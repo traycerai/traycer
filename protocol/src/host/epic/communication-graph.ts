@@ -780,20 +780,35 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  */
 
 /**
- * A page read's cursor: the cloud's `(ingestVersion, eventId)` with the
- * cloud's own event id rule, a lowercase UUIDv7 (the cloud's resume key at a
- * head, `ffffffff-ffff-7fff-bfff-ffffffffffff`, is one).
+ * The cloud's own event id rule, a lowercase UUIDv7 (the cloud's resume key at
+ * a head, `ffffffff-ffff-7fff-bfff-ffffffffffff`, is one).
  */
-const hostCommunicationGraphPageCursorSchemaV10 = lazySchema(() =>
+const hostCommunicationGraphCursorEventIdSchemaV10 = lazySchema(() =>
+  z
+    .string()
+    .uuidv7()
+    .refine(
+      (value) => value === value.toLowerCase(),
+      "eventId must be a lowercase UUIDv7",
+    ),
+);
+
+/** A position in the live feed's order: when an event arrived at the cloud. */
+const hostCommunicationGraphArrivalCursorSchemaV10 = lazySchema(() =>
   z.object({
     ingestVersion: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-    eventId: z
-      .string()
-      .uuidv7()
-      .refine(
-        (value) => value === value.toLowerCase(),
-        "eventId must be a lowercase UUIDv7",
-      ),
+    eventId: hostCommunicationGraphCursorEventIdSchemaV10,
+  }),
+);
+
+/**
+ * A position in a feed page's order: when an event was sent. An arrival cursor
+ * has no `capturedAt`, so neither is ever read as the other.
+ */
+const hostCommunicationGraphFeedPagePositionSchemaV10 = lazySchema(() =>
+  z.object({
+    capturedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    eventId: hostCommunicationGraphCursorEventIdSchemaV10,
   }),
 );
 
@@ -812,7 +827,7 @@ export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
       b: z.array(z.string().min(1).max(191)).min(1).max(32),
     }),
     /** Exclusive: the page holds events strictly older than this key. */
-    before: hostCommunicationGraphPageCursorSchemaV10.nullable(),
+    before: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
     maxRows: z.number().int().min(1).max(200),
     /** At least 1 KiB, so an empty page always fits; one larger message is
      * still returned alone. */
@@ -832,11 +847,11 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
       events: z.array(hostCommunicationGraphPairEventSchemaV10).max(200),
       /** The next older page's `before`, null once the pair's first message
        * is in this page. */
-      before: hostCommunicationGraphPageCursorSchemaV10.nullable(),
+      before: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
       /** On a `before: null` read only: where the live feed resumes. Null
        * when the feed has no events yet (open it from the start), and on
        * every later page. */
-      resumeCursor: hostCommunicationGraphPageCursorSchemaV10.nullable(),
+      resumeCursor: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
     }),
     z.object({
       result: z.literal("unavailable"),
@@ -861,27 +876,43 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *
  * Read from cloud history, like `host.communicationGraph.subscribe`: a
  * computer relays the read on the caller's credential, and the pool answers
- * it itself. Every kind of row that stream carries is served, in the same
- * order: the cloud's `(ingestVersion, eventId)`, never `capturedAt`, because a
- * computer that was offline uploads old rows late.
+ * it itself. Every kind of row that stream carries is served.
+ *
+ * ## Two orders
+ *
+ * A page goes by when a row was sent, `(capturedAt, eventId)`. The live feed
+ * goes by when it arrived, `(ingestVersion, eventId)`. A computer that was
+ * offline uploads old rows late, so a new arrival can belong anywhere in a
+ * page's order. `capturedAt` is the clock of the computer that sent the row.
+ * Ids are compared as strings.
  *
  * ## Paging
  *
- * - A cursor is a position in that order. It need not name a stored row.
+ * - A cursor is a position in the page's order. It need not name a stored row.
+ *   To start at a time T, ask from `capturedAt: T` with the event id
+ *   `00000000-0000-7000-8000-000000000000`, which sorts before every real one,
+ *   and `includeCursor: false`. `after` then gives what was sent at T or later
+ *   and `before` what was sent earlier.
  * - The cursor's own row is left out, unless `includeCursor` asks for it. It
  *   is then the last row of a `before` page or the first of an `after` page.
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
- *   back with `includeCursor: false` to continue the same way: no row the
- *   caller may read and this version can represent is skipped, and no served
- *   row is repeated. Null alone means the start or the head was reached.
- * - How far a page gets can depend on what was visible while it was read. A
- *   row that becomes readable only after a page has passed it is not replayed
- *   to a caller who goes on from a cursor past that row, by paging or on the
- *   live feed. A read or a stream from an earlier cursor can still give it.
+ *   back with `includeCursor: false` to continue the same way. Null alone
+ *   means that there is nothing further that way.
+ * - Reading on from `next` gives, once each, every row the feed held when the
+ *   first page was read and the caller may still read, of the kinds this
+ *   version can represent. A row uploaded later may fall in a stretch already
+ *   read; only the live feed, read without a gap from the first page's
+ *   `resumeCursor`, brings it. The same row can come from both, so go by
+ *   `eventId`.
+ * - A row that becomes readable only after a page has passed it is not given
+ *   to a caller who goes on from there, by paging or on the live feed. A read
+ *   or a stream from an earlier cursor can still give it.
  * - A read with `includeCursor: true` can return its own cursor as `next`: its
  *   page then ends at that row. A read with `includeCursor: false` never does.
  *   Its `next` is always further on, or null.
+ * - Where more rows than one read judges share a millisecond, `next` can carry
+ *   the id of one the caller may not read: the id alone, and no content.
  * - A page can be short, or empty, and still have a `next`: a read judges a
  *   bounded number of rows and looks for a bounded number of chats, and a peer
  *   leaves out a row whose `kind` this version cannot represent.
@@ -907,39 +938,46 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *
  * ## Joining the live feed
  *
- * The page read from the head (`before` with a null cursor) always returns
- * `resumeCursor`. It is of the snapshot in which the page's rows were picked,
- * not of the moment the answer is sent. Opening
+ * Every page returns `resumeCursor`, which is a position in the live feed's
+ * order and never one to page from. It is of the snapshot in which the page's
+ * rows were picked, not of the moment the answer is sent. Opening
  * `host.communicationGraph.subscribe` with it as `sinceCursor` delivers, each
  * once, exactly the rows ingested after that snapshot that the caller may read
  * and the stream's negotiated version can represent. A row uploaded while the
  * page is still being read is one of them. The stream moves its cursor past
- * any other row without a frame, and does not go back to it. It can deliver a
- * row that an `after` page covered but could not yet serve, because such a page
- * leaves `resumeCursor` where it was. On a feed with no rows yet
- * `resumeCursor` is a position before the first one. No other page returns
- * one, and none moves a live cursor.
+ * any other row without a frame, and does not go back to it. On a feed with no
+ * rows yet `resumeCursor` is a position before the first one.
  *
- * Any number of those rows can be uploaded between the page and the open. They
- * arrive oldest first, so a reader must hold a bounded number of them. Never
- * open the stream with a null `sinceCursor` in its place: that delivers the
- * whole history.
+ * - Open the stream with the first page's `resumeCursor`. A later page's is
+ *   past rows that may have been uploaded into a stretch already read. A
+ *   reader that begins with two pages side by side takes the one with the
+ *   lower `ingestVersion`.
+ * - Any number of rows can be uploaded between the page and the open. They
+ *   come in the order they arrived, so a reader must hold a bounded number of
+ *   them. One that has to let a row go cannot page to it. It drops what it
+ *   holds and starts again from a new first page and its `resumeCursor`.
+ * - Never open the stream with a null `sinceCursor` in its place: that
+ *   delivers the whole history.
+ * - A live row brings no entry for the chats it names. For one the reader does
+ *   not hold, read the page of that row alone: its `capturedAt` and `eventId`
+ *   as the cursor, `includeCursor: true` and `maxRows: 1`.
  *
  * ## Refusals
  *
  * OPTIONAL (`degrade: unsupported`), with nothing to read in its place. A
  * peer without the method, a cloud without the read, and a cloud that answers
- * `unavailable/upgrade-required` to the peer's wire version are all the error
- * `E_HOST_UNSUPPORTED`. A denial and a transient failure keep their usual
- * errors, and a peer never answers one of them as `E_HOST_UNSUPPORTED`.
+ * `unavailable` (it does not speak the peer's wire version, or the read's
+ * index is not deployed yet) are all the error `E_HOST_UNSUPPORTED`. A denial
+ * and a transient failure keep their usual errors, and a peer never answers
+ * one of them as `E_HOST_UNSUPPORTED`.
  */
 
 export const hostCommunicationGraphFeedPageRequestSchemaV10 = lazySchema(() =>
   z.object({
     epicId: z.string().min(1).max(191),
     direction: z.enum(["before", "after"]),
-    /** Null starts from the head (`before`) or the task's first row (`after`). */
-    cursor: hostCommunicationGraphPageCursorSchemaV10.nullable(),
+    /** Null starts from the newest row (`before`) or the oldest (`after`). */
+    cursor: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
     /** Whether the row at `cursor` is served too. No effect on a null cursor. */
     includeCursor: z.boolean(),
     maxRows: z.number().int().min(1).max(1_000),
@@ -1019,14 +1057,13 @@ export const hostCommunicationGraphFeedPageResponseSchemaV10 = lazySchema(() =>
     /** The task's id as the cloud spells it, on every page: the `taskId` of
      * this task's own entries in `chats`. */
     taskId: z.string().min(1),
-    /** Oldest first in both directions; at most the request's `maxRows`. */
+    /** Oldest sent first in both directions; at most the request's `maxRows`. */
     events: z.array(hostCommunicationGraphFeedPageEventSchemaV10).max(1_000),
-    /** Where the read continues in the asked direction. Null once the start
-     * (`before`) or the head (`after`) was reached. */
-    next: hostCommunicationGraphPageCursorSchemaV10.nullable(),
-    /** Where the live feed resumes. Set on every page read from the head, and
-     * null on every other page. */
-    resumeCursor: hostCommunicationGraphPageCursorSchemaV10.nullable(),
+    /** Where the read continues in the asked direction. Null once the oldest
+     * (`before`) or the newest row (`after`) was reached. */
+    next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+    /** Where the live feed resumes: of the snapshot this page was read in. */
+    resumeCursor: hostCommunicationGraphArrivalCursorSchemaV10,
     chats: z.array(hostCommunicationGraphFeedPageChatSchemaV10),
   }),
 );

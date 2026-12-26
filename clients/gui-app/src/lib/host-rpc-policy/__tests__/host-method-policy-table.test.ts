@@ -1124,7 +1124,10 @@ const FEED_PAGE_ANSWER: ResponseOfMethod<
   taskId: "epic-1",
   events: [],
   next: null,
-  resumeCursor: null,
+  resumeCursor: {
+    ingestVersion: 0,
+    eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+  },
   chats: [],
 };
 

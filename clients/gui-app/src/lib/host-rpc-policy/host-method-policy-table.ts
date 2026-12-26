@@ -555,7 +555,7 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   // One page of a task's graph feed. Never polled: new rows reach an open graph
-  // through the feed the page from the head resumes.
+  // through the live feed, resumed from its first page.
   "host.communicationGraph.readPage": {
     ...LATEST_SCHEDULING,
     joinResponseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
