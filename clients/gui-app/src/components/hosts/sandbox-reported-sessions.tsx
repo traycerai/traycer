@@ -2,8 +2,12 @@ import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
+import { Terminal } from "lucide-react";
+import { BACKGROUND_ACTIVITY_TITLE } from "@/components/notifications/notification-indicator-icon";
+import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   routeNotificationForHost,
   type NotificationPayload,
@@ -67,6 +71,8 @@ export function HostReportedSessionsList(props: {
 }
 
 const SESSIONS_SHOWN = 3;
+
+const WORKING_SESSION_TITLE = "Working";
 
 /**
  * The sessions the host sends no name for, each by its kind's pill. The key is
@@ -164,7 +170,12 @@ function ReportedSessionItem(props: {
   const navigate = useNavigate();
   const target = useSessionTarget(session, hostId);
   return (
-    <li ref={itemRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
+    <li
+      ref={itemRef}
+      tabIndex={-1}
+      className="flex min-w-0 items-start gap-2 text-ui-sm wrap-anywhere"
+    >
+      <SessionActivityGlyph session={session} />
       {target === null ? (
         session.name
       ) : (
@@ -188,6 +199,45 @@ function ReportedSessionItem(props: {
         </Button>
       )}
     </li>
+  );
+}
+
+/**
+ * A session's state in the sidebar's glyphs: the moving dots for an agent in
+ * a turn, the chat with a clock for one with background work only, and a
+ * terminal's own icon.
+ */
+function SessionActivityGlyph(props: {
+  readonly session: NamedHostSession;
+}): ReactNode {
+  if (props.session.kind === "terminal") {
+    return (
+      <Terminal
+        aria-hidden
+        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+      />
+    );
+  }
+  const label = props.session.working
+    ? WORKING_SESSION_TITLE
+    : BACKGROUND_ACTIVITY_TITLE;
+  return (
+    <TooltipWrapper
+      label={label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {/* The tooltip's trigger: the glyph itself takes no ref or handlers. */}
+      <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
+        <StatusGlyph
+          status={props.session.working ? "running" : "background"}
+          className="size-4"
+          testId={undefined}
+          label={label}
+        />
+      </span>
+    </TooltipWrapper>
   );
 }
 

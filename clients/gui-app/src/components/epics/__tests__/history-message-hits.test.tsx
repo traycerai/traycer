@@ -32,6 +32,16 @@ import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query"
 import type { ChatSearchResultTarget } from "@/lib/chat-search/open-chat-search-result";
 import type { NotificationNavigate } from "@/lib/notifications";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabSyncCoordinatorForTesting,
+  installTabSyncCoordinator,
+} from "@/lib/tab-sync/tab-sync-coordinator";
 
 // The section asks the mutation cache whether a hit's task is being deleted
 // (`useEpicDeleteInFlightReader`), so it mounts inside a client like any other
@@ -46,6 +56,8 @@ const testState = vi.hoisted(() => ({
   hostEntry: null as HostDirectoryEntry | null,
   status: { kind: "absent" } as ChatSearchMessageHitsStatus,
   historyOverlayActive: false,
+  // The row the stand-in expansion offers to open, when a case needs one.
+  expandedHit: null as ChatSearchMessageHit | null,
   hitsArgs: [] as Array<{
     readonly hostId: string | null;
     readonly query: string;
@@ -110,8 +122,23 @@ vi.mock("@/components/chat-search/chat-search-expanded-rows", () => ({
     readonly base: ChatSearchBaseRequest;
     readonly epicId: string;
     readonly chatId: string;
-    readonly onOpenMessage: (messageId: string) => void;
-  }) => <div data-testid={`expanded-${props.chatId}`} />,
+    readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
+  }) => (
+    <div data-testid={`expanded-${props.chatId}`}>
+      {testState.expandedHit === null ? null : (
+        <button
+          type="button"
+          onClick={() => {
+            if (testState.expandedHit !== null) {
+              props.onOpenMessage(testState.expandedHit);
+            }
+          }}
+        >
+          Open expanded hit
+        </button>
+      )}
+    </div>
+  ),
 }));
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicTitle: () => null,
@@ -144,7 +171,7 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 function messageHit(messageId: string): ChatSearchMessageHit {
   return {
     messageId,
-    tier: "assistant",
+    tier: "user",
     createdAt: 1_700_000_000_000,
     interAgent: false,
     truncated: false,
@@ -178,8 +205,8 @@ function messageMatch(
 const EXPANSION_BASE: ChatSearchBaseRequest = {
   query: "browser",
   scope: { kind: "all-accessible-tasks" },
-  tiers: null,
-  roleFilter: "any",
+  tiers: ["user", "reply"],
+  roleFilter: "person",
   dateRange: null,
   harness: null,
   mode: "ranked",
@@ -258,6 +285,7 @@ beforeEach(() => {
   testState.hostEntry = null;
   testState.status = { kind: "absent" };
   testState.historyOverlayActive = false;
+  testState.expandedHit = null;
   testState.hitsArgs = [];
   testState.navigate.mockReset();
   testState.close.mockReset();
@@ -666,5 +694,81 @@ describe("HistoryMessageHits: an agent matched by its title", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Show more agents" }));
     expect(showMoreChats).toHaveBeenCalledWith("chats-2");
+  });
+});
+
+describe("HistoryMessageHits: where an opened hit lands", () => {
+  beforeEach(async () => {
+    __resetTabNavigationControllerForTesting();
+    __resetTabSyncCoordinatorForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    useEpicCanvasStore.setState({
+      tabsById: {},
+      canvasByTabId: {},
+      openTabOrder: [],
+    });
+    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    const actual = await vi.importActual<
+      typeof import("@/lib/chat-search/open-chat-search-result")
+    >("@/lib/chat-search/open-chat-search-result");
+    testState.openResult.mockImplementation(actual.openChatSearchResult);
+  });
+
+  const replyHit: ChatSearchMessageHit = {
+    ...messageHit("record-1"),
+    tier: "reply",
+    snippet: {
+      text: "…The release shipped today…",
+      highlights: [{ start: 13, end: 20 }],
+    },
+  };
+  const replyTarget = {
+    kind: "person-reply",
+    messageId: "record-1",
+    snippet: "The release shipped today",
+    at: 12,
+  };
+
+  function parkedTarget() {
+    return useChatTranscriptJumpStore.getState().requestsByChatId[
+      chatTranscriptJumpKey("host-test", "chat-1")
+    ]?.target;
+  }
+
+  it.each([
+    { from: "the agent's header", name: /^Open agent Chat chat-1/ },
+    { from: "the best snippet", name: /^From the bot/ },
+  ])("lands a reply hit on its send, from $from", ({ name }) => {
+    testState.status = readyStatus([
+      { ...messageMatch("chat-1", 1), best: replyHit },
+    ]);
+
+    renderSection({});
+    fireEvent.click(screen.getByRole("button", { name }));
+
+    expect(parkedTarget()).toEqual(replyTarget);
+  });
+
+  it("lands a reply hit on its send, from an expanded row", () => {
+    testState.status = readyStatus([messageMatch("chat-1", 2)]);
+    testState.expandedHit = replyHit;
+
+    renderSection({});
+    fireEvent.click(screen.getByRole("button", { name: "2 matches" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open expanded hit" }));
+
+    expect(parkedTarget()).toEqual(replyTarget);
+  });
+
+  it("lands a human message hit on its record", () => {
+    testState.status = readyStatus([messageMatch("chat-1", 1)]);
+
+    renderSection({});
+    fireEvent.click(screen.getByRole("button", { name: /^You,/ }));
+
+    expect(parkedTarget()).toEqual({
+      kind: "message",
+      messageId: "chat-1-m1",
+    });
   });
 });

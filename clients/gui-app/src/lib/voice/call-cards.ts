@@ -9,7 +9,7 @@ import type { ChatRequestFieldValue } from "@traycer/protocol/persistence/epic/c
 import { showsNow } from "@/lib/voice/call-conversation";
 import {
   confirmationWords,
-  leastSoundMs,
+  leastSpeechMs,
   type SpeechScheduler,
 } from "@/lib/voice/scheduler";
 import {
@@ -300,7 +300,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         const closingAt =
           soundEndedAt === null
             ? Infinity
-            : soundEndedAt + clockAhead - leastSoundMs(closing ?? "");
+            : soundEndedAt + clockAhead - leastSpeechMs(closing ?? "");
         over.onHeard({
           speechId: id,
           at: deps.inputHeard(),

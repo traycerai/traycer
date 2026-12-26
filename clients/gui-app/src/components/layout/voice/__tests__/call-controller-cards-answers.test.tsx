@@ -12,7 +12,6 @@ import {
   say,
   sentTexts,
   setUpCall,
-  settle,
   speak,
   tearDownCall,
   voiceReads,
@@ -20,6 +19,7 @@ import {
   world,
   okMint,
   LINES,
+  utteranceCloses,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -98,7 +98,7 @@ describe("the yes to a read-back", () => {
       remoteSpeaking(false);
       await quiet();
       voiceSays("Okay.");
-      await settle();
+      await utteranceCloses();
 
       expect(cardActions(bot())).toEqual(SENT_NOTHING);
       await sendsAfterAYes();
@@ -239,7 +239,7 @@ describe("what is not an answer", () => {
         await quiet();
       }
       voiceSays("Okay.");
-      await settle();
+      await utteranceCloses();
 
       expect(world().answer).toHaveBeenCalledTimes(1);
       expect(cardActions(bot())).toEqual(SENT_NOTHING);
@@ -338,7 +338,7 @@ describe("only words begun after a whole hearing settle a card", () => {
       speak("go ahead");
       routes(route);
       voiceSays("Okay.");
-      await settle();
+      await utteranceCloses();
 
       expect(cardActions(bot())).toEqual(SENT_NOTHING);
       expect(world().answer).toHaveBeenCalledTimes(2);
@@ -434,7 +434,7 @@ describe("only words begun after a whole hearing settle a card", () => {
     after();
     routes(picked(["2"], null, true));
     voiceSays("Okay.");
-    await settle();
+    await utteranceCloses();
 
     expect(world().answer.mock.calls.at(-1)?.[2].said).toBe(said);
     expect(cardActions(bot())).toEqual(SENT_NOTHING);

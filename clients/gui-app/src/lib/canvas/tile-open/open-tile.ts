@@ -18,6 +18,7 @@ import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isMobileApp } from "@/lib/mobile-app";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
@@ -294,6 +295,10 @@ function maybeDedupeStaleMovedChat(
   replacePublishedCopyTabs(tabId, intent.node);
 }
 
+function isSingleTileCanvas(tabId: string): boolean {
+  return isMobileViewport() || readEpicTabInTopLevelSplit(tabId);
+}
+
 function openTileThrough(
   intent: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
@@ -331,8 +336,9 @@ function openTileThrough(
     canvas,
     resolveTargetTabForEpic: () => tabId,
     // Imperative reads: a placement decision is command-time, so it must not
-    // pin this call to a viewport snapshot.
-    singleTileViewport: isMobileViewport(),
+    // pin this call to a viewport snapshot. Side-by-side tasks merge all tabs
+    // into a single pane, so opens never create intra-task splits there either.
+    singleTileViewport: isSingleTileCanvas(tabId),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
     oneChat,
   });

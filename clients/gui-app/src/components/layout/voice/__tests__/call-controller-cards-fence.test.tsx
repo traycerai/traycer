@@ -7,10 +7,10 @@ import {
   say,
   sessionNow,
   sentTexts,
-  settle,
   setUpCall,
   tearDownCall,
   voiceSays,
+  utteranceCloses,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -75,7 +75,7 @@ describe("words are after a hearing only by the time on them", () => {
       routes(YES);
       speakAt("yes", stamped);
       voiceSaysAt("Okay.", 12_000);
-      await settle();
+      await utteranceCloses();
 
       expect(cardActions(bot())).toHaveLength(sent);
     },
@@ -94,7 +94,7 @@ describe("words are after a hearing only by the time on them", () => {
       routes(picked(["1"], null, true));
       speakAt("number one", stamped);
       voiceSaysAt("Okay.", 12_000);
-      await settle();
+      await utteranceCloses();
 
       expect(cardActions(bot())).toHaveLength(sent);
     },
@@ -191,7 +191,7 @@ describe("the latest stamp on a reading's words holds the fence", () => {
       routes(outcome);
       speakAt(words, stamped + after);
       voiceSays("Okay.");
-      await settle();
+      await utteranceCloses();
 
       expect(cardActions(bot())).toHaveLength(sent);
     },
@@ -212,7 +212,7 @@ describe("the latest stamp on a reading's words holds the fence", () => {
     routes(picked(["1"], null, true));
     speakAt("number one", stamped + 2_000);
     voiceSays("Okay.");
-    await settle();
+    await utteranceCloses();
 
     expect(cardActions(bot())).toHaveLength(1);
   });

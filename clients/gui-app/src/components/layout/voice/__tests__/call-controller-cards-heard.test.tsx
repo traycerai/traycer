@@ -18,6 +18,7 @@ import {
   voiceReads,
   voiceSays,
   world,
+  utteranceCloses,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -208,7 +209,7 @@ describe("what a card does not take for a yes, a no or a choice", () => {
     await voiceReads(MIGRATION_READ_BACK);
     await quiet();
     voiceSays("Okay.");
-    await advance(0);
+    await utteranceCloses();
 
     expect(world().answer.mock.calls.at(-1)?.[2]).toMatchObject({
       card: { kind: "confirm" },

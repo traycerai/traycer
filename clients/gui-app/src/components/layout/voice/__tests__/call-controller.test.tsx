@@ -374,11 +374,20 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
   });
 
   it.each([
-    { heard: "to its end", hear: () => voiceSays(UNREACHABLE) },
+    {
+      heard: "to its end",
+      hear: async () => {
+        voiceSays(UNREACHABLE);
+        remoteSpeaking(true);
+        await advance(3_000);
+      },
+    },
     {
       heard: "in part, until the person spoke",
-      hear: () => {
+      hear: async () => {
         voiceSays("CI bot can't be reached");
+        remoteSpeaking(true);
+        await advance(2_000);
         speak("oh");
       },
     },
@@ -387,7 +396,8 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
     async ({ hear }) => {
       await refusedByHost();
       expect(await spoken()).toEqual([UNREACHABLE]);
-      hear();
+      hearVoiceWithLevelDetection();
+      await hear();
       // The voice has not been quiet yet: the call still waits on the line.
       expect(phase()).toBe("live");
 
@@ -400,6 +410,25 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
       expect(engines).toHaveLength(1);
     },
   );
+
+  it("gives the line to a second session when the connection is lost before it sounded", async () => {
+    await refusedByHost();
+    expect(await spoken()).toEqual([UNREACHABLE]);
+    hearVoiceWithLevelDetection();
+    voiceSays(UNREACHABLE);
+
+    act(() => events().onClosed("connection"));
+    await settle();
+
+    expect(phase()).toBe("live");
+    expect(engines).toHaveLength(2);
+    expect(await spoken()).toEqual([UNREACHABLE]);
+    voiceSays(UNREACHABLE);
+    await untilQuiet();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+  });
 
   it("ends unreachable when the line can never be confirmed said", async () => {
     await refusedByHost();
