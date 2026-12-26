@@ -327,18 +327,27 @@ describe("BrowserJarSerializer.readBehindBarrier", () => {
     await expect(read).resolves.toEqual({ ok: true, value: ["sid"] });
   });
 
-  it("still reads when a bounded read's wait for a site runs out", async () => {
-    const serializer = new BrowserJarSerializer();
-    void serializer.runOnDomain(
-      "example.com",
-      () => new Promise<void>(() => undefined),
-    );
-    const read = serializer.readBehindBarrier(async () => "jar", 50);
+  it.each([
+    { waitMs: null, readBy: 2_000 },
+    { waitMs: 1_000, readBy: 500 },
+  ])(
+    "reads after $readBy ms at the latest behind a site's work that never ends, given $waitMs",
+    async ({ waitMs, readBy }) => {
+      const serializer = new BrowserJarSerializer();
+      void serializer.runOnDomain(
+        "example.com",
+        () => new Promise<void>(() => undefined),
+      );
+      const readJar = vi.fn(async () => "jar");
+      void serializer.readBehindBarrier(readJar, waitMs);
 
-    await vi.advanceTimersByTimeAsync(50);
+      await vi.advanceTimersByTimeAsync(readBy - 1);
+      expect(readJar).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
 
-    await expect(read).resolves.toEqual({ ok: true, value: "jar" });
-  });
+      expect(readJar).toHaveBeenCalledOnce();
+    },
+  );
 
   it("holds a read behind a running barrier, and holds a barrier requested after the read behind the read", async () => {
     const serializer = new BrowserJarSerializer();

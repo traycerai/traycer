@@ -78,6 +78,9 @@ export const BARRIER_ACTION_TIMEOUT_MS = 30_000;
  */
 export const BARRIER_SETTLE_GRACE_MS = BARRIER_ACTION_TIMEOUT_MS;
 
+/** How long a whole-jar read waits for the single-site work ahead of it. */
+const SITE_WORK_WAIT_MS = 2_000;
+
 export class BrowserJarSerializer {
   /**
    * Tail of the work chain per domain key. An entry is deleted once it is both
@@ -119,24 +122,26 @@ export class BrowserJarSerializer {
    *
    * The per-site work: a home offers its sign-ins and then asks for the jar.
    * Read before those cookies are written, the jar says they are gone, and
-   * the home drops them.
+   * the home drops them. The wait for it is short, and under a `waitMs` at
+   * most half of what the gate left: a write that never ends must not cost the
+   * read, nor a quit its capture.
    */
   readBehindBarrier<T>(
     read: () => Promise<T>,
     waitMs: number | null,
   ): Promise<JarReadOutcome<T>> {
     const gate = this.barrierGate;
+    const startedAt = Date.now();
     const siteWork = Promise.all(this.domainChains.values()).then(ignore);
     const run = (async (): Promise<JarReadOutcome<T>> => {
       if (waitMs === null) {
         await gate;
-        await siteWork;
-      } else {
-        if (!(await settlesWithin(gate, waitMs))) {
-          return { ok: false, reason: "barrier-held" };
-        }
-        await settlesWithin(siteWork, waitMs);
+      } else if (!(await settlesWithin(gate, waitMs))) {
+        return { ok: false, reason: "barrier-held" };
       }
+      const left =
+        waitMs === null ? Infinity : waitMs - (Date.now() - startedAt);
+      await settlesWithin(siteWork, Math.min(SITE_WORK_WAIT_MS, left / 2));
       return { ok: true, value: await read() };
     })();
     const settled = run.then(ignore, ignore);

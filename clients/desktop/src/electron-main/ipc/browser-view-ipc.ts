@@ -1236,7 +1236,8 @@ export function registerBrowserViewIpc(
         return await readPrimaryJarOf(userId, captureLedgeredPrimaryProfile);
       },
       // A HOST-issued whole-jar read - and the final capture at a window's
-      // close or quit - runs behind any whole-jar barrier, holding the
+      // close or quit - runs behind any whole-jar barrier, and for a moment
+      // behind the single-site writes asked for before it, holding the
       // serializer's read lease through the read so no barrier can open
       // under it: taken while the login import writes site by site, it
       // would carry some sites imported and some not, and the host would
@@ -1247,7 +1248,7 @@ export function registerBrowserViewIpc(
       // re-runs unfinished forgets through this same serializer, and a
       // lease held across it is a cycle with any barrier requested
       // meanwhile (see `captureLedgeredPrimaryProfile`). `waitMs` bounds
-      // the barrier wait alone; the reconciliation is boot work that is
+      // those two waits alone; the reconciliation is boot work that is
       // over long before a close or a host's ask, and a quit that lands
       // during it waits for it, which is the shell's own budget's to bound.
       // A switch of `primary`'s account still queued is waited for first, so

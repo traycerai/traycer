@@ -5583,6 +5583,38 @@ describe("BrowserViewManager native tab lifecycle", () => {
     },
   );
 
+  it.each(["the menu's reload", "a typed address"])(
+    "settles on the page that keeps the person on it against %s",
+    async (how) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/form",
+      );
+      if (how === "the menu's reload") {
+        harness.manager.reloadBrowserTab(view.id, false);
+      } else {
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://next.example/" },
+          origin: "tileChrome",
+        });
+      }
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "loading",
+      });
+
+      view.emit("will-prevent-unload", {});
+
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "ready",
+        url: "https://example.com/form",
+      });
+    },
+  );
+
   describe("an address typed in a tab whose home holds saved logins", () => {
     const TYPED = "https://typed.example/inbox";
 
@@ -5659,6 +5691,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
         url: TYPED,
         userActivated: true,
+        status: "ready",
       });
     });
 
