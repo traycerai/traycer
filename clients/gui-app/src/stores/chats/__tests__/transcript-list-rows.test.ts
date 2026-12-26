@@ -2629,12 +2629,6 @@ describe("the carried skeleton through a void", () => {
       provenance: "carried",
     });
 
-    const otherPaneRows = rowsFor({
-      ...partial,
-      screenScope: partial.screenScope,
-    });
-    expect(otherPaneRows[0]).toBe(partialRows[0]);
-
     const unavailableRows = rowsFor({
       ...partial,
       unavailableRowIds: [rowIds[0]],
@@ -2665,16 +2659,21 @@ describe("the carried skeleton through a void", () => {
       skeletonComplete: false,
       invalidated: false,
     });
-    const drawnRows = transcriptListRows({
-      splitLongTurns: true,
-      oldHistory: null,
-      window: drawnWindow,
-      rendered: [model("worker-skills:row-1022")],
-    });
+    const otherPane = () =>
+      transcriptListRows({
+        splitLongTurns: true,
+        oldHistory: null,
+        window: { ...drawnWindow, screenScope: partial.screenScope },
+        rendered: [model("worker-skills:row-1022")],
+      });
+    const drawnRows = otherPane();
+    expect(drawnRows[1]).toBe(partialRows[1]);
     expect(
       keys(drawnRows).filter((key) => key === "worker-skills:row-1022"),
     ).toHaveLength(1);
     expect(drawnRows[1022]?.kind).toBe("hydrated");
+    expect(rowsFor(partial)[1022]).toEqual(partialRows[1022]);
+    expect(otherPane()[1022]?.kind).toBe("hydrated");
 
     const finished = chunk(
       partial,
@@ -2683,6 +2682,7 @@ describe("the carried skeleton through a void", () => {
       true,
     );
     const finishedRows = rowsFor(finished);
+    expect(finishedRows[1]).toBe(partialRows[1]);
     expect(keys(finishedRows)).toEqual(rowIds);
     expect(provenances(finishedRows)).toEqual(rowIds.map(() => "index"));
     expect(finished.skeleton[700]).toBe(initial.skeleton[700]);

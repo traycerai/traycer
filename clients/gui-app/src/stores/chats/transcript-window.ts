@@ -4533,35 +4533,66 @@ function reuseEntry(
 ): RowSkeletonEntry {
   const { skeleton, carriedSkeleton } = window;
   const current = skeleton[ordinal];
-  if (current?.rowId === entry.rowId && jsonValuesEqual(current, entry))
+  if (current?.rowId === entry.rowId && sameEntry(current, entry))
     return current;
   const carried = carriedSkeleton[ordinal];
-  if (carried?.rowId === entry.rowId && jsonValuesEqual(carried, entry))
+  if (carried?.rowId === entry.rowId && sameEntry(carried, entry))
     return carried;
-  // An insertion can move an old row past the old end. Only a write
-  // starting beyond the old order can skip searching it altogether.
-  const moved =
-    replacedFrom < skeleton.length && current?.rowId !== entry.rowId
-      ? matchingRow(skeleton, entry)
-      : undefined;
-  if (moved) return moved;
+  // A tail delta can extend a sparse prefix to the full chat length.
+  // Never index that prefix just to look for moves before replacing it.
+  // Use the start of the write because an insertion can move a row past
+  // the old end. The carry stays stable throughout a restream.
   if (
-    carriedSkeleton.length > 0 &&
-    carriedSkeleton !== skeleton &&
-    carried?.rowId !== entry.rowId
-  )
-    return matchingRow(carriedSkeleton, entry) ?? entry;
+    replacedFrom < skeleton.length &&
+    current?.rowId !== entry.rowId &&
+    skeleton !== carriedSkeleton
+  ) {
+    const moved = matchingRow(skeleton, entry, window.skeletonComplete);
+    if (moved) return moved;
+  }
+  if (carriedSkeleton.length > 0 && carried?.rowId !== entry.rowId) {
+    return matchingRow(carriedSkeleton, entry, true) ?? entry;
+  }
   return entry;
 }
 
 function matchingRow(
   skeleton: Skeleton,
   entry: RowSkeletonEntry,
+  canBuildLookup: boolean,
 ): RowSkeletonEntry | undefined {
-  const at = skeletonOrdinalByRowId(skeleton).get(entry.rowId);
+  const positions = canBuildLookup
+    ? skeletonOrdinalByRowId(skeleton)
+    : skeletonOrdinalCache.get(skeleton);
+  const at = positions?.get(entry.rowId);
   if (at === undefined) return undefined;
   const candidate = skeleton[at];
-  return jsonValuesEqual(candidate, entry) ? candidate : undefined;
+  return candidate && sameEntry(candidate, entry) ? candidate : undefined;
+}
+
+// A re-send compares every row. Enumerate one side in place to avoid a
+// second key array per entry. Nested values still need a deep comparison.
+function sameEntry(
+  a: Readonly<Record<string, unknown>>,
+  b: Readonly<Record<string, unknown>>,
+): boolean {
+  if (a === b) return true;
+  let count = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    if (!Object.hasOwn(b, key) || !jsonValuesEqual(a[key], b[key]))
+      return false;
+    count += 1;
+  }
+  return count === Object.keys(b).length;
+}
+
+// A restream or a streaming turn's index echo can leave every name in
+// place. Only positions transfer to the new array, never prefix coverage.
+function reuseOrdinals(previous: Skeleton, next: Skeleton): void {
+  if (next.length !== previous.length) return;
+  const positions = skeletonOrdinalCache.get(previous);
+  if (positions) skeletonOrdinalCache.set(next, positions);
 }
 
 /** Whether seating `entry` over `previous` names a row not named there before. */
@@ -4637,12 +4668,7 @@ export function applySkeletonChunk(
       chunk.fromOrdinal,
     );
   }
-  // A restream often leaves every name where it was. Reuse the position
-  // lookup, but never inherit its claim of stream coverage.
-  if (!namesNewRow && skeleton.length === window.skeleton.length) {
-    const previous = skeletonOrdinalCache.get(window.skeleton);
-    if (previous) skeletonOrdinalCache.set(skeleton, previous);
-  }
+  if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   const complete = chunk.isFinal;
   // How far THIS stream has reached, contiguously from ordinal 0.
   //
@@ -7260,6 +7286,7 @@ export function applyIndexChange(
     input.changes,
     appendBase,
   );
+  if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   // How far the skeleton STREAM has contiguously reached once this frame is
   // folded in.
   //
