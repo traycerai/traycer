@@ -14,6 +14,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import {
   use,
   useLayoutEffect,
@@ -872,7 +873,11 @@ interface RestorePress {
   readonly artifactId: string;
   readonly deleteId: string;
   readonly hostId: string;
-  readonly indexAllowsRestore: (() => boolean) | null;
+  readonly index: {
+    readonly stands: () => boolean;
+    readonly targetIsCurrent: () => boolean;
+    refusedStanding: boolean;
+  } | null;
 }
 
 function DeletedListRetry(props: {
@@ -1013,6 +1018,15 @@ function RecordsDeletedArtifactsTile(props: {
   const isActivePress = (target: RestorePress): boolean =>
     active.current.get(restoreKey(target.artifactId, target.deleteId)) ===
       target && client?.getActiveHostId() === target.hostId;
+  const allowDispatch = (target: RestorePress): boolean => {
+    if (!isActivePress(target)) return false;
+    const { index } = target;
+    if (index === null) return true;
+    if (!index.targetIsCurrent()) return false;
+    if (index.stands()) return true;
+    index.refusedStanding = true;
+    return false;
+  };
   const method = "epic.deletedArtifacts.revive";
   const revive = useHostMutation<
     HostRpcRegistry,
@@ -1028,17 +1042,20 @@ function RecordsDeletedArtifactsTile(props: {
       deleteId,
     }),
     dispatchSignalFor: (target) =>
-      target.indexAllowsRestore === null
+      target.index === null
         ? undefined
-        : guardHostDispatch(
-            new AbortController().signal,
-            () =>
-              isActivePress(target) && target.indexAllowsRestore?.() === true,
+        : guardHostDispatch(new AbortController().signal, () =>
+            allowDispatch(target),
           ),
     resolveResponse: async (first, target, _redispatch, press) => {
-      const { epicId, artifactId, deleteId, indexAllowsRestore } = target;
-      const current = (): boolean =>
-        isActivePress(target) && (indexAllowsRestore?.() ?? true);
+      const { epicId, artifactId, deleteId, index } = target;
+      const current = (): boolean => allowDispatch(target);
+      const stopped = (): boolean =>
+        !isActivePress(target) ||
+        (index !== null &&
+          (index.refusedStanding ||
+            !index.targetIsCurrent() ||
+            !index.stands()));
       let result = first;
       // A waiting answer is the only outcome that guarantees no submission.
       while (
@@ -1047,9 +1064,9 @@ function RecordsDeletedArtifactsTile(props: {
       ) {
         if (
           client === null ||
-          !current() ||
           result.artifactId !== artifactId ||
-          result.deleteId !== deleteId
+          result.deleteId !== deleteId ||
+          !current()
         )
           break;
         // Hiding the tile stops the next FIFO dispatch. A write already
@@ -1076,7 +1093,7 @@ function RecordsDeletedArtifactsTile(props: {
           );
         } catch (error) {
           if (
-            !current() &&
+            stopped() &&
             error instanceof HostRequestAbortedError &&
             !mayHaveReachedHost(error)
           )
@@ -1100,6 +1117,13 @@ function RecordsDeletedArtifactsTile(props: {
         toastFromHostError(error, RESTORE_FAILED_COPY);
       },
       onSettled: (result, _error, target) => {
+        if (
+          target.index?.refusedStanding &&
+          isActivePress(target) &&
+          deletedListSource(handle.store.getState()) === "paged"
+        ) {
+          toast.error(RESTORE_FAILED_COPY);
+        }
         const key = restoreKey(target.artifactId, target.deleteId);
         if (active.current.get(key) === target) active.current.delete(key);
         if (
@@ -1154,17 +1178,24 @@ function RecordsDeletedArtifactsTile(props: {
         ) || !(shown.complete && shown.isCurrent())
       );
     };
-    const canSend = (): boolean =>
-      standsNow() &&
-      isEditableRole(actingPermissionRole(handle.store.getState())) &&
-      stillListed();
-    if (!(paged ? canSend() : props.canReadNow())) return;
+    const targetIsCurrent = (): boolean => {
+      const state = handle.store.getState();
+      return (
+        deletedListSource(state) === "paged" &&
+        isEditableRole(actingPermissionRole(state)) &&
+        stillListed()
+      );
+    };
+    if (!(paged ? standsNow() && targetIsCurrent() : props.canReadNow()))
+      return;
     const target: RestorePress = {
       epicId,
       artifactId,
       deleteId,
       hostId,
-      indexAllowsRestore: paged ? canSend : null,
+      index: paged
+        ? { stands: standsNow, targetIsCurrent, refusedStanding: false }
+        : null,
     };
     active.current.set(key, target);
     revive.mutate(target);

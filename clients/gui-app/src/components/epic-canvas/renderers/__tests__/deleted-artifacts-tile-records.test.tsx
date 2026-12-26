@@ -1330,7 +1330,61 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
     return open;
   }
 
-  it("settles a paged Restore when standing is lost before its continuation leaves", async () => {
+  it.each([
+    { when: "standing is lost", end: "hold" },
+    { when: "the tile closes", end: "close" },
+  ] as const)(
+    "ends a first paged Restore dispatch when $when",
+    async ({ end }) => {
+      const { lane } = await openOnLane();
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const queued = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const view = await renderTile([]);
+      const button = restoreIn(await row("Plan"));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      hostClient.requestWithOptions.mockImplementationOnce(
+        async (method, params, options) => {
+          queued.resolve();
+          await release.promise;
+          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null)) {
+            throw new HostRequestAbortedError({
+              message: "Host write lifetime ended",
+              requestId: "",
+              method,
+              mayHaveDispatched: false,
+            });
+          }
+          return hostClient.request(method, params);
+        },
+      );
+      fireEvent.click(button);
+      await act(() => queued.promise);
+      expect(queryClient.isMutating()).toBe(1);
+
+      if (end === "hold") act(() => lane.setIndexConfirmed(false));
+      else view.unmount();
+      act(() => release.resolve());
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.revives).toEqual([]);
+
+      if (end === "hold") {
+        act(() => lane.setIndexConfirmed(true));
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
+        );
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't restore this artifact",
+        );
+        expect(state.revives).toEqual([]);
+      } else {
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("reports a paged Restore stopped before its waiting-for-text continuation", async () => {
     const { lane } = await openOnLane();
     const plan = entry("Plan", 1, "spec");
     state.pages.set(null, { entries: [plan], nextCursor: null });
@@ -1354,7 +1408,9 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
       expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(false),
     );
     expect(state.revives).toHaveLength(1);
-    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't restore this artifact",
+    );
   });
 
   it("lists the first page again once for each deletions cue after mount, and the projection's deleted set does not change", async () => {
