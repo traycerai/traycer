@@ -48,6 +48,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "resumed draft hand-backs awaiting composer or projection settlement; deleted as each settles",
   stagingRevisionByRestoredAction:
     "scalar sidecar bounded by outstanding restore actions",
+  spokenWhileAway:
+    "words said on a call while the chat was away, which the unsent store holds too; cleared by the next snapshot",
   passiveFollowDemands: "one retry ledger per reader until release or reset",
   passiveRetryTimers: "one timer handle per outstanding passive read",
   observedTurnWriteMarks:

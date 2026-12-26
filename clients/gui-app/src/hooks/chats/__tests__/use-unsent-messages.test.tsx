@@ -47,6 +47,10 @@ import {
   emitLegacySnapshot,
   type LegacyChatSessionHarness,
 } from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  userMessage,
+  snapshot as windowedSnapshot,
+} from "@/stores/chats/__tests__/held-records-host-fixture";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
@@ -93,6 +97,11 @@ const INTENT: WorktreeIntent = {
     },
   ],
 };
+
+type SendFrame = Extract<
+  LegacyChatSessionHarness["sent"][number],
+  { readonly kind: "send" }
+>;
 
 function textDoc(...lines: readonly string[]): JsonContent {
   return {
@@ -202,6 +211,33 @@ function loseTwice(): string {
   return messageId;
 }
 
+/** The host's queue holding the message `frame` sent. */
+function queuedAs(frame: SendFrame): ChatQueueState {
+  const { messageId, sender, settings, accountContext } = frame;
+  return {
+    status: "running",
+    items: [
+      {
+        kind: "prompt",
+        queueItemId: "queue-1",
+        messageId,
+        message: { kind: "user", content: WIRE, browserAnnotations: [] },
+        sender,
+        settings,
+        accountContext,
+        sentFromHostId: null,
+        delivery: "next_turn",
+        status: "pending",
+        targetTurnId: null,
+        steerRequest: null,
+        fallbackReason: null,
+        createdAt: 4,
+        updatedAt: 4,
+      },
+    ],
+  };
+}
+
 interface MountedUnsent {
   readonly result: {
     readonly current: {
@@ -261,6 +297,7 @@ describe("a send lost to a reconnect", () => {
     const [first] = sends();
     reconnect();
 
+    expect(first).not.toHaveProperty("spoken");
     expect(sends()).toEqual([first, first]);
     snapshot({ status: "idle", items: [] });
     expect(sends()).toHaveLength(2);
@@ -337,31 +374,9 @@ describe("a send lost to a reconnect", () => {
   });
 
   it("is dropped once the host shows the message after all", () => {
-    const messageId = loseTwice();
+    loseTwice();
     const hook = mountUnsent(true);
-    const { sender, settings, accountContext } = lastSend();
-    snapshot({
-      status: "running",
-      items: [
-        {
-          kind: "prompt",
-          queueItemId: "queue-1",
-          messageId,
-          message: { kind: "user", content: WIRE, browserAnnotations: [] },
-          sender,
-          settings,
-          accountContext,
-          sentFromHostId: null,
-          delivery: "next_turn",
-          status: "pending",
-          targetTurnId: null,
-          steerRequest: null,
-          fallbackReason: null,
-          createdAt: 4,
-          updatedAt: 4,
-        },
-      ],
-    });
+    snapshot(queuedAs(lastSend()));
     expect(hook.result.current.ids).toEqual([]);
   });
 });
@@ -491,6 +506,331 @@ describe("Edit", () => {
     expect(harness.handle.store.getState().currentComposerSettings?.model).toBe(
       model,
     );
+  });
+});
+
+describe("a spoken send", () => {
+  /** Words said on a call: the message box never held them. */
+  function sendSpoken(): string {
+    harness.handle.store.getState().sendMessage({
+      content: sendable(WIRE),
+      sender: { type: "user", userId: "user-1" },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+    return lastSend().messageId;
+  }
+
+  function expectUnsentAndNothingElse(
+    messageId: string,
+    reason: string | null,
+  ): void {
+    expect(offerFor(mountUnsent(true), messageId).reason).toBe(reason);
+    const state = harness.handle.store.getState();
+    expect(state.pendingActions).toEqual({});
+    expect(state.pendingUserMessages).toEqual([]);
+    expect(state.failedSendRestoration).toBeNull();
+    expect(state.errorNotices).toEqual([]);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+      readComposerDraftSnapshot({ ...ADDRESS, chatId: "untouched" }).content,
+    );
+  }
+
+  it("goes out once more after a reconnect, and leaves nothing behind once accepted", () => {
+    sendSpoken();
+    const [first] = sends();
+    reconnect();
+    expect(first.spoken).toBe(true);
+    expect(sends()).toEqual([first, first]);
+
+    answer("accepted", null);
+
+    expect(harness.handle.store.getState().pendingActions).toEqual({});
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+  });
+
+  it.each([
+    { when: "the first time", drop: () => undefined, sent: 1 },
+    { when: "on the resend", drop: reconnect, sent: 2 },
+  ])(
+    "stays in the chat as unsent when refused $when, with nothing for the message box",
+    ({ drop, sent }) => {
+      const messageId = sendSpoken();
+      drop();
+      answer("rejected", "The folder is gone.");
+
+      expectUnsentAndNothingElse(messageId, "The folder is gone.");
+      expect(sends()).toHaveLength(sent);
+    },
+  );
+
+  it("stays spoken through a Retry that is lost and one that is refused", async () => {
+    const messageId = sendSpoken();
+    answer("rejected", "The folder is gone.");
+
+    await retry(mountUnsent(true), messageId);
+    reconnect();
+    expectUnsentAndNothingElse(messageId, null);
+
+    await retry(mountUnsent(true), messageId);
+    answer("rejected", "Still gone.");
+
+    expectUnsentAndNothingElse(messageId, "Still gone.");
+    expect(sends().map((frame) => [frame.messageId, frame.spoken])).toEqual([
+      [messageId, true],
+      [messageId, true],
+      [messageId, true],
+    ]);
+    expect(useUnsentMessageStore.getState().messages[messageId].spoken).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    { state: "has not answered", hear: () => undefined, kept: 1 },
+    { state: "accepted", hear: () => answer("accepted", null), kept: 1 },
+    {
+      state: "accepted and recorded",
+      hear: () => {
+        answer("accepted", null);
+        record();
+      },
+      kept: 0,
+    },
+    { state: "recorded but not answered", hear: record, kept: 0 },
+  ])(
+    "keeps a send the host $state, when its session ends, as $kept unsent",
+    ({ hear, kept }) => {
+      const messageId = sendSpoken();
+      hear();
+
+      act(() => harness.handle.dispose());
+
+      expect(Object.keys(useUnsentMessageStore.getState().messages)).toEqual(
+        [messageId].slice(0, kept),
+      );
+    },
+  );
+
+  it.each([
+    {
+      where: "in the transcript",
+      show: ({ messageId }: SendFrame) => {
+        const opened = windowedSnapshot({
+          rowCount: 1,
+          tailFromOrdinal: 0,
+          tailMessages: [userMessage(messageId, 2)],
+        });
+        act(() => {
+          harness.callbacks().onConnectionStatus("open", null, null, null);
+          harness.callbacks().onWindowedSnapshot({
+            ...opened,
+            epicId: IDENTITY.epicId,
+            chatId: IDENTITY.chatId,
+          });
+        });
+      },
+      left: 0,
+    },
+    {
+      where: "in the queue",
+      show: (frame: SendFrame) => snapshot(queuedAs(frame)),
+      left: 0,
+    },
+    {
+      where: "nowhere",
+      show: () => snapshot({ status: "idle", items: [] }),
+      left: 1,
+    },
+  ])(
+    "leaves $left unsent of an accepted send once the chat is opened again and shows it $where",
+    ({ show, left }) => {
+      const messageId = sendSpoken();
+      answer("accepted", null);
+      const frame = lastSend();
+      act(() => harness.handle.dispose());
+      expect(Object.keys(useUnsentMessageStore.getState().messages)).toEqual([
+        messageId,
+      ]);
+
+      harness = createLegacyChatSessionHarness(IDENTITY);
+      show(frame);
+
+      expect(Object.keys(useUnsentMessageStore.getState().messages)).toEqual(
+        [messageId].slice(0, left),
+      );
+    },
+  );
+
+  /** The host's transcript takes the message sent last. */
+  function record(): void {
+    const { messageId, sender } = lastSend();
+    act(() =>
+      harness.callbacks().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        message: {
+          role: "user",
+          messageId,
+          sender,
+          message: { kind: "user", content: WIRE, browserAnnotations: [] },
+          timestamp: 2,
+          sessionAnchor: null,
+        },
+      }),
+    );
+  }
+
+  function turn(inProgress: boolean): void {
+    act(() =>
+      harness.callbacks().onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        runStatus: inProgress ? "running" : "idle",
+        activeTurn: null,
+        turnInProgress: inProgress,
+      }),
+    );
+  }
+
+  function expectLostAndKept(messageId: string): void {
+    expectUnsentAndNothingElse(messageId, null);
+    expect(useUnsentMessageStore.getState().messages[messageId].spoken).toBe(
+      true,
+    );
+    expect(harness.handle.store.getState().acceptedActions).toEqual({});
+  }
+
+  it.each([
+    { news: "the live frame", settle: () => turn(false) },
+    {
+      news: "a snapshot",
+      settle: () => snapshot({ status: "idle", items: [] }),
+    },
+  ])(
+    "keeps an accepted send as unsent when $news says the turn settled without recording it",
+    ({ settle }) => {
+      const messageId = sendSpoken();
+      answer("accepted", null);
+      expect(harness.handle.store.getState().pendingUserMessages).toHaveLength(
+        1,
+      );
+
+      settle();
+      snapshot({ status: "idle", items: [] });
+
+      expectLostAndKept(messageId);
+      expect(sends()).toHaveLength(1);
+    },
+  );
+
+  /** Said while a turn runs, so queued with no row of its own, and accepted. */
+  function sendSpokenToQueue(): string {
+    turn(true);
+    const messageId = sendSpoken();
+    expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
+    answer("accepted", null);
+    return messageId;
+  }
+
+  it("keeps an accepted queued send as unsent when the connection drops before the queue shows it", () => {
+    const messageId = sendSpokenToQueue();
+
+    reconnect();
+
+    expectLostAndKept(messageId);
+  });
+
+  it("keeps nothing of a queued send the queue showed before it was cancelled", () => {
+    sendSpokenToQueue();
+    act(() =>
+      harness.callbacks().onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: IDENTITY.epicId,
+        chatId: IDENTITY.chatId,
+        queue: queuedAs(lastSend()),
+      }),
+    );
+
+    reconnect();
+
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+    expect(sends()).toHaveLength(1);
+  });
+
+  function keepSpoken(): void {
+    harness.handle.store.getState().keepSpokenMessage({
+      content: sendable(WIRE),
+      sender: { type: "user", userId: "user-1" },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+      spoken: true,
+    });
+  }
+
+  it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
+    act(() =>
+      harness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held"),
+    );
+    keepSpoken();
+    expect(sends()).toEqual([]);
+
+    act(() =>
+      harness.callbacks().onConnectionStatus("open", null, null, "continued"),
+    );
+
+    expect(sends()).toMatchObject([{ spoken: true }]);
+  });
+
+  it("sends words kept while the chat was away once more when the new connection drops before the answer", () => {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    keepSpoken();
+    snapshot({ status: "idle", items: [] });
+    const [first] = sends();
+
+    reconnect();
+
+    expect(sends()).toEqual([first, first]);
+    expect(mountUnsent(true).result.current.ids).toEqual([]);
+  });
+
+  it("does not send words kept while the chat was away once the person deleted them", () => {
+    act(() =>
+      harness.callbacks().onConnectionStatus("reconnecting", null, null, null),
+    );
+    keepSpoken();
+    const [messageId] = Object.keys(useUnsentMessageStore.getState().messages);
+    const hook = mountUnsent(false);
+
+    act(() => offerFor(hook, messageId).remove());
+    snapshot({ status: "idle", items: [] });
+
+    expect(sends()).toEqual([]);
+  });
+
+  it("opens the words said in the message box on Edit", () => {
+    const messageId = sendSpoken();
+    answer("rejected", "The folder is gone.");
+    const hook = mountUnsent(true);
+
+    act(() => offerFor(hook, messageId).edit());
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(WIRE);
+    expect(hook.result.current.ids).toEqual([]);
   });
 });
 
