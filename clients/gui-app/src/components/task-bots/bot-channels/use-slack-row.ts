@@ -9,10 +9,7 @@ import {
   returnActions,
   type ReturnView,
 } from "@/components/settings/environment/connector-return-broker";
-import {
-  useBotChatServicesQuery,
-  useChatServicePress,
-} from "@/hooks/bot-connectors/use-bot-chat-services";
+import { useChatServicePress } from "@/hooks/bot-connectors/use-bot-chat-services";
 import type { BotSlackApp } from "@/hooks/bot-connectors/use-bot-slack-app";
 import {
   useSlackPage,
@@ -157,7 +154,7 @@ export function useSlackRow(args: {
   readonly onHandle: () => void;
 }): SlackRow {
   const { bot, slackApp, canEdit } = args;
-  const services = useBotChatServicesQuery(bot, slackApp.own);
+  const services = slackApp.status;
   const chat = useChatServicePress(bot);
   const page = useSlackPage(args.hostId, bot.botChatId);
   const openLink = useOpenLink();
@@ -172,7 +169,9 @@ export function useSlackRow(args: {
   /** Whether the ✕ pressed on the open trip ends the server's wait as well. */
   const leaving = useRef<boolean | null>(null);
   const { away, leave: goAway } = useAway(services);
-  const service = slackIn(services.data?.services);
+  const statusUnread =
+    services.isError || serviceUnread(services.data, "slack");
+  const service = statusUnread ? null : slackIn(services.data?.services);
   const { attempt, finishFailed } = tripOfBot(page, service, trip, noPage);
   const { app } = slackApp;
   const asks = asked && needsConnection(service) !== null;
@@ -183,6 +182,7 @@ export function useSlackRow(args: {
     open: page.attempt,
     refusal: slackApp.refusal,
     failed: slackApp.failed,
+    statusUnread,
     service,
   };
   const latest = useRef(facts);
@@ -194,6 +194,7 @@ export function useSlackRow(args: {
   const clearAfterAttempt = async (hadTrip: boolean): Promise<boolean> => {
     setNoPage(null);
     chat.reset();
+    if (latest.current.statusUnread) return false;
     const { app: currentApp, service: latestService } = latest.current;
     if (latestService?.canEdit === false) {
       slackApp.dismiss();
@@ -207,9 +208,9 @@ export function useSlackRow(args: {
       slackApp.dismiss();
       return slackApp.disconnect(currentApp.installKey);
     }
-    const currentService = hadTrip
-      ? slackIn((await services.refetch()).data?.services)
-      : latestService;
+    const read = hadTrip ? await services.refetch() : null;
+    if (read?.isError || serviceUnread(read?.data, "slack")) return false;
+    const currentService = read ? slackIn(read.data?.services) : latestService;
     if (knownToServer(currentService, latest.current)) {
       const ok = await chat
         .mutateAsync({ provider: "slack", action: "dismiss" })
@@ -217,8 +218,7 @@ export function useSlackRow(args: {
           () => true,
           () => false,
         );
-      if (ok) slackApp.dismiss();
-      return ok;
+      if (!ok) return false;
     }
     slackApp.dismiss();
     return true;
@@ -233,11 +233,16 @@ export function useSlackRow(args: {
     setNoPage(null);
     setEnding(true);
     chat.reset();
-    const [{ data }] = await Promise.all([
+    const [read] = await Promise.all([
       services.refetch(),
       slackApp.query.refetch(),
     ]);
-    if (endsWait && slackIn(data?.services)?.waiting?.for === "workspace")
+    if (
+      endsWait &&
+      !read.isError &&
+      !serviceUnread(read.data, "slack") &&
+      slackIn(read.data?.services)?.waiting?.for === "workspace"
+    )
       await chat
         .mutateAsync({ provider: "slack", action: "dismiss" })
         .catch(() => null);
@@ -335,6 +340,12 @@ export function useSlackRow(args: {
     });
   };
   const press: SlackRow["press"] = (pressed) => {
+    if (
+      latest.current.statusUnread &&
+      pressed !== "open" &&
+      pressed !== "rename"
+    )
+      return;
     const url = pageOf(pressed, app);
     if (url !== null) {
       void openLink(url, "auth", null);
@@ -395,8 +406,8 @@ export function useSlackRow(args: {
     reading,
     busy: ending || chat.isPending || slackApp.holder === "disconnect",
     press,
-    canAdd: slackPressLeadsOn(canEdit, service),
-    statusUnread: services.isError || serviceUnread(services.data, "slack"),
+    canAdd: !statusUnread && slackPressLeadsOn(canEdit, service),
+    statusUnread,
     statusFetching: services.isFetching,
     retryStatus: () => void services.refetch(),
     leave: () => {
@@ -425,6 +436,7 @@ export function useSlackRow(args: {
       void clearAfterAttempt(false);
     },
     leaveAll: async () => {
+      if (latest.current.statusUnread) return false;
       if (!canEdit) {
         setAsked(false);
         return true;
@@ -447,9 +459,13 @@ export function useSlackRow(args: {
       return clearAfterAttempt(hadOpenAttempt || slackApp.holder === "sign_in");
     },
     canLeave: canLeaveRow(slackApp, app),
-    turnedDown: () => chat.mutate({ provider: "slack", action: "turned_down" }),
+    turnedDown: () => {
+      if (!latest.current.statusUnread)
+        chat.mutate({ provider: "slack", action: "turned_down" });
+    },
     remove: async () => {
-      if (app?.state === "connected") await slackApp.disconnect(app.installKey);
+      if (!latest.current.statusUnread && app?.state === "connected")
+        await slackApp.disconnect(app.installKey);
     },
   };
 }

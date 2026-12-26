@@ -3,6 +3,7 @@ import {
   takeBotAdding,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { BotChannelsForm } from "./use-bot-channels-form";
 import type { SlackRow } from "./use-slack-row";
 
@@ -13,7 +14,7 @@ import type { SlackRow } from "./use-slack-row";
  */
 export function useAskedSlackAdd(
   slack: SlackRow,
-  { slackApp }: Pick<BotChannelsForm, "slackApp">,
+  { slackApp, channels }: Pick<BotChannelsForm, "slackApp" | "channels">,
   editable: boolean,
 ): void {
   const asked = useBotSettingsDialogStore(
@@ -22,7 +23,13 @@ export function useAskedSlackAdd(
   const known =
     slackApp.query.data !== undefined && !slack.reading && !slack.busy;
   const start = useEffectEvent(() => {
-    if (takeBotAdding() && slackApp.own && slack.state === null)
+    if (
+      takeBotAdding() &&
+      slackApp.own &&
+      !serviceUnread(channels.data, "slack") &&
+      !slack.statusUnread &&
+      slack.state === null
+    )
       slack.press("add");
   });
   const ready = asked && editable && known;

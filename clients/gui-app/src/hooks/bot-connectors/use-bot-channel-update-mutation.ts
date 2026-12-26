@@ -9,6 +9,7 @@ import type {
   ConnectedBotChannel,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import {
   BotConnectorSettingsError,
@@ -112,7 +113,22 @@ async function sendChannelUpdate(
   // and so may a call that did not answer.
   const refreshEveryRead = (): Promise<void> =>
     refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
+  const before = queryClient.getQueryData<BotChannelsRead>(key);
+  if (serviceUnread(before, update.provider))
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
   await pressed.picture?.();
+  const current = queryClient.getQueryData<BotChannelsRead>(key);
+  if (
+    serviceUnread(current, update.provider) ||
+    (before !== undefined &&
+      !current?.channels.some(
+        (entry) =>
+          entry.provider === update.provider &&
+          entry.state === "connected" &&
+          entry.installKey === update.installKey,
+      ))
+  )
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
   // The same sign-in's token may have been replaced while the picture was sent.
   const origin = liveSignIn(client, pressed.drawn);
   if (origin === null) {

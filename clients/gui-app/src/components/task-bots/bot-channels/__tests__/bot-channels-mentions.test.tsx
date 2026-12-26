@@ -14,6 +14,8 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import {
   BOT,
   createServer,
+  chatMention,
+  pendingFields,
   EDITABLE,
   ENABLED_SLACK,
   mount,
@@ -197,6 +199,91 @@ async function openService(provider: string): Promise<HTMLElement> {
   await userEvent.setup().click(service);
   return screen.getByRole("dialog", { name: provider });
 }
+
+describe("one unread service in Channels", () => {
+  it.each(["switch", "open name", "accepted name"])(
+    "retires a Jira %s once and saves Teams",
+    async (edit) => {
+      const server = alphaServer([]);
+      server.state.chatMentions = [chatMention("teams")];
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      if (edit === "switch") {
+        await user.click(await screen.findByRole("switch", { name: "Jira" }));
+      } else {
+        await typeAlphaName(
+          user,
+          await openService("Jira"),
+          "Another reviewer",
+        );
+        if (edit === "accepted name") {
+          await user.keyboard("{Enter}");
+          await waitFor(() =>
+            expect(
+              screen.queryByRole("textbox", { name: "Mention name" }),
+            ).toBeNull(),
+          );
+        }
+      }
+      server.state.mentions = [];
+      server.state.mentionsFailed = ["jira"];
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText("Couldn't load Jira.");
+      expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+      await user.click(screen.getByRole("switch", { name: "Teams" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      const field = edit === "switch" ? "Channels" : "Mention name";
+      await screen.findByText(field + ":false,Channels:true");
+      expect(
+        opsOf(server, "mentions.update").map(({ write }) => write.provider),
+      ).toEqual(["teams"]);
+      expect(opsOf(server, "mention-name.update")).toHaveLength(0);
+      expect(pendingFields()).toBe("");
+
+      server.state.mentions = [ALPHA_CHOICE];
+      server.state.mentionsFailed = [];
+      const descriptors = opsOf(server, "descriptors.list").length;
+      const mentions = opsOf(server, "mentions.list").length;
+      const channels = opsOf(server, "channels.list").length;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("switch", { name: "Jira" });
+      expect(opsOf(server, "mentions.list")).toHaveLength(mentions + 1);
+      expect(opsOf(server, "descriptors.list")).toHaveLength(descriptors);
+      expect(opsOf(server, "channels.list")).toHaveLength(channels);
+      expect(pendingFields()).toBe("");
+    },
+  );
+
+  it("keeps Teams beside two unread providers on the first read and retries both sources of one", async () => {
+    const server = createServer({
+      channels: [],
+      descriptorsFailed: ["linear", "jira"],
+      mentionsFailed: ["jira"],
+      chatMentions: [chatMention("teams")],
+    });
+    mount(server, EDITABLE);
+    await screen.findByRole("switch", { name: "Teams" });
+    await screen.findByText("Couldn't load Linear.");
+    await screen.findByText("Couldn't load Jira.");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+    const descriptors = opsOf(server, "descriptors.list").length;
+    const mentions = opsOf(server, "mentions.list").length;
+    server.state.descriptorsFailed = ["linear"];
+    server.state.mentionsFailed = [];
+    server.state.descriptors = [MENTION_DESCRIPTOR];
+    server.state.mentions = [JIRA_CHOICE];
+    await userEvent
+      .setup()
+      .click(screen.getAllByRole("button", { name: "Retry" })[1]);
+    await screen.findByRole("switch", { name: "Jira" });
+    expect(opsOf(server, "mentions.list")).toHaveLength(mentions + 1);
+    expect(opsOf(server, "descriptors.list")).toHaveLength(descriptors + 1);
+    expect(screen.getByText("Couldn't load Linear.")).toBeTruthy();
+  });
+});
 
 describe("bot mention settings", () => {
   it("loads a workspace name only after Edit, validates it, then saves its new value", async () => {

@@ -30,6 +30,7 @@ import {
   UNCONNECTED_GITHUB,
   buttonOf,
   connectRequests,
+  chatMention,
   createServer,
   mountInTask,
   opsOf,
@@ -176,6 +177,27 @@ function rowsOf(panel: HTMLElement): readonly string[] {
 }
 
 describe("Linear's row", () => {
+  it("keeps the connected handle and retries just Linear status", async () => {
+    const server = linearServer(ADDED);
+    server.state.chatServices = [];
+    server.state.chatServicesFailed = ["linear"];
+    mountReviewer(server, EDITABLE);
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText(HANDLE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open in Linear" })).toBeTruthy();
+    const before = opsOf(server, "chat-services.list").length;
+    const mentions = opsOf(server, "mentions.list").length;
+    server.state.chatServicesFailed = [];
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+    expect(opsOf(server, "chat-services.list")).toHaveLength(before + 1);
+    expect(opsOf(server, "mentions.list")).toHaveLength(mentions);
+  });
+
   it("offers its settings, its page and its menu, and no switch", async () => {
     await show(ADDED, EDITABLE);
 
@@ -338,6 +360,34 @@ describe("Linear's row", () => {
       const settled = reads(server);
       await advance(20_000);
       expect(reads(server)).toBe(settled);
+    });
+
+    it("keeps Teams marked through an unrelated registration timeout", async () => {
+      const server = linearServer({ ...ADDED, choice: UNNAMED });
+      server.state.waitingNames = ["linear"];
+      const teams = chatMention("teams");
+      server.state.chatMentions = [teams];
+      const { queryClient } = await showOnFakeTime(server);
+      expect(screen.getByRole("switch", { name: "Teams" })).toBeTruthy();
+      server.state.chatMentions = [];
+      server.state.mentionsFailed = ["teams"];
+      await advance(61_000);
+      expect(screen.getByText("Name unavailable")).toBeTruthy();
+      expect(screen.getByText("Couldn't load Teams.")).toBeTruthy();
+      expect(
+        queryClient
+          .getQueriesData({
+            queryKey: ["bot-connector-settings", "mentions"],
+            exact: false,
+          })
+          .map(([, data]) => data),
+      ).toContainEqual(
+        expect.objectContaining({
+          chatMentions: [teams],
+          failed: ["teams"],
+          waitingNames: [],
+        }),
+      );
     });
 
     it("ends registration when the service being named alone fails", async () => {

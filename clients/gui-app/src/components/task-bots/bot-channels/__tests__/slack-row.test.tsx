@@ -1533,6 +1533,87 @@ describe("a Connect still running", () => {
   });
 });
 
+describe("Slack when other services answered", () => {
+  it("retries the unread handle without asking the own app or the mention services", async () => {
+    const server = createServer({
+      channels: [],
+      channelsFailed: ["slack"],
+      slackApp: { state: "unavailable" },
+    });
+    mount(server, EDITABLE);
+    await screen.findByText("Couldn't load Slack.");
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+    const channels = opsOf(server, "channels.list").length;
+    const mentions = opsOf(server, "mentions.list").length;
+    const apps = opsOf(server, "slack-app.get").length;
+    server.state.channels = [ENABLED_SLACK];
+    server.state.channelsFailed = [];
+    await userEvent.setup().click(buttonNamed("Retry"));
+    await screen.findByRole("switch", { name: "Slack" });
+    expect(opsOf(server, "channels.list")).toHaveLength(channels + 1);
+    expect(opsOf(server, "mentions.list")).toHaveLength(mentions);
+    expect(opsOf(server, "slack-app.get")).toHaveLength(apps);
+  });
+
+  it("keeps the own app when channels cannot answer for Slack", async () => {
+    const server = createServer({
+      channels: [],
+      channelsFailed: ["slack"],
+      slackApp: CONNECTED,
+      chatServices: [],
+    });
+    mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "Open in Slack" });
+    expect(screen.getByText("@Triage Bot")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+  });
+
+  it("keeps a connected app but holds status actions until Retry succeeds", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ permissions: "refused" })],
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "Allow new permissions" });
+    server.state.chatServices = [];
+    server.state.chatServicesFailed = ["slack"];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByText("@Triage Bot")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Allow new permissions" }),
+    ).toBeNull();
+    const apps = opsOf(server, "slack-app.get").length;
+    const reads = opsOf(server, "chat-services.list").length;
+    server.state.chatServices = [slackService({ permissions: "refused" })];
+    server.state.chatServicesFailed = [];
+    await userEvent.setup().click(buttonNamed("Retry"));
+    await screen.findByRole("button", { name: "Allow new permissions" });
+    expect(opsOf(server, "slack-app.get")).toHaveLength(apps);
+    expect(opsOf(server, "chat-services.list")).toHaveLength(reads + 1);
+  });
+
+  it("keeps a waiting bot out of Add while Slack status is unread", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: NONE,
+      chatServices: [
+        slackService({ waiting: { for: "workspace", turnedDown: false } }),
+      ],
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByText("Waiting for approval");
+    server.state.chatServices = [];
+    server.state.chatServicesFailed = ["slack"];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Couldn't load Slack.");
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+  });
+});
+
 describe("a Cancel that fails", () => {
   it.each<[SlackAppState, string]>([
     [{ state: "creating", installKey: INSTALL_KEY }, "Cancel"],

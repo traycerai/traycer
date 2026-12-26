@@ -1,4 +1,8 @@
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import {
+  useBotChatServicesQuery,
+  type ChatServices,
+} from "./use-bot-chat-services";
 import type { BotChannelsRead } from "./use-bot-channels-query";
 import {
   useEffect,
@@ -358,6 +362,26 @@ type SlackAppWrite =
       readonly stands: () => boolean;
     };
 
+function slackAddUnread({
+  queryClient,
+  bot,
+  client,
+  drawn,
+}: PressedSlackAppWrite): boolean {
+  const scope = { client, signIn: drawn };
+  const status = queryClient.getQueryState<ChatServices>(
+    botConnectorQueryKeys.chatServices(scope, bot),
+  );
+  const channels = queryClient.getQueryData<BotChannelsRead>(
+    botConnectorQueryKeys.channels(scope, bot),
+  );
+  return (
+    status?.status === "error" ||
+    serviceUnread(status?.data, "slack") ||
+    serviceUnread(channels, "slack")
+  );
+}
+
 /** `POST /api/connector-bindings/channels/slack-app/{connect,disconnect}`. */
 function useBotSlackAppMutation(
   bot: ConnectorBotKey,
@@ -381,7 +405,11 @@ function useBotSlackAppMutation(
         stands: write.stands,
         send: async () => {
           if (write.op === "connect") {
+            if (slackAddUnread(pressed))
+              throw new BotConnectorSettingsError({ kind: "unavailable" });
             await write.connectPicture();
+            if (slackAddUnread(pressed))
+              throw new BotConnectorSettingsError({ kind: "unavailable" });
             // The right to edit can go while the picture is sent. An editor
             // that closed meanwhile does not take the press back.
             if (lifetime.current === pressed.lifetime && !mayWrite()) {
@@ -483,6 +511,7 @@ export interface BotSlackApp {
    */
   readonly own: boolean;
   readonly query: UseQueryResult<SlackAppState>;
+  readonly status: UseQueryResult<ChatServices>;
   /** What the read says, already under the name of a rename just saved. */
   readonly app: SlackAppState | undefined;
   readonly holder: SlackAppHold | null;
@@ -586,8 +615,11 @@ export function useBotSlackApp(args: {
     }, hold.release);
   };
   const state = query.data?.state;
+  const own = offered && state !== "unavailable";
+  const status = useBotChatServicesQuery(bot, own);
   return {
-    own: offered && state !== "unavailable",
+    own,
+    status,
     query,
     app:
       query.data?.state === "connected" && renamed !== null

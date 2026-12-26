@@ -225,6 +225,16 @@ describe("the picture of a bot that has none stored", () => {
     expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
   });
 
+  it("keeps the existing icon while Telegram alone is unread", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      channelsFailed: ["telegram"],
+    });
+    mountPanel(server);
+    await settle();
+    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+  });
+
   it("asks a server without the picture routes once", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     withoutPictureRoutes(server);

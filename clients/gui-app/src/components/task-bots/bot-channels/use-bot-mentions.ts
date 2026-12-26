@@ -47,6 +47,7 @@ import type { BotSettingsFieldWrite } from "./use-bot-channels-form";
 import { useMentionNames, type MentionNames } from "./use-mention-names";
 
 interface Draft {
+  readonly unsaved: boolean;
   readonly stamp: string;
   readonly open: string | null;
   readonly labels: ReadonlyMap<string, string>;
@@ -93,7 +94,13 @@ export interface BotMentionsForm {
 }
 
 function empty(stamp: string): Draft {
-  return { stamp, changes: new Map(), labels: new Map(), open: null };
+  return {
+    stamp,
+    unsaved: false,
+    changes: new Map(),
+    labels: new Map(),
+    open: null,
+  };
 }
 
 /** Hides the automatic names a rename has retired, whose new ones are still to
@@ -317,11 +324,19 @@ function onlyRemovals(draft: Draft): Draft {
 function useMentionDraft(
   stamp: string,
   live: readonly MentionService[],
+  unread: (provider: string) => boolean,
   removalsOnly: boolean,
 ) {
   const [held, setHeld] = useState(() => empty(stamp));
   const owned = held.stamp === stamp ? held : empty(stamp);
-  const draft = removalsOnly ? onlyRemovals(owned) : owned;
+  const pending = removalsOnly ? onlyRemovals(owned) : owned;
+  const changes = new Map(
+    [...pending.changes].filter(([provider]) => !unread(provider)),
+  );
+  const draft =
+    changes.size === pending.changes.size
+      ? pending
+      : { ...pending, changes, unsaved: true };
   const update = (change: (current: Draft) => Draft) =>
     setHeld((current) => (current.stamp === stamp ? change(current) : current));
   const valid = (change: MentionDraft) =>
@@ -346,8 +361,8 @@ function useMentionDraft(
     (row) => row.choice && row.choice.state !== "removed",
   );
   const active = installed.find((row) => row.identity === draft.open) ?? null;
-  if (draft !== held || (draft.open !== null && active === null))
-    setHeld({ ...draft, open: null });
+  if (draft.open !== null && active === null) setHeld({ ...draft, open: null });
+  else if (draft !== held) setHeld(draft);
   return { draft, update, valid, services, installed, active };
 }
 
@@ -377,6 +392,34 @@ export function currentMentionRows(
     : [];
 }
 
+function mentionNameWrites(
+  names: MentionNames,
+  unsaved: boolean,
+  reported: () => void,
+): BotSettingsFieldWrite[] {
+  const writes: BotSettingsFieldWrite[] = [];
+  if (unsaved)
+    writes.push({
+      field: "Channels",
+      write: () => {
+        reported();
+        return Promise.resolve(false);
+      },
+    });
+  if (names.unsaved)
+    writes.push({
+      field: "Mention name",
+      write: names.reportUnsaved,
+    });
+  if (names.dirty)
+    writes.push({
+      phase: "mention-name",
+      field: "Mention name",
+      write: names.save,
+    });
+  return writes;
+}
+
 export function useBotMentions(
   bot: ConnectorBotKey,
   canEdit: boolean,
@@ -401,6 +444,7 @@ export function useBotMentions(
   const { draft, update, valid, services, installed, active } = useMentionDraft(
     stamp,
     live,
+    unread,
     removalsOnly,
   );
 
@@ -413,6 +457,15 @@ export function useBotMentions(
     // Another stamp starts the names clean, whichever edit is open or accepted.
     stamp: removalsOnly ? `${stamp}:removals-only` : stamp,
     services: installed,
+    unread,
+    unreadNow: (provider) =>
+      serviceUnread(
+        client.getQueryData<ConnectorTriggerDescriptors>(
+          botConnectorQueryKeys.descriptors(viewer, bot),
+        ),
+        provider,
+      ) ||
+      serviceUnread(client.getQueryData<MentionListing>(queryKey), provider),
     ready,
     currentRows,
   });
@@ -510,13 +563,9 @@ export function useBotMentions(
     else leave(next);
   }
 
-  const writes: BotSettingsFieldWrite[] = [];
-  if (names.dirty)
-    writes.push({
-      phase: "mention-name",
-      field: "Mention name",
-      write: names.save,
-    });
+  const writes = mentionNameWrites(names, draft.unsaved, () =>
+    update((current) => ({ ...current, unsaved: false })),
+  );
   // "Only in" with no place picked yet stays held and is not sent.
   const sendable = [...draft.changes].flatMap(([provider, change]) => {
     const write = mentionWrite(bot, provider, change);
@@ -583,7 +632,7 @@ export function useBotMentions(
     },
     revert: () => {
       names.revert();
-      keepChanges(() => false);
+      update((current) => ({ ...current, unsaved: false, changes: new Map() }));
     },
     leave,
     toggle,

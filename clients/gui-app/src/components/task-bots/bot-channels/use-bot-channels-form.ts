@@ -36,6 +36,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   liveSignIn,
@@ -82,7 +83,8 @@ import {
 export interface BotSettingsFieldWrite {
   readonly field: string;
   readonly phase?: "trigger" | "mention-name" | "mentions" | "install";
-  readonly write: () => Promise<boolean>;
+  /** A retired name is reported without blocking later services. */
+  readonly write: () => Promise<boolean | "unread">;
 }
 
 /** A channel row as the form shows it: stored, or added and not yet saved. */
@@ -136,6 +138,7 @@ type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
  * Only changes that have not landed are held.
  */
 interface Draft {
+  readonly unsaved: boolean;
   readonly panel: {
     readonly provider: BotChannelProvider;
     readonly installKey: string | null;
@@ -227,6 +230,7 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
   return {
     stamp,
     client,
+    unsaved: false,
     panel: null,
     unavailable: [],
     rulesInstallKey: null,
@@ -414,6 +418,15 @@ export function useBotChannelsForm(args: {
     writing: channelUpdatePending,
   });
 
+  const allWrites = [...writes];
+  if (draft.unsaved)
+    allWrites.push({
+      field: CHANNELS_FIELD,
+      write: () => {
+        updateLater((current) => ({ ...current, unsaved: false }));
+        return Promise.resolve(false);
+      },
+    });
   return {
     bot,
     canEdit,
@@ -537,7 +550,7 @@ export function useBotChannelsForm(args: {
         };
       });
     },
-    writes,
+    writes: allWrites,
     saveBlocked,
     revert: () =>
       updateLater((current) => ({
@@ -551,6 +564,20 @@ export function useBotChannelsForm(args: {
       if (canEdit) await sendPicture(saved);
     },
   };
+}
+
+export function chatMembershipUnread(
+  { channels, slackApp }: BotChannelsForm,
+  mentions: BotMentionsForm,
+): boolean {
+  return (
+    serviceUnread(channels.data, "slack") ||
+    (slackApp.own &&
+      (slackApp.status.isError ||
+        serviceUnread(slackApp.status.data, "slack"))) ||
+    serviceUnread(channels.data, "teams") ||
+    mentions.unread("teams")
+  );
 }
 
 /** Whether the bot can be messaged in a chat service. */
@@ -975,6 +1002,11 @@ async function writeHandle(
   if (live === "blocked" || live === null) {
     return false;
   }
+  if (
+    connectedSlackRead(queryClient, channelsKey(context))?.installKey !==
+    live.installKey
+  )
+    return false;
   if (live.installKey !== installKey) {
     markSlackWorkspaceChanged(context);
     return false;
@@ -1054,14 +1086,14 @@ function channelWrites(
       write: async () => {
         const origin = liveSignIn(viewer.client, viewer.signIn);
         if (origin === null) return false;
-        const live = context.queryClient.getQueryData<BotChannelsRead>(
-          channelsKey(context),
-        );
-        if (connectedSlack(live?.channels)?.installKey !== draft.installKey)
-          return false;
+        const current = () =>
+          connectedSlackRead(context.queryClient, channelsKey(context))
+            ?.installKey === draft.installKey;
+        if (!current()) return false;
         const removed = await Promise.all(
           stored.removals.map((call) => landed(call, origin)),
         );
+        if (later.length && !current()) return false;
         const rest = await Promise.all(
           later.map((call) => landed(call, origin)),
         );
@@ -1099,9 +1131,8 @@ function connectedSlackRead(
   ) {
     return undefined;
   }
-  return connectedSlack(
-    queryClient.getQueryData<BotChannelsRead>(key)?.channels,
-  );
+  const read = queryClient.getQueryData<BotChannelsRead>(key);
+  return serviceUnread(read, "slack") ? null : connectedSlack(read?.channels);
 }
 
 function holdChannelsAnswer(
@@ -1295,6 +1326,10 @@ function installWrites(
     const current = queryClient.getQueryData<BotChannelsRead>(
       channelsKey(context),
     );
+    if (serviceUnread(current, change.provider)) {
+      if (index + 1 < edits.length) await send(index + 1);
+      return false;
+    }
     if (
       !current?.channels.some(
         (entry) =>
@@ -1361,7 +1396,7 @@ function useChannelDraft(
     setHeld((current) => (owns(current) ? change(current) : current));
 
   const checked = reconcilePanel(
-    channels.isSuccess ? markUnavailable(draft, channels.data.channels) : draft,
+    channels.isSuccess ? checkChannels(draft, channels.data) : draft,
     channels,
     mentionOpen,
   );
@@ -1390,7 +1425,8 @@ function reconcilePanel(
   if (panel === null) return draft;
   if (mentionOpen) return { ...draft, panel: null };
   if (channels.isPending) return draft;
-  if (channels.isError) return { ...draft, panel: null };
+  if (channels.isError || serviceUnread(channels.data, panel.provider))
+    return { ...draft, panel: null };
   const { provider, installKey } = panel;
   const entry = channels.data.channels.find(
     (item) => item.provider === provider,
@@ -1404,6 +1440,27 @@ function reconcilePanel(
   if (installKey === null)
     return { ...draft, panel: { provider, installKey: entry.installKey } };
   return installKey === entry.installKey ? draft : { ...draft, panel: null };
+}
+
+function checkChannels(draft: Draft, read: BotChannelsRead): Draft {
+  const lost = Object.values(draft.installs)
+    .filter((edit) => serviceUnread(read, edit.provider))
+    .map((edit) => edit.provider);
+  if (
+    serviceUnread(read, "slack") &&
+    (draft.handleEdit || draft.added.length || Object.keys(draft.edits).length)
+  )
+    lost.push("slack");
+  // The install may be the same again on Retry. A retired edit must never replay.
+  const current =
+    lost.length === 0
+      ? draft
+      : {
+          ...withoutUnavailable({ ...draft, unavailable: lost }),
+          unavailable: draft.unavailable,
+          unsaved: true,
+        };
+  return markUnavailable(current, read.channels);
 }
 
 function markUnavailable(draft: Draft, channels: readonly BotChannel[]): Draft {
