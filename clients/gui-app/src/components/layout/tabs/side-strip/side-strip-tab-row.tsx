@@ -81,6 +81,7 @@ export function SideStripTabRow(props: {
   const needsYou = readingLeft(
     useTaskNeedsYouReading(epicId, item.indicatorState),
     says.needsYou,
+    says.needsYouSaid,
   );
   // The phone's rows draw the amber flag; the desktop list draws only a
   // counted number, so the desktop rail's tile does too.
@@ -128,7 +129,7 @@ export function SideStripTabRow(props: {
     agents: liveAgents,
   });
   const rowFor = (read: TaskFailures | null): ReactNode => {
-    const failed = readingLeft(read, says.failed);
+    const failed = readingLeft(read, says.failed, says.failed > 0);
     return (
       <StripTabContextMenu item={item} input={input}>
         <div className="contents">

@@ -420,7 +420,7 @@ function stripGroup(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
-    says: { needsYou: 0, failed: 0, working: false },
+    says: { needsYou: 0, needsYouSaid: false, failed: 0, working: false },
   };
 }
 

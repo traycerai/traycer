@@ -8,6 +8,7 @@ import {
 } from "@/stores/notifications/needs-you-items";
 import type { HeaderTab } from "@/stores/tabs/types";
 import { STRIP_AGENT_VISIBLE_MAX } from "./side-strip-tokens";
+import { useTaskNeedsYouSaid } from "./task-needs-you-counts";
 import { useBotsUnderTasks, useLiveAgentsInStrip } from "./strip-agents-mode";
 import { useStripTaskExpanded } from "./strip-disclosure";
 import { useStripTaskNeedsYou } from "./strip-needs-you-context";
@@ -44,15 +45,22 @@ export interface StripTaskDisclosure {
  * out: marks show on the bot rows alone.
  */
 export interface StripGroupSays {
-  /** The conversations waiting on the person that a drawn row stands for. */
+  /** How many of the task's counted waiting conversations a drawn row stands for. */
   readonly needsYou: number;
+  /** A drawn row says Needs you, which answers a task's uncounted flag. */
+  readonly needsYouSaid: boolean;
   /** The drawn rows that show a failure. */
   readonly failed: number;
   /** Every working agent of the task has a drawn row, which says what it is doing. */
   readonly working: boolean;
 }
 
-const SAYS_NOTHING: StripGroupSays = { needsYou: 0, failed: 0, working: false };
+const SAYS_NOTHING: StripGroupSays = {
+  needsYou: 0,
+  needsYouSaid: false,
+  failed: 0,
+  working: false,
+};
 
 /**
  * How many of a task's counted failures `rows` show: its failure count is of
@@ -77,9 +85,11 @@ export function stripGroupSays(group: StripTaskGroup | null): StripGroupSays {
  */
 export function readingLeft<
   Reading extends { readonly count: number; readonly counted: boolean },
->(reading: Reading | null, said: number): Reading | null {
-  if (reading === null || said === 0) return reading;
-  const count = reading.counted ? reading.count - said : 0;
+>(reading: Reading | null, said: number, flagSaid: boolean): Reading | null {
+  if (reading === null) return null;
+  if (!reading.counted) return flagSaid ? null : reading;
+  if (said === 0) return reading;
+  const count = reading.count - said;
   return count > 0 ? { ...reading, count } : null;
 }
 
@@ -248,28 +258,32 @@ export function useStripTaskGroup(
       return chatId === null || !drawn.has(chatId);
     });
   }, [namedOnRow, shown, needsYou, epicId]);
-  const says = useMemo((): StripGroupSays => {
-    // Each drawn row stands for the conversations whose prompts are filed
-    // under it, and for its own when it says Needs you with none loaded.
-    const held = new Map<string, number>(shown.map((r) => [r.agent.id, 0]));
-    const waiting = new Set<string>();
-    for (const item of needsYou) {
-      // A prompt's own row is keyed by its feed id, a chat's by the chat.
-      const chatRow = promptRowId(epicId, item);
-      const rowId = held.has(item.row.feedId) ? item.row.feedId : chatRow;
-      const count = rowId === null ? undefined : held.get(rowId);
-      if (rowId === null || count === undefined) continue;
-      held.set(rowId, count + 1);
-      // Counted as the task's count is: a bot or thread and its workers once.
-      waiting.add(chatRow ?? item.row.feedId);
-    }
+  // The chats the drawn rows are of, a request's own row by the chat it names.
+  const drawn = useMemo(() => {
+    const requests = new Map(needsYou.map((item) => [item.row.feedId, item]));
+    const chats = new Set<string>();
+    let unchatted = 0;
     for (const r of shown) {
-      if (r.agent.marks.needsYou !== null && held.get(r.agent.id) === 0) {
-        waiting.add(r.agent.id);
+      const request =
+        r.notification === null ? undefined : requests.get(r.agent.id);
+      if (request === undefined) chats.add(r.agent.id);
+      else {
+        const chatId = needsYouItemChatId(request);
+        if (chatId === null) unchatted += 1;
+        else chats.add(chatId);
       }
     }
+    return { chats, unchatted };
+  }, [shown, needsYou]);
+  const saidNeedsYou = useTaskNeedsYouSaid(
+    epicId,
+    drawn.chats,
+    drawn.unchatted,
+  );
+  const says = useMemo((): StripGroupSays => {
     return {
-      needsYou: waiting.size,
+      needsYou: saidNeedsYou,
+      needsYouSaid: shown.some((r) => r.agent.marks.needsYou !== null),
       failed: failuresSaidBy(shown),
       working:
         expanded &&
@@ -278,7 +292,7 @@ export function useStripTaskGroup(
           .slice(shown.length)
           .every((r) => r.agent.marks.activity === "idle"),
     };
-  }, [shown, rows, needsYou, epicId, expanded, unlistedWork]);
+  }, [shown, rows, saidNeedsYou, expanded, unlistedWork]);
   return useMemo((): StripTaskGroup | null => {
     if (tab === null || epicId === null || sample) return null;
     const showAllRows = (): void => {

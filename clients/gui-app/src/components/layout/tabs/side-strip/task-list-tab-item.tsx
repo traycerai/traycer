@@ -311,7 +311,9 @@ function TaskListTabItemRow(
             needsYouCount={Math.max(0, props.needsYouCount - says.needsYou)}
             agents={says.working ? NO_LIVE_AGENTS : agents}
             withFailed={(draw) =>
-              withFailed((failed) => draw(readingLeft(failed, says.failed)))
+              withFailed((failed) =>
+                draw(readingLeft(failed, says.failed, says.failed > 0)),
+              )
             }
             panelExpanded={props.panelExpanded}
             onTogglePanel={props.onTogglePanel}

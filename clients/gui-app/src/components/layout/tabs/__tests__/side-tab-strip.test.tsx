@@ -2649,6 +2649,25 @@ describe("<SideTabStrip />", () => {
         ).toBeNull();
       });
 
+      it("keeps the task's flag when no nested row says Needs you", async () => {
+        openEpicTabs(["Alpha"]);
+        warmEpic("e-alpha", [chatProjection("c-run", { title: "Runs" })]);
+        busy("e-alpha", ["c-run"]);
+        indicatorState.value = {
+          epics: { "e-alpha": { ...NO_FLAGS, pendingApproval: true } },
+          chats: {},
+        };
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const row = historyRowOfTab("e-alpha");
+        expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
+          "strip-agent-c-run",
+        ]);
+        expect(
+          within(row).getByTestId("mobile-nav-task-needs-you-ping"),
+        ).toBeTruthy();
+      });
+
       it("keeps the task's meter for a working agent that no nested row lists", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [chatProjection("c-run", { title: "Runs" })]);

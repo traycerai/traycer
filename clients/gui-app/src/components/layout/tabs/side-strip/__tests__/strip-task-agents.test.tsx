@@ -2,6 +2,8 @@
  * `useStripTaskAgents` reads the REAL open-epic registry (names, warmth), the
  * real activity store (tiers) and the strip's indicator context (waiting and
  * failed), the way `side-tab-hover-card.test.tsx` reads the first two.
+ * `useStripTaskGroup` also reads the real notification feed, through the
+ * strip's real needs-you scope.
  */
 import type { ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -17,13 +19,14 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
-import { selectNeedsYouItems } from "@/stores/notifications/needs-you-items";
-import { StripTaskNeedsYouContext } from "../strip-needs-you-context";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
+import { StripNeedsYouScope } from "../strip-needs-you-scope";
+import { useTaskNeedsYouCountAlone } from "../task-needs-you-counts";
 import { useStripTaskAgents } from "../strip-task-agents";
 import { useStripTaskGroup } from "../strip-task-group";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
-import { epicTab } from "./strip-sections-fixture";
+import { epicTab, tabItem } from "./strip-sections-fixture";
 import {
   chatProjection,
   coolAllEpics,
@@ -56,38 +59,36 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   useAppLocalNotificationsStore.getState().resetForTests();
+  useHostNotificationsStore.getState().reset();
   useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
-function approvalRow(
+/** An approval waiting on the person, as the host's feed files it. */
+function approvalEntry(
   epicId: string,
   chatId: string,
   createdAt: number,
-): MergedNotificationRow {
+): HostNotificationEntryV23 {
+  const approvalId = `approval-${chatId}`;
   return {
-    feedId: `host:approval-${chatId}`,
-    source: "host",
-    sourceId: `approval-${chatId}`,
-    createdAt,
+    id: approvalId,
+    updatedAt: createdAt,
     readAt: null,
-    title: "Approval requested",
-    body: "Waiting for approval",
+    kind: "approval.requested",
+    sourceRef: approvalId,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId,
+    chatId,
     payload: {
       kind: "approval",
       epicId,
       chatId,
-      approvalId: `approval-${chatId}`,
-      sessionId: undefined,
-      artifactId: undefined,
+      chatTitle: "Deploy agent",
+      taskTitle: "Task",
+      approvalId,
     },
-    hostKind: "approval.requested",
-    appLocalKind: null,
-    severity: "needs_action",
-    outcome: null,
-    resolvedAt: null,
-    sourceRef: `approval-${chatId}`,
-    originHostId: null,
-    category: "task",
   };
 }
 
@@ -461,10 +462,13 @@ describe("useStripTaskAgents", () => {
   });
 });
 
-/** The bots-view strip's group for a warm task, with these approvals loaded. */
+/**
+ * The bots-view strip's group for a warm task, with these approvals filed, and
+ * the count its task row would read.
+ */
 function renderGroup(
   epicId: string,
-  approvals: ReadonlyArray<MergedNotificationRow>,
+  approvals: ReadonlyArray<HostNotificationEntryV23>,
   chats: SurfaceNotificationIndicators["chats"],
 ) {
   useLayoutStore.setState({
@@ -474,23 +478,38 @@ function renderGroup(
       sideTabView: "bots",
     },
   });
-  const needsYou = selectNeedsYouItems(approvals, () => null);
-  const source = {
-    subscribe: () => () => undefined,
-    get: () => needsYou,
-  };
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: approvals, nextCursor: null },
+    recent: { entries: approvals, nextCursor: null },
+    summary: {
+      unreadCount: approvals.length,
+      attentionCount: approvals.length,
+    },
+  });
   const Indicators = wrapperOf(chats);
   const tab = epicTab(epicId);
+  const item = tabItem(tab);
+  const controller = {
+    headerItemIds: [item.id],
+    layoutItems: [item],
+    tabs: [tab],
+  };
 
-  return renderHook(() => useStripTaskGroup(tab, true, null, "chevron"), {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <Indicators>
-        <StripTaskNeedsYouContext value={source}>
-          {props.children}
-        </StripTaskNeedsYouContext>
-      </Indicators>
-    ),
-  });
+  return renderHook(
+    () => ({
+      group: useStripTaskGroup(tab, true, null, "chevron"),
+      taskCount: useTaskNeedsYouCountAlone(epicId),
+    }),
+    {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <Indicators>
+          <StripNeedsYouScope controller={controller}>
+            {props.children}
+          </StripNeedsYouScope>
+        </Indicators>
+      ),
+    },
+  );
 }
 
 describe("useStripTaskGroup", () => {
@@ -503,14 +522,14 @@ describe("useStripTaskGroup", () => {
     const { result } = renderGroup(
       "epic-two-prompts",
       [
-        approvalRow("epic-two-prompts", "worker", 2_000),
-        approvalRow("epic-two-prompts", "bot", 1_000),
+        approvalEntry("epic-two-prompts", "worker", 2_000),
+        approvalEntry("epic-two-prompts", "bot", 1_000),
       ],
       {},
     );
 
     expect(
-      result.current?.rows.map(({ agent, prompt }) => ({
+      result.current.group?.rows.map(({ agent, prompt }) => ({
         id: agent.id,
         prompt: prompt?.feedId,
       })),
@@ -524,7 +543,7 @@ describe("useStripTaskGroup", () => {
 
     const { result } = renderGroup(
       "epic-waiting-failed",
-      [approvalRow("epic-waiting-failed", "bot", 1_000)],
+      [approvalEntry("epic-waiting-failed", "bot", 1_000)],
       {},
     );
     // A dropped connection: a failure that is not a terminal's ending.
@@ -545,7 +564,7 @@ describe("useStripTaskGroup", () => {
     });
 
     expect(
-      result.current?.rows.map(({ agent }) => ({
+      result.current.group?.rows.map(({ agent }) => ({
         id: agent.id,
         status: agent.status,
         failed: agent.marks.failed,
@@ -561,17 +580,17 @@ describe("useStripTaskGroup", () => {
 
     const { result } = renderGroup(
       "epic-worker-prompt",
-      [approvalRow("epic-worker-prompt", "worker", 2_000)],
+      [approvalEntry("epic-worker-prompt", "worker", 2_000)],
       {},
     );
 
     expect(
-      result.current?.rows.map(({ agent }) => ({
+      result.current.group?.rows.map(({ agent }) => ({
         id: agent.id,
         needsYou: agent.marks.needsYou,
       })),
     ).toEqual([{ id: "bot", needsYou: "approval" }]);
-    expect(result.current?.says.needsYou).toBe(1);
+    expect(result.current.group?.says.needsYou).toBe(1);
   });
 
   it("counts a bot's own prompt and its worker's as one conversation", () => {
@@ -583,14 +602,49 @@ describe("useStripTaskGroup", () => {
     const { result } = renderGroup(
       "epic-bot-and-worker-prompts",
       [
-        approvalRow("epic-bot-and-worker-prompts", "bot", 1_000),
-        approvalRow("epic-bot-and-worker-prompts", "worker", 2_000),
+        approvalEntry("epic-bot-and-worker-prompts", "bot", 1_000),
+        approvalEntry("epic-bot-and-worker-prompts", "worker", 2_000),
       ],
       {},
     );
 
-    expect(result.current?.rows.map(({ agent }) => agent.id)).toEqual(["bot"]);
-    expect(result.current?.says.needsYou).toBe(1);
+    expect(result.current.group?.rows.map(({ agent }) => agent.id)).toEqual([
+      "bot",
+    ]);
+    expect(result.current.group?.says.needsYou).toBe(1);
+  });
+
+  it("leaves a hidden bot its count when an artifact chat's row is drawn ahead of it", () => {
+    const bots = [1, 2, 3, 4, 5].map((n) => `bot-${n}`);
+    warmEpic("epic-artifact-chat-waits", [
+      ...bots.map((id) => chatProjection(id, {})),
+      chatProjection("artifact-chat", {
+        parentId: "artifact-1",
+        parentKind: "artifact",
+      }),
+      chatProjection("worker", { parentId: "artifact-chat" }),
+    ]);
+
+    // Latest first: the artifact chat's row leads and bot-5 is past the cut.
+    const { result } = renderGroup(
+      "epic-artifact-chat-waits",
+      [
+        approvalEntry("epic-artifact-chat-waits", "worker", 10_000),
+        ...bots.map((id, index) =>
+          approvalEntry("epic-artifact-chat-waits", id, 5_000 - index),
+        ),
+      ],
+      {},
+    );
+
+    expect(result.current.group?.rows.map(({ agent }) => agent.id)).toEqual([
+      "artifact-chat",
+      ...bots.slice(0, 4),
+    ]);
+    expect(result.current.group?.more).toBe(1);
+    // The task counts its five bots, not the artifact chat's request.
+    expect(result.current.taskCount).toBe(5);
+    expect(result.current.group?.says.needsYou).toBe(4);
   });
 
   it("says a bot row's failure, not an artifact chat row's, which the task does not count", () => {
@@ -610,7 +664,7 @@ describe("useStripTaskGroup", () => {
     });
 
     expect(
-      result.current?.rows.map(({ agent }) => ({
+      result.current.group?.rows.map(({ agent }) => ({
         id: agent.id,
         failed: agent.marks.failed,
       })),
@@ -618,6 +672,6 @@ describe("useStripTaskGroup", () => {
       { id: "bot", failed: true },
       { id: "artifact-chat", failed: true },
     ]);
-    expect(result.current?.says.failed).toBe(1);
+    expect(result.current.group?.says.failed).toBe(1);
   });
 });

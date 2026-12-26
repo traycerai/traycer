@@ -174,13 +174,18 @@ function DrawerTaskPings(props: {
   const needsYou = readingLeft(
     useTaskNeedsYouReading(props.epicId, indicator),
     says.needsYou,
+    says.needsYouSaid,
   );
   return (
     <TaskFailedRead
       taskId={props.epicId}
       fallback={hasUnreadNonTerminalFailure(indicator)}
     >
-      {(failed) => drawerPingsFor(needsYou)(readingLeft(failed, says.failed))}
+      {(failed) =>
+        drawerPingsFor(needsYou)(
+          readingLeft(failed, says.failed, says.failed > 0),
+        )
+      }
     </TaskFailedRead>
   );
 }
@@ -905,6 +910,7 @@ function useOpenTaskAgents(
       disclosure: null,
       says: {
         needsYou: group.says.needsYou,
+        needsYouSaid: waiting.length > 0,
         failed: failuresSaidBy(waiting),
         working: false,
       },
