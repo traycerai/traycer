@@ -362,7 +362,7 @@ export type EpicDeletionStatus = z.infer<typeof epicDeletionStatusSchema>;
  * needed one" and "finished". Adding a terminal success state would create a
  * value every snapshot would have to carry forever with nothing to say.
  */
-export const epicMigrationStatusSchema = lazySchema(() =>
+const epicMigrationStatusSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("state", [
     z.object({
       state: z.literal("running"),
@@ -383,6 +383,26 @@ export const epicMigrationStatusSchema = lazySchema(() =>
     }),
   ]),
 );
+// A wait explains an unchanged step. Older peers and unknown reasons leave
+// the ordinary progress line in place.
+const migrationWaitFields = {
+  waitingFor: lazySchema(() =>
+    z.literal("removal").optional().catch(undefined),
+  ),
+};
+
+export const epicMigrationStatusSchema = lazySchema(() => {
+  const [running, ...others] = epicMigrationStatusSchemaV10.options;
+  return z.discriminatedUnion("state", [
+    running.extend({
+      progress: running.shape.progress
+        .unwrap()
+        .extend(migrationWaitFields)
+        .nullable(),
+    }),
+    ...others,
+  ]);
+});
 export type EpicMigrationStatus = z.infer<typeof epicMigrationStatusSchema>;
 
 /**
@@ -504,7 +524,7 @@ const epicStatusSubscribeSnapshotFrameSchemaV10 = lazySchema(() =>
      * room is open. This is in fact the reason a pre-open snapshot has to exist at
      * all - see the module doc.
      */
-    migration: epicMigrationStatusSchema.nullable(),
+    migration: epicMigrationStatusSchemaV10.nullable(),
     /**
      * Whether the epic has been deleted - `unknown` / `none` / `deleted`, never a
      * bare nullable. See {@link epicDeletionStatusSchema} for why this fact needs
@@ -976,6 +996,7 @@ const epicStatusNativeSyncFields = {
 
 const epicStatusSubscribeSnapshotFrameSchemaV13 = lazySchema(() =>
   epicStatusSubscribeSnapshotFrameSchemaV12.extend({
+    migration: epicMigrationStatusSchema.nullable(),
     chatMigrationGeneration: z.string().min(1).optional(),
     ...epicStatusNativeSyncFields,
   }),
@@ -989,12 +1010,17 @@ const epicStatusSubscribeCloudSyncStatusFrameSchemaV13 = lazySchema(() =>
 
 /** `@1.3` server frames: `@1.2` with the `@1.3` snapshot/status fields and `chatMigrationResult`. */
 export const epicStatusSubscribeServerFrameSchemaV13 = lazySchema(() => {
-  const [, , ...epicStatusSubscribeSharedFrameSchemasV12] =
+  const [, , permission, dirty, deleted, started, progress, ...rest] =
     epicStatusSubscribeServerFrameSchemaV12.options;
   return z.discriminatedUnion("kind", [
     epicStatusSubscribeSnapshotFrameSchemaV13,
     epicStatusSubscribeCloudSyncStatusFrameSchemaV13,
-    ...epicStatusSubscribeSharedFrameSchemasV12,
+    permission,
+    dirty,
+    deleted,
+    started,
+    progress.extend(migrationWaitFields),
+    ...rest,
     epicStatusSubscribeChatMigrationResultFrameSchemaV13,
   ]);
 });
@@ -1244,6 +1270,10 @@ export function epicStatusFrameBelowArtifactPair(
 ): EpicStatusSubscribeServerFrameV13 | null {
   if (negotiatedMinor >= EPIC_STATUS_CHAT_MIGRATION_MINOR) return frame;
   if (frame.kind === "chatMigrationResult") return null;
+  if (frame.kind === "migrationProgress") {
+    const { waitingFor: _waitingFor, ...progress } = frame;
+    return progress;
+  }
   if (frame.kind === "snapshot") {
     const {
       chatMigrationGeneration: _chatMigrationGeneration,
@@ -1252,6 +1282,11 @@ export function epicStatusFrameBelowArtifactPair(
       refusedChanges: _refusedChanges,
       ...projected
     } = frame;
+    const { migration } = projected;
+    if (migration?.state === "running" && migration.progress !== null) {
+      const { waitingFor: _waitingFor, ...progress } = migration.progress;
+      projected.migration = { state: "running", progress };
+    }
     return epicStatusFrameBelowChatMigration(projected, negotiatedMinor);
   }
   if (frame.kind === "cloudSyncStatus") {

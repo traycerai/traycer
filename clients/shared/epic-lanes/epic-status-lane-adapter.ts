@@ -189,9 +189,20 @@ function migrationStatusOf(wire: EpicMigrationStatus): MigrationStatus {
         stage: progress.phase,
         chunksDone: progress.chunksDone,
         chunksTotal: progress.chunksTotal,
+        ...(progress.waitingFor && { waitingFor: progress.waitingFor }),
       };
     }
     case "failed":
+      // Older pools keep polling through ERASURE. Count the migration as
+      // in flight even if the next frame is the completed task's snapshot.
+      if (wire.reason === "ERASURE")
+        return {
+          status: "progress",
+          stage: "prepare",
+          chunksDone: 0,
+          chunksTotal: 1,
+          waitingFor: "removal",
+        };
       return { status: "failed", reason: wire.reason };
     case "notAllowed":
       return { status: "not-allowed" };
@@ -303,6 +314,12 @@ export function createEpicStatusLaneAdapter(
       if (!accepts(generation)) return;
       host?.emit(event);
     };
+    const emitMigration = (wire: EpicMigrationStatus): void => {
+      const migration = migrationStatusOf(wire);
+      migrationInFlight =
+        migration.status === "started" || migration.status === "progress";
+      emit({ kind: "migration", migration });
+    };
     return {
       onSnapshot: (
         frame: EpicStatusSnapshotFrame,
@@ -374,13 +391,8 @@ export function createEpicStatusLaneAdapter(
         if (frame.dirty !== null) {
           emit({ kind: "aggregate-dirty", dirty: frame.dirty });
         }
-        const migration = frame.migration;
-        if (migration !== null) {
-          migrationInFlight = migration.state === "running";
-          emit({ kind: "migration", migration: migrationStatusOf(migration) });
-        } else {
-          migrationInFlight = false;
-        }
+        if (frame.migration === null) migrationInFlight = false;
+        else emitMigration(frame.migration);
         // The current-state projection of `epicDeleted`. Without it a client
         // reconnecting after a deletion - a persisted tab list, or a reconnect
         // that raced the delete - would read a healthy session for an epic
@@ -476,44 +488,18 @@ export function createEpicStatusLaneAdapter(
             });
             return;
           }
-          case "migrationStarted": {
-            migrationInFlight = true;
-            emit({ kind: "migration", migration: { status: "started" } });
+          case "migrationStarted":
+            emitMigration({ state: "running", progress: null });
             return;
-          }
-          case "migrationProgress": {
-            migrationInFlight = true;
-            emit({
-              kind: "migration",
-              migration: {
-                status: "progress",
-                stage: frame.phase,
-                chunksDone: frame.chunksDone,
-                chunksTotal: frame.chunksTotal,
-              },
-            });
+          case "migrationProgress":
+            emitMigration({ state: "running", progress: frame });
             return;
-          }
-          case "migrationFailed": {
-            // Terminal for the ATTEMPT, not for the lane. The session stays
-            // alive so `epic.retryMigration` can reuse it, and the attempt is
-            // no longer in flight - so an epoch change after this one is an
-            // ordinary replacement rather than a completion.
-            migrationInFlight = false;
-            emit({
-              kind: "migration",
-              migration: { status: "failed", reason: frame.reason },
-            });
+          case "migrationFailed":
+            emitMigration({ state: "failed", reason: frame.reason });
             return;
-          }
-          case "migrationNotAllowed": {
-            migrationInFlight = false;
-            emit({
-              kind: "migration",
-              migration: { status: "not-allowed" },
-            });
+          case "migrationNotAllowed":
+            emitMigration({ state: "notAllowed" });
             return;
-          }
           case "chatMigrationResult": {
             const {
               kind: _kind,

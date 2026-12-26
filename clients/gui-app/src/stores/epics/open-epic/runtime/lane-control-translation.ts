@@ -96,6 +96,7 @@ function migrationEventOf(migration: MigrationStatus): EpicMigrationEvent {
         step: migration.stage,
         chunksDone: migration.chunksDone,
         chunksTotal: migration.chunksTotal,
+        ...(migration.waitingFor && { waitingFor: migration.waitingFor }),
       };
     case "failed":
       return { phase: "failed", reason: migration.reason };
