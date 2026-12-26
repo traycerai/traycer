@@ -235,16 +235,25 @@ function useOptionsView(): OptionsView {
   return view;
 }
 
+/** What an option amounts to: the stored value, or what applies without one. */
+function optionValue(
+  key: ProviderOptionKey,
+  value: ProviderOptionsValue,
+): boolean | number | string | null {
+  if (isSwitchOption(key)) return value[key] ?? SWITCH_DEFAULTS[key];
+  return key === "claudeSessionNameTemplate"
+    ? (value.claudeSessionNameTemplate ?? null)
+    : (value.catalogProbeTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS);
+}
+
 function describeOption(
   key: ProviderOptionKey,
   value: ProviderOptionsValue,
 ): string {
-  if (isSwitchOption(key)) {
-    return (value[key] ?? SWITCH_DEFAULTS[key]) ? "On" : "Off";
-  }
-  return key === "claudeSessionNameTemplate"
-    ? (value.claudeSessionNameTemplate ?? "Not set")
-    : `${value.catalogProbeTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS} s`;
+  const effective = optionValue(key, value);
+  if (typeof effective === "boolean") return effective ? "On" : "Off";
+  if (typeof effective === "number") return `${effective} s`;
+  return effective ?? "Not set";
 }
 
 /** A host that stores the environment's own value is not a difference. */
@@ -265,11 +274,15 @@ function differingHostsByOption(args: {
     if (options === undefined) continue;
     for (const key of OPTION_KEYS) {
       if (options[key] === undefined) continue;
-      const value = describeOption(key, options);
-      if (value === describeOption(key, args.environment)) continue;
+      if (optionValue(key, options) === optionValue(key, args.environment)) {
+        continue;
+      }
       const differing = byKey.get(key) ?? [];
-      // A switch's menu heading says the value for all of them.
-      differing.push({ host, value: isSwitchOption(key) ? "" : value });
+      differing.push({
+        host,
+        // A switch's menu heading says the value for all of them.
+        value: isSwitchOption(key) ? "" : describeOption(key, options),
+      });
       byKey.set(key, differing);
     }
   }

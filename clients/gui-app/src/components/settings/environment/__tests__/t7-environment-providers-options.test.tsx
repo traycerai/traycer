@@ -49,6 +49,34 @@ function packPutValues(harness: TeamPageHarness): Array<{
     .map((put) => configurationPackValueSchema.parse(put.value));
 }
 
+function host(hostId: string, name: string): EnvironmentOverrideHost {
+  return {
+    hostId,
+    name,
+    shortId: hostId,
+    duplicateName: false,
+    displayName: name,
+    kind: "computer",
+    isThisComputer: false,
+    os: "macos",
+    statusLabel: "Online",
+  };
+}
+
+function override(
+  hostId: string,
+  value: HostOverrideRow["value"],
+): HostOverrideRow {
+  return {
+    hostId,
+    kind: "provider_options",
+    key: "claude",
+    value,
+    revision: "2",
+    updatedAt: "2026-12-20T00:00:00.000Z",
+  };
+}
+
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {
     const items = [
@@ -63,28 +91,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       }),
     ];
     const opened: string[] = [];
-    const host = (hostId: string, name: string): EnvironmentOverrideHost => ({
-      hostId,
-      name,
-      shortId: hostId,
-      duplicateName: false,
-      displayName: name,
-      kind: "computer",
-      isThisComputer: false,
-      os: "macos",
-      statusLabel: "Online",
-    });
-    const override = (
-      hostId: string,
-      value: HostOverrideRow["value"],
-    ): HostOverrideRow => ({
-      hostId,
-      kind: "provider_options",
-      key: "claude",
-      value,
-      revision: "2",
-      updatedAt: "2026-12-20T00:00:00.000Z",
-    });
     const overrides = [
       override("host-a", {
         nativeSubagents: false,
@@ -160,6 +166,43 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       within(subagents).getByRole("menuitem", { name: /macbook-air/ }),
     );
     expect(opened).toEqual(["host-b"]);
+  });
+
+  it("lists a host whose template reads like the words for no template", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {},
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            override("host-a", { claudeSessionNameTemplate: "Not set" }),
+          ],
+        }),
+    );
+    render(
+      <EnvironmentHostsCompleteContext.Provider value>
+        <CloudProviderOptionsGroups
+          environmentId="env-a"
+          providerId="claude-code"
+          items={[]}
+          canEdit
+          mode={{
+            kind: "environment",
+            hosts: [host("host-a", "build-01"), host("host-b", "macbook-air")],
+            onOpenHost: () => undefined,
+          }}
+        />
+      </EnvironmentHostsCompleteContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "Session name template: 1 host differs",
+      }),
+    ).toBeTruthy();
   });
 
   it("resolves PROVIDER_PACK_ID and pack_policy on a 0-host team", async () => {
