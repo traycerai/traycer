@@ -709,7 +709,7 @@ describe("Running on the Overview", () => {
     );
   });
 
-  it("lists a working agent first, each agent led by its state's dot", () => {
+  it("lists a working agent first, each agent with its state's dot", () => {
     renderWithProviders(
       overview(null, {
         agents: [

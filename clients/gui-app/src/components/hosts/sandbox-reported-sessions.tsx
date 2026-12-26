@@ -170,9 +170,8 @@ function ReportedSessionItem(props: {
       tabIndex={-1}
       className="flex min-w-0 items-center gap-1.5 text-ui-sm wrap-anywhere"
     >
-      <SessionStateDot session={session} />
       {target === null ? (
-        session.name
+        <span className="min-w-0">{session.name}</span>
       ) : (
         <Button
           type="button"
@@ -193,23 +192,22 @@ function ReportedSessionItem(props: {
           {session.name}
         </Button>
       )}
+      <SessionStateDot session={session} />
     </li>
   );
 }
 
 /**
- * An agent's state before its name, as the dot the side strip's agent rows
- * lead with: filled in a turn, a ring for background work only. A terminal
+ * An agent's state after its name, as the dot the side strip's agent rows
+ * end with: filled in a turn, a ring for background work only. A terminal
  * has no dot.
  */
 function SessionStateDot(props: {
   readonly session: NamedHostSession;
 }): ReactNode {
-  // The box stands empty before a terminal, so its name lines up.
-  if (props.session.kind === "terminal")
-    return <span aria-hidden className="size-3.5 shrink-0" />;
+  if (props.session.kind === "terminal") return null;
   return (
-    <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+    <span className="ml-auto inline-flex size-3.5 shrink-0 items-center justify-center">
       <LabelledStatusDot
         status={props.session.working ? "running" : "background"}
         label={props.session.working ? "Working" : "Waiting"}
