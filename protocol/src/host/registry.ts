@@ -991,6 +991,8 @@ import {
   epicBatchDeleteV11,
   epicBatchUpdateRolesV10,
   epicBatchUpdateRolesV11,
+  epicBatchUpdateRolesV12,
+  epicBatchUpdateRolesUpgradeV11ToV12,
   epicBatchUpdateRolesUpgradeV10ToV11,
   epicCreateArtifactV10,
   epicCreateArtifactV11,
@@ -1047,6 +1049,8 @@ import {
   epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
+  epicGrantAccessV12,
+  epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusUpgradeV10ToV11,
   epicChatBackupStatusV10,
@@ -1100,6 +1104,8 @@ import {
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
+  epicListCollaboratorsV12,
+  epicListCollaboratorsUpgradeV11ToV12,
   epicListCollaboratorsUpgradeV10ToV11,
   epicListCommentThreadsV10,
   epicListCommentThreadsV11,
@@ -1150,6 +1156,8 @@ import {
   epicSearchArtifactsUpgradeV10ToV11,
   epicRevokeCollaboratorV10,
   epicRevokeCollaboratorV11,
+  epicRevokeCollaboratorV12,
+  epicRevokeCollaboratorUpgradeV11ToV12,
   epicRevokeCollaboratorUpgradeV10ToV11,
   epicChatPublicationStateV10,
   epicAttachEnvironmentUpgradeV10ToV20,
@@ -10240,7 +10248,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listCollaborators": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicListCollaboratorsV10,
@@ -10249,6 +10257,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         1: {
           contract: epicListCollaboratorsV11,
           upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicListCollaboratorsV12,
+          upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -11051,7 +11063,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11061,6 +11073,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicGrantAccessV11,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV10ToV11,
         },
+        2: {
+          contract: epicGrantAccessV12,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11068,7 +11084,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.batchUpdateRoles": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicBatchUpdateRolesV10,
@@ -11078,6 +11094,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicBatchUpdateRolesV11,
           upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV10ToV11,
         },
+        2: {
+          contract: epicBatchUpdateRolesV12,
+          upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11085,7 +11105,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.revokeCollaborator": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicRevokeCollaboratorV10,
@@ -11094,6 +11114,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicRevokeCollaboratorV11,
           upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicRevokeCollaboratorV12,
+          upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

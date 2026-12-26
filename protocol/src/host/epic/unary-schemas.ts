@@ -976,11 +976,18 @@ export const userCollaboratorSchema = lazySchema(() =>
 );
 export type UserCollaborator = z.infer<typeof userCollaboratorSchema>;
 
-export const teamCollaboratorSchema = lazySchema(() =>
+const teamCollaboratorSchemaPre12 = lazySchema(() =>
   z.object({
     teamId: z.string(),
     teamName: z.string(),
     teamMembers: z.array(userCollaboratorSchema),
+  }),
+);
+export const teamCollaboratorSchema = lazySchema(() =>
+  teamCollaboratorSchemaPre12.extend({
+    // An environment host gets no member lookup. Older peers omit the
+    // distinction between a missing lookup and a completed empty list.
+    teamMembersAvailable: z.boolean().optional(),
   }),
 );
 export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
@@ -994,7 +1001,7 @@ export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
  * Owner row from a plain team share - a client never infers it from names
  * or roles.
  */
-export const collaboratorEntrySchema = lazySchema(() =>
+const collaboratorEntrySchemaPre12 = lazySchema(() =>
   z.object({
     role: LatestPermissionRoleSchema,
     accessType: accessTypeSchema,
@@ -1002,6 +1009,11 @@ export const collaboratorEntrySchema = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
+  }),
+);
+export const collaboratorEntrySchema = lazySchema(() =>
+  collaboratorEntrySchemaPre12.extend({
     team: teamCollaboratorSchema.nullable().optional(),
   }),
 );
@@ -1020,7 +1032,7 @@ export const collaboratorEntrySchemaPre11 = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
-    team: teamCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
   }),
 );
 export type CollaboratorEntryPre11 = z.infer<
@@ -1035,6 +1047,13 @@ export const listEpicCollaboratorsRequestSchema = lazySchema(() =>
 export type ListEpicCollaboratorsRequest = z.infer<
   typeof listEpicCollaboratorsRequestSchema
 >;
+
+export const listEpicCollaboratorsResponseSchemaPre12 = lazySchema(() =>
+  z.object({
+    collaborators: z.array(collaboratorEntrySchemaPre12),
+    collaboratorsAvailable: z.boolean(),
+  }),
+);
 
 export const listEpicCollaboratorsResponseSchema = lazySchema(() =>
   z.object({
