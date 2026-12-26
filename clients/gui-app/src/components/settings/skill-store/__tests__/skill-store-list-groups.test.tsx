@@ -23,7 +23,6 @@ import {
   WORLD_NAMES,
   box,
   chips,
-  columnHead,
   groupBy,
   heading,
   hotfixBot,
@@ -32,7 +31,9 @@ import {
   searchBox,
   showsRows,
   skill,
+  sortBy,
   sortOf,
+  sortedBy,
   table,
   world,
 } from "./skill-store-list-test-support";
@@ -234,7 +235,7 @@ describe("what was set on the list", () => {
     shell.environmentId = null;
     const user = userEvent.setup();
     await findListRow("gamma");
-    await user.click(columnHead("Skill"));
+    await sortBy(user, "Name");
     await groupBy(user, "Who gets it");
     const filter = await openFilter(user);
     await user.click(box(filter, "Release 2.1"));
@@ -245,7 +246,7 @@ describe("what was set on the list", () => {
     await user.click(screen.getByRole("tab", { name: "History" }));
     await user.click(screen.getByRole("tab", { name: "Shared" }));
 
-    expect(sortOf("Skill")).toBe("ascending");
+    expect([sortedBy(), sortOf("Skill")]).toEqual(["Name", "ascending"]);
     expect(chips()).toEqual(["Release 2.1"]);
     expect(headingIsOpen("Release 2.1")).toBe(false);
 
@@ -254,7 +255,7 @@ describe("what was set on the list", () => {
     });
 
     await findListRow("personal-one");
-    expect(sortOf("Skill")).toBe("none");
+    expect([sortedBy(), sortOf("Skill")]).toEqual(["Last changed", "none"]);
     expect(chips()).toEqual([]);
   });
 });

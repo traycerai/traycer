@@ -33,6 +33,9 @@ import {
   searchBox,
   showsRows,
   showsRowsInOrder,
+  sortBy,
+  sortedBy,
+  sortsOffered,
   sortOf,
   table,
   world,
@@ -136,6 +139,14 @@ describe("a bot's table", () => {
       "On or off, and delete",
     ]);
     expect(sortOf("Inherited from")).toBe("ascending");
+    expect(sortedBy()).toBe("Inherited from");
+    expect(await sortsOffered(user)).toEqual([
+      "Inherited from",
+      "Last changed",
+      "Name",
+      "Source",
+      "Mode",
+    ]);
     expect(screen.getByText("4 skills")).toBeTruthy();
 
     // A row says where it comes from twice: what shows, then what the tooltip
@@ -158,6 +169,19 @@ describe("a bot's table", () => {
     await user.click(columnHead("Inherited from"));
     await showsRowsInOrder("beta", "gamma", "alpha", "delta");
     expect(sortOf("Inherited from")).toBe("descending");
+    expect(sortedBy()).toBe("Inherited from");
+
+    await sortBy(user, "Last changed");
+    await showsRowsInOrder("gamma", "alpha", "delta", "beta");
+    expect(sortOf("Inherited from")).toBe("none");
+    // A head's third press goes back to how a bot's table opens.
+    for (const press of ["its own order", "turned round", "as it opened"]) {
+      await user.click(columnHead("Skill"));
+      expect([press, sortedBy()]).toEqual([
+        press,
+        press === "as it opened" ? "Inherited from" : "Name",
+      ]);
+    }
   });
 
   it("filters and groups by where each comes from, with the environment and everyone folded unless ticked", async () => {
