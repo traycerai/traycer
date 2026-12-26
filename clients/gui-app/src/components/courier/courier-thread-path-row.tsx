@@ -44,9 +44,9 @@ interface PathPress {
  * The line over a thread started from another thread: its bot, "•••" for the
  * threads between the bot and the one it came from, that thread, then this
  * one. The bot opens as the header's bot button opens it, and a thread as its
- * Bots list row opens it. An archived or set-aside thread is named and opens
- * nothing. `current` is this thread's mark and title; `trailing` is what the
- * line holds after them, its deleted-message note.
+ * Bots list row opens it, an archived one included. A set-aside thread is
+ * named and opens nothing. `current` is this thread's mark and title;
+ * `trailing` is what the line holds after them, its deleted-message note.
  *
  * The labels take the room left by the marks, chevrons and "•••": the bot's
  * name takes at most two fifths of the path; while this thread is named, the
@@ -160,8 +160,8 @@ function PathBot(props: {
 
 /**
  * The thread this one was started from: a button that opens it, or its name
- * alone, dimmed, when it is archived or set aside. `capped` while this thread
- * is named after it; otherwise it takes the rest of the line.
+ * alone, dimmed, when it is set aside or still being converted. `capped` while
+ * this thread is named after it; otherwise it takes the rest of the line.
  */
 function PathSource(props: {
   readonly press: PathPress;
@@ -244,8 +244,8 @@ function PathCurrent(props: { readonly title: string }): ReactNode {
 
 /**
  * "•••", whose menu lists the threads between the bot and the source, oldest
- * first, each by its full title. An archived or set-aside one is listed and
- * cannot be chosen. After a thread opens, its tab keeps the focus.
+ * first, each by its full title. A set-aside one is listed and cannot be
+ * chosen. After a thread opens, its tab keeps the focus.
  *
  * The menu is its tile's: when the tile stops showing, as when another tab
  * comes to the front, the menu is mounted afresh and closed, so it never
@@ -342,13 +342,12 @@ function directionAt(element: HTMLElement | null): "ltr" | "rtl" {
 }
 
 /**
- * Why a thread of the path opens nothing, as it is read out: archived, still
- * being converted by its host, or set aside; `null` for a thread that opens
+ * Why a thread of the path opens nothing, as it is read out: still being
+ * converted by its host, or set aside; `null` for a thread that opens
  * as its Bots list row does ({@link taskRowChatOpens}).
  */
 function closedWhy(thread: TaskChatRow, powers: ChatPowers): string | null {
   if (taskRowChatOpens(thread, powers)) return null;
-  if (thread.archivedAt !== null) return ", archived";
   if (thread.pendingMove) return `, ${CHAT_POWERS_ROW_LINE.unknown}`;
   return `, ${CHAT_POWERS_ROW_LINE["set-aside"]}`;
 }

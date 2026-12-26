@@ -11,6 +11,7 @@ import { DICTATION_ACTION_ID } from "@/hooks/composer/use-dictation-hotkey";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import { SPEECH_MODEL_INSUFFICIENT_DISK_MESSAGE } from "@traycer/protocol/host/speech/schemas";
 import type { VoiceDictationState } from "@/hooks/composer/use-voice-dictation";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import {
   useLayoutRegion,
   useRegionGhost,
@@ -65,6 +66,8 @@ export function ComposerMicButton({
   const isRecording = state === "recording";
   const label = labelFor(state);
   const micShown = useMicDrawn();
+  // One microphone: a call has it until it ends.
+  const onCall = useVoiceSessionStore((voice) => voice.phase !== "idle");
   // Surface the (live, rebindable) shortcut in the tooltip when idle so it's
   // discoverable; omit it where the action is unbound, or where shortcut hints
   // are suppressed - the tooltip then carries the plain action label.
@@ -90,6 +93,7 @@ export function ComposerMicButton({
       <ToolbarIconButton
         aria-label={label}
         aria-pressed={isRecording}
+        disabled={onCall}
         onClick={onToggle}
         className={cn(
           // Recording keeps its border whichever toolbar chrome is active
