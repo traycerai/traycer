@@ -158,7 +158,7 @@ interface HeldChat {
   readonly readAt: number;
 }
 
-type StretchTarget =
+export type StretchTarget =
   | { readonly kind: "head" }
   | { readonly kind: "first" }
   | { readonly kind: "around"; readonly place: StretchPlace };
@@ -247,7 +247,7 @@ export function withPage(
     : withSidePage(stretch, read.purpose, page, view);
 }
 
-/** The read's purpose stays failed, and is not offered, until `withRetry`. */
+/** The read's purpose stays failed, and is not offered, until a retry. */
 export function withReadFailed(
   stretch: HeldStretch,
   read: StretchRead,
@@ -267,6 +267,13 @@ export function withRetry(stretch: HeldStretch): HeldStretch {
   return withInner(stretch, {
     failed: { older: false, newer: false, chats: false },
   });
+}
+
+/** `withRetry` for the `chats` read alone. */
+export function withChatsRetry(stretch: HeldStretch): HeldStretch {
+  const { failed } = stretch[inner];
+  if (stretch.restart || !failed.chats) return stretch;
+  return withInner(stretch, { failed: { ...failed, chats: false } });
 }
 
 /**
@@ -317,11 +324,13 @@ export function stretchIndexAt(
   return lastIndexAt(stretch.rows, place);
 }
 
+export type StretchState = "ready" | "outside" | "failed" | "loading";
+
 /** `outside` wins over `ready`: beyond an edge, the position's own row is not held. */
 export function stretchState(
   stretch: HeldStretch,
   view: StretchView,
-): "ready" | "outside" | "failed" | "loading" {
+): StretchState {
   if (view.position !== null && sideBeyond(stretch, view.position) !== null) {
     return "outside";
   }
@@ -358,11 +367,11 @@ function withEdge(
     : { ...stretch, newer: edge };
 }
 
-function placeOf(row: StretchRow): StretchPlace {
+export function placeOfStretchRow(row: StretchRow): StretchPlace {
   return { capturedAt: row.timestamp, eventId: row.eventId };
 }
 
-function comparePlaces(a: StretchPlace, b: StretchPlace): number {
+export function compareStretchPlaces(a: StretchPlace, b: StretchPlace): number {
   if (a.capturedAt !== b.capturedAt) return a.capturedAt - b.capturedAt;
   if (a.eventId === b.eventId) return 0;
   return a.eventId < b.eventId ? -1 : 1;
@@ -376,14 +385,15 @@ function lastIndexAt(
   let high = rows.length;
   while (low < high) {
     const middle = (low + high) >>> 1;
-    if (comparePlaces(placeOf(rows[middle]), place) <= 0) low = middle + 1;
+    if (compareStretchPlaces(placeOfStretchRow(rows[middle]), place) <= 0)
+      low = middle + 1;
     else high = middle;
   }
   return low - 1;
 }
 
 function holds(rows: ReadonlyArray<StretchRow>, row: StretchRow): boolean {
-  const at = lastIndexAt(rows, placeOf(row));
+  const at = lastIndexAt(rows, placeOfStretchRow(row));
   return at >= 0 && rows[at].eventId === row.eventId;
 }
 
@@ -398,7 +408,7 @@ function withRowsSlotted(
   let slotted: StretchRow[] | null = null;
   for (const row of added) {
     const current = slotted ?? rows;
-    const at = lastIndexAt(current, placeOf(row));
+    const at = lastIndexAt(current, placeOfStretchRow(row));
     const isHeld = at >= 0 && current[at].eventId === row.eventId;
     if (isHeld && !(isLiveOnly(current[at]) && !isLiveOnly(row))) continue;
     slotted ??= [...rows];
@@ -432,14 +442,14 @@ function sideBeyond(
   if (
     older.kind === "more" &&
     older.from !== null &&
-    comparePlaces(place, older.from) < 0
+    compareStretchPlaces(place, older.from) < 0
   ) {
     return "older";
   }
   if (
     newer.kind === "more" &&
     newer.from !== null &&
-    comparePlaces(place, newer.from) > 0
+    compareStretchPlaces(place, newer.from) > 0
   ) {
     return "newer";
   }
@@ -458,7 +468,7 @@ function heldAround(
   const last = rows.length - 1;
   if (position === null) return { older: Math.max(last, 0), newer: 0 };
   const at = lastIndexAt(rows, position);
-  const isHeld = at >= 0 && isSamePlace(placeOf(rows[at]), position);
+  const isHeld = at >= 0 && isSamePlace(placeOfStretchRow(rows[at]), position);
   return { older: isHeld ? at : at + 1, newer: last - at };
 }
 
@@ -512,7 +522,7 @@ function chatsRead(
   return {
     purpose: "chats",
     direction: "after",
-    cursor: placeOf(oldest),
+    cursor: placeOfStretchRow(oldest),
     includeCursor: true,
     maxRows: PAGE_ROWS,
   };
@@ -520,7 +530,7 @@ function chatsRead(
 
 function isSamePlace(a: StretchPlace | null, b: StretchPlace | null): boolean {
   if (a === null || b === null) return a === b;
-  return comparePlaces(a, b) === 0;
+  return compareStretchPlaces(a, b) === 0;
 }
 
 function isSameRead(a: StretchRead, b: StretchRead): boolean {
@@ -553,8 +563,8 @@ function isFurther(read: StretchRead, next: StretchPlace | null): boolean {
   if (next === null || read.cursor === null) return true;
   const step =
     read.direction === "after"
-      ? comparePlaces(next, read.cursor)
-      : comparePlaces(read.cursor, next);
+      ? compareStretchPlaces(next, read.cursor)
+      : compareStretchPlaces(read.cursor, next);
   return read.includeCursor ? step >= 0 : step > 0;
 }
 
@@ -596,7 +606,7 @@ function withChatsPage(
   const covered = taken.rows.filter(
     (row) =>
       isLiveOnly(row) &&
-      isWithin(placeOf(row), read.cursor, page.next) &&
+      isWithin(placeOfStretchRow(row), read.cursor, page.next) &&
       (row.ingestVersion <= page.readAt || holds(heldAtStart, row)),
   );
   if (covered.length === 0) return taken;
@@ -615,8 +625,8 @@ function isWithin(
   last: StretchPlace | null,
 ): boolean {
   return (
-    (first === null || comparePlaces(place, first) >= 0) &&
-    (last === null || comparePlaces(place, last) <= 0)
+    (first === null || compareStretchPlaces(place, first) >= 0) &&
+    (last === null || compareStretchPlaces(place, last) <= 0)
   );
 }
 
@@ -627,7 +637,7 @@ function withPageTaken(
   view: StretchView,
 ): HeldStretch {
   const inside = rowsFrom(page.rows, stretch[inner].deletedBelow).filter(
-    (row) => sideBeyond(stretch, placeOf(row)) === null,
+    (row) => sideBeyond(stretch, placeOfStretchRow(row)) === null,
   );
   const taken = withInner(
     { ...stretch, rows: withRowsSlotted(stretch.rows, inside) },
@@ -654,7 +664,7 @@ function withRowsReceived(
   const aside: StretchRow[] = [];
   let { droppedVersion } = stretch[inner];
   for (const row of rowsFrom(rows, deletedBelow)) {
-    const beyond = sideBeyond(stretch, placeOf(row));
+    const beyond = sideBeyond(stretch, placeOfStretchRow(row));
     if (taskId === null || (beyond !== null && inFlight[beyond] !== null)) {
       aside.push(row);
     } else if (beyond === null) {
@@ -746,7 +756,7 @@ function withSideLetGo(
   return withInner(
     withEdge({ ...stretch, rows: kept }, side, {
       kind: "more",
-      from: placeOf(outermost),
+      from: placeOfStretchRow(outermost),
     }),
     { droppedVersion },
   );

@@ -5,6 +5,7 @@ import {
   stretchIndexAt,
   stretchReads,
   stretchState,
+  withChatsRetry,
   withDeletedBelow,
   withLiveRows,
   withPage,
@@ -21,6 +22,12 @@ import {
   type StretchSide,
   type StretchView,
 } from "@/lib/comm-graph/held-stretch";
+import {
+  at,
+  live,
+  page,
+  paged,
+} from "@/lib/comm-graph/__tests__/held-stretch-fixture";
 import { mulberry32 } from "@/lib/soundtrack/__tests__/fakes";
 import type { RandomSource } from "@/lib/soundtrack/scheduler";
 
@@ -28,57 +35,8 @@ type Purpose = StretchRead["purpose"];
 
 const END: StretchEdge = { kind: "end" };
 
-function at(capturedAt: number, eventId: string): StretchPlace {
-  return { capturedAt, eventId };
-}
-
 function more(capturedAt: number, eventId: string): StretchEdge {
   return { kind: "more", from: at(capturedAt, eventId) };
-}
-
-/** A row as the live feed delivers it. */
-function live(
-  eventId: string,
-  capturedAt: number,
-  ingestVersion: number,
-): StretchRow {
-  return {
-    hostId: "host-a",
-    id: ingestVersion,
-    eventId,
-    ingestVersion,
-    timestamp: capturedAt,
-    kind: "a2a_message",
-    senderAgentId: "k-sender",
-    receiverAgentId: "k-receiver",
-    responseId: null,
-    inReplyTo: null,
-    expectReply: false,
-    messageText: null,
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-    peerEnd: undefined,
-  };
-}
-
-/** The same row as a page brings it. */
-function paged(
-  eventId: string,
-  capturedAt: number,
-  ingestVersion: number,
-): StretchRow {
-  return { ...live(eventId, capturedAt, ingestVersion), peerEnd: null };
-}
-
-function page(
-  rows: ReadonlyArray<StretchRow>,
-  next: StretchPlace | null,
-  readAt: number,
-): StretchPage {
-  return { taskId: "task", rows, next, readAt, chats: [] };
 }
 
 function view(change: Partial<StretchView>): StretchView {
@@ -1907,5 +1865,28 @@ describe("against a plain model of the feed", () => {
     expect(tally.chatsCovered).toBeGreaterThan(50);
     expect(tally.chatsMissed).toBeGreaterThan(50);
     expect(tally.movedUnder).toBeGreaterThan(0);
+  });
+});
+
+describe("withChatsRetry", () => {
+  it("leaves a failed side failed, the same stretch without a failed chats read", () => {
+    const { stretch, read } = start(openStretch({ kind: "head" }), "older");
+    const failed = withReadFailed(stretch, read);
+
+    expect(withChatsRetry(failed)).toBe(failed);
+  });
+
+  it("offers a failed chats read again, and no failed side", () => {
+    const unnamed = { ...live("e", 50, 5), senderAgentId: "stranger" };
+    const held = withLiveRows(heldFromB(), [unnamed], HUNGRY);
+    const older = start(held, "older");
+    const chats = start(older.stretch, "chats");
+    const failed = withReadFailed(
+      withReadFailed(chats.stretch, older.read),
+      chats.read,
+    );
+    expect(purposes(failed, HUNGRY)).toEqual([]);
+
+    expect(purposes(withChatsRetry(failed), HUNGRY)).toEqual(["chats"]);
   });
 });
