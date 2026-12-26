@@ -35,6 +35,8 @@ import {
   IN_USE_LIST,
   mountBotTask,
   nameOnly,
+  REVIEWER_ROWS,
+  reviewerServer,
   rulesQueryClient,
   unaskedPress,
   webhookRule,
@@ -222,6 +224,16 @@ function removedRows(group: "Channels" | "Triggers"): string[] {
 }
 
 describe("<DeleteBotDialog /> what goes with the bot", () => {
+  it("lists a bot's GitHub triggers, and no name it answers to there", async () => {
+    mountDialog([BOT], reviewerServer(), () => undefined);
+    await screen.findByText("Repo One · New pull requests");
+    await screen.findByText("Repo One · New issues");
+    await screen.findByText("Repo One · Failed check suites");
+    expect(removedRows("Triggers").sort()).toEqual(REVIEWER_ROWS);
+    expect(screen.queryByRole("list", { name: "Channels" })).toBeNull();
+    expect(screen.queryByText(/Comment naming the bot|@traycerai/u)).toBeNull();
+  });
+
   it("counts its thread and its worker, and lists what is removed", async () => {
     mountDialog(
       [BOT, THREAD, WORKER],

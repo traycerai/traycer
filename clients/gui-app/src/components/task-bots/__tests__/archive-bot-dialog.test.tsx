@@ -48,6 +48,8 @@ import {
   mountBotTask,
   nameOnly,
   removedItems,
+  REVIEWER_ROWS,
+  reviewerServer,
   rulesQueryClient,
   unaskedPress,
   webhookRule,
@@ -360,6 +362,22 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     expect(server.removals()).toEqual([]);
   });
 
+  it("takes a bot's GitHub triggers and leaves the repository it answers in", async () => {
+    const server = reviewerServer();
+    const { onArchived } = mountDialog(server, []);
+    await screen.findByText("Repo One · New pull requests");
+    await screen.findByText("Repo One · New issues");
+    await screen.findByText("Repo One · Failed check suites");
+    expect(removedRows("Triggers").sort()).toEqual(REVIEWER_ROWS);
+    expect(screen.queryByRole("list", { name: "Channels" })).toBeNull();
+    expect(screen.queryByText(/Comment naming the bot|@traycerai/u)).toBeNull();
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, server.rules)]),
+    );
+  });
+
   it("lists and removes a name that has no rule", async () => {
     const { server, onArchived } = mountDialog(
       createRulesServer([nameOnly("releasebot")]),
@@ -559,33 +577,48 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     ]);
   });
 
-  it("names a rule's mention beside the events it also listens to", async () => {
-    const server = createRulesServer([githubRule("g1", "Pushes")]);
-    server.descriptors = {
-      providers: [
-        {
-          provider: "github",
-          bindingSchema: PUSH_WITH_MENTION_DESCRIPTOR,
-          installs: [{ installKey: "G1", accountDisplayName: null }],
-        },
-      ],
-    };
-    server.places = [{ key: "repo:1", label: "Repo One" }];
-    server.bindings = [
-      {
-        ...GITHUB_ROW,
-        triggers: [
-          { kind: "push", parameters: { branch: "main" } },
-          { kind: "mention", parameters: {} },
+  it.each([
+    {
+      provider: "github" as const,
+      says: "leaves out the mention",
+      row: "GitHubRepo One · Push · Branch: main",
+    },
+    {
+      provider: "gitlab" as const,
+      says: "names the mention",
+      row: "GitLabRepo One · Push · Branch: mainMention",
+    },
+  ])(
+    "$says of a $provider rule beside the events it also listens to",
+    async ({ provider, row }) => {
+      const server = createRulesServer([
+        { ...githubRule("g1", "Pushes"), provider },
+      ]);
+      server.descriptors = {
+        providers: [
+          {
+            provider,
+            bindingSchema: PUSH_WITH_MENTION_DESCRIPTOR,
+            installs: [{ installKey: "G1", accountDisplayName: null }],
+          },
         ],
-      },
-    ];
-    mountDialog(server, []);
-    await screen.findByText("Repo One · Push · Branch: main");
-    expect(removedRows("Triggers")).toEqual([
-      "GitHubRepo One · Push · Branch: mainMention",
-    ]);
-  });
+      };
+      server.places = [{ key: "repo:1", label: "Repo One" }];
+      server.bindings = [
+        {
+          ...GITHUB_ROW,
+          provider,
+          triggers: [
+            { kind: "push", parameters: { branch: "main" } },
+            { kind: "mention", parameters: {} },
+          ],
+        },
+      ];
+      mountDialog(server, []);
+      await screen.findByText("Repo One · Push · Branch: main");
+      expect(removedRows("Triggers")).toEqual([row]);
+    },
+  );
 
   it("shows the server's name where the trigger's binding can't be read", async () => {
     const server = sentryServer([SENTRY_ITEM]);
@@ -595,10 +628,10 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     expect(removedRows("Triggers")).toEqual(["SentrySentry issues"]);
   });
 
-  it("draws a GitHub name chosen for two places once, and removes both", async () => {
+  it("draws a GitLab name chosen for two places once, and removes both", async () => {
     const places: ConnectorInUseItem[] = ["c1", "c2"].map((bindingId) => ({
       botChatId: BOT_ID,
-      provider: "github",
+      provider: "gitlab",
       bindingId,
       name: "Release helper",
       kind: "channel",
@@ -606,7 +639,7 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     const server = createRulesServer(places);
     server.mentions = [
       {
-        provider: "github",
+        provider: "gitlab",
         state: "everywhere",
         scopes: [],
         names: [
@@ -617,7 +650,7 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     const { onArchived } = mountDialog(server, []);
     await screen.findByText("@traycerai release helper");
     expect(removedRows("Channels")).toEqual([
-      "GitHub@traycerai release helper",
+      "GitLab@traycerai release helper",
     ]);
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());

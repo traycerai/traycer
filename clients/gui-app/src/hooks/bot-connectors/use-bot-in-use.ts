@@ -25,9 +25,9 @@ import {
 import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
 
 /**
- * `GET /api/connector-bindings/in-use`: what services keep in this bot, which
- * goes with it when it is archived or deleted. Asked anew each time a window
- * that lists it opens: what it lists is what it removes.
+ * `GET /api/connector-bindings/in-use`: what goes out of this bot when it is
+ * archived or deleted. Asked anew each time a window that lists it opens: what
+ * it lists is what it removes.
  */
 export function useBotInUseQuery(
   bot: ConnectorBotKey | null,

@@ -27,7 +27,7 @@ const DOCS = "bot-docs";
 const REMOVED = [
   "Removed for good",
   ...["Channels", "Slack", "@Incident triage"],
-  ...["GitHub", "@traycerai Incident triage"],
+  ...["GitLab", "@traycerai Incident triage"],
   ...["Triggers", "Sentry", "All projects · Issue created · All levels"],
   ...["Sentry", "checkout-web · Issue created · Fatal"],
 ];

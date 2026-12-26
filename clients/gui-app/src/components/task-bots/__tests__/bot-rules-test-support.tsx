@@ -35,6 +35,8 @@ import {
 } from "@traycer/protocol/host/index";
 import {
   FakeClient,
+  GITHUB_EVENTS,
+  GITHUB_ROW,
   stored,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
@@ -96,6 +98,55 @@ export function githubRule(
     kind: "trigger",
   };
 }
+
+/**
+ * A bot called Reviewer that answers on GitHub in one repository and has three
+ * triggers there. The server lists the triggers alone: the choice of
+ * repository stays with an archived bot.
+ */
+export function reviewerServer(): RulesServer {
+  const triggers = [
+    { id: "g1", kind: "pull_request_opened" },
+    { id: "g2", kind: "issue_opened" },
+    { id: "g3", kind: "check_suite_failed" },
+  ];
+  const server = createRulesServer(
+    triggers.map(({ id, kind }) => githubRule(id, kind)),
+  );
+  server.bindings = [...triggers, { id: "choice", kind: "comment" }].map(
+    ({ id, kind }) => ({
+      ...GITHUB_ROW,
+      id,
+      triggers: [{ kind, parameters: {} }],
+    }),
+  );
+  server.descriptors = {
+    providers: [
+      {
+        provider: "github",
+        bindingSchema: GITHUB_EVENTS,
+        installs: [{ installKey: "G1", accountDisplayName: null }],
+      },
+    ],
+  };
+  server.places = [{ key: "repo:1", label: "Repo One" }];
+  server.mentions = [
+    {
+      provider: "github",
+      state: "narrowed",
+      scopes: [{ installKey: "G1", scopeKey: "repo:1" }],
+      names: [{ installKey: "G1", scopeKey: null, mentionName: "reviewer" }],
+    },
+  ];
+  return server;
+}
+
+/** The lines of {@link reviewerServer}'s triggers, in any order. */
+export const REVIEWER_ROWS = [
+  "GitHubRepo One · Failed check suites",
+  "GitHubRepo One · New issues",
+  "GitHubRepo One · New pull requests",
+];
 
 /** A name another service's members reach the bot by: it has no rule. */
 export function nameOnly(name: string): ConnectorInUseItem {
