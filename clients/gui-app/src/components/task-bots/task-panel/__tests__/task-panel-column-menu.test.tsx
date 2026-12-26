@@ -509,7 +509,7 @@ describe("the assistant's menu", () => {
       within(menu).getByRole("menuitem", { name: "Edit bot" }),
     ).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "Skills" })).toBeTruthy();
-    expect(within(menu).getByTestId("epic-usage-menu-item")).toBeTruthy();
+    expect(within(menu).getByTestId("task-dashboard-menu-item")).toBeTruthy();
     expect(within(menu).queryByTestId("epic-sweep-menu-item")).toBeNull();
   });
 
