@@ -17,12 +17,17 @@ import {
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
-import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
+import {
+  useIndexPagePlacement,
+  type PagePlacement,
+} from "@/hooks/epic/use-index-artifact-content";
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -38,6 +43,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
 import { HtmlArtifactLinks } from "../html-artifact-links";
 
@@ -243,9 +249,8 @@ async function confirmedSession(): Promise<string> {
   });
 }
 
-/** A placement that holds as `holds` says, and retires nothing on its own. */
 function placementHolding(holds: () => boolean): PagePlacement {
-  return { holds, retireOnLoss: (signal) => signal };
+  return { holds };
 }
 
 /** While set, a path ask waits here before the client sends it, as a queued one does. */
@@ -590,7 +595,7 @@ describe("a link in an html artifact page, on a task read through the index lane
       expectNoLegacyRead();
     });
 
-    it("opens nothing, and reports nothing, from an answer that arrives after the page stopped being current", async () => {
+    it("reports a link, and opens nothing from its answer, that arrives after the page stopped being current", async () => {
       let placed = true;
       answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
       const held = rig.questions.holdNext("resolvePaths");
@@ -618,34 +623,7 @@ describe("a link in an html artifact page, on a task read through the index lane
       });
 
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
-    });
-
-    it("sends no ask and opens nothing for a link whose page lost its placement before the ask went out", async () => {
-      const lost = new AbortController();
-      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
-      await mountWith({
-        ...FIRST_PAGE,
-        pagePlacement: {
-          holds: () => true,
-          retireOnLoss: (signal) => AbortSignal.any([signal, lost.signal]),
-        },
-      });
-
-      const release = Promise.withResolvers<void>();
-      dispatchHold.gate = release.promise;
-      click(SIBLING_LINK);
-      lost.abort();
-      release.resolve();
-      await act(async () => {
-        await waitFor(() => {
-          expect(rig.queryClient.isFetching()).toBe(0);
-        });
-      });
-
-      expect(asked()).toEqual([]);
-      expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
     });
 
     describe("a rooted link, which names the same place from any folder", () => {
@@ -691,23 +669,6 @@ describe("a link in an html artifact page, on a task read through the index lane
 
         await openedOnce();
         expect(openedNode()).toMatchObject({ id: "held-top" });
-      });
-
-      it("asks and opens though the placement's signal was ended before the ask", async () => {
-        answerPaths({ [TOP]: pageArtifact("top-html", "html") });
-        await mountWith({
-          ...FIRST_PAGE,
-          pagePlacement: {
-            holds: () => true,
-            retireOnLoss: () => AbortSignal.abort(),
-          },
-        });
-
-        click(ROOTED);
-
-        await openedOnce();
-        expect(openedNode()).toMatchObject({ id: "top-html" });
-        expect(asked()).toEqual([askedFor(TOP)]);
       });
 
       it("opens nothing for a click whose document has ended", async () => {
@@ -869,16 +830,18 @@ describe("a link in an html artifact page, on a task read through the index lane
       expect(spies.toast).not.toHaveBeenCalled();
     });
 
-    it("opens nothing from it once the index loses its confirmation, and opens a fresh click under the new one", async () => {
+    it("reports the click as the index loses its confirmation, opens nothing from it, and opens a fresh click under the new one", async () => {
       const { release } = await clickHeld();
 
       act(() => {
         rig.lane.setIndexConfirmed(false);
       });
+      const atHold = spies.toast.mock.calls.length;
       await release();
 
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+      expect(atHold).toBe(1);
 
       act(() => {
         rig.lane.setIndexConfirmed(true);
@@ -891,4 +854,228 @@ describe("a link in an html artifact page, on a task read through the index lane
       expectNoLegacyRead();
     });
   });
+
+  describe.each(["html", "canvas"] as const)(
+    "a %s page, placed by its own artifact's pin",
+    (kind) => {
+      const PAGE_ID = "b";
+      const ROOTED = "/research/top/";
+
+      /** The page's artifact, in the folder `folder`. */
+      function pageIn(folder: string): FakeIndexEntry {
+        const page = entryOf(PAGE_ID, { kind, parentId: folder });
+        return { ...page, artifact: { ...page.artifact, layout: "folder" } };
+      }
+
+      /** As the artifact's tile does: it holds the pin its page is placed by. */
+      function PlacedPage(props: { readonly visible: boolean }): ReactNode {
+        useArtifactPin(PAGE_ID, "content");
+        const pagePlacement = useIndexPagePlacement(PAGE_ID, {
+          treePath: "a/b",
+        });
+        return (
+          <Page
+            {...FIRST_PAGE}
+            visible={props.visible}
+            pagePlacement={pagePlacement}
+          />
+        );
+      }
+
+      const placed = (visible: boolean): ReactNode => (
+        <WhenSessionOpen>
+          <PlacedPage visible={visible} />
+        </WhenSessionOpen>
+      );
+
+      function taskSession() {
+        const session =
+          getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+        if (session === null) throw new Error("the task has no index session");
+        return session;
+      }
+
+      async function placementAnswered(): Promise<void> {
+        await waitFor(() => {
+          expect(taskSession().pinAnswerConfirmed(PAGE_ID)).toBe(true);
+        });
+      }
+
+      async function mountPlaced(): Promise<RenderResult> {
+        rig.lane.upsert([entryOf("a", {}), entryOf("a2", {}), pageIn("a")]);
+        answerPaths({
+          [SIBLING]: pageArtifact("sibling-page", kind),
+          "research/top": pageArtifact("top-page", kind),
+        });
+        const view = render(placed(true), { wrapper: rig.Wrapper });
+        await confirmedSession();
+        await placementAnswered();
+        await waitFor(() => {
+          expect(frame.open).not.toBeNull();
+        });
+        return view;
+      }
+
+      function setConfirmed(confirmed: boolean): void {
+        act(() => {
+          rig.lane.setIndexConfirmed(confirmed);
+        });
+      }
+
+      async function idle(): Promise<void> {
+        await act(async () => {
+          await waitFor(() => {
+            expect(rig.queryClient.isFetching()).toBe(0);
+          });
+        });
+      }
+
+      function expectReportedOnce(reportsAtLoss: number): void {
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+        expect(reportsAtLoss).toBe(1);
+        expectNoLegacyRead();
+      }
+
+      it("opens a relative link from the folder the page is in", async () => {
+        await mountPlaced();
+
+        click(SIBLING_LINK);
+
+        await openedOnce();
+        expect(openedNode()).toMatchObject({ id: "sibling-page", type: kind });
+        expect(asked()).toEqual([askedFor(SIBLING)]);
+        expect(spies.toast).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        { link: "relative", href: SIBLING_LINK },
+        { link: "rooted", href: ROOTED },
+      ])(
+        "reports a $link link clicked in a hold at once, and asks nothing",
+        async ({ href }) => {
+          await mountPlaced();
+          setConfirmed(false);
+
+          click(href);
+          const atPress = spies.toast.mock.calls.length;
+          setConfirmed(true);
+          await confirmedSession();
+          await idle();
+
+          expectReportedOnce(atPress);
+          expect(asked()).toEqual([]);
+        },
+      );
+
+      it("reports a click as a hold takes its answer, and opens nothing from the answer after the hold", async () => {
+        await mountPlaced();
+        const held = rig.questions.holdNext("resolvePaths");
+        click(SIBLING_LINK);
+        await requestsSeen(1);
+
+        setConfirmed(false);
+        const atHold = spies.toast.mock.calls.length;
+        setConfirmed(true);
+        await confirmedSession();
+        held.release({
+          kind: "answer",
+          paths: [{ path: SIBLING, resolved: pageArtifact("late", kind) }],
+        });
+        await idle();
+
+        expectReportedOnce(atHold);
+        expect(asked()).toEqual([askedFor(SIBLING)]);
+      });
+
+      it("reports a click as its page leaves the folder, sends no ask still to go out, and opens nothing once the page is back", async () => {
+        await mountPlaced();
+        const release = Promise.withResolvers<void>();
+        dispatchHold.gate = release.promise;
+        click(SIBLING_LINK);
+
+        act(() => {
+          rig.lane.upsert([pageIn("a2")]);
+        });
+        const atMove = spies.toast.mock.calls.length;
+        act(() => {
+          rig.lane.upsert([pageIn("a")]);
+        });
+        release.resolve();
+        await idle();
+
+        expectReportedOnce(atMove);
+        expect(asked()).toEqual([]);
+      });
+
+      it("reports a relative link while the page's place has not been answered since a hold, and opens a rooted one", async () => {
+        await mountPlaced();
+        setConfirmed(false);
+        rig.lane.mode = "queued";
+        setConfirmed(true);
+        await confirmedSession();
+        expect(taskSession().pinAnswerConfirmed(PAGE_ID)).toBe(false);
+
+        click(SIBLING_LINK);
+        const atPress = spies.toast.mock.calls.length;
+        await idle();
+        expectReportedOnce(atPress);
+        expect(asked()).toEqual([]);
+
+        click(ROOTED);
+        await openedOnce();
+        expect(openedNode()).toMatchObject({ id: "top-page" });
+
+        act(() => {
+          rig.lane.flush();
+        });
+        await placementAnswered();
+        click(SIBLING_LINK);
+        await waitFor(() => {
+          expect(spies.openTile).toHaveBeenCalledTimes(2);
+        });
+        expect(spies.toast).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        {
+          end: "its pane is hidden",
+          leave: (view: RenderResult) => {
+            view.rerender(placed(false));
+          },
+        },
+        {
+          end: "its document ends",
+          leave: () => {
+            frame.document?.abort();
+          },
+        },
+        {
+          end: "its page closes",
+          leave: (view: RenderResult) => {
+            view.unmount();
+          },
+        },
+      ])("says nothing of a hold to a click once $end", async ({ leave }) => {
+        const view = await mountPlaced();
+        const held = rig.questions.holdNext("resolvePaths");
+        click(SIBLING_LINK);
+        await requestsSeen(1);
+
+        leave(view);
+        setConfirmed(false);
+        setConfirmed(true);
+        held.release({
+          kind: "answer",
+          paths: [{ path: SIBLING, resolved: pageArtifact("late", kind) }],
+        });
+        await idle();
+
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.toast).not.toHaveBeenCalled();
+      });
+    },
+  );
 });

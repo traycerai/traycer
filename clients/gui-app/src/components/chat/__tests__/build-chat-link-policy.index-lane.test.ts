@@ -1,9 +1,7 @@
 /**
- * A chat link clicked while a paged task is held, over the real session
- * controller, registry, index lane and projection wait. A workspace probe
- * finds the linked file inside the task's artifact tree, so the click opens
- * its artifact once the task's authority is back. Only the probe and the path
- * lookup are scripted.
+ * A chat link clicked on a paged task that then loses its standing, over the
+ * real session controller, registry and index lane. A workspace probe finds
+ * the linked file inside the task's artifact tree. Only the probe is scripted.
  */
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
@@ -17,13 +15,10 @@ import {
   type Mock,
 } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   buildChatLinkPolicy,
   type ChatLinkPolicyDeps,
 } from "@/components/chat/build-chat-link-policy";
-import type { FetchResolveArtifactByPathArgs } from "@/lib/host/resolve-artifact-by-path";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -38,14 +33,17 @@ import {
   openTestEpicTab,
   setTestArtifactIndexLane,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
   laneArtifactRecord,
   laneTask,
   servePagedTask,
+  silentLaneFactories,
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
@@ -56,36 +54,27 @@ import {
 
 const EPIC_ID = "epic-held-link";
 const HOST_ID = "host-a";
-const PHASES = ["path is resolved", "artifact is awaited"] as const;
 
-const mocks = vi.hoisted(() => ({
-  resolveArtifactByPath:
-    vi.fn<
-      (
-        args: FetchResolveArtifactByPathArgs,
-      ) => Promise<ResolveArtifactByPathResult | null>
-    >(),
+const probe = vi.hoisted(() => ({
+  exists: vi.fn<() => Promise<boolean>>(),
 }));
 
-vi.mock("@/lib/host/resolve-artifact-by-path", () => ({
-  fetchResolveArtifactByPath: mocks.resolveArtifactByPath,
-}));
 vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
-  fetchWorkspaceFileExists: () => Promise.resolve(true),
+  fetchWorkspaceFileExists: probe.exists,
 }));
 
-interface HeldClick {
+interface ProbedClick {
   readonly handle: OpenEpicStoreHandle;
   readonly lane: FakeEpicIndexLane;
   readonly lanes: LaneSessionDriver;
   readonly openTile: Mock<ChatLinkPolicyDeps["openTile"]>;
   readonly onAsyncFailure: Mock<() => void>;
-  /** Answers the path and waits until the click opened or failed. */
-  readonly settle: () => Promise<void>;
+  /** Finds the file, and lets what the click does with it run. */
+  readonly findFile: () => Promise<void>;
 }
 
-/** Opens a paged task, holds it, and clicks the link, up to `phase`. */
-async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
+/** Opens a paged task and clicks the link, up to its workspace probe. */
+async function clickUpToProbe(): Promise<ProbedClick> {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
   setTestArtifactIndexLane({
     streamClientFor: () => lane,
@@ -100,34 +89,20 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
   await waitFor(() => expect(streams).toHaveLength(1));
   const lanes = streams[0];
   act(() => servePagedTask(lanes, lane.authorityEpoch));
-  await waitFor(() =>
-    expect(
-      getEpicSessionController().readArtifactIndexSession(EPIC_ID),
-    ).not.toBeNull(),
-  );
+  const session = await waitFor(() => {
+    const active = getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (active === null || epicIndexConfirmationOf(active) === null)
+      throw new Error("the index is not confirmed");
+    return active;
+  });
   const handle = getOpenEpicRegistry().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not open");
-  act(() =>
-    lanes
-      .statusCallbacks()
-      .onConnectionStatus("reconnecting", null, null, "held"),
-  );
-  expect(handle.store.getState().artifactRecordMode).toBeNull();
 
-  const reply = Promise.withResolvers<ResolveArtifactByPathResult>();
-  const asked = Promise.withResolvers<void>();
-  mocks.resolveArtifactByPath.mockImplementationOnce(() => {
-    asked.resolve();
-    return reply.promise;
-  });
+  const found = Promise.withResolvers<boolean>();
+  probe.exists.mockReturnValue(found.promise);
   const openTile = vi.fn<ChatLinkPolicyDeps["openTile"]>();
   const onAsyncFailure = vi.fn<() => void>();
-  const settled = Promise.withResolvers<void>();
-  openTile.mockImplementation(() => settled.resolve());
-  onAsyncFailure.mockImplementation(() => settled.resolve());
-  const awaited = Promise.withResolvers<void>();
   let pending: (() => void) | null = null;
-  const queryClient = new QueryClient();
   const client = createFileReadHostClient(
     HOST_ID,
     readsOfFiles([]),
@@ -140,8 +115,9 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
     activeHostId: HOST_ID,
     openEpicId: EPIC_ID,
     epicHandle: handle,
-    queryClient,
+    queryClient: new QueryClient(),
     client,
+    indexPathSource: { session, client, hostId: HOST_ID },
     workspaceClient: client,
     computerOutOfReach: false,
     navigate: vi.fn(),
@@ -160,41 +136,34 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
       getPendingProjectedOpenCancel: () => pending,
       setPendingProjectedOpenCancel: (cancel) => {
         pending = cancel;
-        if (cancel !== null) awaited.resolve();
       },
       beginClick: () => 1,
       isCurrent: () => true,
       onAsyncFailure,
     },
   );
-  await asked.promise;
-  const answerPath = (): void =>
-    reply.resolve({ artifactId: "linked", kind: "spec" });
-  if (phase === "artifact is awaited") {
-    act(() => servePagedTask(lanes, lane.authorityEpoch));
-    await waitFor(() =>
-      expect(
-        getEpicSessionController().readArtifactIndexSession(EPIC_ID),
-      ).not.toBeNull(),
-    );
-    answerPath();
-    await awaited.promise;
-  }
-  const settle = (): Promise<void> => {
-    answerPath();
-    return settled.promise;
+  expect(probe.exists).toHaveBeenCalled();
+  expect(onAsyncFailure).not.toHaveBeenCalled();
+  return {
+    handle,
+    lane,
+    lanes,
+    openTile,
+    onAsyncFailure,
+    findFile: () =>
+      act(async () => {
+        found.resolve(true);
+        await found.promise;
+      }),
   };
-  return { handle, lane, lanes, openTile, onAsyncFailure, settle };
 }
-
-const LINKED = entryOf("linked", { kind: "spec", title: "Linked spec" });
 
 beforeEach(() => {
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
   __resetEpicParkingForTests();
   resetFakeDurableStreamTransports();
-  mocks.resolveArtifactByPath.mockReset();
+  probe.exists.mockReset();
   installTestEpicSessionEnvironment(defaultTestEpicSessionEnvironment());
   mountTestSelectionAuthority({
     hosts: [
@@ -212,69 +181,38 @@ afterEach(() => {
   __resetEpicParkingForTests();
 });
 
-describe.each(PHASES)(
-  "a link clicked in a paged hold, while its %s",
-  (phase) => {
-    it("opens once the same authority is back", async () => {
-      const click = await clickInHold(phase);
-      act(() => {
-        click.lane.upsert([LINKED]);
-        servePagedTask(click.lanes, click.lane.authorityEpoch);
-      });
-      await click.settle();
+/** Holds the task's records lane, as a connection that dropped does. */
+function holdRecords({ lanes }: ProbedClick): void {
+  lanes
+    .statusCallbacks()
+    .onConnectionStatus("reconnecting", null, null, "held");
+}
 
-      expect(click.openTile).toHaveBeenCalledOnce();
-      expect(click.openTile.mock.calls[0][0].node).toMatchObject({
-        id: "linked",
-        name: "Linked spec",
-      });
-      expect(click.onAsyncFailure).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      {
-        renewal: "another paged authority",
-        epoch: "epoch-2",
-        begin: ({ lane, lanes }: HeldClick) => {
-          lane.changeAuthorityEpoch("epoch-2");
-          servePagedTask(lanes, "epoch-2");
-        },
+describe("a paged task's link, clicked and then losing its standing while its file is looked for", () => {
+  it.each([
+    {
+      loss: "a hold",
+      lose: holdRecords,
+      stand: ({ lane, lanes }: ProbedClick) =>
+        servePagedTask(lanes, lane.authorityEpoch),
+    },
+    {
+      loss: "another paged authority",
+      lose: (click: ProbedClick) => {
+        holdRecords(click);
+        click.lane.changeAuthorityEpoch("epoch-2");
       },
-      {
-        renewal: "its own authority afresh",
-        epoch: "epoch-1",
-        begin: ({ handle }: HeldClick) => handle.requestFreshSnapshot(),
-      },
-    ])(
-      "opens nothing once the same session loads $renewal in place",
-      async ({ epoch, begin }) => {
-        const click = await clickInHold(phase);
-        act(() => {
-          begin(click);
-          click.lane.upsert([LINKED]);
-        });
-        // The records lane reopens, and is served afresh.
-        await waitFor(() =>
-          expect(click.handle.store.getState().artifactRecordMode).toBeNull(),
-        );
-        act(() => servePagedTask(click.lanes, epoch));
-        expect(click.handle.store.getState().artifactRecordMode).toMatchObject({
-          pair: "state2Index1",
-          authorityEpoch: epoch,
-          replicaGeneration: 1,
-        });
-        expect(getOpenEpicRegistry().peek(EPIC_ID)).toBe(click.handle);
-        await click.settle();
-
-        expect(click.openTile).not.toHaveBeenCalled();
-        expect(click.onAsyncFailure).toHaveBeenCalledOnce();
-      },
-    );
-
-    it("opens nothing once the same session loads another authority's whole list in place", async () => {
-      const click = await clickInHold(phase);
-      act(() =>
-        click.lanes.serve(
+      stand: ({ lanes }: ProbedClick) => servePagedTask(lanes, "epoch-2"),
+    },
+    {
+      loss: "a fresh load of its own authority",
+      lose: ({ handle }: ProbedClick) => handle.requestFreshSnapshot(),
+      stand: ({ lanes }: ProbedClick) => servePagedTask(lanes, "epoch-1"),
+    },
+    {
+      loss: "another authority's whole list",
+      lose: ({ lanes }: ProbedClick) =>
+        lanes.serve(
           laneTask({
             authorityEpoch: "epoch-2",
             artifactRecords: [
@@ -288,34 +226,59 @@ describe.each(PHASES)(
             ],
           }),
         ),
-      );
-      expect(getOpenEpicRegistry().peek(EPIC_ID)).toBe(click.handle);
-      await click.settle();
+      stand: () => undefined,
+    },
+    {
+      loss: "the end of its session",
+      lose: () => __getOpenEpicRegistryForTests().disposeAll(),
+      stand: () => undefined,
+    },
+    {
+      loss: "its session leaving the registry, kept for its unsynced work",
+      lose: () =>
+        __getOpenEpicRegistryForTests().release(EPIC_ID, "keep", {
+          hostStamp: HOST_ID,
+          ownerIdentityKey: "owner",
+          keepsBodyCarrySource: true,
+        }),
+      stand: () => undefined,
+    },
+    {
+      loss: "another session mounted in its place",
+      lose: ({ handle }: ProbedClick) => {
+        const successor = openStoreForTest({
+          epicId: EPIC_ID,
+          userId: null,
+          factories: silentLaneFactories(),
+          writeCommand: null,
+        });
+        expect(
+          getOpenEpicRegistry().replaceMounted(EPIC_ID, handle, successor, {
+            hostStamp: HOST_ID,
+            ownerIdentityKey: null,
+          }),
+        ).toBe(true);
+      },
+      stand: () => undefined,
+    },
+  ])(
+    "fails once, at $loss, and opens nothing after",
+    async ({ lose, stand }) => {
+      const click = await clickUpToProbe();
+
+      let atLoss = 0;
+      act(() => {
+        lose(click);
+        atLoss = click.onAsyncFailure.mock.calls.length;
+      });
+      act(() => {
+        stand(click);
+      });
+      await click.findFile();
 
       expect(click.openTile).not.toHaveBeenCalled();
       expect(click.onAsyncFailure).toHaveBeenCalledOnce();
-    });
-
-    it.each(["disposed", "kept for its unsynced work"] as const)(
-      "opens nothing once its session leaves the registry and is %s",
-      async (fate) => {
-        const click = await clickInHold(phase);
-        act(() => {
-          if (fate === "disposed") __getOpenEpicRegistryForTests().disposeAll();
-          else
-            __getOpenEpicRegistryForTests().release(EPIC_ID, "keep", {
-              hostStamp: HOST_ID,
-              ownerIdentityKey: "owner",
-              keepsBodyCarrySource: true,
-            });
-        });
-        expect(getOpenEpicRegistry().peek(EPIC_ID)).toBeNull();
-        expect(click.handle.store.getState().writeSessionEnded).toBe(true);
-        await click.settle();
-
-        expect(click.openTile).not.toHaveBeenCalled();
-        expect(click.onAsyncFailure).toHaveBeenCalledOnce();
-      },
-    );
-  },
-);
+      expect(atLoss).toBe(1);
+    },
+  );
+});

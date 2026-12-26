@@ -27,6 +27,10 @@ import {
   type IndexArtifactPathSource,
 } from "@/lib/host/resolve-index-artifact-path";
 import {
+  beginPagedLinkClick,
+  type PagedLinkClick,
+} from "@/lib/links/paged-link-click";
+import {
   artifactMountPath,
   parseArtifactAddress,
 } from "@/lib/sandbox/artifact-serving/artifact-address";
@@ -35,6 +39,7 @@ import { classifyHref } from "@/markdown/links/classify-href";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { HtmlArtifactLinkContext } from "./html-artifact-link-context";
 
 /**
@@ -261,10 +266,9 @@ export function HtmlArtifactLinks(props: {
   readonly viewTabId: string | null;
   /**
    * Where the page is held to be, so its relative links resolve against the
-   * folder its artifact is in now: a relative link is opened only while the
-   * page holds it, its request ends the first time it doesn't, and its
-   * destination is taken only while it still does. A rooted link needs no
-   * placement. `null` where the page's place needs no check.
+   * folder its artifact is in now: a click on a relative link ends the first
+   * time the page doesn't hold it. A rooted link needs no placement. `null`
+   * where the page's place needs no check.
    */
   readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
@@ -277,6 +281,7 @@ export function HtmlArtifactLinks(props: {
   if (onLane) {
     return (
       <IndexedTreeLinks
+        handle={epicHandle}
         epicId={props.epicId}
         viewTabId={props.viewTabId}
         source={source}
@@ -348,21 +353,26 @@ function indexedLinkTarget(
   return { layout, placement: target.rooted ? null : pagePlacement };
 }
 
+function reportUnopened(): void {
+  toast("Couldn't open link");
+}
+
+/** The pane a page is shown in, and the last click made there. */
 interface IndexedLinkView {
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly source: IndexArtifactPathSource | null;
-  readonly pagePlacement: PagePlacement | null;
-  pending: AbortController | null;
+  click: PagedLinkClick | null;
 }
 
 function IndexedTreeLinks({
+  handle,
   epicId,
   viewTabId,
   source,
   pagePlacement,
   children,
 }: {
+  readonly handle: OpenEpicStoreHandle;
   readonly epicId: string;
   readonly viewTabId: string;
   /** `null` while the index is withheld. */
@@ -377,19 +387,13 @@ function IndexedTreeLinks({
 
   useLayoutEffect(() => {
     if (!visible) return;
-    const view: IndexedLinkView = {
-      epicId,
-      viewTabId,
-      source,
-      pagePlacement,
-      pending: null,
-    };
+    const view: IndexedLinkView = { epicId, viewTabId, click: null };
     current.current = view;
     return () => {
-      view.pending?.abort();
+      view.click?.drop();
       current.current = null;
     };
-  }, [epicId, viewTabId, source, pagePlacement, visible]);
+  }, [epicId, viewTabId, visible]);
 
   const openPageLink = useCallback(
     (link: SandboxArtifactLink, documentSignal: AbortSignal): void => {
@@ -398,78 +402,71 @@ function IndexedTreeLinks({
         documentSignal.aborted ||
         view === null ||
         view.epicId !== epicId ||
-        view.viewTabId !== viewTabId ||
-        view.source !== source ||
-        view.pagePlacement !== pagePlacement
+        view.viewTabId !== viewTabId
       ) {
         return;
       }
-      view.pending?.abort();
-      view.pending = null;
+      view.click?.drop();
+      const click = beginPagedLinkClick({
+        handle,
+        session: source?.session ?? null,
+        reportFailure: reportUnopened,
+      });
+      view.click = click;
+      documentSignal.addEventListener("abort", click.drop, {
+        once: true,
+        signal: click.signal,
+      });
       const target = indexedLinkTarget(link, epicId, pagePlacement);
-      if (target !== null && source === null) {
-        toast("Loading artifacts…");
-        return;
-      }
-      // A relative link from a page no longer where its artifact is would
-      // name the wrong place.
       if (
         target === null ||
         source === null ||
-        target.placement?.holds() === false ||
         source.session.epicId !== epicId
       ) {
-        toast("Couldn't open link");
+        click.settle(reportUnopened);
         return;
       }
       const { layout, placement } = target;
+      // A relative link from a page no longer where its artifact is would
+      // name the wrong place.
+      if (placement !== null) click.requires(placement.holds);
+      if (click.signal.aborted) return;
 
-      const request = new AbortController();
-      view.pending = request;
-      const opened = AbortSignal.any([request.signal, documentSignal]);
-      const signal =
-        placement === null ? opened : placement.retireOnLoss(opened);
-      const path = [...layout.parentSegments, layout.folderName].join("/");
-      const settled = resolveIndexArtifactPath(
+      void resolveIndexArtifactPath(
         queryClient,
         source,
-        path,
-        signal,
+        [...layout.parentSegments, layout.folderName].join("/"),
+        click.signal,
       ).then((result) => {
-        if (view.pending === request) view.pending = null;
-        if (signal.aborted) return;
-        if (result.kind === "superseded") return;
-        if (result.kind !== "answer") {
-          toast("Couldn't open link");
-          return;
-        }
-        if (!result.isCurrent() || placement?.holds() === false) return;
-        if (result.path.result !== "artifact") {
-          toast("Couldn't open link");
+        if (
+          result.kind !== "answer" ||
+          !result.isCurrent() ||
+          result.path.result !== "artifact"
+        ) {
+          click.settle(reportUnopened);
           return;
         }
         const { artifactId, artifactKind, title } = result.path;
-        openTile(
-          tileIntent(
-            {
-              id: artifactId,
-              instanceId: uuidv4(),
-              type: artifactKind,
-              name: displayTitle(title, artifactKind),
-              hostId: result.hostId,
-            },
-            { tabId: viewTabId },
-            "single",
-            "direct_ui",
+        click.settle(() =>
+          openTile(
+            tileIntent(
+              {
+                id: artifactId,
+                instanceId: uuidv4(),
+                type: artifactKind,
+                name: displayTitle(title, artifactKind),
+                hostId: result.hostId,
+              },
+              { tabId: viewTabId },
+              "single",
+              "direct_ui",
+            ),
+            "user",
           ),
-          "user",
         );
       });
-      // A settled link holds nothing, its watch on the page's placement
-      // included.
-      void settled.finally(() => request.abort());
     },
-    [epicId, viewTabId, source, pagePlacement, queryClient, openTile],
+    [handle, epicId, viewTabId, source, pagePlacement, queryClient, openTile],
   );
 
   return (

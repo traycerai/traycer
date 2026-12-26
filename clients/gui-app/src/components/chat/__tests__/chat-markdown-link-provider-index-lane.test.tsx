@@ -408,6 +408,31 @@ describe("a same-task artifact link in a chat whose computer is unreachable, on 
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
   });
 
+  it("reports a link clicked in the index's hold at once, and opens nothing once the hold ends", async () => {
+    answerWith(artifactPath("confirmed"));
+    renderLink(LINK);
+    await confirmedSession();
+    act(() => {
+      rig.lane.setIndexConfirmed(false);
+    });
+
+    clickLink();
+    expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+    });
+    await confirmedSession();
+    await act(async () => {
+      await waitFor(() => {
+        expect(rig.queryClient.isFetching()).toBe(0);
+      });
+    });
+
+    expect(spies.openTile).not.toHaveBeenCalled();
+    expect(spies.toast).toHaveBeenCalledTimes(1);
+    expect(rig.questions.allRequests()).toEqual([]);
+  });
+
   it("reports a link as the index's hold takes its answer, and opens nothing once the hold ends", async () => {
     answerWith(artifactPath("confirmed"));
     const held = rig.questions.holdNext("resolvePaths");

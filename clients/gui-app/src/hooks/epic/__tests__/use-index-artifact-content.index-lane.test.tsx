@@ -522,42 +522,38 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
   });
 
   describe("a page's placement", () => {
-    it("retires a demand the first time the artifact leaves the page's folder, and never takes it up again", async () => {
+    it("holds only while the artifact is in the page's folder", async () => {
       rig.lane.upsert([headEntry(HEAD)]);
       const placement = await mountPlacement();
-      const retiring = placement.retireOnLoss(new AbortController().signal);
+      expect(placement.holds()).toBe(true);
 
-      act(() => {
-        rig.lane.upsert([headEntry(HEAD)]);
-      });
-      expect(retiring.aborted).toBe(false);
       act(() => {
         rig.lane.upsert([headEntryIn("elsewhere")]);
       });
-      expect(retiring.aborted).toBe(true);
+      expect(placement.holds()).toBe(false);
       act(() => {
         rig.lane.upsert([headEntry(HEAD)]);
       });
-
       expect(placement.holds()).toBe(true);
-      expect(retiring.aborted).toBe(true);
-      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
-        false,
-      );
     });
 
-    it("hands back an already retired demand while the artifact is not in the page's folder", async () => {
+    it("does not hold on a place answered before the index was last confirmed", async () => {
       rig.lane.upsert([headEntry(HEAD)]);
       const placement = await mountPlacement();
 
+      rig.lane.mode = "queued";
       act(() => {
-        rig.lane.upsert([headEntryIn("elsewhere")]);
+        rig.lane.setIndexConfirmed(false);
+        rig.lane.setIndexConfirmed(true);
       });
-
       expect(placement.holds()).toBe(false);
-      expect(placement.retireOnLoss(new AbortController().signal).aborted).toBe(
-        true,
-      );
+
+      await waitFor(() => {
+        act(() => {
+          rig.lane.flush();
+        });
+        expect(placement.holds()).toBe(true);
+      });
     });
   });
 });

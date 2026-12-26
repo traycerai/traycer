@@ -492,7 +492,6 @@ describe("a same-task artifact click whose session is replaced", () => {
   /** Clicks on `outgoing`, then swaps in a whole list that has the artifact. */
   async function clickThenReplace(
     outgoing: OpenedStoreForTest,
-    link: MarkdownFileLink,
     phase: (typeof PHASES)[number],
   ): Promise<void> {
     const successor = await servedSession("host-successor", [
@@ -527,7 +526,10 @@ describe("a same-task artifact click whose session is replaced", () => {
     openTile.mockImplementationOnce(() => settled.resolve());
     onAsyncFailure.mockImplementationOnce(() => settled.resolve());
 
-    buildChatLinkPolicy(makeDeps({ epicHandle: outgoing }))(link, lifecycle);
+    buildChatLinkPolicy(makeDeps({ epicHandle: outgoing }))(
+      fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      lifecycle,
+    );
     await asked.promise;
     if (phase === "artifact is awaited") {
       reply.resolve({ artifactId: "artifact", kind: "spec" });
@@ -543,11 +545,7 @@ describe("a same-task artifact click whose session is replaced", () => {
   it.each(PHASES)(
     "opens on the replacement of a whole list while its %s",
     async (phase) => {
-      await clickThenReplace(
-        await servedSession(ACTIVE_HOST_ID, []),
-        fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
-        phase,
-      );
+      await clickThenReplace(await servedSession(ACTIVE_HOST_ID, []), phase);
 
       expect(openTile).toHaveBeenCalledExactlyOnceWith(
         chatLinkIntent(
@@ -563,26 +561,20 @@ describe("a same-task artifact click whose session is replaced", () => {
     },
   );
 
-  it("opens nothing on the replacement of a paged task, clicked in a hold", async () => {
-    const outgoing = await servedSession(ACTIVE_HOST_ID, "paged");
-    outgoing.projection.apply({ artifactRecordMode: null }, 1);
-    mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValueOnce([
-      {
-        id: "artifact-file",
-        workspacePath: `/repo/epics/${OPEN_EPIC_ID}/artifacts`,
-        filePath: "some-spec/index.md",
-      },
-    ]);
-    mocks.fetchWorkspaceFileExists.mockResolvedValueOnce(true);
-    await clickThenReplace(
-      outgoing,
+  it("fails a click on a paged task in a hold at once, asking nothing", async () => {
+    const held = await servedSession(ACTIVE_HOST_ID, "paged");
+    held.projection.apply({ artifactRecordMode: null }, 1);
+    mountEpicSession(held);
+
+    buildChatLinkPolicy(makeDeps({ epicHandle: held }))(
       fileLink({ path: "some-spec/index.md" }),
-      "path is resolved",
+      lifecycle,
     );
 
     expect(onAsyncFailure).toHaveBeenCalledOnce();
-    expect(openTile).not.toHaveBeenCalled();
     expect(pendingCancel).toBeNull();
+    expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
+    expect(openTile).not.toHaveBeenCalled();
   });
 });
 

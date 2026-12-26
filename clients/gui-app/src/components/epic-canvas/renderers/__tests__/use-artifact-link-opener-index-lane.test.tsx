@@ -414,6 +414,8 @@ function answerWith(resolved: EpicIndexResolvedPath): void {
   }));
 }
 
+const ROOTED = `epics/${EPIC_ID}/artifacts/some-spec/index.md`;
+
 const OTHER_LINK_ITEM: OpenableArtifactLink = {
   kind: "file",
   path: "other/",
@@ -631,7 +633,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
   });
 
   describe("the workspace computer loses its endpoint while the click is in flight", () => {
-    it("opens nothing, and reports nothing, for a workspace file proven after the endpoint is gone, following a folder miss", async () => {
+    it("reports a click once, and opens nothing, for a workspace file proven after the endpoint is gone, following a folder miss", async () => {
       answerWith({ result: "notFound" });
       await mountView(FIRST_VIEW);
 
@@ -644,7 +646,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       await settleProbe(PROBE_A, true);
       await settled();
 
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
       expect(spies.openTile).not.toHaveBeenCalled();
       expectNoLegacyAsk();
     });
@@ -770,7 +772,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       expect(openedNode()).toMatchObject({ id: "child-spec" });
     });
 
-    it("reports a click whose folder missed before the hold, once its workspace probe answers after it, and opens a fresh click", async () => {
+    it("reports a click whose folder missed as a hold takes its workspace probe, and opens a fresh click once the hold ends", async () => {
       answerWith({ result: "notFound" });
       await mountView(FIRST_VIEW);
 
@@ -780,18 +782,16 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       act(() => {
         rig.lane.setIndexConfirmed(false);
       });
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
       act(() => {
         rig.lane.setIndexConfirmed(true);
       });
       await confirmedSession();
       await settleProbe(PROBE_A, true);
 
-      await waitFor(() => {
-        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
-          "Couldn't open link",
-        );
-      });
+      await settled();
       expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledTimes(1);
 
       answerWith(artifactAt("child-spec"));
       click();
@@ -845,6 +845,41 @@ describe("a relative link in a markdown artifact, on a task read through the ind
           expect(spies.openTile).toHaveBeenCalledTimes(1);
         });
         expect(openedNode()).toMatchObject({ id: "child-spec" });
+        expectNoLegacyAsk();
+      },
+    );
+
+    it.each([
+      { link: "relative", path: "./child/", navigates: true },
+      { link: "relative", path: "./child/", navigates: false },
+      { link: "artifact", path: ROOTED, navigates: true },
+      { link: "artifact", path: ROOTED, navigates: false },
+      { link: "absolute file", path: "/work/a/notes.md", navigates: true },
+      { link: "absolute file", path: "/work/a/notes.md", navigates: false },
+    ])(
+      "reports a click on a $link link made in a hold at once, and asks and probes nothing, with the tile's navigation $navigates",
+      async ({ path, navigates }) => {
+        answerWith(artifactAt("child-spec"));
+        await mountView(FIRST_VIEW);
+        act(() => {
+          rig.lane.setIndexConfirmed(false);
+        });
+        navigable.current = navigates;
+
+        clickPath(path);
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+        act(() => {
+          rig.lane.setIndexConfirmed(true);
+        });
+        await confirmedSession();
+        await settled();
+
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.toast).toHaveBeenCalledTimes(1);
+        expect(rig.questions.allRequests()).toEqual([]);
+        expect(spies.probes.calls).toEqual([]);
         expectNoLegacyAsk();
       },
     );
@@ -1027,14 +1062,11 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
   });
 
   describe("while the source's pin is unanswered", () => {
-    it("says folder links are loading and asks and probes nothing, goes on with an external link, and asks from the base once the pin answers", async () => {
+    it("reports a click, asking and probing nothing, goes on with an external link, and asks from the base once the pin answers", async () => {
       await mountPending();
 
       click();
-      expect(spies.toast).toHaveBeenCalledTimes(1);
-      expect(spies.toast).toHaveBeenCalledWith(
-        "Folder links are still loading",
-      );
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
       expect(rig.questions.allRequests()).toEqual([]);
       expect(spies.probes.calls).toEqual([]);
 
@@ -1052,16 +1084,14 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       expect(rig.questions.allRequests()).toEqual([folderAsk()]);
     });
 
-    it("drops an absolute link's held ask when a newer relative click reports that folder links are loading", async () => {
+    it("drops an absolute link's held ask when a newer relative click is reported", async () => {
       await mountPending();
       const held = rig.questions.holdNext("resolvePaths");
 
       clickPath(`epics/${EPIC_ID}/artifacts/some-spec/index.md`);
       await requestsSeen(1);
       click();
-      expect(spies.toast).toHaveBeenCalledWith(
-        "Folder links are still loading",
-      );
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
       const [asked] = rig.questions.requests("resolvePaths");
       held.release({
         kind: "answer",
@@ -1077,8 +1107,6 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
   });
 
   describe("a file link the tile may not navigate now", () => {
-    const ROOTED = `epics/${EPIC_ID}/artifacts/some-spec/index.md`;
-
     /**
      * The pin is pending, answered, and pending again in a confirmed index,
      * so the opener the first wait gave is not the current one. Returns that
@@ -1113,7 +1141,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       return kept;
     }
 
-    it("says folder links are loading and retires an earlier click, for a relative link, while the source's pin is unanswered", async () => {
+    it("reports a relative link and retires an earlier click, while the source's pin is unanswered", async () => {
       await mountPending();
       const held = rig.questions.holdNext("resolvePaths");
       clickPath(ROOTED);
@@ -1122,10 +1150,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
 
       click();
 
-      expect(spies.toast).toHaveBeenCalledTimes(1);
-      expect(spies.toast).toHaveBeenCalledWith(
-        "Folder links are still loading",
-      );
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
       const [asked] = rig.questions.requests("resolvePaths");
       held.release({
         kind: "answer",
@@ -1218,7 +1243,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       paths: [{ path, resolved: artifactAt("stale-spec") }],
     });
 
-    it("opens nothing from the held answer once the source sits under another parent, and asks from the new base on a new click", async () => {
+    it("reports a click, and opens nothing from its held answer, once the source sits under another parent, and asks from the new base on a new click", async () => {
       const { held } = await clickAndHold();
 
       act(() => rig.lane.upsert([sourceUnder("parent2")]));
@@ -1227,7 +1252,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       await settled();
 
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
 
       click();
       await waitFor(() => {
@@ -1240,7 +1265,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       ]);
     });
 
-    it("opens nothing from the held answer once the source has moved away and back to the same place", async () => {
+    it("reports a click, and opens nothing from its held answer, once the source has moved away and back to the same place", async () => {
       const { held } = await clickAndHold();
       const session = taskSession();
 
@@ -1252,7 +1277,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       await settled();
 
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
     });
 
     it("still opens the held answer when the pin answers again with the source in the same place", async () => {
@@ -1318,7 +1343,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       expect(rig.questions.allRequests()).toHaveLength(1);
     });
 
-    it("opens nothing from the held answer once another index session holds the source, and says folder links are loading while its pin is unanswered", async () => {
+    it("opens nothing from the held answer once another index session holds the source, and reports a click its session cannot stand for", async () => {
       const { held, view } = await clickAndHold();
       replacement.session = indexSessionOnLane(
         EPIC_ID,
@@ -1332,11 +1357,88 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       await settled();
       expect(spies.openTile).not.toHaveBeenCalled();
 
+      const reports = spies.toast.mock.calls.length;
+
       click();
-      expect(spies.toast).toHaveBeenCalledWith(
-        "Folder links are still loading",
-      );
+      expect(spies.toast).toHaveBeenCalledTimes(reports + 1);
+      expect(spies.toast).toHaveBeenLastCalledWith("Couldn't open link");
       expect(rig.questions.allRequests()).toHaveLength(1);
+    });
+  });
+
+  describe("a source whose pin has not answered since a hold ended", () => {
+    /** Ends a hold with the source's pin answer still to come. */
+    async function returnFromHoldUnanswered(): Promise<void> {
+      rig.lane.upsert([
+        folderEntry("parent"),
+        folderEntry("parent2"),
+        sourceUnder("parent"),
+      ]);
+      // A valid artifact sits beside each place the source has been.
+      answerPaths({
+        "parent/docs/self-folder/child": artifactAt("old-sibling"),
+        "parent2/docs/self-folder/child": artifactAt("child-spec"),
+      });
+      await mountView(FIRST_VIEW);
+      act(() => {
+        rig.lane.setIndexConfirmed(false);
+      });
+      rig.lane.mode = "queued";
+      act(() => {
+        rig.lane.setIndexConfirmed(true);
+      });
+      await confirmedIndex();
+      // The place it had before the hold is still the one the app draws.
+      expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
+        "live",
+      );
+      expect(taskSession().pinAnswerConfirmed(SOURCE_ID)).toBe(false);
+    }
+
+    it("reports a relative link at once, never reading it from the folder before the hold, and opens it from the folder answered now", async () => {
+      await returnFromHoldUnanswered();
+
+      click();
+      const atPress = spies.toast.mock.calls.length;
+      await settled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(rig.questions.allRequests()).toEqual([]);
+      expect(spies.probes.calls).toEqual([]);
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+      expect(atPress).toBe(1);
+
+      act(() => {
+        rig.lane.upsert([sourceUnder("parent2")]);
+        rig.lane.flush();
+      });
+      await waitFor(() => {
+        expect(taskSession().pinAnswerConfirmed(SOURCE_ID)).toBe(true);
+      });
+      await sourceMovedTo(taskSession(), "parent2", SOURCE_ID);
+      // The earlier click waited for nothing.
+      expect(rig.questions.allRequests()).toEqual([]);
+
+      click();
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "child-spec" });
+      expect(rig.questions.allRequests()).toEqual([
+        askOf("parent2/docs/self-folder/child"),
+      ]);
+    });
+
+    it("still opens an artifact link, which names no folder of the source's", async () => {
+      await returnFromHoldUnanswered();
+      answerWith(artifactAt("some-spec"));
+
+      clickPath(ROOTED);
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "some-spec" });
+      expect(spies.toast).not.toHaveBeenCalled();
     });
   });
 
@@ -1424,7 +1526,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       ]);
     });
 
-    it("opens nothing from a held answer once only the ancestor's leaf changes, and asks from the new leaf on a new click", async () => {
+    it("reports a click, and opens nothing from its held answer, once only the ancestor's leaf changes, and asks from the new leaf on a new click", async () => {
       rig.lane.upsert([namedParent("docs/plan"), underPlan]);
       answerPaths({
         "docs/plan-renamed/source/child": artifactAt("renamed-spec"),
@@ -1455,7 +1557,7 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       await settled();
 
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
 
       clickPath("./child/");
       await waitFor(() => {

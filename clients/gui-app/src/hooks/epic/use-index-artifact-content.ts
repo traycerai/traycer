@@ -570,18 +570,13 @@ function contentFromPin(
 
 /**
  * A page held to where its artifact is placed: only while the artifact's pin
- * answers with the folder the page is mounted in does the page resolve its
- * relative links against where the artifact is.
+ * answers, under the present confirmation of the index, with the folder the
+ * page is mounted in does the page resolve its relative links against where
+ * the artifact is.
  */
 export interface PagePlacement {
   /** Whether the page is where its artifact is placed now. */
   readonly holds: () => boolean;
-  /**
-   * `signal`, also aborted the first time the page stops being where its
-   * artifact is placed: a demand made under it ends then, and is not taken
-   * up again if the artifact moves back.
-   */
-  readonly retireOnLoss: (signal: AbortSignal) => AbortSignal;
 }
 
 /**
@@ -589,10 +584,7 @@ export interface PagePlacement {
  * saved page whose folders no longer meet the artifact's: it never holds, so
  * its relative links open nothing, while its rooted links need no placement.
  */
-const UNPLACED_PAGE: PagePlacement = {
-  holds: () => false,
-  retireOnLoss: () => AbortSignal.abort(),
-};
+const UNPLACED_PAGE: PagePlacement = { holds: () => false };
 
 /**
  * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
@@ -610,27 +602,14 @@ export function useIndexPagePlacement(
   return useMemo(() => {
     if (session === null || !shown) return null;
     if (treePath === null) return UNPLACED_PAGE;
-    const holds = (): boolean => {
-      const view = readArtifactPin(session, artifactId, "content");
-      return (
-        view.state === "live" &&
-        indexArtifactSourcePaths(view.row)?.treePath === treePath
-      );
-    };
     return {
-      holds,
-      retireOnLoss: (signal) => {
-        const lost = new AbortController();
-        const demand = AbortSignal.any([signal, lost.signal]);
-        if (!holds()) {
-          lost.abort();
-          return demand;
-        }
-        const stop = session.store.subscribe(() => {
-          if (!holds()) lost.abort();
-        });
-        demand.addEventListener("abort", stop, { once: true });
-        return demand;
+      holds: () => {
+        const view = readArtifactPin(session, artifactId, "content");
+        return (
+          view.state === "live" &&
+          session.pinAnswerConfirmed(artifactId) &&
+          indexArtifactSourcePaths(view.row)?.treePath === treePath
+        );
       },
     };
   }, [session, artifactId, shown, treePath]);
