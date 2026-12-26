@@ -40,6 +40,7 @@ type TrailingLeafScan =
   | { readonly kind: "empty" };
 
 type TrailingPositionBookkeeping = {
+  readonly hasUnclosedMultiBacktick: boolean;
   readonly origins: WeakMap<Element, TrailingArtifactPathKind>;
   readonly startOffsets: WeakMap<Element, number>;
   readonly endOffsets: WeakMap<Element, number>;
@@ -84,9 +85,15 @@ export function computeStreamingTailCarry(
 
   const syntheticCount = blockLine.length - blockIndex;
   if (syntheticCount === 0) {
-    // When `rawMarkdown` ends with whitespace and has no raw HTML `<code` tag
-    // on the last line, no bare or backtick-code tail can still be open.
-    if (hasTrailingWhitespace && !/<code\b/iu.test(blockLine)) return null;
+    // When `rawMarkdown` ends with whitespace and the block has no unclosed
+    // multi-backtick run or raw HTML `<code` tag, no tail reference is open.
+    if (
+      hasTrailingWhitespace &&
+      !hasUnclosedMultiBacktickRun(blockRaw) &&
+      !/<code\b/iu.test(blockRaw)
+    ) {
+      return null;
+    }
     return { hasTrailingWhitespace, syntheticCount: 0, closingRun: 0 };
   }
   return {
@@ -147,6 +154,62 @@ function isEscapedAt(text: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+function backtickRunLengthAt(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] === "`") end += 1;
+  return end - start;
+}
+
+function findMatchingBacktickClose(
+  text: string,
+  from: number,
+  runLen: number,
+): number {
+  let scan = from;
+  while (scan < text.length) {
+    if (text[scan] === "\\") {
+      scan += 2;
+      continue;
+    }
+    if (text[scan] !== "`") {
+      scan += 1;
+      continue;
+    }
+    const candidateLen = backtickRunLengthAt(text, scan);
+    if (candidateLen === runLen) return scan + candidateLen;
+    scan += candidateLen;
+  }
+  return -1;
+}
+
+function hasUnclosedMultiBacktickRun(blockSource: string): boolean {
+  if (!blockSource.includes("``")) return false;
+  let index = 0;
+  while (index < blockSource.length) {
+    if (blockSource[index] === "\\") {
+      index += 2;
+      continue;
+    }
+    if (blockSource[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    const runLen = backtickRunLengthAt(blockSource, index);
+    const nextIndex = findMatchingBacktickClose(
+      blockSource,
+      index + runLen,
+      runLen,
+    );
+    if (nextIndex === -1) {
+      if (runLen >= 2) return true;
+      index += runLen;
+    } else {
+      index = nextIndex;
+    }
+  }
+  return false;
+}
+
 /** Claim whole artifact paths before the UUID pass can chip their task id. */
 export function rehypeTraycerArtifactReferences() {
   return (tree: Root) => {
@@ -175,9 +238,10 @@ function transformArtifactReferences(
   tailCarry: StreamingTailCarry | undefined,
 ): void {
   const bookkeeping: TrailingPositionBookkeeping | null =
-    tailCarry === undefined
+    tailCarry === undefined || blockSource === null
       ? null
       : {
+          hasUnclosedMultiBacktick: hasUnclosedMultiBacktickRun(blockSource),
           origins: new WeakMap<Element, TrailingArtifactPathKind>(),
           startOffsets: new WeakMap<Element, number>(),
           endOffsets: new WeakMap<Element, number>(),
@@ -305,6 +369,7 @@ function splitArtifactPaths(
   const parts: Array<Text | Element> = [];
   let cursor = 0;
   let lastReference: Element | null = null;
+  let inUnclosedMultiBacktickPath = false;
   // Bare prose paths cannot contain whitespace; links and inline code above
   // preserve spaces. Leave sentence punctuation outside the reference.
   for (const match of value.matchAll(/[^\s<>"'`]+/gu)) {
@@ -314,6 +379,17 @@ function splitArtifactPaths(
     if (reference === null) continue;
     lastReference = reference;
     const start = match.index + token.indexOf(raw);
+    if (
+      bookkeeping !== null &&
+      bookkeeping.hasUnclosedMultiBacktick &&
+      (inUnclosedMultiBacktickPath || /`{2,} ?$/u.test(value.slice(0, start)))
+    ) {
+      // `remend` leaves multi-backtick spans (``path… or ```path…) unclosed as
+      // plain text until the matching closing run arrives; keep the partial
+      // prefix plain even across spaces inside the still-open code span.
+      inUnclosedMultiBacktickPath = true;
+      reference.properties["data-open-tail"] = "bare";
+    }
     if (start > cursor)
       parts.push({ type: "text", value: value.slice(cursor, start) });
     parts.push(reference);

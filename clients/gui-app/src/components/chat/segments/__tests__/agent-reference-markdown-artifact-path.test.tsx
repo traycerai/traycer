@@ -758,4 +758,74 @@ describe("a bare artifact path in agent-reference markdown", () => {
       }
     },
   );
+
+  it.each(["`", "``", "```"] as const)(
+    "keeps spaced paths inside unfinished %s code plain until the matching close",
+    (ticks) => {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const policy = stubPolicy(openFileLink);
+      const view = renderWithPolicy(`See ${ticks}${PLAN_PREFIX}`, policy, true);
+      const openSteps = ["", "My", "My ", "My Plan", "My Plan.md"];
+      if (ticks !== "`") openSteps.push("My Plan.md`");
+      for (const step of openSteps) {
+        view.rerender(
+          <MarkdownLinkContext.Provider value={policy}>
+            <AgentReferenceMarkdown
+              isStreaming
+              markdown={`See ${ticks}${PLAN_PREFIX}${step}`}
+              proseSize="compact"
+              quotable={false}
+              components={null}
+            />
+          </MarkdownLinkContext.Provider>,
+        );
+        expect(artifactButtons(view.container)).toHaveLength(0);
+      }
+      view.rerender(
+        <MarkdownLinkContext.Provider value={policy}>
+          <AgentReferenceMarkdown
+            isStreaming
+            markdown={`See ${ticks}${PLAN_PREFIX}My Plan.md${ticks}`}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      const button = artifactButtons(view.container)[0];
+      expect(artifactButtons(view.container)).toHaveLength(1);
+      fireEvent.click(button);
+      expect(openFileLink).toHaveBeenCalledWith({
+        path: `${PLAN_PREFIX}My Plan.md`,
+        line: null,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+    },
+  );
+
+  it("keeps an earlier completed path clickable before an open spaced double-backtick path", () => {
+    const openFileLink = vi
+      .fn<MarkdownLinkPolicy["openFileLink"]>()
+      .mockReturnValue(true);
+    const firstPath = `${PLAN_PREFIX}1234`;
+    const view = renderWithPolicy(
+      `First ${firstPath} and \`\`${PLAN_PREFIX}My Plan.md`,
+      stubPolicy(openFileLink),
+      true,
+    );
+    const buttons = artifactButtons(view.container);
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    expect(openFileLink).toHaveBeenCalledWith({
+      path: firstPath,
+      line: null,
+      col: null,
+      isDirectory: false,
+      mustExist: false,
+    });
+  });
 });
