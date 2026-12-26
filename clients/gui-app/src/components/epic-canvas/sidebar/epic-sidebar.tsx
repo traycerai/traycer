@@ -187,10 +187,7 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import {
-  projectionDisplaysArtifactRecords,
-  projectionHasArtifactRecords,
-} from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -1207,8 +1204,8 @@ function LeftPanelSection(props: {
 }) {
   const index = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (index !== null && props.panel.Actions === ArtifactsPanelActions) {
     return (
@@ -1764,7 +1761,7 @@ function SidebarBulkDeleteController(props: {
   const handleConfirmDelete = useCallback(() => {
     if (pendingDeleteIds === null || deletePending) return;
     const now = epicHandle.store.getState();
-    if (!projectionHasArtifactRecords(now)) {
+    if (!projectionDisplaysArtifactRecords(now)) {
       closeDeleteDialog();
       return;
     }
@@ -2541,8 +2538,8 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const index = useSidebarArtifactIndexTree();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (index !== null) return <IndexedArtifactsPanelActions {...props} />;
   return projected ? (

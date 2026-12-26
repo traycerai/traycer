@@ -1,4 +1,4 @@
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -77,14 +77,8 @@ export function useEpicExportArtifacts() {
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
     mutationFn: async (input) => {
-      const initial = epicHandle.store.getState();
       const checkAuthority = (): void => {
-        const current = epicHandle.store.getState();
-        if (
-          !projectionHasArtifactRecords(current) ||
-          (!projectionHasArtifactRecords(null) &&
-            current.artifactRecordMode !== initial.artifactRecordMode)
-        )
+        if (!projectionDisplaysArtifactRecords(epicHandle.store.getState()))
           throw new Error("The export was interrupted.");
       };
       checkAuthority();

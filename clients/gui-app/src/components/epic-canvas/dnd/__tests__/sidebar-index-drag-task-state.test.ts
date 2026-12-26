@@ -1,8 +1,8 @@
 /**
  * A sidebar drag that began on a task read through its projection, with the
- * app's task-selected state mode on: the drag holds only while the handle's
- * worker-published mode is the one it began under, and a task whose projection
- * holds no artifact rows takes no drag at all.
+ * app's task-selected state mode on: the drag holds only while the handle it
+ * began on still draws its whole list, and a task whose projection holds no
+ * artifact rows takes no drag at all.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
@@ -96,7 +96,7 @@ describe("a sidebar drag begun on a projection with the task-selected state mode
     for (const handle of opened.splice(0)) handle.dispose();
   });
 
-  it("holds while the mode it began under stands, and is withdrawn when the task is re-selected", () => {
+  it("holds while the whole list stands, and is withdrawn when the task selects the index", () => {
     const task = openTask({
       installedArm: "lanes",
       artifactRecordMode: modeOf("state1"),
@@ -116,6 +116,40 @@ describe("a sidebar drag begun on a projection with the task-selected state mode
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith(false);
     expect(sidebarDragHolds(drag)).toBe(false);
+    stop();
+  });
+
+  it("keeps a whole-list drag, and takes a new one, while the task's records are held and once they return", () => {
+    const { handle } = openTask({
+      installedArm: "lanes",
+      artifactRecordMode: modeOf("state1"),
+    });
+    handle.store.setState({ artifactRecordDisplayMode: modeOf("state1") });
+    served.handle = handle;
+    const drag = { ...DRAG };
+    bindSidebarDrag(drag);
+    const onChange = vi.fn<(holds: boolean) => void>();
+    const stop = watchSidebarDrag(drag, onChange);
+
+    handle.store.setState({ artifactRecordMode: null });
+    expect(sidebarDragHolds(drag)).toBe(true);
+    const begunWhileHeld = { ...DRAG };
+    bindSidebarDrag(begunWhileHeld);
+    expect(sidebarDragHolds(begunWhileHeld)).toBe(true);
+
+    const returned = {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 2,
+    } as const;
+    handle.store.setState({
+      artifactRecordMode: returned,
+      artifactRecordDisplayMode: returned,
+    });
+    expect(sidebarDragHolds(drag)).toBe(true);
+    expect(sidebarDragHolds(begunWhileHeld)).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
     stop();
   });
 

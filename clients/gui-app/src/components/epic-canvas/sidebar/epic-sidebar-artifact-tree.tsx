@@ -1117,6 +1117,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const {
     isRenaming,
     renameValue,
+    renameHeld,
     setRenameValue,
     renameInputRef,
     startRename,
@@ -1373,6 +1374,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       isRenaming={isRenaming}
       renameInputRef={renameInputRef}
       renameValue={renameValue}
+      renameHeld={renameHeld}
       onRenameValueChange={setRenameValue}
       onCommitRename={commitRename}
       onRenameKeyDown={handleRenameKeyDown}
@@ -1424,6 +1426,7 @@ interface ArtifactNodeShellProps {
   readonly isRenaming: boolean;
   readonly renameInputRef: React.RefObject<HTMLInputElement | null>;
   readonly renameValue: string;
+  readonly renameHeld: boolean;
   readonly onRenameValueChange: (value: string) => void;
   readonly onCommitRename: () => void;
   readonly onRenameKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -1490,6 +1493,7 @@ function ArtifactNodeShellContent(
     isRenaming,
     renameInputRef,
     renameValue,
+    renameHeld,
     onRenameValueChange,
     onCommitRename,
     onRenameKeyDown,
@@ -1559,7 +1563,7 @@ function ArtifactNodeShellContent(
             iconStyle={iconStyle}
             renameInputRef={renameInputRef}
             renameValue={renameValue}
-            readOnly={!canMutate}
+            readOnly={renameHeld}
             onRenameValueChange={onRenameValueChange}
             onBlur={onCommitRename}
             onKeyDown={onRenameKeyDown}

@@ -1,4 +1,4 @@
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
   useRef,
@@ -13,7 +13,10 @@ import {
 } from "@/hooks/epic/use-epic-node-mutations";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   findOpenArtifactInTab,
   useEpicCanvasStore,
@@ -27,6 +30,8 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 export interface ArtifactRenameDelete {
   readonly isRenaming: boolean;
   readonly renameValue: string;
+  /** The draft can be neither edited nor saved until its row can be written. */
+  readonly renameHeld: boolean;
   readonly setRenameValue: (value: string) => void;
   readonly renameInputRef: RefObject<HTMLInputElement | null>;
   readonly startRename: () => void;
@@ -69,6 +74,8 @@ export function useArtifactRenameDelete(args: {
   const epicHandle = useOpenEpicHandle();
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  // The write queue takes a whole-list rename whatever the connection.
+  const renameHeld = useArtifactIndexDisplaySession() !== null && !canMutate;
   // The index dialog owns the checked delete. This hook owns the tree write.
   const deleteBlocked = useArtifactIndexSession() !== null;
   // The artifacts the person confirmed the delete against, read only while
@@ -109,7 +116,7 @@ export function useArtifactRenameDelete(args: {
   }, [canMutate, epicHandle, nodeId, nodeName]);
 
   const commitRename = useCallback(() => {
-    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
+    if (renameHeld || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
     const trimmed = renameValue.trim();
     if (trimmed.length === 0) {
       setIsRenaming(false);
@@ -144,13 +151,13 @@ export function useArtifactRenameDelete(args: {
         () => {},
       );
   }, [
-    canMutate,
     epicHandle,
     epicId,
     nodeName,
     nodeId,
     renameArtifactInTab,
     renameArtifact,
+    renameHeld,
     renameValue,
     tabId,
   ]);
@@ -177,7 +184,7 @@ export function useArtifactRenameDelete(args: {
     // The confirm button is disabled then; a keyboard submit is not the button.
     if (
       deleteBlocked ||
-      !projectionHasArtifactRecords(epicHandle.store.getState())
+      !projectionDisplaysArtifactRecords(epicHandle.store.getState())
     )
       return;
     const selfDeletedIds = artifactSubtreeIds(
@@ -226,6 +233,7 @@ export function useArtifactRenameDelete(args: {
   return {
     isRenaming,
     renameValue,
+    renameHeld,
     setRenameValue,
     renameInputRef,
     startRename,
