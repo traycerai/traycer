@@ -589,7 +589,7 @@ describe("the Deleted tile on records", () => {
 
     fireEvent.click(button);
     await act(() => sent.promise);
-    expect(await disabledRestoreIn(await row("Plan"))).toBe(button);
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
 
     await act(async () => {
       reply.resolve(answer(plan, "queued"));
@@ -832,7 +832,8 @@ describe("the Deleted tile on records", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     await act(() => sent.promise);
-    expect(await disabledRestoreIn(await row("Plan"))).toBe(button);
+    // The host can receive all three calls before React paints the pending mutation.
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
     expect(state.listCursors).toHaveLength(before);
     const request = {
       epicId: "epic-a",
@@ -1117,14 +1118,18 @@ describe("the Deleted tile on records", () => {
     expect(await working("First")).toBe(false);
     expect(await working("Second")).toBe(false);
 
-    fireEvent.click(restoreIn(await row("First")));
+    const firstButton = restoreIn(await row("First"));
+    fireEvent.click(firstButton);
     await act(() => sent.get(first.artifactId)?.promise ?? Promise.resolve());
-    fireEvent.click(restoreIn(await row("Second")));
+    const secondButton = restoreIn(await row("Second"));
+    fireEvent.click(secondButton);
     await act(() => sent.get(second.artifactId)?.promise ?? Promise.resolve());
 
     // Starting the second did not release the first.
-    expect(await disabled("First")).toBe(true);
-    expect(await disabled("Second")).toBe(true);
+    await waitFor(() => {
+      expect(firstButton.hasAttribute("disabled")).toBe(true);
+      expect(secondButton.hasAttribute("disabled")).toBe(true);
+    });
     expect(await working("First")).toBe(true);
     expect(await working("Second")).toBe(true);
 

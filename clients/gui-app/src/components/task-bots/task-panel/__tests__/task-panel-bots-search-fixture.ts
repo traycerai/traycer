@@ -54,11 +54,65 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
 }));
 
-// The debounce is the only timing the search adds; passing the value through
-// makes each request follow its keystroke.
-vi.mock("@/hooks/ui/use-debounced-value", () => ({
-  useDebouncedValue: <T>(value: T) => value,
-}));
+const searchTiming = vi.hoisted(() => {
+  const createHold = () => {
+    let heldQuery: string | null = null;
+    let version = 0;
+    const listeners = new Set<() => void>();
+    return {
+      get heldQuery() {
+        return heldQuery;
+      },
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getVersion: () => version,
+      setHeldQuery: (query: string | null) => {
+        heldQuery = query;
+        version += 1;
+        listeners.forEach((listener) => listener());
+      },
+    };
+  };
+  return { deferredSearch: createHold(), debouncedSearch: createHold() };
+});
+export const deferredSearch = searchTiming.deferredSearch;
+export const debouncedSearch = searchTiming.debouncedSearch;
+
+vi.mock("react", async (importOriginal) => {
+  const react = await importOriginal<typeof import("react")>();
+  return {
+    ...react,
+    useDeferredValue: (value: string) => {
+      const deferred = react.useDeferredValue(value);
+      react.useSyncExternalStore(
+        searchTiming.deferredSearch.subscribe,
+        searchTiming.deferredSearch.getVersion,
+        searchTiming.deferredSearch.getVersion,
+      );
+      return searchTiming.deferredSearch.heldQuery ?? deferred;
+    },
+  };
+});
+
+vi.mock("@/hooks/ui/use-debounced-value", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/hooks/ui/use-debounced-value")>();
+  const react = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...original,
+    useDebouncedValue: (value: string, delayMs: number) => {
+      original.useDebouncedValue(value, delayMs);
+      react.useSyncExternalStore(
+        searchTiming.debouncedSearch.subscribe,
+        searchTiming.debouncedSearch.getVersion,
+        searchTiming.debouncedSearch.getVersion,
+      );
+      return searchTiming.debouncedSearch.heldQuery ?? value;
+    },
+  };
+});
 
 export const EPIC_ID = "task-search-component";
 export const HOST_ID = mockLocalHostEntry.hostId;
