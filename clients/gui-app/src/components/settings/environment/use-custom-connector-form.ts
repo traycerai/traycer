@@ -11,6 +11,7 @@ import {
   addressChecked,
   addressToCheck,
   commandNotStarted,
+  connectorChanged,
   firstProblem,
   openNextServer,
   pasteIntoBox,
@@ -218,12 +219,20 @@ function switchesOn(
   );
 }
 
+function listedAs(
+  added: AddedConnector | null,
+  listed: readonly ConfigurationConnectorServer[] | undefined,
+): ConfigurationConnectorServer | null {
+  return listed?.find(({ serverId }) => serverId === added?.serverId) ?? null;
+}
+
 /** What a press sends: the connector, and what changes in how it signs in. */
 function submissionOf(
   form: CustomConnectorForm,
   saved: ConfigurationConnectorServer | null,
   added: AddedConnector | null,
-  listed: readonly ConfigurationConnectorServer[] | undefined,
+  /** The connector as `added` left it. */
+  seen: ConfigurationConnectorServer | null,
 ): CustomConnectorSubmission {
   const definition = customConnectorDefinition(form);
   const switchOn = switchesOn(form, saved, added);
@@ -234,7 +243,7 @@ function submissionOf(
     );
   if (added !== null)
     return {
-      seen: listed?.find(({ serverId }) => serverId === added.serverId) ?? null,
+      seen,
       definition,
       credential: patchAddedCredential(form, added.form),
       awaitsSignIn,
@@ -247,6 +256,18 @@ function submissionOf(
     awaitsSignIn,
     switchOn,
   };
+}
+
+/** The form after a save that was refused, or that got no answer. */
+function refusedForm(
+  form: CustomConnectorForm,
+  added: AddedConnector | null,
+  code: string | null,
+  secretName: string | null,
+): CustomConnectorForm {
+  return added !== null && code === "revision_conflict"
+    ? connectorChanged(form)
+    : saveRefused(form, code, secretName);
 }
 
 /** The name of the saved secret the form's key points at, null without one. */
@@ -459,7 +480,8 @@ export function useCustomConnectorForm(
       const tried = trialAnswered(next, trial.accepted);
       if (tried.step === "stopped") return () => stop(tried.form);
     }
-    submission.set(submissionOf(next, saved, added, listed.data));
+    const seen = command.version() ?? listedAs(added, listed.data);
+    submission.set(submissionOf(next, saved, added, seen));
     const answer = await save
       .mutateAsync({
         environmentId,
@@ -469,8 +491,9 @@ export function useCustomConnectorForm(
       })
       .catch(() => null);
     if (answer?.outcome !== "saved" || answer.server === null) {
+      const code = refusalCode(next, answer);
       const secret = pickedSecretName(next, secrets.data);
-      return () => stop(saveRefused(next, refusalCode(next, answer), secret));
+      return () => stop(refusedForm(next, added, code, secret));
     }
     const { id, updatedAt } = answer.server;
     command.replaced();

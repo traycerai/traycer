@@ -42,6 +42,8 @@ export interface CommandTrial {
   ) => Promise<
     CommandStart | { readonly kind: "failed" } | { readonly kind: "cancelled" }
   >;
+  /** The connector as the last start found it, for a save that corrects it. */
+  readonly version: () => ConfigurationConnectorServer | null;
   /** A later save took the command's place, so there is nothing to take back. */
   readonly replaced: () => void;
   /** The form goes on with another connector. */
@@ -167,10 +169,19 @@ export function useCommandTrial(
     return later?.item?.revision === first.item?.revision ? first : null;
   };
 
+  /** What may be taken back: the command as the form saved it, while it is that. */
+  const readOurs = async (
+    command: SavedCommand,
+  ): Promise<ConfigurationConnectorServer | null> => {
+    const now = await readBack(command);
+    const own = ours.current ?? now;
+    return now?.item?.revision === own?.item?.revision ? own : null;
+  };
+
   /** False when the new connector could not be removed. */
   const removeNew = async (command: SavedCommand): Promise<boolean> => {
     const pressed = pressNow(null);
-    const seen = ours.current ?? (await readBack(command));
+    const seen = await readOurs(command);
     if (seen === null || seen.item === null) return true;
     return isOver(
       await remove.mutateAsync({
@@ -188,7 +199,7 @@ export function useCommandTrial(
     definition: CustomConnectorDefinition,
   ): Promise<boolean> => {
     const pressed = pressNow(null);
-    const seen = ours.current ?? (await readBack(command));
+    const seen = await readOurs(command);
     if (seen === null) return true;
     earlier.current = {
       seen,
@@ -247,11 +258,14 @@ export function useCommandTrial(
       kept.current = command.definition;
       return start;
     },
+    version: () => ours.current,
     replaced: () => {
       unanswered.current = null;
+      ours.current = null;
     },
     startOver: () => {
       kept.current = null;
+      ours.current = null;
     },
     cancel: () => {
       cancelled.current = true;

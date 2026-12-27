@@ -17,7 +17,7 @@ import {
   type,
   type FormAuthn,
 } from "./custom-connector-form-test-support";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
@@ -31,6 +31,7 @@ import {
 
 const NOT_STARTED = "Couldn’t start this command. Check it and try again.";
 const COMMAND = "npx -y qa-browser";
+const RUN = ["-y", "qa-browser"];
 
 const toastError = vi.spyOn(toast, "error");
 
@@ -357,10 +358,12 @@ describe("Adding a command", () => {
   });
 
   it.each([
-    ["repaired it", { command: "npx", args: ["-y", "browser"], offFor: [] }],
+    ["repaired it", { args: ["-y", "browser"], revision: 2, offFor: [] }],
+    // Its name's key stays the same, and so does the item with its revision.
+    ["renamed it", { name: "browser", args: RUN, revision: 1, offFor: [] }],
     [
       "switched it off for an agent",
-      { command: "npx", args: ["-y", "qa-browser"], offFor: ["codex"] },
+      { args: RUN, revision: 2, offFor: ["codex"] },
     ],
   ])("stays when somebody else %s before Cancel", async (_what, change) => {
     const fake = mountCommands({
@@ -371,21 +374,23 @@ describe("Adding a command", () => {
     fake.render();
     await add(COMMAND);
     await screen.findByText(NOT_STARTED);
-    const { offFor, ...runs } = change;
+    const { offFor, revision, ...runs } = change;
     fake.servers.splice(0, 1, {
       ...saved(),
       ...runs,
       serverId: NEW_ID,
-      item: { key: "Browser", revision: 2, toolToggles: {}, offFor },
+      item: { key: "Browser", revision, toolToggles: {}, offFor },
     });
+    const before = listReads(fake);
     press("Cancel");
-    await waitFor(() => expect(sent(fake)).toEqual([CREATE, DELETE_NEW]));
+    await waitFor(() => expect(listReads(fake)).toBeGreaterThan(before));
     await settledAnswers(fake);
+    expect(sent(fake)).toEqual([CREATE]);
     expect(fake.servers).toHaveLength(1);
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("is removed as it was saved when the list can't be read after Cancel", async () => {
+  it("stays, with a word about it, when the list can't be read after Cancel", async () => {
     const fake = mountCommands({
       servers: [],
       start: () => MISSING,
@@ -396,8 +401,34 @@ describe("Adding a command", () => {
     await screen.findByText(NOT_STARTED);
     failList(fake);
     press("Cancel");
-    await waitFor(() => expect(sent(fake)).toEqual([CREATE, DELETE_NEW]));
-    await waitFor(() => expect(fake.servers).toEqual([]));
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't remove this server."),
+    );
+    expect(sent(fake)).toEqual([CREATE]);
+  });
+
+  it("isn't saved again over a version somebody else changed", async () => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => MISSING,
+      applied: true,
+    });
+    fake.render();
+    await add(COMMAND);
+    await screen.findByText(NOT_STARTED);
+    fake.servers.splice(0, 1, {
+      ...saved(),
+      serverId: NEW_ID,
+      item: { key: "Browser", revision: 2, toolToggles: {}, offFor: [] },
+    });
+    await act(() => fake.harness.queryClient.invalidateQueries());
+    type(addressBox(), "npx -y qa-browser-2");
+    press("Add");
+    expect(
+      await screen.findByText("This connector changed. Reopen it to edit."),
+    ).toBeTruthy();
+    expect(sent(fake)).toEqual([CREATE]);
+    expect(fake.servers.map(({ args }) => args)).toEqual([["-y", "browser"]]);
   });
 
   it("stays, with a word about it, when Cancel can't tell whose it is by now", async () => {
