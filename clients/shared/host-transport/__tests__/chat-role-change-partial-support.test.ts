@@ -456,10 +456,10 @@ describe("chat choices partial support", () => {
       {
         kind: "save",
         epicId: "epic-1",
-        life: "life-1",
-        requestId: "123e4567-e89b-42d3-a456-426614174000",
-        place: { kind: "bot" },
-        chats: [{ chatId: "chat-1", seen: 0, threadsTold: true }],
+        mark: "mark-1",
+        choices: [
+          { chatId: "chat-1", place: { kind: "bot" }, threadsTold: true },
+        ],
       };
     const oldComputer = await sendOnFreshSocket({
       ...rig,
@@ -486,21 +486,17 @@ describe("chat choices partial support", () => {
     expect(request.params).toEqual(params);
     const result = {
       kind: "choices",
-      life: "life-1",
-      number: 1,
+      mark: "mark-1",
       open: true,
-      places: ["bot", "agent", "thread"],
-      results: [{ chatId: "chat-1", status: "saved", number: 1 }],
       choices: [
         {
           chatId: "chat-1",
-          number: 1,
-          status: "waiting",
           place: { kind: "bot" },
           threadsTold: true,
+          status: "waiting",
         },
       ],
-      undo: [],
+      refused: [],
     };
     answer(currentComputer.socket, request, result);
     await expect(currentComputer.pending).resolves.toEqual(result);

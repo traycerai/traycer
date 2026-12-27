@@ -1,554 +1,170 @@
 import { describe, expect, it } from "vitest";
+import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import { chatChoicesAnswerFor } from "@traycer/protocol/host/epic/chat-choices";
 
 const contract = hostRpcRegistry["epic.chatChoices"][1].versions[0].contract;
-const requestId = "123e4567-e89b-42d3-a456-426614174000";
-const threadPlace = {
+const bot = { kind: "bot" as const };
+const worker = { kind: "agent" as const, botChatId: "bot-1" };
+const thread = {
   kind: "thread" as const,
   botChatId: "bot-1",
-  parentChatId: "bot-1",
+  parentChatId: "parent",
 };
-const save = {
-  kind: "save" as const,
+const choice = (chatId: string) => ({ chatId, place: bot, threadsTold: true });
+const choiceAt = (
+  chatId: string,
+  place: ChatRolePlace,
+  threadsTold: boolean,
+) => ({ chatId, place, threadsTold });
+const waiting = (chatId: string) => ({ ...choice(chatId), status: "waiting" });
+const refusal = {
+  reason: "future-reason",
+  connections: [{ provider: "future-provider", kind: "channel" }],
+};
+const refused = (chatId: string) => ({ chatId, ...refusal });
+const withChoices = (choices: unknown[]) => ({ ...answer, choices });
+const withRefused = (refused: unknown[]) => ({ ...answer, refused });
+const waitingRows = (count: number) =>
+  Array.from({ length: count }, (_, i) => waiting(`chat-${i}`));
+const refusedRows = (count: number) =>
+  Array.from({ length: count }, (_, i) => refused(`chat-${i}`));
+const unknownPlace = { kind: "future" };
+const unknownConnection = { provider: "slack", kind: "future" };
+const request = {
+  kind: "save",
   epicId: "epic-1",
-  life: "life-1",
-  requestId,
-  place: threadPlace,
-  chats: [{ chatId: "chat-1", seen: 0, threadsTold: true }],
+  mark: "mark-1",
+  choices: [
+    choice("bot-1"),
+    choiceAt("worker-1", worker, false),
+    choiceAt("thread-1", thread, true),
+  ],
 };
-const takeBack = {
-  kind: "takeBack" as const,
-  epicId: "epic-1",
-  life: "life-1",
-  requestId,
-  chats: [{ chatId: "chat-1", seen: 0 }],
+const answer = {
+  kind: "choices",
+  mark: "mark-1",
+  open: true,
+  choices: [
+    waiting("waiting"),
+    { ...choice("already"), status: "already-there" },
+    {
+      ...choice("changed"),
+      status: "changed",
+      undo: { undoId: "undo-1", until: 10 },
+    },
+    { ...choice("changed-no-undo"), status: "changed", undo: null },
+    { ...choice("refused-choice"), status: "refused", ...refusal },
+  ],
+  refused: [refused("refused-chat")],
 };
-
-function response(overrides: Record<string, unknown>) {
-  return {
-    kind: "choices",
-    life: "life-1",
-    number: 2,
-    open: true,
-    places: ["bot", "agent", "thread"],
-    results: [{ chatId: "chat-1", status: "saved", number: 1 }],
-    choices: [
-      {
-        chatId: "chat-1",
-        number: 1,
-        status: "waiting",
-        place: threadPlace,
-        threadsTold: true,
-      },
-    ],
-    undo: [],
-    ...overrides,
-  };
-}
+const roundTrip = (
+  schema: { parse: (input: unknown) => unknown },
+  value: unknown,
+) => expect(schema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
+const reject = (
+  schema: { safeParse: (value: unknown) => { success: boolean } },
+  value: unknown,
+) => expect(schema.safeParse(value).success).toBe(false);
 
 describe("epic.chatChoices@1.0 registered contract", () => {
-  it("round trips every request, including both threadsTold values", () => {
-    const requests = [
-      { kind: "read", epicId: "epic-1" },
-      save,
-      { ...save, chats: [{ ...save.chats[0], threadsTold: false }] },
-      takeBack,
-    ];
-    for (const request of requests) {
-      expect(
-        contract.requestSchema.parse(JSON.parse(JSON.stringify(request))),
-      ).toEqual(request);
-    }
-  });
-
-  it("requires a parent bot for a thread place", () => {
-    expect(
-      contract.requestSchema.safeParse({
-        ...save,
-        place: { kind: "thread", botChatId: "bot-1" },
-      }).success,
-    ).toBe(false);
-  });
-
-  it("round trips every result and choice status and preserves unknown text", () => {
-    const results = [
-      { chatId: "saved", status: "saved", number: 6 },
-      { chatId: "back", status: "taken-back", number: 7 },
-      { chatId: "late", status: "too-late" },
-      { chatId: "other-chat", status: "too-late" },
-      {
-        chatId: "refused",
-        status: "refused",
-        reason: "a future reason",
-        connections: [],
-      },
-    ];
-    const choices = [
-      {
-        chatId: "waiting",
-        number: 1,
-        status: "waiting",
-        place: { kind: "bot" },
-        threadsTold: true,
-      },
-      {
-        chatId: "changed",
-        number: 2,
-        status: "changed",
-        place: { kind: "agent", botChatId: "bot-1" },
-        threadsTold: false,
-      },
-      {
-        chatId: "already",
-        number: 3,
-        status: "already-there",
-        place: { kind: "bot" },
-        threadsTold: true,
-      },
-      {
-        chatId: "refused-choice",
-        number: 4,
-        status: "refused",
-        place: { kind: "bot" },
-        threadsTold: false,
-        reason: "future",
-        connections: [],
-      },
-      {
-        chatId: "back-choice",
-        number: 5,
-        status: "taken-back",
-        place: null,
-        threadsTold: false,
-      },
-    ];
-    const undo = [{ chatId: "changed", undoId: "undo-1", until: 10 }];
-    const answer = response({ results, choices, undo });
-    expect(
-      contract.responseSchema.parse(JSON.parse(JSON.stringify(answer))),
-    ).toEqual(answer);
-    const emptyAnswer = { kind: "none", reason: "future reason text" };
-    expect(contract.responseSchema.parse(emptyAnswer)).toEqual(emptyAnswer);
-  });
-
-  it("round trips a refusal and its Slack connection in results and choices", () => {
-    const connections = [{ provider: "slack", kind: "channel" }];
-    const reason = "connected";
-    const answer = response({
-      results: [{ chatId: "chat-1", status: "refused", reason, connections }],
-      choices: [
-        {
-          chatId: "chat-1",
-          number: 1,
-          status: "refused",
-          place: threadPlace,
-          threadsTold: true,
-          reason,
-          connections,
-        },
-      ],
-    });
-    expect(contract.responseSchema.parse(answer)).toEqual(answer);
-  });
+  it.each([
+    ["read", { kind: "read", epicId: "epic-1" }],
+    ["save with bot, worker and thread", request],
+    [
+      "false threadsTold",
+      { ...request, choices: [choiceAt("worker", worker, false)] },
+    ],
+    ["empty list", { ...request, choices: [] }],
+    [
+      "different thread parent",
+      { ...request, choices: [choiceAt("thread", thread, true)] },
+    ],
+  ])("round trips %s", (_name, value) =>
+    roundTrip(contract.requestSchema, value),
+  );
 
   it.each([
-    ["duplicate save chat", { ...save, chats: [save.chats[0], save.chats[0]] }],
+    ["all choice statuses and refused rows with unknown text", answer],
+    ["none", { kind: "none", reason: "future reason" }],
+  ])("round trips answer: %s", (_name, value) =>
+    roundTrip(contract.responseSchema, value),
+  );
+
+  it.each([
     [
-      "101 save chats",
+      "missing mark",
+      { kind: "save", epicId: "epic-1", choices: request.choices },
+    ],
+    ["empty mark", { ...request, mark: "" }],
+    ["long mark", { ...request, mark: "x".repeat(257) }],
+    [
+      "missing threadsTold",
+      { ...request, choices: [{ chatId: "chat-1", place: bot }] },
+    ],
+    [
+      "duplicate request chatId",
+      { ...request, choices: [choice("chat-1"), choice("chat-1")] },
+    ],
+    [
+      "101 request rows",
       {
-        ...save,
-        chats: Array.from({ length: 101 }, (_, i) => ({
-          chatId: `chat-${i}`,
-          seen: 0,
-          threadsTold: true,
-        })),
+        ...request,
+        choices: Array.from({ length: 101 }, (_, i) => choice(`chat-${i}`)),
       },
     ],
-    ["save without chats", { ...save, chats: [] }],
-    [
-      "save without seen",
-      { ...save, chats: [{ chatId: "chat-1", threadsTold: true }] },
-    ],
-    [
-      "save without threadsTold",
-      { ...save, chats: [{ chatId: "chat-1", seen: 0 }] },
-    ],
-    ["save without life", (({ life: _life, ...rest }) => rest)(save)],
-    [
-      "save without requestId",
-      (({ requestId: _requestId, ...rest }) => rest)(save),
-    ],
-    [
-      "save with a life over 256 characters",
-      { ...save, life: "x".repeat(257) },
-    ],
-    [
-      "duplicate takeBack chat",
-      { ...takeBack, chats: [takeBack.chats[0], takeBack.chats[0]] },
-    ],
-    ["takeBack without chats", { ...takeBack, chats: [] }],
-    ["takeBack without seen", { ...takeBack, chats: [{ chatId: "chat-1" }] }],
-    ["takeBack without life", (({ life: _life, ...rest }) => rest)(takeBack)],
-    [
-      "takeBack without requestId",
-      (({ requestId: _requestId, ...rest }) => rest)(takeBack),
-    ],
-    [
-      "takeBack with 101 chats",
-      {
-        ...takeBack,
-        chats: Array.from({ length: 101 }, (_, i) => ({
-          chatId: `chat-${i}`,
-          seen: 0,
-        })),
-      },
-    ],
-  ])("refuses %s", (_name, request) => {
-    expect(contract.requestSchema.safeParse(request).success).toBe(false);
-  });
+  ])("refuses request: %s", (_name, value) =>
+    reject(contract.requestSchema, value),
+  );
 
-  it("accepts 100 chats in both press requests and results", () => {
-    const saveAtLimit = {
-      ...save,
-      chats: Array.from({ length: 100 }, (_, i) => ({
-        chatId: `chat-${i}`,
-        seen: 0,
-        threadsTold: false,
-      })),
-    };
-    const backAtLimit = {
-      ...takeBack,
-      chats: Array.from({ length: 100 }, (_, i) => ({
-        chatId: `chat-${i}`,
-        seen: 0,
-      })),
-    };
-    expect(contract.requestSchema.safeParse(saveAtLimit).success).toBe(true);
-    expect(contract.requestSchema.safeParse(backAtLimit).success).toBe(true);
-    const resultsAtLimit = Array.from({ length: 100 }, (_, i) => ({
-      chatId: `chat-${i}`,
-      status: "expired",
-    }));
-    expect(
-      contract.responseSchema.safeParse(
-        response({
-          results: resultsAtLimit,
-          choices: [],
-          undo: [],
-          open: false,
-          places: [],
-        }),
-      ).success,
-    ).toBe(true);
-  });
-
-  it("refuses 101 results", () => {
-    const results = Array.from({ length: 101 }, (_, i) => ({
-      chatId: `chat-${i}`,
-      status: "expired",
-    }));
-    expect(
-      contract.responseSchema.safeParse(response({ results, choices: [] }))
-        .success,
-    ).toBe(false);
-  });
-
-  it("requires numbers only on saved and taken-back results", () => {
-    for (const result of [
-      { chatId: "chat-1", status: "saved" },
-      { chatId: "chat-1", status: "taken-back" },
-    ]) {
-      expect(
-        contract.responseSchema.safeParse(response({ results: [result] }))
-          .success,
-      ).toBe(false);
-    }
-    for (const result of [{ chatId: "chat-1", status: "too-late" }]) {
-      expect(
-        contract.responseSchema.safeParse(response({ results: [result] }))
-          .success,
-      ).toBe(true);
-    }
-    const expired = response({
-      results: [{ chatId: "chat-1", status: "expired" }],
-      open: false,
-      places: [],
-      choices: [],
-      undo: [],
-    });
-    expect(contract.responseSchema.safeParse(expired).success).toBe(true);
-  });
-
-  it("bounds standing and withdrawn choices independently", () => {
-    const waiting = (i: number) => ({
-      chatId: `w-${i}`,
-      number: i + 1,
-      status: "waiting",
-      place: { kind: "bot" },
-      threadsTold: false,
-    });
-    const withdrawn = (i: number) => ({
-      chatId: `t-${i}`,
-      number: 101 + i,
-      status: "taken-back",
-      place: null,
-      threadsTold: false,
-    });
-    const accepted = (choices: unknown[]) =>
-      contract.responseSchema.safeParse(response({ results: [], choices }))
-        .success;
-    expect(
-      accepted([
-        ...Array.from({ length: 100 }, (_, i) => waiting(i)),
-        ...Array.from({ length: 100 }, (_, i) => withdrawn(i)),
+  it.each([
+    [
+      "duplicate choice chatId",
+      { ...answer, choices: [waiting("x"), waiting("x")] },
+    ],
+    [
+      "duplicate refused chatId",
+      { ...answer, refused: [refused("x"), refused("x")] },
+    ],
+    ["101 choice rows", withChoices(waitingRows(101))],
+    ["101 refusal rows", withRefused(refusedRows(101))],
+    [
+      "changed without undo",
+      { ...answer, choices: [{ ...choice("changed"), status: "changed" }] },
+    ],
+    [
+      "missing refusal reason",
+      { ...answer, refused: [{ chatId: "chat-1", connections: [] }] },
+    ],
+    [
+      "missing refusal connections",
+      { ...answer, refused: [{ chatId: "chat-1", reason: "busy" }] },
+    ],
+    [
+      "unknown status",
+      { ...answer, choices: [{ ...choice("chat-1"), status: "future" }] },
+    ],
+    ["unknown place", withChoices([{ ...waiting("x"), place: unknownPlace }])],
+    [
+      "unknown connection",
+      withRefused([
+        { chatId: "x", reason: "busy", connections: [unknownConnection] },
       ]),
+    ],
+    ["unknown answer", { kind: "future" }],
+  ])("refuses answer: %s", (_name, value) =>
+    reject(contract.responseSchema, value),
+  );
+
+  it("accepts 100 choices in a request and answer", () => {
+    const choices = Array.from({ length: 100 }, (_, i) => choice(`chat-${i}`));
+    expect(
+      contract.requestSchema.safeParse({ ...request, choices }).success,
     ).toBe(true);
     expect(
-      accepted([...Array.from({ length: 101 }, (_, i) => waiting(i))]),
-    ).toBe(false);
-    expect(
-      accepted([...Array.from({ length: 101 }, (_, i) => withdrawn(i))]),
-    ).toBe(false);
-  });
-
-  it.each([
-    [
-      "mixes expired with saved",
-      {
-        results: [
-          { chatId: "chat-1", status: "expired" },
-          { chatId: "chat-2", status: "saved", number: 2 },
-        ],
-        open: false,
-        places: [],
-        choices: [],
-        undo: [],
-      },
-    ],
-    [
-      "leaves open on expiry",
-      {
-        results: [{ chatId: "chat-1", status: "expired" }],
-        open: true,
-        places: [],
-        choices: [],
-        undo: [],
-      },
-    ],
-    [
-      "leaves places on expiry",
-      {
-        results: [{ chatId: "chat-1", status: "expired" }],
-        open: false,
-        places: ["bot"],
-        choices: [],
-        undo: [],
-      },
-    ],
-    [
-      "leaves choices on expiry",
-      {
-        results: [{ chatId: "chat-1", status: "expired" }],
-        open: false,
-        places: [],
-        choices: [response({}).choices[0]],
-        undo: [],
-      },
-    ],
-  ])("refuses expired answer that %s", (_name, overrides) => {
-    expect(contract.responseSchema.safeParse(response(overrides)).success).toBe(
-      false,
-    );
-  });
-
-  it.each([
-    [
-      "valid save",
-      save,
-      response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
-      true,
-    ],
-    [
-      "valid take back",
-      takeBack,
-      response({
-        results: [{ chatId: "chat-1", status: "taken-back", number: 2 }],
-      }),
-      true,
-    ],
-    [
-      "valid read",
-      { kind: "read" as const, epicId: "epic-1" },
-      response({ results: [] }),
-      true,
-    ],
-    ["valid none", save, { kind: "none", reason: "no-access" }, true],
-    [
-      "valid all-expired",
-      save,
-      response({
-        results: [{ chatId: "chat-1", status: "expired" }],
-        open: false,
-        places: [],
-        choices: [],
-        undo: [],
-      }),
-      true,
-    ],
-    ["unknown place", save, response({ places: ["bot", "future"] }), false],
-    ["too few chats", save, response({ results: [] }), false],
-    [
-      "too many chats",
-      save,
-      response({
-        results: [
-          { chatId: "chat-1", status: "saved", number: 1 },
-          { chatId: "chat-2", status: "too-late" },
-        ],
-      }),
-      false,
-    ],
-    [
-      "another chat",
-      save,
-      response({ results: [{ chatId: "other", status: "saved", number: 1 }] }),
-      false,
-    ],
-    [
-      "taken-back for save",
-      save,
-      response({
-        results: [{ chatId: "chat-1", status: "taken-back", number: 1 }],
-      }),
-      false,
-    ],
-    [
-      "saved for take back",
-      takeBack,
-      response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
-      false,
-    ],
-    [
-      "result on read",
-      { kind: "read" as const, epicId: "epic-1" },
-      response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
-      false,
-    ],
-    [
-      "mixed expired",
-      save,
-      response({
-        results: [
-          { chatId: "chat-1", status: "expired" },
-          { chatId: "chat-2", status: "too-late" },
-        ],
-        open: false,
-        places: [],
-        choices: [],
-        undo: [],
-      }),
-      false,
-    ],
-    ["non-object", save, null, false],
-  ])("chatChoicesAnswerFor: %s", (_name, request, answer, accepted) => {
-    const result = chatChoicesAnswerFor(request, answer);
-    expect(result).toEqual(accepted ? answer : null);
-  });
-
-  it.each([
-    [
-      "duplicate results",
-      response({
-        results: [
-          { chatId: "x", status: "saved" },
-          { chatId: "x", status: "expired" },
-        ],
-      }),
-    ],
-    [
-      "duplicate choices",
-      response({ choices: [response({}).choices[0], response({}).choices[0]] }),
-    ],
-    [
-      "duplicate undo",
-      response({
-        choices: [
-          {
-            chatId: "x",
-            number: 1,
-            status: "changed",
-            place: { kind: "bot" },
-            threadsTold: true,
-          },
-        ],
-        undo: [
-          { chatId: "x", undoId: "a", until: 1 },
-          { chatId: "x", undoId: "b", until: 2 },
-        ],
-      }),
-    ],
-    [
-      "taken-back with a place",
-      response({
-        choices: [
-          {
-            chatId: "x",
-            number: 1,
-            status: "taken-back",
-            place: { kind: "bot" },
-            threadsTold: false,
-          },
-        ],
-      }),
-    ],
-    [
-      "taken-back with threadsTold true",
-      response({
-        choices: [
-          {
-            chatId: "x",
-            number: 1,
-            status: "taken-back",
-            place: null,
-            threadsTold: true,
-          },
-        ],
-      }),
-    ],
-    [
-      "another status with a null place",
-      response({
-        choices: [
-          {
-            chatId: "x",
-            number: 1,
-            status: "waiting",
-            place: null,
-            threadsTold: false,
-          },
-        ],
-      }),
-    ],
-    [
-      "undo for a choice that did not change",
-      response({ undo: [{ chatId: "chat-1", undoId: "undo-1", until: 1 }] }),
-    ],
-    [
-      "unnamed place kind",
-      response({
-        choices: [
-          {
-            chatId: "x",
-            number: 1,
-            status: "waiting",
-            place: { kind: "future" },
-            threadsTold: false,
-          },
-        ],
-      }),
-    ],
-  ])("refuses %s", (_name, answer) => {
-    expect(contract.responseSchema.safeParse(answer).success).toBe(false);
+      contract.responseSchema.safeParse({
+        ...answer,
+        choices: choices.map((row) => ({ ...row, status: "waiting" })),
+      }).success,
+    ).toBe(true);
   });
 });
