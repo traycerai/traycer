@@ -2124,6 +2124,7 @@ describe("a write an attempt of which may have run", () => {
   );
 
   it("reads Outcome unknown with no Retry while its retry is held, and is not sent once a peer has retitled the artifact", async () => {
+    installFakeClock();
     const write = await failFirstAttempt(lostReply(), "unknown-outcome");
     write.records.lane.setIndexConfirmed(false);
     write.records.settle();
@@ -2143,14 +2144,11 @@ describe("a write an attempt of which may have run", () => {
     write.records.lane.setIndexConfirmed(true);
     write.records.settle();
 
-    await vi.waitFor(
-      () =>
-        expect(write.command()).toMatchObject({
-          state: "pending",
-          delivery: "unknown-outcome",
-        }),
-      { timeout: 4_000 },
-    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(write.command()).toMatchObject({
+      state: "pending",
+      delivery: "unknown-outcome",
+    });
     expect(keysOf(write.calls)).toEqual([write.commandId]);
   });
 
@@ -2199,6 +2197,7 @@ describe("a write an attempt of which may have run", () => {
   });
 
   it("reads Outcome unknown while its retry waits to dial again, and then commits", async () => {
+    installFakeClock();
     const write = await failFirstAttempt(lostReply(), "unknown-outcome");
     write.messenger.setHandlers({
       "epic.renameArtifact": answeringFirst(droppedSend(false)),
@@ -2214,10 +2213,8 @@ describe("a write an attempt of which may have run", () => {
       }),
     );
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
-    await vi.waitFor(
-      () => expect(write.command()).toMatchObject({ state: "committed" }),
-      { timeout: 5_000 },
-    );
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(write.command()).toMatchObject({ state: "committed" });
     expect(keysOf(write.calls)).toEqual([
       write.commandId,
       write.commandId,
@@ -2226,19 +2223,17 @@ describe("a write an attempt of which may have run", () => {
   });
 
   it("reads Outcome unknown while it waits for its keyed replay and while that is under way, and then commits", async () => {
+    installFakeClock();
     const write = await failFirstAttempt(droppedSend(true), "queued");
     const held = Promise.withResolvers<{ updated: true }>();
     write.messenger.setHandlers({ "epic.renameArtifact": () => held.promise });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
 
-    await vi.waitFor(
-      () =>
-        expect(write.command()).toMatchObject({
-          delivery: "sending",
-          attempts: 2,
-        }),
-      { timeout: 5_000 },
-    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(write.command()).toMatchObject({
+      delivery: "sending",
+      attempts: 2,
+    });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
     held.resolve({ updated: true });
 
@@ -2254,6 +2249,7 @@ describe("a write an attempt of which may have run", () => {
   ])(
     "says what is known of a task rename whose send %s while its replay waits, then commits it",
     async (_, mayHaveArrived, label) => {
+      installFakeClock();
       let failed = false;
       const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
         registry: hostRpcRegistry,
@@ -2286,10 +2282,8 @@ describe("a write an attempt of which may have run", () => {
         expect(command()).toMatchObject({ delivery: "queued", attempts: 1 }),
       );
       expect(shownFor(command()).statusLabel).toBe(label);
-      await vi.waitFor(
-        () => expect(command()).toMatchObject({ state: "committed" }),
-        { timeout: 5_000 },
-      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(command()).toMatchObject({ state: "committed" });
       expect(keysOf(messenger.calls)).toEqual([commandId, commandId]);
     },
   );
@@ -2537,6 +2531,7 @@ describe("a write an attempt of which may have run", () => {
   );
 
   it("stays in doubt when its keyed send may have arrived and a peer retitles the artifact before the queue's retry", async () => {
+    installFakeClock();
     const write = await failFirstAttempt(droppedSend(true), "queued");
     expect(await write.send()).toMatchObject({
       ok: false,
@@ -2547,23 +2542,20 @@ describe("a write an attempt of which may have run", () => {
     write.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
     write.records.settle();
 
-    await vi.waitFor(
-      () => expect(write.command()).toMatchObject(RETRIED_IN_DOUBT),
-      { timeout: 4_000 },
-    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(write.command()).toMatchObject(RETRIED_IN_DOUBT);
     expect(keysOf(write.calls)).toEqual([write.commandId]);
   });
 
   it("is sent again under the same key, and commits, when the pin shows the title its own attempt set", async () => {
+    installFakeClock();
     const write = await failFirstAttempt(droppedSend(true), "queued");
 
     write.records.lane.upsert([entryOf(ARTIFACT, { title: "New" })]);
     write.records.settle();
 
-    await vi.waitFor(
-      () => expect(write.command()).toMatchObject({ state: "committed" }),
-      { timeout: 5_000 },
-    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(write.command()).toMatchObject({ state: "committed" });
     expect(keysOf(write.calls)).toEqual([write.commandId, write.commandId]);
   });
 
@@ -2611,6 +2603,7 @@ describe("a write whose attempt did not run", () => {
   ])(
     "ends superseded, not sent again, when %s before the replay",
     async (_, failure, title) => {
+      installFakeClock();
       const write = await failFirstAttempt(failure, "queued");
       expect(await write.send()).toMatchObject({
         ok: false,
@@ -2622,10 +2615,8 @@ describe("a write whose attempt did not run", () => {
       write.records.lane.upsert([entryOf(ARTIFACT, { title })]);
       write.records.settle();
 
-      await vi.waitFor(
-        () => expect(write.command()).toMatchObject({ state: "superseded" }),
-        { timeout: 5_000 },
-      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(write.command()).toMatchObject({ state: "superseded" });
       expect(keysOf(write.calls)).toEqual([write.commandId]);
     },
   );
