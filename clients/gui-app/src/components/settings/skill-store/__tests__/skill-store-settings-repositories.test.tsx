@@ -1,777 +1,468 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BRANCH_GONE,
   GITHUB_LIMITS,
   importedRepository,
   readOnlyRepository,
-  skillsOfRepository,
   unreadableRepository,
   writableRepository,
 } from "./skill-repository-world";
-import { openSettings } from "./skill-settings-test-support";
 import {
-  ENVIRONMENT_ID,
+  NEW_FROM_AGENTS,
+  NO_NEW_ARRIVE,
+  TRAYCER_SOURCE,
+  followedSkill,
+  isSpinning,
+  moreFor,
+  newFrom,
+  openMore,
+  openSources,
+  pickMore,
+  picker,
+  shellWith,
+  sourceNames,
+  sourceRow,
+  sourcesTable,
+} from "./skill-settings-test-support";
+import {
   SkillStoreShell,
   answered,
   findListRow,
   findNotice,
   listedSkill,
   minutesAgo,
-  modeValue,
   noticeIsShown,
   openPageTab,
-  optionsOf,
   tooltipOf,
+  traycerSkill,
   unmountSkillsPage,
+  type ListedSkill,
   type RepositoryRow,
 } from "./skill-store-test-support";
 
-afterEach(unmountSkillsPage);
+afterEach(() => {
+  vi.useRealTimers();
+  unmountSkillsPage();
+});
 
-const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
+const HANDLE = "acme/skills";
 
-function shellWith(repositories: RepositoryRow[]): SkillStoreShell {
-  const shell = new SkillStoreShell();
-  shell.repositories = repositories;
-  return shell;
+/** `skill`, turned off. */
+function off(skill: ListedSkill): ListedSkill {
+  if (skill.inUse === null) throw new Error("Not in use.");
+  return { ...skill, inUse: { ...skill.inUse, on: false } };
 }
 
-/** What a repository's row says under its name. */
-function lineOf(name: string): HTMLElement {
-  const block = screen.getByTestId("skills-settings-repositories");
-  const line = within(block).getByText(name, {
-    selector: "div",
-  }).nextElementSibling;
-  if (!(line instanceof HTMLElement)) throw new Error(`No row for ${name}.`);
-  return line;
+/** The status of a repository's row: what a check found, for as long as it stands. */
+function said(name: string): string {
+  return within(sourceRow(name)).getByRole("status").textContent;
 }
 
-/** When a row says it was checked, and what it says is wrong there. */
-function statesOf(name: string): string[] {
-  return within(lineOf(name))
-    .queryAllByText(
-      /^(?:Checked .+|No access|Couldn't check|Some skills skipped|Read only)$/,
-    )
-    .map((state) => state.textContent);
+/** The names of the skills Shared shows. */
+async function shownInShared(all: readonly string[]): Promise<string[]> {
+  await screen.findByRole("table", { name: "Skills" });
+  return all.filter((name) => screen.queryByRole("button", { name }) !== null);
 }
 
-function actionsOf(name: string): HTMLElement | null {
-  return screen.queryByRole("button", { name: `More actions for ${name}` });
-}
+describe("SO4: how many skills came from each source", () => {
+  function shell(): SkillStoreShell {
+    const held = shellWith([
+      {
+        ...writableRepository(),
+        skills: [{ skillId: "held-1" }, { skillId: "held-2" }],
+      },
+      {
+        ...importedRepository(),
+        skills: [{ skillId: "taken" }],
+        skillsHeld: 40,
+      },
+    ]);
+    held.skills = [
+      followedSkill("held-1", "auto_update", HANDLE, ""),
+      off(followedSkill("held-2", "frozen", HANDLE, "")),
+      listedSkill({
+        skillId: "taken",
+        source: { kind: "repo", label: "acme/library", home: "traycer" },
+      }),
+      listedSkill({ skillId: "notes" }),
+    ];
+    held.traycerSkills = [
+      traycerSkill({ name: "plan" }),
+      traycerSkill({
+        name: "debug",
+        off: { by: "Dana", at: minutesAgo(5) },
+      }),
+    ];
+    return held;
+  }
 
-async function openActions(
-  user: UserEvent,
-  name: string,
-): Promise<HTMLElement> {
-  await user.click(
-    screen.getByRole("button", { name: `More actions for ${name}` }),
+  const ALL = ["held-1", "held-2", "taken", "notes", "plan", "debug"];
+
+  it("counts them in every row, with how many are off only where some are", async () => {
+    await openSources(shell(), "admin");
+    const counted = (name: string) => {
+      const [about] = within(sourceRow(name)).getAllByRole("cell");
+      return [
+        within(about).getByRole("button").textContent,
+        within(about).queryByText(/^\d+ off$/)?.textContent ?? null,
+      ];
+    };
+
+    expect(counted(HANDLE)).toEqual(["2 skills", "1 off"]);
+    expect(counted("acme/library")).toEqual(["1 of 40 skills imported", null]);
+    expect(counted(TRAYCER_SOURCE)).toEqual(["2 skills", "1 off"]);
+  });
+
+  it.each([
+    { source: HANDLE, count: "2 skills", shown: ["held-1", "held-2"] },
+    { source: "acme/library", count: "1 of 40", shown: ["taken"] },
+    { source: TRAYCER_SOURCE, count: "2 skills", shown: ["plan", "debug"] },
+  ])(
+    "shows exactly those in Shared from the count of $source",
+    async ({ source, count, shown }) => {
+      await openSources(shell(), "admin");
+      const user = userEvent.setup();
+
+      await user.click(
+        within(sourceRow(source)).getByRole("button", {
+          name: new RegExp(`^${count}`),
+        }),
+      );
+
+      expect(
+        screen
+          .getByRole("tab", { name: /^Shared/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+      await findListRow(shown[0]);
+      expect(await shownInShared(ALL)).toEqual(shown);
+    },
   );
-  return screen.findByRole("menu");
-}
 
-/** A row's menu, top to bottom, closed again. */
-async function menuOf(user: UserEvent, name: string): Promise<string[]> {
-  const menu = await openActions(user, name);
-  const items = within(menu)
-    .getAllByRole("menuitem")
-    .map((item) => item.textContent);
-  await user.keyboard("{Escape}");
-  await waitFor(() => {
-    expect(screen.queryByRole("menu")).toBeNull();
-  });
-  return items;
-}
-
-async function pickAction(
-  user: UserEvent,
-  name: string,
-  action: "Check now" | "Stop following",
-): Promise<void> {
-  const menu = await openActions(user, name);
-  await user.click(within(menu).getByRole("menuitem", { name: action }));
-}
-
-/** The question asked before a repository is no longer followed. */
-async function askToStop(user: UserEvent, name: string): Promise<HTMLElement> {
-  await pickAction(user, name, "Stop following");
-  return screen.findByRole("dialog", { name: `Stop following ${name}?` });
-}
-
-function radio(dialog: HTMLElement, label: string): HTMLElement {
-  return within(dialog).getByRole("radio", { name: new RegExp(`^${label}`) });
-}
-
-function confirmStop(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: "Stop following" });
-}
-
-describe("the Repositories block", () => {
-  it("is not there while no skill comes from a repository", async () => {
-    await openSettings(new SkillStoreShell(), "admin");
-
-    expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
-  });
-
-  it("says of each repository its ref, whether it is followed or imported, its skills and when it was checked", async () => {
+  it("shows only its own from the count of one of two followed folders of one repository", async () => {
     const shell = shellWith([
-      // A followed repository says what is here, however many it held.
-      { ...writableRepository(), skillsHeld: 40 },
       {
         ...writableRepository(),
         sourceId: "repo-tools",
         subpath: "tools",
-        skills: skillsOfRepository(1),
+        skills: [{ skillId: "hammer" }],
       },
-      // Pushed to since the last check, which is owed.
       {
         ...writableRepository(),
-        sourceId: "repo-pushed",
-        repo: "pushed",
-        lastCheckedAt: null,
-      },
-      importedRepository(),
-      {
-        ...importedRepository(),
-        sourceId: "repo-whole",
-        repo: "whole",
-        skillsHeld: 12,
-      },
-      {
-        ...importedRepository(),
-        sourceId: "repo-uncounted",
-        repo: "uncounted",
-        skillsHeld: null,
-      },
-      {
-        ...importedRepository(),
-        sourceId: "repo-tagged",
-        repo: "tagged",
-        refKind: "pinned",
-        ref: "v1.2.0",
-        lastCheckedAt: null,
-      },
-      {
-        ...importedRepository(),
-        sourceId: "repo-commit",
-        repo: "commit",
-        refKind: "pinned",
-        ref: "0123456789abcdef0123456789abcdef01234567",
-        lastCheckedAt: null,
+        sourceId: "repo-docs",
+        subpath: "docs",
+        skills: [{ skillId: "guide" }],
       },
     ]);
-
-    await openSettings(shell, "admin");
-
-    for (const [name, line] of [
-      ["acme/skills", "main·Followed·2 skills·Checked 12m ago"],
-      ["acme/skills/tools", "main·Followed·1 skill·Checked 12m ago"],
-      ["acme/pushed", "main·Followed·2 skills"],
-      ["acme/library", "main·Imported·12 of 40 skills·Checked 12m ago"],
-      ["acme/whole", "main·Imported·12 skills·Checked 12m ago"],
-      ["acme/uncounted", "main·Imported·12 skills·Checked 12m ago"],
-      ["acme/tagged", "v1.2.0·Imported·12 of 40 skills"],
-      ["acme/commit", "0123456·Imported·12 of 40 skills"],
-    ]) {
-      expect(lineOf(name).textContent).toBe(line);
-    }
-    expect(document.body.textContent).not.toMatch(/environment/i);
-  });
-
-  it("says No skills yet of a repository that holds none, and 0 skills of one whose skills did not come", async () => {
-    const empty = { ...writableRepository(), skills: [] };
-    const shell = shellWith([
-      { ...empty, skillsHeld: 0 },
-      { ...empty, sourceId: "repo-taken", repo: "taken", skillsHeld: 2 },
-    ]);
-
-    await openSettings(shell, "admin");
-
-    expect(lineOf("acme/skills").textContent).toBe(
-      "main·Followed·No skills yet·Checked 12m ago",
-    );
-    expect(lineOf("acme/taken").textContent).toBe(
-      "main·Followed·0 skills·Checked 12m ago",
-    );
-  });
-
-  it.each([
-    {
-      repository: "a followed one Traycer may write to",
-      name: "acme/skills",
-      row: writableRepository,
-      states: ["Checked 12m ago"],
-      why: [],
-    },
-    {
-      repository: "a followed one Traycer may only read",
-      name: "acme/handbook",
-      row: readOnlyRepository,
-      states: ["Checked 12m ago", "Read only"],
-      why: [["Read only", "Traycer can't open pull requests here."]],
-    },
-    {
-      repository: "an imported one Traycer may only read",
-      name: "acme/library",
-      row: importedRepository,
-      states: ["Checked 12m ago"],
-      why: [],
-    },
-    {
-      repository: "one Traycer cannot see",
-      name: "acme/private",
-      row: unreadableRepository,
-      states: ["No access"],
-      why: [
-        [
-          "No access",
-          "Traycer can't see this repository. If it is private, connect it.",
-        ],
-      ],
-    },
-    {
-      repository: "one GitHub is limiting",
-      name: "acme/skills",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        failure: { kind: "rate_limited", message: GITHUB_LIMITS },
-      }),
-      states: ["Couldn't check"],
-      why: [["Couldn't check", GITHUB_LIMITS]],
-    },
-    {
-      repository: "one whose branch is gone",
-      name: "acme/skills",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        failure: BRANCH_GONE,
-      }),
-      states: ["Couldn't check"],
-      why: [["Couldn't check", BRANCH_GONE.message]],
-    },
-    {
-      repository: "one whose check failed",
-      name: "acme/skills",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        failure: {
-          kind: "failed",
-          message: "Could not read acme/skills: the repository is empty.",
-        },
-      }),
-      states: ["Couldn't check"],
-      why: [
-        [
-          "Couldn't check",
-          "Could not read acme/skills: the repository is empty.",
-        ],
-      ],
-    },
-    {
-      repository: "one with a skill that could not be read",
-      name: "acme/skills",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        failure: {
-          kind: "skill_unreadable",
-          message:
-            "Could not read acme/skills: SKILL.md has no name or description.",
-        },
-      }),
-      states: ["Checked 12m ago", "Some skills skipped"],
-      why: [
-        [
-          "Some skills skipped",
-          "Could not read acme/skills: SKILL.md has no name or description.",
-        ],
-      ],
-    },
-    {
-      repository: "one with more skills than may be followed",
-      name: "acme/skills",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        failure: {
-          kind: "too_many_skills",
-          message:
-            "acme/skills has more than 500 skills. Follow a smaller folder.",
-        },
-      }),
-      states: ["Checked 12m ago", "Some skills skipped"],
-      why: [
-        [
-          "Some skills skipped",
-          "acme/skills has more than 500 skills. Follow a smaller folder.",
-        ],
-      ],
-    },
-  ])(
-    "says of $repository when it was checked and what is wrong, with why on hover",
-    async ({ name, row, states, why }) => {
-      await openSettings(shellWith([row()]), "admin");
-
-      expect(statesOf(name)).toEqual(states);
-      for (const [state, words] of why) {
-        expect(await tooltipOf(within(lineOf(name)).getByText(state))).toBe(
-          words,
-        );
-      }
-    },
-  );
-
-  it("offers Check now for a branch and Stop following for a followed one, and nothing for a tag or a commit", async () => {
-    const shell = shellWith([
-      writableRepository(),
-      readOnlyRepository(),
-      importedRepository(),
-      {
-        ...importedRepository(),
-        sourceId: "repo-tagged",
-        repo: "tagged",
-        refKind: "pinned",
-        ref: "v1.2.0",
-      },
-    ]);
-    await openSettings(shell, "admin");
+    shell.skills = [
+      followedSkill("hammer", "auto_update", HANDLE, "tools"),
+      followedSkill("guide", "auto_update", HANDLE, "docs"),
+    ];
+    await openSources(shell, "admin");
     const user = userEvent.setup();
 
-    expect(await menuOf(user, "acme/skills")).toEqual([
-      "Check now",
-      "Stop following",
-    ]);
-    expect(await menuOf(user, "acme/handbook")).toEqual([
-      "Check now",
-      "Stop following",
-    ]);
-    expect(await menuOf(user, "acme/library")).toEqual(["Check now"]);
-    expect(actionsOf("acme/tagged")).toBeNull();
+    await user.click(
+      within(sourceRow("acme/skills/tools")).getByRole("button", {
+        name: "1 skill",
+      }),
+    );
+
+    await findListRow("hammer");
+    expect(await shownInShared(["hammer", "guide"])).toEqual(["hammer"]);
+  });
+});
+
+describe("SO10 and SO11: what each source says", () => {
+  it("has a row for Traycer alone where no repository is followed, with no way to add one there", async () => {
+    await openSources(new SkillStoreShell(), "admin");
+
+    expect(sourceNames()).toEqual([TRAYCER_SOURCE]);
+    expect(
+      within(sourcesTable()).queryByRole("button", { name: /repository/i }),
+    ).toBeNull();
   });
 
-  it("gives a member no menu on any row", async () => {
-    const shell = shellWith([writableRepository(), importedRepository()]);
-    shell.reviewer = false;
+  it("says of an imported repository that a new skill doesn't arrive, with nothing to press in the sentence", async () => {
+    await openSources(shellWith([importedRepository()]), "admin");
 
-    await openSettings(shell, "editor");
+    const sentence = within(sourceRow("acme/library")).getByText(NO_NEW_ARRIVE);
 
-    expect(lineOf("acme/skills")).toBeTruthy();
-    expect(lineOf("acme/library")).toBeTruthy();
+    expect(within(sentence).queryAllByRole("button")).toEqual([]);
+    expect(within(sentence).queryByRole("combobox")).toBeNull();
     expect(
-      screen.queryByRole("button", { name: /^More actions for/ }),
+      screen.queryByRole("combobox", { name: newFrom("acme/library") }),
+    ).toBeNull();
+  });
+
+  it("offers Stop following on a followed one, Check now on any branch, and no menu on a tag or a commit", async () => {
+    await openSources(
+      shellWith([
+        writableRepository(),
+        readOnlyRepository(),
+        importedRepository(),
+        {
+          ...importedRepository(),
+          sourceId: "repo-tagged",
+          repo: "tagged",
+          refKind: "pinned",
+          ref: "v1.2.0",
+        },
+      ]),
+      "admin",
+    );
+    const user = userEvent.setup();
+    const items = async (name: string) => {
+      const menu = await openMore(user, name);
+      const found = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.firstChild?.textContent ?? item.textContent);
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(screen.queryByRole("menu")).toBeNull();
+      });
+      // Escape closes the menu alone, and the keyboard is on what opened it.
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: moreFor(name) }),
+      );
+      return found;
+    };
+
+    expect(await items(HANDLE)).toEqual([
+      expect.stringMatching(/^Check now/),
+      "Stop following…",
+    ]);
+    expect(await items("acme/handbook")).toEqual([
+      expect.stringMatching(/^Check now/),
+      "Stop following…",
+    ]);
+    expect(await items("acme/library")).toEqual([
+      expect.stringMatching(/^Check now/),
+    ]);
+    expect(
+      screen.queryByRole("button", { name: moreFor("acme/tagged") }),
     ).toBeNull();
   });
 
   it.each([
-    { beside: "it followed", followed: {}, says: "12 skills" },
     {
-      beside: "it followed, spelled another way",
-      followed: { owner: "Acme", repo: "Library" },
-      says: "12 skills",
+      wrong: "Traycer can't see it",
+      name: "acme/private",
+      row: unreadableRepository(),
+      mark: "No access",
+      why: "Traycer can't see this repository. If it is private, connect it.",
     },
     {
-      beside: "another folder of it followed",
-      followed: { subpath: "tools" },
-      says: "12 of 40 skills",
+      wrong: "GitHub is limiting requests",
+      name: HANDLE,
+      row: {
+        ...writableRepository(),
+        failure: { kind: "rate_limited", message: GITHUB_LIMITS },
+      },
+      mark: "Couldn't check",
+      why: GITHUB_LIMITS,
     },
     {
-      beside: "another branch of it followed",
-      followed: { ref: "next" },
-      says: "12 of 40 skills",
+      wrong: "its branch is gone",
+      name: HANDLE,
+      row: { ...writableRepository(), failure: BRANCH_GONE },
+      mark: "Couldn't check",
+      why: BRANCH_GONE.message,
+    },
+    {
+      wrong: "a skill in it can't be read",
+      name: HANDLE,
+      row: {
+        ...writableRepository(),
+        failure: { kind: "skill_unreadable", message: "SKILL.md has no name." },
+      },
+      mark: "Some skills skipped",
+      why: "SKILL.md has no name.",
     },
   ])(
-    "says $says of an import with $beside, and leads to the rest only while following would not bring them",
-    async ({ followed, says }) => {
-      const shell = shellWith([
-        importedRepository(),
+    "marks a row where $wrong, with why on hover",
+    async ({ name, row, mark, why }) => {
+      await openSources(shellWith([row satisfies RepositoryRow]), "admin");
+
+      const badge = within(sourceRow(name)).getByText(mark);
+
+      expect(await tooltipOf(badge)).toBe(why);
+    },
+  );
+
+  it("says why some skills were skipped on a press alone, as a finger has no hover", async () => {
+    const why = "SKILL.md has no name.";
+    await openSources(
+      shellWith([
         {
           ...writableRepository(),
-          sourceId: "repo-followed",
-          repo: "library",
-          ...followed,
+          failure: { kind: "skill_unreadable", message: why },
         },
-      ]);
+      ]),
+      "admin",
+    );
+    const mark = within(sourceRow(HANDLE)).getByRole("button", {
+      name: "Some skills skipped",
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
 
-      await openSettings(shell, "admin");
+    // The press and nothing before it: no pointer over it, no focus on it.
+    fireEvent.click(mark);
 
-      // Both rows may carry one name, so the import's is told by its own word.
-      const imported = within(
-        screen.getByTestId("skills-settings-repositories"),
-      )
-        .getAllByText(/^acme\/library/i, { selector: "div" })
-        .map((name) => name.nextElementSibling?.textContent)
-        .filter((line) => line?.includes("Imported"));
-      expect(imported).toEqual([`main·Imported·${says}·Checked 12m ago`]);
-      expect(
-        screen.queryByRole("button", { name: "12 of 40 skills" }) !== null,
-      ).toBe(says === "12 of 40 skills");
-    },
-  );
-
-  it.each([
-    {
-      of: "a repository",
-      subpath: "",
-      link: "https://github.com/acme/library/tree/main",
-    },
-    {
-      of: "a folder of one",
-      subpath: "docs/skills",
-      link: "https://github.com/acme/library/tree/main/docs/skills",
-    },
-  ])(
-    "opens Add skill on $of from its count, to take more of it",
-    async ({ subpath, link }) => {
-      const shell = shellWith([{ ...importedRepository(), subpath }]);
-      await openSettings(shell, "admin");
-      const user = userEvent.setup();
-
-      await user.click(screen.getByRole("button", { name: "12 of 40 skills" }));
-
-      expect(
-        await screen.findByRole("dialog", { name: "Add skill" }),
-      ).toBeTruthy();
-      await waitFor(() => {
-        expect(
-          shell.callsTo("repository/scan").map(({ body }) => body.input),
-        ).toEqual([link]);
-      });
-    },
-  );
+    expect((await screen.findByRole("tooltip")).textContent).toBe(why);
+  });
 });
 
-describe("Check now", () => {
-  it("checks that repository at once, and the row and the list show what came", async () => {
+describe("SO5: Check now", () => {
+  it("says when it was last checked, says it is checking, and checks that repository alone", async () => {
     const shell = shellWith([
       { ...writableRepository(), lastCheckedAt: minutesAgo(40.5) },
+      readOnlyRepository(),
     ]);
-    shell.skills = [listedSkill({ skillId: "notes" })];
-    shell.onRepositoryCheck = () => {
-      shell.repositories = [
-        {
-          ...writableRepository(),
-          skills: skillsOfRepository(3),
-          lastCheckedAt: Date.now(),
-        },
-      ];
-      shell.skills = [...shell.skills, listedSkill({ skillId: "came" })];
-      return answered({ failures: [] });
-    };
-    await openSettings(shell, "admin");
+    const release = shell.hold("repository/check");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
-    expect(statesOf("acme/skills")).toEqual(["Checked 40m ago"]);
+    const menu = await openMore(user, HANDLE);
+    expect(
+      within(menu).getByRole("menuitem", { name: /^Check now/ }).textContent,
+    ).toContain("40m ago");
+    await user.click(
+      within(menu).getByRole("menuitem", { name: /^Check now/ }),
+    );
 
-    await pickAction(user, "acme/skills", "Check now");
-
-    await findNotice("Checked acme/skills.");
     await waitFor(() => {
-      expect(lineOf("acme/skills").textContent).toMatch(
-        /^main·Followed·3 skills·Checked just now$/i,
-      );
+      expect(said(HANDLE)).toBe("Checking…");
     });
+    expect(isSpinning(sourceRow(HANDLE))).toBe(true);
+    // A second press is not to be had while it is on its way.
+    const again = await openMore(user, HANDLE);
+    expect(
+      within(again)
+        .getByRole("menuitem", { name: /^Check now/ })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await user.keyboard("{Escape}");
+    release();
+
+    await waitFor(() => {
+      expect(said(HANDLE)).toBe("Nothing new");
+    });
+    expect(isSpinning(sourceRow(HANDLE))).toBe(false);
     expect(
       shell.callsTo("repository/check").map(({ body }) => body.sourceId),
     ).toEqual(["repo-writable"]);
-    await openPageTab("Skills");
-    expect(await findListRow("came")).toBeTruthy();
   });
 
   it.each([
-    {
-      failure: "GitHub is limiting requests",
-      arrange: (shell: SkillStoreShell) => {
-        shell.onRepositoryCheck = () => {
-          const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
-          shell.repositories = [{ ...writableRepository(), failure }];
-          return answered({ failures: [failure] });
-        };
-      },
-      cause: GITHUB_LIMITS,
-      states: ["Couldn't check"],
-    },
-    {
-      failure: "Traycer does not answer",
-      arrange: (shell: SkillStoreShell) => {
-        shell.failing.set("repository/check", { kind: "no_response" });
-      },
-      cause: UNREACHABLE,
-      states: ["Checked 12m ago"],
-    },
-  ])(
-    "says it couldn't check, and not that it checked, when $failure",
-    async ({ arrange, cause, states }) => {
-      const shell = shellWith([writableRepository()]);
-      arrange(shell);
-      await openSettings(shell, "admin");
-      const user = userEvent.setup();
-
-      await pickAction(user, "acme/skills", "Check now");
-
-      const notice = await findNotice("Couldn't check acme/skills.");
-      expect(within(notice).getByText(cause)).toBeTruthy();
-      await waitFor(() => {
-        expect(statesOf("acme/skills")).toEqual(states);
+    { came: { added: 1 }, says: ["1", "new skill"] },
+    { came: { updated: 2 }, says: ["2", "updates"] },
+    { came: { removed: 1 }, says: ["1", "deleted"] },
+    { came: { waiting: 1 }, says: ["1", "approve"] },
+    { came: { added: 3, updated: 2, waiting: 1 }, says: ["3", "2", "1"] },
+  ])("says what came: $came", async ({ came, says }) => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () =>
+      answered({
+        added: 0,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [],
+        ...came,
       });
-      expect(noticeIsShown("Checked acme/skills.")).toBe(false);
-    },
-  );
-});
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
 
-describe("the row's menu button", () => {
-  it("keeps the keyboard while Check now runs, with the menu's two entries off", async () => {
+    await pickMore(user, HANDLE, "Check now");
+
+    await waitFor(() => {
+      for (const part of says) expect(said(HANDLE)).toContain(part);
+    });
+  });
+
+  it("shows what came in the list, and takes its word away after a while", async () => {
     const shell = shellWith([writableRepository()]);
     shell.onRepositoryCheck = () => {
-      shell.repositories = [
-        { ...writableRepository(), lastCheckedAt: Date.now() },
-      ];
-      return answered({ failures: [] });
+      shell.skills = [listedSkill({ skillId: "came" })];
+      return answered({
+        added: 1,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [],
+      });
     };
-    const release = shell.hold("repository/check");
-    await openSettings(shell, "admin");
-    const user = userEvent.setup();
-    const more = screen.getByRole("button", {
-      name: "More actions for acme/skills",
+    await openSources(shell, "admin");
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    await pickMore(user, HANDLE, "Check now");
+    await waitFor(() => {
+      expect(said(HANDLE)).toContain("new skill");
     });
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
 
-    await pickAction(user, "acme/skills", "Check now");
+    expect(said(HANDLE)).toBe("");
+    await openPageTab("Shared");
+    expect(await findListRow("came")).toBeTruthy();
+  });
 
+  it("says what went wrong, and not what came, when GitHub is limiting requests", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => {
+      const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
+      shell.repositories = [{ ...writableRepository(), failure }];
+      return answered({
+        added: 0,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [failure],
+      });
+    };
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await pickMore(user, HANDLE, "Check now");
+
+    const notice = await findNotice("Couldn't check acme/skills.");
+    expect(within(notice).getByText(GITHUB_LIMITS)).toBeTruthy();
+    await waitFor(() => {
+      expect(said(HANDLE)).toBe("");
+      expect(
+        within(sourceRow(HANDLE)).getByText("Couldn't check"),
+      ).toBeTruthy();
+    });
+    expect(noticeIsShown("Nothing new")).toBe(false);
+  });
+
+  it("keeps the keyboard on the row's menu button while a check runs and after", async () => {
+    const shell = shellWith([writableRepository()]);
+    const release = shell.hold("repository/check");
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const more = screen.getByRole("button", { name: moreFor(HANDLE) });
+
+    await pickMore(user, HANDLE, "Check now");
     await waitFor(() => {
       expect(shell.callsTo("repository/check")).toHaveLength(1);
       expect(document.activeElement).toBe(more);
     });
     expect(more.hasAttribute("disabled")).toBe(false);
-    const off = within(await openActions(user, "acme/skills"))
-      .getAllByRole("menuitem")
-      .map((item) => [item.textContent, item.getAttribute("aria-disabled")]);
-    expect(off).toEqual([
-      ["Check now", "true"],
-      ["Stop following", "true"],
-    ]);
-    await user.keyboard("{Escape}");
-
     release();
-    // The row has been read again once it says so.
+
     await waitFor(() => {
-      expect(statesOf("acme/skills")).toEqual([
-        expect.stringMatching(/^Checked just now$/i),
-      ]);
+      expect(said(HANDLE)).toBe("Nothing new");
     });
     expect(document.activeElement).toBe(more);
-  });
-});
-
-describe("Stop following", () => {
-  it("names the branch, on the button and in the question, where two branches of one repository are followed", async () => {
-    const shell = shellWith([
-      writableRepository(),
-      { ...writableRepository(), sourceId: "repo-next", ref: "next" },
-      readOnlyRepository(),
-    ]);
-    await openSettings(shell, "admin");
-    const user = userEvent.setup();
-    expect(
-      screen
-        .getAllByRole("button", { name: /^More actions for/ })
-        .map((button) => button.getAttribute("aria-label")),
-    ).toEqual([
-      "More actions for acme/skills · main",
-      "More actions for acme/skills · next",
-      "More actions for acme/handbook",
-    ]);
-
-    const dialog = await askToStop(user, "acme/skills · next");
-    await user.click(confirmStop(dialog));
-
-    await findNotice("Stopped following acme/skills · next.");
-    expect(
-      shell.callsTo("repository/stop").map(({ body }) => body.sourceId),
-    ).toEqual(["repo-next"]);
-  });
-
-  it("asks nothing about skills before it stops following a repository with none", async () => {
-    const shell = shellWith([
-      { ...writableRepository(), skills: [], skillsHeld: 0 },
-    ]);
-    await openSettings(shell, "admin");
-    const user = userEvent.setup();
-
-    const dialog = await askToStop(user, "acme/skills");
-
-    expect(within(dialog).getByText("It has no skills here.")).toBeTruthy();
-    expect(within(dialog).queryByRole("radio")).toBeNull();
-    await user.click(confirmStop(dialog));
-    await findNotice("Stopped following acme/skills.");
-    expect(shell.callsTo("repository/stop").map(({ body }) => body)).toEqual([
-      {
-        caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        sourceId: "repo-writable",
-      },
-    ]);
-  });
-
-  it.each([
-    {
-      asked: "a repository new skills do not go to",
-      row: writableRepository,
-      takesNewSkills: false,
-      name: "acme/skills",
-      says: "2 skills here come from it.",
-    },
-    {
-      asked: "the folder new skills go to, with one skill here",
-      row: (): RepositoryRow => ({
-        ...writableRepository(),
-        subpath: "tools",
-        skills: skillsOfRepository(1),
-      }),
-      takesNewSkills: true,
-      name: "acme/skills/tools",
-      says: "1 skill here comes from it. New skills are made in Traycer again and wait for approval.",
-    },
-  ])(
-    "asks what becomes of the skills before it stops following $asked",
-    async ({ row, takesNewSkills, name, says }) => {
-      const shell = shellWith([row()]);
-      shell.newSkillsIn = takesNewSkills ? { sourceId: "repo-writable" } : null;
-      await openSettings(shell, "admin");
-      const user = userEvent.setup();
-
-      const dialog = await askToStop(user, name);
-
-      expect(within(dialog).getByText(says)).toBeTruthy();
-      expect(
-        radio(dialog, "Keep its skills").getAttribute("aria-checked"),
-      ).toBe("true");
-      expect(
-        radio(dialog, "Remove its skills").getAttribute("aria-checked"),
-      ).toBe("false");
-      expect(
-        within(dialog).getByText(
-          `They stay as skills made here, on Supervised. No more updates from ${name}.`,
-        ),
-      ).toBeTruthy();
-      expect(
-        within(dialog).getByText(
-          "They go to Deleted. You can restore them there.",
-        ),
-      ).toBeTruthy();
-      expect(confirmStop(dialog).getAttribute("data-variant")).toBe("default");
-      // Red while the choice removes.
-      await user.click(radio(dialog, "Remove its skills"));
-      expect(confirmStop(dialog).getAttribute("data-variant")).toBe(
-        "destructive",
-      );
-      expect(dialog.textContent).not.toMatch(/environment/i);
-
-      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-      });
-      expect(shell.callsTo("repository/stop")).toEqual([]);
-    },
-  );
-
-  it.each([
-    {
-      choice: "keeps",
-      picks: ["Remove its skills", "Keep its skills"],
-      sent: { sourceId: "repo-writable" },
-    },
-    {
-      choice: "removes",
-      picks: ["Remove its skills"],
-      sent: { sourceId: "repo-writable", skills: "remove" },
-    },
-  ])(
-    "$choice the skills as chosen, then the row and what only it offered are gone",
-    async ({ picks, sent }) => {
-      const shell = shellWith([writableRepository()]);
-      shell.newSkillsIn = { sourceId: "repo-writable" };
-      shell.onRepositoryStop = () => {
-        // As the store leaves it: new skills are made in Traycer and wait.
-        shell.repositories = [];
-        shell.newSkillsIn = null;
-        shell.newSkillsMode = "supervised";
-        return answered({ outcome: "stopped" });
-      };
-      await openSettings(shell, "admin");
-      const user = userEvent.setup();
-      const madeHere = () =>
-        screen.getByRole("combobox", { name: "Made here" });
-      const dialog = await askToStop(user, "acme/skills");
-      for (const pick of picks) await user.click(radio(dialog, pick));
-
-      await user.click(confirmStop(dialog));
-
-      await findNotice("Stopped following acme/skills.");
-      expect(shell.callsTo("repository/stop").map(({ body }) => body)).toEqual([
-        {
-          caller: { as: "person", environmentId: ENVIRONMENT_ID },
-          ...sent,
-        },
-      ]);
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-        expect(
-          screen.queryByRole("heading", { name: "Repositories" }),
-        ).toBeNull();
-        expect(modeValue(madeHere())).toBe("Wait for approval");
-        // Its row is gone, so the keyboard goes to the open tab.
-        expect(document.activeElement).toBe(
-          screen.getByRole("tab", { name: "Settings" }),
-        );
-      });
-      expect(
-        screen.queryByRole("combobox", { name: "From a followed repository" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "Change the folder" }),
-      ).toBeNull();
-      expect(await optionsOf(user, madeHere())).toEqual([
-        "Used at once",
-        "Wait for approval",
-      ]);
-    },
-  );
-
-  it.each([
-    {
-      way: "Cancel",
-      close: (user: UserEvent, dialog: HTMLElement) =>
-        user.click(within(dialog).getByRole("button", { name: "Cancel" })),
-    },
-    { way: "Escape", close: (user: UserEvent) => user.keyboard("{Escape}") },
-  ])(
-    "gives the keyboard back to that row's menu button when the question is closed with $way",
-    async ({ close }) => {
-      await openSettings(
-        shellWith([writableRepository(), readOnlyRepository()]),
-        "admin",
-      );
-      const user = userEvent.setup();
-      const dialog = await askToStop(user, "acme/handbook");
-
-      await close(user, dialog);
-
-      await waitFor(() => {
-        expect(screen.queryByRole("dialog")).toBeNull();
-        expect(document.activeElement).toBe(actionsOf("acme/handbook"));
-      });
-    },
-  );
-
-  it("says it couldn't stop following, and why, and the repository stays", async () => {
-    const shell = shellWith([writableRepository()]);
-    shell.failing.set("repository/stop", { kind: "no_response" });
-    await openSettings(shell, "admin");
-    const user = userEvent.setup();
-    const dialog = await askToStop(user, "acme/skills");
-
-    await user.click(confirmStop(dialog));
-
-    const notice = await findNotice("Couldn't stop following acme/skills.");
-    expect(within(notice).getByText(UNREACHABLE)).toBeTruthy();
-    expect(noticeIsShown("Stopped following acme/skills.")).toBe(false);
-    expect(lineOf("acme/skills")).toBeTruthy();
+    expect(picker(NEW_FROM_AGENTS)).toBeTruthy();
   });
 });

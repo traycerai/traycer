@@ -1,4 +1,10 @@
 import { useStore } from "zustand";
+import { useRef, useLayoutEffect } from "react";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import { currentDraftOwnerEpoch } from "@/lib/persist/draft-owner";
+import { appliedClearCount } from "@/lib/persist/preference-storage";
+import { composerModelUnresolved } from "@/lib/chats/composer-send-gates";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ComponentProps, ReactNode, RefObject } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -41,6 +47,7 @@ const COMPOSER_PLACEHOLDERS: ComposerPlaceholder = {
 };
 
 export interface ComposerBodyProps {
+  readonly draftId?: string | null;
   readonly pickerStore: ComposerPickerStore;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly toolbarStore: ComposerToolbarStore;
@@ -128,6 +135,7 @@ export interface ComposerBodyProps {
 }
 
 export function ComposerBody({
+  draftId,
   pickerStore,
   editorRef,
   toolbarStore,
@@ -159,12 +167,76 @@ export function ComposerBody({
   onEditorReady,
   hostId,
   terminalLoginSurface,
-  onSubmit,
-  onDocumentChange,
+  onSubmit: send,
+  onDocumentChange: change,
   onAuthoredDocumentChange,
   onSelectionChange,
 }: ComposerBodyProps) {
-  const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
+  const { harnessId, profileId, modelSlug } = useStore(
+    toolbarStore,
+    (s) => s.selection,
+  );
+  const takePress = useWritePress();
+  const edits = useRef(0);
+  const pendingPress = useRef<(() => boolean) | null>(null);
+  const { imageJobs, isIngestingImages } = paste;
+  const enabled = chatEditorIsActive && !editorReadOnly && !isSubmitting;
+  useLayoutEffect(
+    () => () => {
+      pendingPress.current = null;
+    },
+    [
+      draftId,
+      enabled,
+      editorRef,
+      hostId,
+      toolbarStore,
+      harnessId,
+      profileId,
+      imageJobs,
+    ],
+  );
+
+  const onDocumentChange: ComposerBodyProps["onDocumentChange"] = (
+    content,
+    selection,
+  ) => {
+    edits.current++;
+    change(content, selection);
+  };
+
+  const onSubmit = () => {
+    pendingPress.current = null;
+    if (!imageJobs || !(imageJobs.pending || isIngestingImages)) return send();
+    if (!enabled) return;
+    const press = takePress();
+    const owner = currentDraftOwnerEpoch();
+    const clears = appliedClearCount();
+    const incarnation = editorRef.current?.getEditorIncarnation();
+    const unchanged = imageJobs.captureDraft(() => {
+      const revision = edits.current;
+      const content = editorRef.current?.getJSON();
+      return () =>
+        revision === edits.current &&
+        jsonValuesEqual(content, editorRef.current?.getJSON());
+    });
+    pendingPress.current = () =>
+      !writePressEnded(press) &&
+      owner === currentDraftOwnerEpoch() &&
+      clears === appliedClearCount() &&
+      editorRef.current?.getEditorIncarnation() === incarnation &&
+      (composerModelUnresolved(modelSlug) ||
+        toolbarStore.getState().selection.modelSlug === modelSlug) &&
+      unchanged();
+  };
+
+  useLayoutEffect(() => {
+    const current = pendingPress.current;
+    if (!current || isIngestingImages || imageJobs?.pending) return;
+    if (!canSubmit && composerModelUnresolved(modelSlug)) return;
+    pendingPress.current = null;
+    if (canSubmit && current()) send();
+  }, [canSubmit, imageJobs, isIngestingImages, modelSlug, send]);
   // Every prop both toolbars take, identical for either layout - only the
   // desktop-only permission note below differs. Shared so the two branches
   // cannot drift apart silently; the moment they need different values, stop

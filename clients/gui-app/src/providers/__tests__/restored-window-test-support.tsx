@@ -5,8 +5,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { act, render, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { act, render } from "@testing-library/react";
+import { useEffect, type ReactNode } from "react";
 import { expect } from "vitest";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
@@ -27,6 +27,7 @@ import {
   bindAccountPreferences,
   installedAccountPreferences,
   openDesktopPreferences,
+  subscribeAccountPreferences,
 } from "@/lib/persist/preference-storage";
 import { createDesktopWindowsBridgeForTests } from "@/lib/windows/test-support/desktop-windows-bridge";
 import type {
@@ -191,9 +192,12 @@ export async function createRestoredWindow(
       : null;
   };
 
-  let firstLoad = false;
+  const firstLoad = Promise.withResolvers<void>();
   function FirstLoadProbe() {
-    firstLoad = useWindowsBridgeHydrated();
+    const isDone = useWindowsBridgeHydrated();
+    useEffect(() => {
+      if (isDone) firstLoad.resolve();
+    }, [isDone]);
     return null;
   }
 
@@ -229,10 +233,7 @@ export async function createRestoredWindow(
       );
     },
     startWith,
-    firstLoadDone: () =>
-      waitFor(() => {
-        expect(firstLoad).toBe(true);
-      }),
+    firstLoadDone: () => firstLoad.promise,
     holdAccountRecords: () => {
       const held = Promise.withResolvers<void>();
       recordsHeld = held.promise;
@@ -243,10 +244,17 @@ export async function createRestoredWindow(
       firstRead = held.promise;
       return held.resolve;
     },
-    accountAgreed: () =>
-      waitFor(() => {
-        expect(installedAccountPreferences()).toBe(RESTORED_ACCOUNT);
-      }),
+    accountAgreed: async () => {
+      const agreed = Promise.withResolvers<void>();
+      const look = (): void => {
+        if (installedAccountPreferences() === RESTORED_ACCOUNT) {
+          agreed.resolve();
+        }
+      };
+      stops.push(subscribeAccountPreferences(look));
+      look();
+      await agreed.promise;
+    },
     signOutBeforeOwnershipAnswer: () => {
       onOwnershipRead = () =>
         session.set({

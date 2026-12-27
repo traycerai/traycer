@@ -390,8 +390,8 @@ describe("settings search", () => {
     ).toBe(false);
   });
 
-  it("reaches the Worker office default view row, group breadcrumb included", () => {
-    // The row's group is Worker office. A typo in its anchor or a group id
+  it("reaches the Office default view row, group breadcrumb included", () => {
+    // The row's group is Office. A typo in its anchor or a group id
     // that does not resolve would still compile and render. This proves the
     // entry the page actually produced.
     expect(landingFor("office default view", DESKTOP)).toBe(
@@ -399,23 +399,24 @@ describe("settings search", () => {
     );
     const results = searchSettings("office default view", DESKTOP);
     expect(results[0].entry.kind).toBe("setting");
-    expect(results[0].entry.label).toBe("Worker office default view");
-    expect(results[0].entry.group).toBe("Worker office");
+    expect(results[0].entry.label).toBe("Office default view");
+    expect(results[0].entry.group).toBe("Office");
 
-    // The legacy name still finds the renamed row.
+    // The legacy names still find the renamed row.
     expect(landingFor("agent office", DESKTOP)).toBe(
       "appearance#appearance-agent-office-default-view",
     );
     expect(searchSettings("agent office", DESKTOP)[0].entry.label).toBe(
-      "Worker office default view",
+      "Office default view",
+    );
+    expect(landingFor("worker office default view", DESKTOP)).toBe(
+      "appearance#appearance-agent-office-default-view",
     );
 
     // "layout" is a keyword, not a word the label contains - the same
     // distinction "finds a setting by a word its label does not contain"
     // makes above, pinned for this row specifically.
-    expect(labelsFor("layout", DESKTOP)).toContain(
-      "Worker office default view",
-    );
+    expect(labelsFor("layout", DESKTOP)).toContain("Office default view");
   });
 
   it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {

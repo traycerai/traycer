@@ -16,6 +16,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { ComposerImageJobs } from "@/lib/composer/composer-image-jobs";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { useChatComposerSubmit } from "../use-chat-composer-submit";
@@ -322,6 +323,119 @@ describe("chat-composer submit gate (editor readiness)", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
         ?.content,
     ).toEqual(EMPTY_DOC);
+  });
+
+  it("delivers a pressed Enter once on the same box's editor-ready signal", () => {
+    const pending = mountPendingSubmit({ ready: false });
+
+    act(() => pending.result.current.submitDraft("enter"));
+    expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+
+    // ChatComposer's ComposerPromptEditor.onEditorReady increments this tick;
+    // this also models the actual handle becoming ready before the rerender.
+    pending.signalEditorReady();
+    expect(pending.onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(pending.onSubmitMessage.mock.calls[0]?.[0].contentText).toBe(
+      "hello",
+    );
+  });
+
+  it.each(["picture first", "picture last"] as const)(
+    "keeps just one Enter across picture, model and editor readiness (%s)",
+    async (order) => {
+      const { pending, finish } = pressDuringPicture();
+      if (order === "picture first") await finish();
+      pending.signalEditorReady();
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+      pending.selectModel("claude-sonnet", null);
+      if (order === "picture last") {
+        expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+        await finish();
+      }
+      pending.rerenderCurrent();
+      expect(pending.onSubmitMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["edit", "clear", "switch"] as const)(
+    "a picture finishing after a %s cannot revive Enter",
+    async (change) => {
+      const { pending, finish } = pressDuringPicture();
+      if (change === "switch") pending.switchTask("other");
+      else if (change === "clear") pending.editor.clear();
+      else pending.boxEdits.current++;
+      await finish();
+      pending.signalEditorReady();
+      pending.selectModel("claude-sonnet", null);
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it("delivers a typed message once when an unresolved model becomes available", () => {
+    const pending = mountPendingSubmit({ ready: true, modelSlug: "" });
+
+    act(() => pending.result.current.submitDraft("enter"));
+    expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+
+    pending.selectModel("claude-sonnet", null);
+    expect(pending.onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(pending.onSubmitMessage.mock.calls[0]?.[0].contentText).toBe(
+      "hello",
+    );
+  });
+
+  it.each(["edit", "clear"] as const)(
+    "cancels the pending Enter when the box is %s before readiness",
+    (change) => {
+      const pending = mountPendingSubmit({ ready: false });
+      act(() => pending.result.current.submitDraft("enter"));
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+
+      if (change === "edit")
+        pending.editor.setContent(
+          {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "edited" }],
+              },
+            ],
+          },
+          EMPTY_SELECTION,
+        );
+      else pending.editor.clear();
+
+      pending.signalEditorReady();
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+      pending.unmount();
+    },
+  );
+
+  it("cancels the pending Enter when the box unmounts or switches chats", () => {
+    const unmounted = mountPendingSubmit({ ready: false });
+    act(() => unmounted.result.current.submitDraft("enter"));
+    unmounted.unmount();
+    unmounted.editor.markReady();
+    expect(unmounted.onSubmitMessage).not.toHaveBeenCalled();
+
+    const switched = mountPendingSubmit({ ready: false });
+    act(() => switched.result.current.submitDraft("enter"));
+    switched.editor.markReady();
+    switched.switchTask("chat-next");
+    expect(switched.onSubmitMessage).not.toHaveBeenCalled();
+    switched.unmount();
+  });
+
+  it("cancels the pending Enter when the selected account changes", () => {
+    const pending = mountPendingSubmit({ ready: false });
+    act(() => pending.result.current.submitDraft("enter"));
+    expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+
+    pending.selectModel("claude-sonnet", "account-next");
+    pending.signalEditorReady();
+    expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+    pending.unmount();
   });
 });
 
@@ -764,10 +878,13 @@ describe("chat-composer submit gate (paused send notice)", () => {
     readonly sendDisabled: boolean;
     readonly sendDisabledHint: string | null;
     readonly modelSlug: string;
+    readonly submitResult?: boolean;
   }) {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
     editorRef.current = editorHandle({ content: args.content, ready: true });
-    const onSubmitMessage = vi.fn(acceptSubmit);
+    const onSubmitMessage = vi.fn(
+      (_input: ChatComposerSubmitInput) => args.submitResult ?? true,
+    );
     const mounted = mountSubmitHookWith({
       taskId: "chat-notice",
       editorRef,
@@ -904,8 +1021,8 @@ describe("chat-composer submit gate (paused send notice)", () => {
     expect(toast.info).not.toHaveBeenCalled();
   });
 
-  it("shows nothing when send is disabled but there is no hint to say", () => {
-    const { result } = mountNotice({
+  it("uses the fallback wording when send is disabled but has no hint", () => {
+    const { result, onSubmitMessage } = mountNotice({
       workspaceBlocked: false,
       content: DIRTY,
       sendDisabled: true,
@@ -917,7 +1034,32 @@ describe("chat-composer submit gate (paused send notice)", () => {
       result.current.submitDraft("enter");
     });
 
-    expect(toast.info).not.toHaveBeenCalled();
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't confirm the send. Try again.",
+      { id: NOTICE_ID },
+    );
+  });
+
+  it("shows the same fallback when a typed message is refused synchronously", () => {
+    const { result, onSubmitMessage } = mountNotice({
+      workspaceBlocked: false,
+      content: DIRTY,
+      sendDisabled: false,
+      sendDisabledHint: null,
+      modelSlug: "claude-sonnet",
+      submitResult: false,
+    });
+
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+
+    expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't confirm the send. Try again.",
+      { id: NOTICE_ID },
+    );
   });
 });
 
@@ -1009,6 +1151,166 @@ function mountSubmitHookWith(args: {
   );
 }
 
+function pressDuringPicture() {
+  const imageJobs = new ComposerImageJobs();
+  const release = Promise.withResolvers<void>();
+  const job = imageJobs.run(
+    new AbortController().signal,
+    async (_signal, apply) => {
+      await release.promise;
+      apply(() => {
+        pending.boxEdits.current++;
+        return true;
+      });
+    },
+  );
+  const pending = mountPendingSubmit({
+    ready: false,
+    modelSlug: "",
+    imageJobs,
+  });
+  act(() => {
+    pending.result.current.submitDraft("enter");
+    pending.result.current.submitDraft("enter");
+  });
+  return {
+    pending,
+    finish: async () => {
+      release.resolve();
+      await job;
+      pending.rerenderCurrent();
+    },
+  };
+}
+
+function mountPendingSubmit(args: {
+  readonly taskId?: string;
+  readonly ready: boolean;
+  readonly modelSlug?: string;
+  readonly imageJobs?: ComposerImageJobs;
+}) {
+  let taskId = args.taskId ?? "chat-pending-submit";
+  let editorReadyTick = 0;
+  let stored = true;
+  const boxEdits = { current: 0 };
+  const editor = controllableEditorHandle({
+    content: DIRTY,
+    ready: args.ready,
+    clear: vi.fn(() => undefined),
+  });
+  const editorRef = createRef<ComposerPromptEditorHandle | null>();
+  editorRef.current = editor.handle;
+  const pickerStore = createComposerPickerStore();
+  const toolbarStore = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: `pending-submit-${taskId}`,
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: {
+        harnessId: "claude",
+        modelSlug: args.modelSlug ?? "claude-sonnet",
+        profileId: null,
+      },
+      reasoning: "medium",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId: "host-tab",
+    defaultsSignedOutAccount: true,
+  });
+  const onSubmitMessage = vi.fn(acceptSubmit);
+  act(() => {
+    useComposerDraftStore
+      .getState()
+      .setSnapshot(epic1Chat(taskId), DIRTY, null);
+  });
+
+  const mounted = renderHook(
+    (props: { readonly taskId: string; readonly editorReadyTick: number }) => {
+      const submitArgs = {
+        taskId: props.taskId,
+        draftAddress: epic1Chat(props.taskId),
+        draftStored: stored,
+        readBoxRevision: () => boxEdits.current,
+        textOnly: false,
+        editorRef,
+        pickerStore,
+        toolbarStore,
+        activeTurnStatus: null,
+        steerCapable: false,
+        steerEnabled: true,
+        steerProtocolSupported: true,
+        getActiveTurnForSteer: () => null,
+        hasPendingApprovals: false,
+        sendDisabled: false,
+        sendDisabledHint: null,
+        sendNoticeRef: null,
+        workspaceBlocked: false,
+        imagesUnsupported: false,
+        imageJobs: args.imageJobs,
+        isIngestingImages: args.imageJobs?.pending ?? false,
+        attachmentPreparationPending: args.imageJobs?.pending ?? false,
+        onSubmitMessage,
+        onSideChat: null,
+        targetHostId: "host-tab",
+        queueEditTargetId: null,
+        supplyFiles: () => null,
+        getDraftBlobBridgeSupported: () => false,
+        editorReadyTick: props.editorReadyTick,
+      } satisfies Parameters<typeof useChatComposerSubmit>[0];
+      return useChatComposerSubmit(submitArgs);
+    },
+    { initialProps: { taskId, editorReadyTick } },
+  );
+
+  function rerenderCurrent(): void {
+    mounted.rerender({ taskId, editorReadyTick });
+  }
+
+  return {
+    ...mounted,
+    rerenderCurrent,
+    editor,
+    toolbarStore,
+    onSubmitMessage,
+    setStored: (value: boolean) => {
+      stored = value;
+      rerenderCurrent();
+    },
+    boxEdits,
+    signalEditorReady: () => {
+      editor.markReady();
+      editorReadyTick += 1;
+      rerenderCurrent();
+    },
+    selectModel: (modelSlug: string, profileId: string | null) => {
+      act(() => {
+        toolbarStore.getState().setSelection({
+          harnessId: "claude",
+          modelSlug,
+          profileId,
+        });
+        editorReadyTick += 1;
+        rerenderCurrent();
+      });
+    },
+    switchTask: (nextTaskId: string) => {
+      taskId = nextTaskId;
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(epic1Chat(taskId), DIRTY, null);
+        editorReadyTick += 1;
+        rerenderCurrent();
+      });
+    },
+  };
+}
+
 interface ControllableEditorArgs {
   readonly content: JsonContent;
   readonly ready: boolean;
@@ -1030,16 +1332,20 @@ function controllableEditorHandle(args: ControllableEditorArgs): {
     onFocus: null,
     onClear: null,
   });
+  const clear = (): void => {
+    fake.handle.clear();
+    args.clear();
+  };
   // Preserve the explicit clear mock the submit-gate suite spies on.
   const handle: ComposerPromptEditorHandle = {
     ...fake.handle,
-    clear: args.clear,
+    clear,
   };
   return {
     handle,
     setContent: fake.setContent,
     syncContent: fake.syncContent,
-    clear: args.clear,
+    clear,
     markReady: () => {
       fake.markReady(true);
     },
@@ -1056,3 +1362,22 @@ function editorHandle(args: {
     clear: () => undefined,
   }).handle;
 }
+it("keeps an unchanged press when the same editor becomes the stored draft", () => {
+  const pending = mountPendingSubmit({ ready: true, modelSlug: "" });
+  pending.setStored(false);
+  act(() => pending.result.current.submitDraft("enter"));
+  pending.setStored(true);
+  pending.selectModel("claude-sonnet", null);
+  expect(pending.onSubmitMessage).toHaveBeenCalledTimes(1);
+});
+it("cancels a pre-live press after clearing and retyping the same text", () => {
+  const pending = mountPendingSubmit({ ready: true, modelSlug: "" });
+  pending.setStored(false);
+  act(() => pending.result.current.submitDraft("enter"));
+  pending.editor.clear();
+  pending.boxEdits.current += 1;
+  pending.editor.setContent(DIRTY, EMPTY_SELECTION);
+  pending.boxEdits.current += 1;
+  pending.selectModel("claude-sonnet", null);
+  expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+});

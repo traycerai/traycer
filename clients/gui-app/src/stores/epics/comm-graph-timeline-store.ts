@@ -200,15 +200,24 @@ export function readCommGraphTimelineEpicState(
   return readEpicState(useCommGraphTimelineStore.getState(), epicId);
 }
 
+/** Follows the feed again and stops playing, from a position that is gone. */
+export function returnCommGraphToLive(epicId: string): void {
+  const store = useCommGraphTimelineStore.getState();
+  store.setPlaying(epicId, false);
+  store.setCursor(epicId, null);
+}
+
 /**
  * Rebinds a held host-local cursor when cloud history becomes authoritative.
  * Equivalent rows keep their timeline position but gain the cloud eventId
  * tiebreaker; if cloud has no equivalent row, the cursor returns to live so a
- * local-only sort key cannot project an empty prefix over the cloud feed.
+ * local-only sort key cannot project an empty prefix over the cloud feed. While
+ * `isComplete` is false, rows are still coming and one of them may be it.
  */
 export function reconcileCommGraphCloudAuthorityCursor(
   epicId: string,
   cloudEvents: ReadonlyArray<CommGraphEvent>,
+  isComplete: boolean,
 ): void {
   const current = readCommGraphTimelineEpicState(epicId);
   if (current.cursor === null || current.cursor.eventId !== undefined) return;
@@ -218,29 +227,13 @@ export function reconcileCommGraphCloudAuthorityCursor(
       event.hostId === current.cursor.hostId &&
       event.id === current.cursor.id,
   );
-  const store = useCommGraphTimelineStore.getState();
   if (equivalentCloudEvent === undefined) {
-    store.setPlaying(epicId, false);
-    store.setCursor(epicId, null);
+    if (isComplete) returnCommGraphToLive(epicId);
     return;
   }
   if (!commGraphCursorMatchesEvent(current.cursor, equivalentCloudEvent)) {
-    store.setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
   }
-}
-
-/** Returns a pruned playback cursor to live and stops its stale play intent. */
-export function reconcilePrunedCommGraphTimelineRows(
-  epicId: string,
-  rowKeys: ReadonlySet<string>,
-): void {
-  if (rowKeys.size === 0) return;
-  const store = useCommGraphTimelineStore.getState();
-  const current = readCommGraphTimelineEpicState(epicId);
-  if (current.cursor === null) return;
-  const cursorRowKey =
-    current.cursor.eventId ?? `${current.cursor.hostId}:${current.cursor.id}`;
-  if (!rowKeys.has(cursorRowKey)) return;
-  store.setPlaying(epicId, false);
-  store.setCursor(epicId, null);
 }

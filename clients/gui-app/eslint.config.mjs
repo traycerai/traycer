@@ -2397,10 +2397,11 @@ export default tseslint.config(
   {
     // More raw-primitive consumers, restated here minus `overlayPortal`
     // rather than folded into the block above so no file inherits the
-    // shadcn-only rule turn-offs by accident. The two task-surface modals
+    // shadcn-only rule turn-offs by accident. The task-surface modals
     // (schema migration, task move) cover the task only, not the window.
     files: [
       "src/components/epic-canvas/dialogs/epic-migration-modal.tsx",
+      "src/components/epic-canvas/dialogs/task-window-frame.tsx",
       "src/components/task-move/task-move-moving.tsx",
       "src/components/command-palette/palette-item-row.tsx",
     ],
@@ -2966,6 +2967,10 @@ export default tseslint.config(
             "onboarding-*", // a <style> element inside onboarding-page.tsx
             "diorama-*", // src/components/onboarding/onboarding-diorama.css
             "session-import-*", // src/components/onboarding/onboarding-import.css
+            // src/components/whats-new/whats-new.css - a night scene with its
+            // own colours in every theme.
+            "whats-new",
+            "whats-new-*",
             // src/components/share-on-x/share-image.css - the share
             // pictures, drawn in pixels and in the social palette.
             "share-image",

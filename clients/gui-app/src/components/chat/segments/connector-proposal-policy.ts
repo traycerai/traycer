@@ -18,6 +18,7 @@ import {
   connectorApprovalWait,
   type ConnectorApprovalWait,
 } from "@/components/settings/environment/connector-approval";
+import { wantsSharedConnection } from "@/components/settings/environment/connector-selection";
 
 /**
  * The chat an injected answer is about. `ownerUserId` stays null: this card
@@ -113,13 +114,21 @@ export function connectedGithubAccount(
   );
 }
 
+/** Bots that are in Jira by themselves need its tools alone. */
+function isConnected(entry: EnvironmentConnectorSummary): boolean {
+  return (
+    connectorServiceConnection(entry) === "connected" ||
+    (entry.tools?.status === "connected" && !wantsSharedConnection(entry))
+  );
+}
+
 /** Whether the service works for what the card asks for. */
 function worksFor(
   entry: EnvironmentConnectorSummary,
   githubOwner: string | null,
 ): boolean {
   return (
-    connectorServiceConnection(entry) === "connected" &&
+    isConnected(entry) &&
     !connectorApprovalEnded(entry) &&
     (githubOwner === null ||
       !("github" in entry) ||

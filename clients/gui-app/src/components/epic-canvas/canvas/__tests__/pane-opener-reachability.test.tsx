@@ -1,6 +1,6 @@
 /**
  * Every pane opener destination opens into the invoking pane: the nine
- * category pages, Worker office and Deleted artifacts (the grid's layout and
+ * category pages, Office and Deleted artifacts (the grid's layout and
  * keyboard contract is `pane-opener-grid.test.tsx`).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -101,10 +101,10 @@ describe("PaneOpener reachability", () => {
     },
   );
 
-  it("Worker office opens the singleton office tile into the invoking pane", () => {
+  it("Office opens the singleton office tile into the invoking pane", () => {
     renderRoot("tab-office", "group-office");
 
-    fireEvent.click(screen.getByRole("option", { name: "Worker office" }));
+    fireEvent.click(screen.getByRole("option", { name: "Office" }));
 
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
     expect(spies.openTileIntoTargetGroup).toHaveBeenCalledTimes(1);
@@ -113,7 +113,7 @@ describe("PaneOpener reachability", () => {
     expect(args?.tabId).toBe("tab-office");
     expect(args?.groupId).toBe("group-office");
     expect(args?.dedupe).toBe(true);
-    expect(args?.ref?.name).toBe("Worker office");
+    expect(args?.ref?.name).toBe("Office");
     expect(args?.ref?.epicId).toBe("epic-1");
   });
 

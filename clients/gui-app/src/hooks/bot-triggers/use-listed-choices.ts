@@ -19,8 +19,14 @@ export function useListedChoices(
   source: TriggerCountSource,
   scopeKind: string,
   enabled: boolean,
+  rereads: boolean,
 ): BotTriggerScopeOptions {
-  const list = useBotTriggerWholeOptions({ ...source, scopeKind, enabled });
+  const list = useBotTriggerWholeOptions({
+    ...source,
+    scopeKind,
+    enabled,
+    rereads,
+  });
   useNextPages(list, true);
   return list;
 }
@@ -40,6 +46,8 @@ export type StoredChoice = {
 
 /** What a filter offers a trigger, and what its stored entries stand for. */
 export type ChoicesAtPlace = {
+  /** The choices that touch the trigger's place. Null like `shown`. */
+  readonly near: BotTriggerScopeOptions["whole"];
   /**
    * The choices that touch the trigger's place, and every ticked one, which
    * could not be taken off otherwise. Null until the whole list is read.
@@ -58,6 +66,7 @@ export function choicesAtPlace(input: {
   const { choices, stored, storedIds, whole, scopeKey } = input;
   if (whole === null)
     return {
+      near: null,
       shown: null,
       entries: stored.map((entry) => storedChoice(choices, entry, null, [])),
     };
@@ -80,6 +89,7 @@ export function choicesAtPlace(input: {
     ),
   );
   return {
+    near,
     shown: whole.filter((option) => {
       const entry = entries.find(
         (item) => item.option === option || item.renamed.includes(option),

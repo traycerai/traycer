@@ -1,3 +1,5 @@
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, type ReactNode } from "react";
 import {
@@ -659,6 +661,51 @@ describe("useMentionItems mounted publication", () => {
       "epic.mentionArtifacts",
     ]);
   });
+
+  it.each(["workers", "artifacts"])(
+    "reads newly added %s on the next opening with the same query",
+    (kind) => {
+      stableMocks.authState.status = "signed-in";
+      const epicId = "epic-1";
+      const handle = openStoreForTest({
+        epicId,
+        userId: null,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      epicHandleMock.handle = handle;
+      const picker = createComposerPickerStore();
+      const step = kind === "workers" ? WORKERS_STEP : ARTIFACTS_STEP;
+      function open(sessionId: number) {
+        openMention(picker, sessionId, "");
+        picker.getState().setStep(step);
+      }
+      open(1);
+      const mounted = renderMentionItems(picker, epicId);
+      const id = kind === "workers" ? "chat:epic-1:worker" : "spec:epic-1:doc";
+      const ids = () => picker.getState().items.map((item) => item.id);
+      expect(ids()).not.toContain(id);
+      act(() => picker.getState().closeSession(1));
+      const bot = localChat("bot", "Bot", { chatKind: "bot" });
+      const worker = localChat("worker", "Worker", {
+        chatKind: "agent",
+        parentId: "bot",
+      });
+      act(() =>
+        handle.store.setState({
+          chats: { byId: { bot, worker }, allIds: ["bot", "worker"] },
+          artifacts: {
+            byId: { doc: localArtifact("doc", "spec") },
+            allIds: ["doc"],
+          },
+        }),
+      );
+      act(() => open(2));
+      expect(ids()).toContain(id);
+      mounted.unmount();
+      handle.dispose();
+    },
+  );
 
   it("offers the current epic's html, canvas and file artifacts only when the host advertises epic.mentionArtifacts", async () => {
     stableMocks.authState.status = "signed-in";

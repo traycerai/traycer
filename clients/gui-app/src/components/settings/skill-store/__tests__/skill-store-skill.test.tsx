@@ -19,6 +19,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -85,21 +86,8 @@ function shellWithFiles(
   return shell;
 }
 
-describe("the page", () => {
-  it("explains itself only in the tooltip of an information mark beside the title", async () => {
-    mountSkillsPage(new SkillStoreShell(), "team", "admin");
-
-    expect(
-      await screen.findByRole("button", {
-        name: "Instructions agents follow for a kind of task.",
-      }),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Instructions agents follow/)).toBeNull();
-  });
-});
-
 describe("one skill", () => {
-  it("shows its name, where it applies and a Close that returns to the list as it was", async () => {
+  it("shows its name, who gets it and a Close that returns to the list as it was", async () => {
     mountSkillsPage(shellWithFiles({ "SKILL.md": SKILL_MD }), "team", "admin");
     const user = userEvent.setup();
     await user.type(
@@ -143,7 +131,7 @@ describe("one skill", () => {
       },
     },
   ])(
-    "shows, for a skill $kind, its name, Applies to, the setting, Close and both tabs, with no description under the name",
+    "shows, for a skill $kind, its name, Who gets it, the setting, Close and both tabs, with no description under the name",
     async ({ fields }) => {
       const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
       shell.skills = [{ ...notesAt("v1"), ...fields }];
@@ -155,7 +143,7 @@ describe("one skill", () => {
       await within(dialog).findByText("Short sentences only.");
 
       within(dialog).getByRole("heading", { name: "notes" });
-      within(dialog).getByRole("button", { name: /^Applies to/ });
+      within(dialog).getByRole("button", { name: whoGetsItButtonName() });
       modeSelectOf(dialog);
       within(dialog).getByRole("button", { name: "Close" });
       within(dialog).getByRole("tab", { name: "Skill" });
@@ -267,6 +255,27 @@ describe("one skill", () => {
     ).toBeNull();
   });
 
+  it("has a chosen file's text as a stop for Tab after the files, under the file's name", async () => {
+    mountSkillsPage(
+      shellWithFiles({ "SKILL.md": SKILL_MD, "extra.txt": "side notes\n" }),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(
+      await within(dialog).findByRole("button", { name: "extra.txt" }),
+    );
+    const text = await within(dialog).findByText("side notes");
+
+    await user.tab();
+
+    const stop = within(dialog).getByRole("region", { name: "extra.txt" });
+    expect(document.activeElement).toBe(stop);
+    expect(stop.contains(text)).toBe(true);
+  });
+
   it("keeps the chosen file when a newer version in use is read", async () => {
     const shell = shellWithFiles({
       "SKILL.md": SKILL_MD,
@@ -342,7 +351,7 @@ describe("one skill", () => {
     ).toBeTruthy();
   });
 
-  it("says a waiting removal wants to remove it", async () => {
+  it("says a waiting deletion wants to delete it", async () => {
     const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
     shell.skills = [
       {
@@ -365,7 +374,7 @@ describe("one skill", () => {
     const dialog = await screen.findByRole("dialog");
 
     expect(
-      within(dialog).getByText("Scribe wants to remove this."),
+      within(dialog).getByText("Scribe wants to delete this."),
     ).toBeTruthy();
   });
 

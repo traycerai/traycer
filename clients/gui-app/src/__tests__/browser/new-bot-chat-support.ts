@@ -4,7 +4,10 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type {
+  ChatStreamCallbacks,
+  ChatStreamClient,
+} from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -40,6 +43,7 @@ interface NewBotProbe {
   readonly listBot: () => void;
   readonly finish: () => void;
   readonly createRequested: () => boolean;
+  readonly createDelivered: () => boolean;
   /** The create request's permission mode, once it is asked for. */
   readonly createdWithPermission: () => string | null;
   /** The text of the message the create request sends first. */
@@ -47,6 +51,9 @@ interface NewBotProbe {
   readonly answerCreate: () => void;
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
+  readonly streamSendCount: () => number;
+  readonly streamSentText: (text: string) => boolean;
+  readonly streamSentAt: (index: number, text: string) => boolean;
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
@@ -96,7 +103,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedReasoningEfforts: [],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { supportsImages: true },
 });
 
 useAuthStore.setState({
@@ -115,10 +122,15 @@ useComposerRunSettingsStore
 const CALL = new URLSearchParams(location.search).get("call") === "1";
 if (CALL) enableTestCalls();
 
-/** A chat stream's client, which sends nothing anywhere. */
+type SendActionArguments = Parameters<ChatStreamClient["sendAction"]>;
+const streamActions: SendActionArguments[] = [];
+
+/** A chat stream's client, which records actions without sending anywhere. */
 export const stubChatStreamClient = {
   spokenSendProtocolSupported: () => CALL,
-  sendAction: () => undefined,
+  sendAction: (...args: SendActionArguments) => {
+    streamActions.push(args);
+  },
   sameTurnSteeringProtocolSupported: () => true,
   queuedWorktreeIntentProtocolSupported: () => true,
   accessPublicationProtocolSupported: () => true,
@@ -143,6 +155,7 @@ export const OPEN_SESSION = openStoreForTest({
 });
 handleHostIds.set(OPEN_SESSION, HOST_ID);
 OPEN_SESSION.store.setState({
+  permissionRole: "owner",
   snapshotLoaded: true,
   chatRecordListAuthoritative: true,
 });
@@ -303,7 +316,7 @@ export function newBotMessengerFactory(
         "agent.gui.listHarnesses": () => ({ harnesses: [HARNESS] }),
         "agent.gui.listModels": () => ({
           harnessId: "claude",
-          models: [MODEL],
+          models: [MODEL, { ...MODEL, slug: "claude-opus-4-5", label: "Opus" }],
         }),
         "providers.list": () => ({ providers: [], native: null }),
         "worktree.listBindingsForEpic": () => ({
@@ -321,6 +334,10 @@ export function newBotMessengerFactory(
 
 export const newBotProbe: NewBotProbe = {
   createRequested: () => createRequest !== null,
+  createDelivered: () =>
+    Array.from(useInitialChatHandoffStore.getState().sentDrafts.values()).some(
+      (draft) => draft.status === "sending",
+    ),
   createdWithPermission: () => createRequest?.settings?.permissionMode ?? null,
   createdWithText: () => {
     const initial = createRequest?.initialMessage;
@@ -385,6 +402,10 @@ export const newBotProbe: NewBotProbe = {
     createRequest = null;
   },
   streamConnected: () => liveCallbacks !== null,
+  streamSendCount: () => streamActions.length,
+  streamSentAt: (index, text) =>
+    JSON.stringify(streamActions[index] ?? null).includes(text),
+  streamSentText: (text) => JSON.stringify(streamActions).includes(text),
   finish: () => deliverSnapshot([], true),
   deliverFirstSnapshot: () => deliverSnapshot([], false),
   deliverMoreMessages: (texts) => deliverSnapshot(texts, false),

@@ -44,6 +44,8 @@ import {
   type NoticeChat,
 } from "./older-computer-clone-action";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -210,8 +212,8 @@ import {
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
 import {
+  CHAT_STREAM_RECONNECTING_COPY,
   ChatComposerDeliveryStatus,
-  ChatReconnectClock,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
@@ -393,7 +395,7 @@ function chatSendDisabledHint(
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
-  return "Wait for the chat to reconnect, then try again.";
+  return CHAT_STREAM_RECONNECTING_COPY;
 }
 
 export interface ChatLowerTurnState {
@@ -1722,7 +1724,9 @@ function ComposerSurface(props: {
   const stateLine = useContext(ChatStateLineContext);
   const topJoin = useContext(ComposerTopJoinContext);
   const courierQuestion = useCourierQuestionCard(model);
-  const ownerUnavailable = usePoolComputerUnavailable(model.ownerHostId);
+  const { waitingForComputer } = useContext(QueuedMessageStagesContext);
+  const ownerUnavailable =
+    usePoolComputerUnavailable(model.ownerHostId) && !waitingForComputer;
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
@@ -2358,7 +2362,8 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ? null : (
+            assistantTask ||
+            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
               <Button
                 type="button"
                 variant="outline"
@@ -2732,7 +2737,9 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus />
+        <ChatComposerDeliveryStatus
+          hideReconnecting={sandboxSays || isLiveMoving}
+        />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2740,6 +2747,7 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
+      isLiveMoving,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2747,6 +2755,7 @@ function LiveChatComposer(props: {
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
+      sandboxSays,
       tabHostId,
     ],
   );
@@ -2815,12 +2824,7 @@ function LiveChatComposer(props: {
   );
   return (
     <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
-      <ChatReconnectClock
-        key={chatId}
-        hideReconnecting={sandboxSays || isLiveMoving}
-      >
-        {composer}
-      </ChatReconnectClock>
+      {composer}
     </QueueEditReplyQuoteContext>
   );
 }

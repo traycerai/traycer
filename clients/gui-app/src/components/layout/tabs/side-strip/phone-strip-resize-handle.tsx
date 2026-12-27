@@ -22,12 +22,21 @@ import {
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
 /**
- * Where a finger lands: the handle's press area reaches into the content
- * beside the strip, away from the rows' own trailing controls.
+ * Where a finger lands along the whole edge: 8px over the sidebar, which stops
+ * short of the rows' own trailing controls, and 20px over the content.
  */
-const HANDLE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
-  left: "right-0 after:left-0 after:w-5 after:translate-x-0",
-  right: "left-0 after:left-auto after:right-0 after:w-5 after:translate-x-0",
+const EDGE_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "right-0 after:-left-2 after:w-7 after:translate-x-0",
+  right: "left-0 after:left-auto after:-right-2 after:w-7 after:translate-x-0",
+};
+
+/**
+ * Where a finger lands around the grip, which it aims at and covers: 20px over
+ * the sidebar and 28px over the content.
+ */
+const GRIP_PRESS_AREA_CLASS: Record<EdgeSide, string> = {
+  left: "-left-5",
+  right: "-right-5",
 };
 
 interface PhoneStripDragState {
@@ -48,6 +57,7 @@ interface PhoneStripDragState {
  * way in the frame that needs its room and the pane keeps its minimum
  * throughout. The sidebar has no rail here: a drag stops at the minimum, and
  * the sidebar's button is what puts it away. Double-click resets the width.
+ * A finger has no hover to find the edge by, so a grip on it is always drawn.
  */
 export function PhoneStripResizeHandle(props: {
   readonly edge: EdgeSide;
@@ -141,11 +151,24 @@ export function PhoneStripResizeHandle(props: {
       aria-label="Resize sidebar"
       data-testid="phone-strip-resize-handle"
       className={cn(
-        "absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
+        "group/phone-resize absolute inset-y-0 z-20 focus-visible:bg-ring focus-visible:outline-hidden",
         pointerDragHandleAxisClassName("horizontal"),
-        HANDLE_PRESS_AREA_CLASS[edge],
+        EDGE_PRESS_AREA_CLASS[edge],
         GROUND_RESIZE_HANDLE_LINE_CLASS,
       )}
-    />
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "absolute top-1/2 h-32 w-12 -translate-y-1/2",
+          GRIP_PRESS_AREA_CLASS[edge],
+        )}
+      />
+      <span
+        aria-hidden
+        data-testid="phone-strip-resize-grip"
+        className="pointer-events-none absolute top-1/2 left-1/2 h-12 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/30 transition-colors group-active/phone-resize:bg-ring"
+      />
+    </div>
   );
 }

@@ -86,6 +86,7 @@ declare global {
       readonly deliverFollowUpQueued: () => void;
       readonly deliverFollowUpStarted: () => void;
     };
+    __heldAccountStorageLock?: { readonly release: () => void };
     __sendToSnapshot?: SendFrames;
     __openedSinceWatch?: string[];
   }
@@ -243,12 +244,43 @@ async function acknowledge(
   task: { readonly tabId: string; readonly epicId: string },
 ): Promise<void> {
   await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await openClaimedSession(page, task);
+}
+
+async function openClaimedSession(
+  page: Page,
+  task: { readonly tabId: string; readonly epicId: string },
+) {
   await expect.poll(() => claimsForTask(page, task)).toBe(1);
   await page.evaluate(() => window.__newTaskRealScreen?.grantOwnership());
   await expect(page.getByTestId("epic-shell")).toHaveAttribute(
     "data-session-ready",
     "true",
   );
+}
+
+/** Holds the real account-storage Web Lock, as another browser tab can. */
+async function holdAccountStorageLock(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const ready = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    void navigator.locks.request("traycer-account-retirement", () => {
+      window.__heldAccountStorageLock = { release: held.resolve };
+      ready.resolve();
+      return held.promise;
+    });
+    return ready.promise;
+  });
+}
+
+async function waitForWriters(page: Page, count: number) {
+  await page.waitForFunction(async (n) => {
+    const { pending = [] } = await navigator.locks.query();
+    return (
+      pending.filter((lock) => lock.name === "traycer-account-retirement")
+        .length >= n
+    );
+  }, count);
 }
 
 /** No second copy under a different owner, address, or the retired root. */
@@ -370,6 +402,27 @@ async function pasteRich(box: Locator): Promise<void> {
 /** The new task's chat transport so far, in order. */
 function chatTransport(page: Page): Promise<readonly string[]> {
   return page.evaluate(() => window.__newTaskChat?.transport() ?? []);
+}
+
+async function enterFollowUpUnderCreateLock(
+  page: Page,
+  query: string,
+): Promise<ReservedChat> {
+  const draft = await openDraftWithText(page, PROMPT, query);
+  const reservation = await pressSend(page, draft);
+  const box = taskBox(page);
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+
+  // The answer moves the text into the chat's draft before Enter can queue it.
+  await holdAccountStorageLock(page);
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await waitForWriters(page, 1);
+  await page.keyboard.press("Enter");
+  await waitForWriters(page, 2);
+  await expect(box).toHaveText(FOLLOW_UP);
+  await page.evaluate(() => window.__heldAccountStorageLock?.release());
+  return reservation;
 }
 
 /**
@@ -852,4 +905,51 @@ test("a task's first snapshot that holds an artifact lists it in the frame it la
       ),
   );
   expect(landed).toEqual({ row: true, empty: false });
+});
+
+test("Enter follows the unchanged draft when task creation takes the account lock first", async ({
+  page,
+}) => {
+  const reservation = await enterFollowUpUnderCreateLock(
+    page,
+    "ack=held&pending=1&opening=1",
+  );
+  const box = taskBox(page);
+
+  await openClaimedSession(page, reservation);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect
+    .poll(() => chatTransport(page))
+    .toEqual([
+      "stream:chat.subscribe",
+      "chat.snapshot",
+      `chat.send ${FOLLOW_UP}`,
+    ]);
+  await expect(box).toHaveText("");
+  expect(
+    await page.evaluate(() => window.__newDraftShortcut?.createRequests()),
+  ).toBe(1);
+  expect((await storedComposerRow(page, reservation)) ?? "").not.toContain(
+    FOLLOW_UP,
+  );
+});
+
+test("Enter keeps both drafts and shows a notice when the create joins another window's text", async ({
+  page,
+}) => {
+  const reservation = await enterFollowUpUnderCreateLock(
+    page,
+    `ack=held&pending=1&opening=1&prior=${encodeURIComponent(EARLIER)}`,
+  );
+  await expect(
+    page.getByText("Couldn't confirm the send. Try again.", { exact: true }),
+  ).toBeVisible();
+  await openClaimedSession(page, reservation);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect(taskBox(page)).toHaveText(`${EARLIER}${FOLLOW_UP}`);
+  await expect
+    .poll(() => chatTransport(page))
+    .toEqual(["stream:chat.subscribe", "chat.snapshot"]);
 });

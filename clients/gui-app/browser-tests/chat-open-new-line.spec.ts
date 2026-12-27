@@ -702,29 +702,28 @@ test("when the loaded replies fit, loading earlier ones keeps the end until a ch
   });
   await expect.poll(() => readNewLine(page)).not.toBeNull();
   expect((await settle(page, 12)).mode).toBe("following-end");
-  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  // Keep the first unread reply out of the loaded page until the press lands.
+  await page.waitForFunction(() =>
+    window.__chatScrollProbe
+      .frameLog()
+      .some((entry) => entry.includes("loadRange ")),
+  );
+  await page.evaluate(() => window.__chatScrollProbe.releaseRangeBatch());
   await expect(chip(page)).toBeVisible();
   const beforePress = await settle(page, 12);
   expect(beforePress.mode).toBe("following-end");
   expect(beforePress.fromEnd).toBeLessThanOrEqual(1);
-  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  expect(await isRowLoaded(page, FIRST_UNSEEN_ROW)).toBe(false);
   // The loaded replies can stand in two runs with a gap between them.
   const [knownRow] = (await readChip(page, PAST_THE_TAIL_UNSEEN)).loadedRows;
   await chip(page).click();
 
-  const lineRow = () =>
-    page.evaluate(
-      () =>
-        document
-          .querySelector("[data-unread-divider]")
-          ?.closest("[data-row-key]")
-          ?.getAttribute("data-row-key") ?? null,
-    );
-  await expect.poll(lineRow).toBe(knownRow);
+  await expect.poll(() => unreadDividerRowKey(page)).toBe(knownRow);
   await expectLandedOnNewLine(page);
-  expect(await lineRow()).toBe(knownRow);
+  expect(await unreadDividerRowKey(page)).toBe(knownRow);
   await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
   await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await expect.poll(() => isRowLoaded(page, FIRST_UNSEEN_ROW)).toBe(true);
 
   await page.locator("[data-chat-scroll-pill]").click();
   await expect

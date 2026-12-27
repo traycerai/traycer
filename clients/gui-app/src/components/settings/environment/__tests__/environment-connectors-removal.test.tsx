@@ -1,5 +1,8 @@
 import { withRouter } from "@/__tests__/connector-router";
-import { authnWritesSince } from "./environment-mcp-servers-test-support";
+import {
+  authnWritesSince,
+  connectorHandOver,
+} from "./environment-mcp-servers-test-support";
 import {
   act,
   fireEvent,
@@ -287,6 +290,8 @@ describe("Removing a connected service", () => {
     async (pressed) => {
       const answer = Promise.withResolvers<void>();
       const harness = mountFourServices(answer.promise);
+      const computer = Promise.withResolvers<void>();
+      connectorHandOver.mockReturnValueOnce(computer.promise);
       const disconnects = () =>
         FOUR_SERVICES.map((name) => [name, menuProgress(moreOf(name))]);
 
@@ -314,7 +319,21 @@ describe("Removing a connected service", () => {
         ),
       );
       answer.resolve();
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+      expect(menuProgress(moreOf(pressed))).toEqual({
+        held: true,
+        spinner: true,
+      });
+      computer.resolve();
       await settled(harness);
+      // The tools row releases after the list's last notification is drawn.
+      await waitFor(() =>
+        expect(disconnects()).toEqual(
+          FOUR_SERVICES.map((name) => [name, { held: false, spinner: false }]),
+        ),
+      );
       expect(document.querySelector(SPINNER)).toBeNull();
     },
   );

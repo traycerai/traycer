@@ -58,12 +58,12 @@ import {
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
-  WebhookAdding,
   WebhookCard,
   WebhookCardAnswers,
   WebhookCardBar,
   WebhookCardOutcome,
   WebhookNoKeyLine,
+  WebhookPending,
 } from "./webhook-card";
 import { WebhookCardMenu } from "./webhook-card-menu";
 import {
@@ -93,6 +93,7 @@ export function WebhookCardLive(props: CardProps): ReactNode {
           stamp: props.stamp,
           known: { kind: "unknown" },
           running: props.stamp.forkedWithoutAnswer === true ? false : running,
+          allowing: false,
         })}
         section={undefined}
         receiver={null}
@@ -140,7 +141,8 @@ function BotWebhookCard(
   const view = webhookCardView({
     stamp,
     known,
-    running: props.running || answer.sending === "allow",
+    running: props.running,
+    allowing: answer.sending === "allow",
   });
   // The computer never took the answer this card was given: say it again, so
   // the bot is told of a webhook that is there.
@@ -264,8 +266,10 @@ function Outcome(props: {
 }): ReactNode {
   const { body } = props;
   switch (body.kind) {
+    case "preparing":
+      return <WebhookPending label="Preparing" />;
     case "adding":
-      return <WebhookAdding />;
+      return <WebhookPending label="Adding" />;
     case "failed":
       return (
         <WebhookCardOutcome
@@ -279,7 +283,13 @@ function Outcome(props: {
         />
       );
     case "dismissed":
-      return <WebhookCardOutcome tone="quiet" text="Dismissed" action={null} />;
+      return (
+        <WebhookCardOutcome
+          tone="quiet"
+          text="Dismissed"
+          action={props.action}
+        />
+      );
     case "resumed":
       return <WebhookCardOutcome tone="good" text="Resumed" action={null} />;
     case "removed":
@@ -287,6 +297,14 @@ function Outcome(props: {
     default:
       return null;
   }
+}
+
+/** The computer turns down no card whose own call never settled it. */
+function offersNotNow(
+  answer: WebhookCardAnswer,
+  publishedCopy: boolean,
+): boolean {
+  return publishedCopy || (answer.settles && answer.stamp.state !== "adding");
 }
 
 /**
@@ -349,23 +367,40 @@ function Answers(props: {
       </>
     );
   }
+  const failure =
+    answer.failure === null ? null : (
+      <WebhookCardOutcome
+        tone="attention"
+        text={answer.failure}
+        action={null}
+      />
+    );
+  if (body.kind === "dismissed" && answer.reopen !== null) {
+    return (
+      <>
+        <Outcome
+          body={body}
+          action={button("Ask again", "outline", {
+            offer: "ready",
+            sends: "reopen",
+            press: answer.reopen,
+          })}
+        />
+        {failure}
+      </>
+    );
+  }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
   return (
     <>
-      {answer.failure === null ? null : (
-        <WebhookCardOutcome
-          tone="attention"
-          text={answer.failure}
-          action={null}
-        />
-      )}
+      {failure}
       {/* The line beside the answers wraps under them, so it moves none. */}
       <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
         <WebhookCardAnswers>
-          {answer.settles || publishedCopy
+          {offersNotNow(answer, publishedCopy)
             ? button("Not now", "ghost", {
                 offer: "ready",
                 sends: "dismiss",
@@ -457,7 +492,8 @@ function EditedCard(
           />
         }
       >
-        <div data-find-skip="">
+        {/* Leave room for the status link’s touch target above its text. */}
+        <div data-find-skip="" className="pointer-coarse:mb-1">
           <WebhookAddressAndKey webhook={webhook} actions={actions} />
         </div>
         <WebhookCardBar

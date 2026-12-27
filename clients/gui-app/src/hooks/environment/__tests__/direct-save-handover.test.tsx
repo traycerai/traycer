@@ -319,6 +319,26 @@ describe("direct saves hand over", () => {
     },
   );
 
+  it("finishes an accepted Disconnect when the computer is offline", async () => {
+    write = () =>
+      Promise.resolve(jsonResponse(200, { status: "disconnected" }));
+    const request = vi
+      .spyOn(runtime.binding.hostClient, "request")
+      .mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(useDirectConnectorDisconnect, { wrapper });
+    await result.current.mutateAsync({
+      environmentId: "env-personal",
+      catalogueId: "gitlab",
+      actionSnapshot,
+      read: null,
+      viewCurrent: () => true,
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-personal",
+    });
+    expect(client.isMutating()).toBe(0);
+  });
+
   it("keeps a saved Turn off when the computer cannot answer readNow", async () => {
     fencedItem = true;
     write = () => Promise.resolve(jsonResponse(200, { server }));

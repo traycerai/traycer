@@ -4,7 +4,6 @@ import {
   ONBOARDING_MIGRATION,
 } from "./onboarding-persisted";
 export { ONBOARDING_PERSIST_VERSION } from "./onboarding-persisted";
-import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage } from "zustand/middleware";
 import { persistRouted } from "@/lib/persist/routed-persist";
@@ -20,10 +19,8 @@ import {
   type SetupGuideId,
   type SetupGuideShell,
 } from "@/stores/onboarding/setup-guides";
-import {
-  isPreferenceServed,
-  preferenceStorage,
-} from "@/lib/persist/preference-storage";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import { usePreferenceServed } from "@/lib/persist/use-preference-served";
 import { migrateOnRead } from "@/lib/persist/migrate-on-read";
 
 const lastStepOf = (stepCount: number): number => Math.max(0, stepCount - 1);
@@ -168,29 +165,21 @@ export const useOnboardingStore = create<OnboardingState>()(
 // another window can finish the tour while this one shows it.
 installCrossWindowRehydrate(useOnboardingStore, ONBOARDING_PERSIST_KEY);
 
-function onRecordServed(listener: () => void): () => void {
-  let listening = true;
-  void preferenceStorage.whenServed(ONBOARDING_PERSIST_KEY).then(() => {
-    if (listening) listener();
-  });
-  return () => {
-    listening = false;
-  };
-}
-
-const recordServed = (): boolean => isPreferenceServed(ONBOARDING_PERSIST_KEY);
-
 /**
  * Whether the tour is still ahead of this person. Only their record can say:
  * until main has served it the store holds its defaults, which look like a
  * tour nobody finished.
  */
 export function useOnboardingDue(): boolean {
-  const served = useSyncExternalStore(
-    onRecordServed,
-    recordServed,
-    recordServed,
-  );
+  const served = usePreferenceServed(ONBOARDING_PERSIST_KEY);
   const completedAt = useOnboardingStore((state) => state.completedAt);
   return served && completedAt === null;
+}
+
+/** Whether the record says the tour ended; `unknown` until it is served. */
+export function useOnboardingOutcome(): "unknown" | "due" | "finished" {
+  const served = usePreferenceServed(ONBOARDING_PERSIST_KEY);
+  const completedAt = useOnboardingStore((state) => state.completedAt);
+  if (!served) return "unknown";
+  return completedAt === null ? "due" : "finished";
 }

@@ -1,172 +1,17 @@
-import {
-  expect,
-  test,
-  type JSHandle,
-  type Page,
-  type TestInfo,
-} from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures";
-import { installFrameReader } from "./support/painted-frames";
-
+import {
+  record,
+  stop,
+  summarize,
+  checkStationary,
+  type Delivery,
+  type Recording,
+} from "./support/chat-tile-frames";
 type View = "focused" | "detailed";
-type Delivery = "burst" | "frame";
 type Place = "above" | "end";
-declare global {
-  interface Window {
-    readonly __resetTile: {
-      start(): void;
-      startRunning(): void;
-      workerPiece(append: boolean): void;
-      indexPiece(): void;
-      endSilent(): void;
-      hideSilent(): void;
-      startSplit(): void;
-      acceptSteer(): void;
-      publishRunning(revision: 1 | 2 | 3 | 4): void;
-      finish(delivery: Delivery): Promise<void>;
-      retains(rowId: string): boolean;
-      reset(): void;
-      reconnect(): void;
-      show(value: boolean): void;
-      remount(): void;
-      mount(instanceId: string | null): void;
-      accept(): void;
-      beginReply(): void;
-      providerKey(): void;
-      split(): void;
-      delta(index: number): void;
-      settle(): void;
-      state(): {
-        epoch: number;
-        through: number;
-        count: number;
-        snapshotCount: number;
-        pages: number[][];
-        peak: number;
-        held: number;
-        rangesHeld: number;
-        sentId: string | null;
-        log: string[];
-        trace: string[][];
-        index: (number | boolean)[];
-      };
-    };
-  }
-}
-interface Drawn {
-  id: string;
-  text: string;
-  y: number;
-}
-interface Frame {
-  listHeight: number;
-  mounted: number;
-  top: number;
-  height: number;
-  banner: number;
-  width: number;
-  index: (number | boolean)[];
-  frame: number;
-  ms: number;
-  epoch: number;
-  through: number;
-  end: number;
-  ph: number;
-  ordinals: number[];
-  sentId: string | null;
-  visible: Drawn[];
-}
 const rows = 34000;
 const scroll = '[data-testid="chat-messages-scroll"]';
-async function record(page: Page) {
-  await installFrameReader(page);
-  return page.evaluateHandle(() => {
-    const frames: Frame[] = [];
-    function rowText(el: HTMLElement) {
-      const text = el.innerText;
-      // A partial day's first row can start with a date and a paragraph break.
-      const heading = el.querySelector<HTMLElement>(
-        ":scope > [data-courier-day-heading]:first-child",
-      );
-      if (!heading) return text;
-      const prefix = heading.innerText + "\n";
-      return text.startsWith(prefix)
-        ? text.slice(prefix.length).replace(/^\n/, "")
-        : text;
-    }
-    function readRows(n: HTMLElement | null, box: DOMRect | undefined) {
-      const visible: Drawn[] = [];
-      const ordinals: number[] = [];
-      let ph = 0;
-      if (n && box)
-        for (const el of n.querySelectorAll<HTMLElement>(
-          '[data-row-key],[data-testid="chat-transcript-placeholder-row"]',
-        )) {
-          const rect = el.getBoundingClientRect();
-          if (
-            rect.bottom <= box.top ||
-            rect.top >= box.bottom ||
-            rect.height === 0 ||
-            !el.checkVisibility({
-              opacityProperty: true,
-              visibilityProperty: true,
-            })
-          )
-            continue;
-          const id = el.dataset.rowKey;
-          if (!id) {
-            ph++;
-            ordinals.push(Number(el.dataset.ordinal));
-          } else visible.push({ id, text: rowText(el), y: rect.top - box.top });
-        }
-      return { visible, ph, ordinals };
-    }
-    const stop = window.__inEveryFrame((frame) => {
-      const n = document.querySelector<HTMLElement>(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      const box = n?.getBoundingClientRect();
-      const { visible, ph, ordinals } = readRows(n, box);
-      const { epoch, through, sentId, index } = window.__resetTile.state();
-      if (frames.at(-1)?.frame === frame) frames.pop();
-      const banner = document.querySelector<HTMLElement>(
-        '[data-testid="chat-composer-reconnecting"]',
-      );
-      const notice = banner
-        ? banner.getBoundingClientRect().height +
-          parseFloat(getComputedStyle(banner).marginBottom)
-        : 0;
-      frames.push({
-        listHeight: n?.scrollHeight ?? 0,
-        mounted: n?.querySelectorAll("[data-row-key]").length ?? 0,
-        top: box?.top ?? 0,
-        height: box?.height ?? 0,
-        width: innerWidth,
-        banner: notice,
-        index,
-        frame,
-        ms: performance.now(),
-        epoch,
-        through,
-        sentId,
-        end: n ? n.scrollHeight - n.clientHeight - n.scrollTop : -1,
-        ph,
-        visible,
-        ordinals,
-      });
-    });
-    return {
-      first: () => frames[0],
-      finish() {
-        stop();
-        return frames;
-      },
-    };
-  });
-}
-
-type Recording = JSHandle<{ first(): Frame; finish(): Frame[] }>;
-
 // A second interruption must not replace the reader's row with a short
 // prefix, even if a cached body still happens to paint in the same place.
 async function checkRetainedAnchor(track: Recording) {
@@ -178,78 +23,6 @@ async function checkRetainedAnchor(track: Recording) {
       anchor,
     )
     .toBe(true);
-}
-async function stop(track: Recording, info: TestInfo, name: string) {
-  const frames = await track.evaluate((recording) => recording.finish());
-  await track.dispose();
-  await info.attach(name, {
-    body: JSON.stringify(frames),
-    contentType: "application/json",
-  });
-  expect(frames.length).toBeGreaterThan(2);
-  return frames;
-}
-function summarize(frames: Frame[]) {
-  const first = frames[0];
-  const anchor = first.visible
-    .toSorted((a, b) => a.y - b.y)
-    .find((r) => r.y >= 0);
-  if (!anchor) throw new Error("No visible row on the control frame");
-  const ys = frames.map((f) => f.visible.find((r) => r.id === anchor.id)?.y);
-  const original = first.visible.filter((r) => r.y >= 0);
-  const missing = frames.filter((f) =>
-    original.some((row) => !f.visible.some((r) => r.id === row.id)),
-  ).length;
-  const changed = frames.filter((f) =>
-    original.some((row) =>
-      f.visible.some((r) => r.id === row.id && r.text !== row.text),
-    ),
-  ).length;
-  return {
-    frames: frames.length,
-    initialEnd: first.end,
-    anchor: anchor.id,
-    placeholders: frames.filter((f) => f.ph > 0).length,
-    maxPh: Math.max(...frames.map((f) => f.ph)),
-    blank: frames.filter((f) => !f.visible.some((r) => r.text.trim())).length,
-    doubled: frames.filter(
-      (f) => new Set(f.visible.map((r) => r.id)).size !== f.visible.length,
-    ).length,
-    missing,
-    changed,
-    drift: Math.max(...ys.map((y) => Math.abs((y ?? anchor.y) - anchor.y))),
-  };
-}
-function checkStationary(
-  frames: Frame[],
-  label: string,
-  followingReconnect: boolean,
-) {
-  const result = summarize(frames);
-
-  expect.soft(result, label).toMatchObject({
-    placeholders: 0,
-    blank: 0,
-    doubled: 0,
-    missing: 0,
-    changed: 0,
-  });
-  // When following the end, the composer takes room for the reconnect
-  // notice. Only discount the measured height while its inset changes.
-  // The scroll padding tracks that change one paint later.
-  const original = frames[0].visible.filter((r) => r.y >= 0);
-  const drift = frames.map((f, i) => {
-    const offsets = original.map((row) => {
-      const current = f.visible.find((r) => r.id === row.id);
-      return current ? current.y - row.y : Number.POSITIVE_INFINITY;
-    });
-    const movement = (inset: number) =>
-      Math.max(...offsets.map((offset) => Math.abs(offset + inset)));
-    if (!followingReconnect) return movement(0);
-    const previous = frames[i - 1]?.banner ?? 0;
-    return Math.min(movement(previous), movement(f.banner));
-  });
-  expect.soft(Math.max(...drift), label).toBeLessThanOrEqual(1);
 }
 async function open(page: Page, view: View, parameters: string) {
   await page.goto(
@@ -394,10 +167,46 @@ test("reopening a closed chat in Focused shows its final replies on the first vi
 });
 
 const places = ["above", "end"] as const;
-for (const view of views)
+for (const view of views) {
   for (const place of places) {
-    test(`tile reindex ${view} ${place}`, async ({ page }, info) => {
-      test.setTimeout(150000);
+    test.describe(() => registerReindexTests(view, place));
+  }
+}
+
+function registerReindexTests(view: View, place: Place) {
+  test.describe.configure({ mode: "default" });
+  let tile: Page | undefined;
+  let opened = false;
+  let parked = false;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  async function parkedReindexTile(browser: Browser) {
+    if (tile && parked) return tile;
+    if (!tile || !opened) {
+      await tile?.close();
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
+      await open(page, view, "");
+      await page.evaluate(() => window.__resetTile.start());
+      await finish(page, "burst");
+      await ready(page, view);
+      opened = true;
+    }
+    await park(tile, place);
+    parked = true;
+    return tile;
+  }
+
+  if (place === "above") {
+    test(`tile cold open before reindex ${view}`, async ({ browser }, info) => {
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
       await open(page, view, "");
       const cold = await record(page);
       await page.evaluate(() => window.__resetTile.start());
@@ -406,73 +215,128 @@ for (const view of views)
       const initial = await stop(cold, info, "cold");
       const first = initial.findIndex((f) => f.visible.length > 0);
       expect(first).toBeGreaterThanOrEqual(0);
-      const coldFrames = initial.slice(first);
-      checkStationary(coldFrames, "cold", false);
-      await park(page, place);
-      const track = await record(page);
-      await nextFrames(page, 2);
-      for (let i = 0; i < 3; i++) await interrupt(page, "reset");
-      await checkRetainedAnchor(track);
-      await finish(page, "frame");
-      const frames = await stop(track, info, "resets");
-      const resetState = await page.evaluate(() => window.__resetTile.state());
-      expect(resetState.index[3]).toBe(true);
-      expect(resetState.epoch).toBe(4);
-      expect(resetState.through).toBe(rows);
-      expect(frames.some((f) => f.through < rows && f.epoch === 4)).toBe(true);
-      if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
-      checkStationary(frames, "interrupted reindex", false);
-      const reconnect = await record(page);
-      await nextFrames(page, 2);
-      await interrupt(page, "reconnect");
-      const beforeGap = await page.evaluate(
-        () => window.__resetTile.state().snapshotCount,
+      checkStationary(initial.slice(first), "cold", false);
+      opened = true;
+      parked = false;
+    });
+  } else {
+    test(`tile parks at end before reindex ${view}`, async ({ browser }) => {
+      const page = await parkedReindexTile(browser);
+      await expect(page.locator(scroll)).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
       );
-      await finish(page, "burst");
-      const state = await page.evaluate(() => window.__resetTile.state());
-      expect(state.epoch).toBe(4);
-      expect(state.log).toContain("omitted middle chunk");
-      await page.waitForFunction(
-        (n) => window.__resetTile.state().snapshotCount > n,
-        beforeGap,
-        { timeout: 6000 },
-      );
-      expect(
-        (await page.evaluate(() => window.__resetTile.state())).log,
-      ).toContain("requested gap recovery");
-      await finish(page, "burst");
-      const recovered = await page.evaluate(() => window.__resetTile.state());
-      expect(recovered.index[3]).toBe(true);
-      expect(recovered.through).toBe(rows);
-      expect(recovered.held).toBe(0);
-      checkStationary(
-        await stop(reconnect, info, "reconnect"),
-        "same epoch with gap",
-        place === "end",
-      );
-
-      const remount = await record(page);
-      await nextFrames(page, 2);
-      await page.evaluate(() => window.__resetTile.remount());
-      await nextFrames(page, 2);
-      await finish(page, "burst");
-      await ready(page, view);
-      checkStationary(await stop(remount, info, "remount"), "remount", false);
     });
   }
 
-for (const view of views) {
-  registerLiveTest(view, "reindex");
-  registerLiveTest(view, "suffix");
+  test(`tile reindex ${view} ${place}`, async ({ browser }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const track = await record(page);
+    await nextFrames(page, 2);
+    for (let i = 0; i < 3; i++) await interrupt(page, "reset");
+    await checkRetainedAnchor(track);
+    await finish(page, "frame");
+    const frames = await stop(track, info, "resets");
+    const resetState = await page.evaluate(() => window.__resetTile.state());
+    const expectedEpoch = epochBefore + 3;
+    expect(resetState.index[3]).toBe(true);
+    expect(resetState.epoch).toBe(expectedEpoch);
+    expect(resetState.through).toBe(rows);
+    expect(
+      frames.some((f) => f.through < rows && f.epoch === expectedEpoch),
+    ).toBe(true);
+    if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
+    checkStationary(frames, "interrupted reindex", false);
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile reconnect gap recovery ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const reconnect = await record(page);
+    await nextFrames(page, 2);
+    await interrupt(page, "reconnect");
+    const beforeGap = await page.evaluate(
+      () => window.__resetTile.state().snapshotCount,
+    );
+    await finish(page, "burst");
+    const state = await page.evaluate(() => window.__resetTile.state());
+    expect(state.epoch).toBe(epochBefore);
+    expect(state.log).toContain("omitted middle chunk");
+    await page.waitForFunction(
+      (n) => window.__resetTile.state().snapshotCount > n,
+      beforeGap,
+      { timeout: 6000 },
+    );
+    expect(
+      (await page.evaluate(() => window.__resetTile.state())).log,
+    ).toContain("requested gap recovery");
+    await finish(page, "burst");
+    const recovered = await page.evaluate(() => window.__resetTile.state());
+    expect(recovered.index[3]).toBe(true);
+    expect(recovered.through).toBe(rows);
+    expect(recovered.held).toBe(0);
+    checkStationary(
+      await stop(reconnect, info, "reconnect"),
+      "same epoch with gap",
+      place === "end",
+    );
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile remount after reindex ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const remount = await record(page);
+    await nextFrames(page, 2);
+    await page.evaluate(() => window.__resetTile.remount());
+    await nextFrames(page, 2);
+    await finish(page, "burst");
+    await ready(page, view);
+    checkStationary(await stop(remount, info, "remount"), "remount", false);
+    opened = true;
+    parked = true;
+  });
 }
 
-function registerLiveTest(view: View, mode: "reindex" | "suffix") {
-  test(`tile send and running reply during ${mode} ${view}`, async ({
-    page,
-    isMobile,
-  }, info) => {
-    test.setTimeout(95000);
-    const bridge = mode === "suffix";
+for (const view of views) {
+  test.describe(() => registerLiveTests(view, "reindex"));
+  test.describe(() => registerLiveTests(view, "suffix"));
+}
+
+function registerLiveTests(view: View, mode: "reindex" | "suffix") {
+  test.describe.configure({ mode: "default" });
+  const bridge = mode === "suffix";
+  let tile: Page | undefined;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  // The remount check only reads the parked tile. Charge setup to the
+  // first test that needs it, even when running the send test on its own.
+  async function parkedTile(browser: Browser) {
+    if (tile) return tile;
+    const page = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+    });
+    tile = page;
     await open(page, view, bridge ? "&suffix=1" : "");
     await page.evaluate(() => window.__resetTile.start());
     await finish(page, "burst");
@@ -482,6 +346,26 @@ function registerLiveTest(view: View, mode: "reindex" | "suffix") {
     await finish(page, "burst");
     await ready(page, view);
     await park(page, "end");
+    return page;
+  }
+
+  test(`tile shows the last reply after remount before ${mode} ${view}`, async ({
+    browser,
+  }) => {
+    const page = await parkedTile(browser);
+    await expect(
+      page
+        .locator(scroll)
+        .getByText(`Transcript line ${String(rows - 1)}`, { exact: true }),
+    ).toBeInViewport();
+  });
+
+  test(`tile send and running reply during ${mode} ${view}`, async ({
+    browser,
+    isMobile,
+  }, info) => {
+    test.setTimeout(95000);
+    const page = await parkedTile(browser);
     const editor = page.locator('[contenteditable="true"]').first();
     await editor.fill("Reset check");
     const track = await record(page);

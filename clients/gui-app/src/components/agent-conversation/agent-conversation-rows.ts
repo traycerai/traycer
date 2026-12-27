@@ -37,8 +37,8 @@ const rowByEvent = new WeakMap<CommGraphEvent, ChatMessage>();
 
 /**
  * The messages `sides` sent each other, from the task's communication log:
- * every delivered message from one side to the other, in the log's order,
- * which is oldest first. `previous` is handed back when the rows are the
+ * every delivered message from one side to the other, in the order of
+ * `events`, which is oldest first. `previous` is handed back when the rows are the
  * same, so a log that grew elsewhere redraws nothing here.
  */
 export function agentConversation(
@@ -90,6 +90,22 @@ export function isConversationMessage(
     (sides.a.has(sender) && sides.b.has(receiver)) ||
     (sides.b.has(sender) && sides.a.has(receiver))
   );
+}
+
+/**
+ * The order the pair's own read shows its messages in: by when each was sent,
+ * then by event id. Its pages are cut in this order, so an older page always
+ * goes above the one it was read past.
+ */
+export function compareBySentTime(
+  a: CommGraphEvent,
+  b: CommGraphEvent,
+): number {
+  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+  const aEventId = a.eventId ?? "";
+  const bEventId = b.eventId ?? "";
+  if (aEventId === bEventId) return 0;
+  return aEventId < bEventId ? -1 : 1;
 }
 
 function sameConversation(a: AgentConversation, b: AgentConversation): boolean {

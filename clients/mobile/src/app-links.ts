@@ -36,6 +36,7 @@ function openedRecord(link: AppLink, url: string): OpenedRecord {
         key: "traycer:telegram-ticket-opened",
         value: sha256Utf8Hex(link.ticket),
       };
+    case "discord-new-bot":
     case "telegram-settings":
       return {
         storage: window.sessionStorage,

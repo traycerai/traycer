@@ -8667,6 +8667,13 @@ describe("RemoteSession inbound bulk credit accounting (C1: per-FRAME, not per-m
         streamRegistry: cursorStreamRegistry,
       });
       const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      // Comfortably over FINE_INBOUND_CREDIT_GRANT_BATCH frames at the real
+      // BULK_CHUNK_SIZE_BYTES chunk cap - a transfer the old per-MESSAGE
+      // accounting would never have granted credits for mid-flight.
+      const frameCount = FINE_INBOUND_CREDIT_GRANT_BATCH + 5;
+      // The envelope spills into one more frame.
+      const grantCount = Math.floor((frameCount + 1) / batch);
+      const lastGrant = Promise.withResolvers<void>();
       let messageDelivered = false;
       stream.onServerFrame(() => {
         messageDelivered = true;
@@ -8679,41 +8686,34 @@ describe("RemoteSession inbound bulk credit accounting (C1: per-FRAME, not per-m
         if (creditSeenBeforeDelivery === null) {
           creditSeenBeforeDelivery = !messageDelivered;
         }
+        if (relay.creditGrants.length === grantCount) lastGrant.resolve();
       };
-      try {
-        await vi.waitFor(
-          () => expect(relay.subscribeStreamIds).toHaveLength(1),
-          WAIT,
-        );
-        const streamId = relay.subscribeStreamIds[0];
-
-        // Comfortably over FINE_INBOUND_CREDIT_GRANT_BATCH frames at the real
-        // BULK_CHUNK_SIZE_BYTES chunk cap - a transfer the old per-MESSAGE
-        // accounting would never have granted credits for mid-flight.
-        const frameCount = FINE_INBOUND_CREDIT_GRANT_BATCH + 5;
-        const binary = new Uint8Array(BULK_CHUNK_SIZE_BYTES * frameCount);
-        await relay.sendStreamFrame(
-          streamId,
-          { kind: "snapshot", hasBinaryPayload: true },
-          binary,
-          QosClass.BULK,
-        );
-
-        await vi.waitFor(() => expect(messageDelivered).toBe(true), WAIT);
-        // Counted per FRAME: `frameCount` full chunks, plus the one the
-        // envelope spills into.
-        expect(relay.creditGrants).toEqual(
-          Array.from(
-            { length: Math.floor((frameCount + 1) / batch) },
-            () => batch,
-          ),
-        );
-        expect(creditSeenBeforeDelivery).toBe(true);
-        expect(relay.errors).toEqual([]);
-      } finally {
+      onTestFinished(() => {
         stream.close();
         session.close();
-      }
+      });
+      await vi.waitFor(
+        () => expect(relay.subscribeStreamIds).toHaveLength(1),
+        WAIT,
+      );
+      const streamId = relay.subscribeStreamIds[0];
+
+      const binary = new Uint8Array(BULK_CHUNK_SIZE_BYTES * frameCount);
+      await relay.sendStreamFrame(
+        streamId,
+        { kind: "snapshot", hasBinaryPayload: true },
+        binary,
+        QosClass.BULK,
+      );
+
+      await vi.waitFor(() => expect(messageDelivered).toBe(true), WAIT);
+      // Delivery can beat the last credit back to the relay.
+      await lastGrant.promise;
+      expect(relay.creditGrants).toEqual(
+        Array.from({ length: grantCount }, () => batch),
+      );
+      expect(creditSeenBeforeDelivery).toBe(true);
+      expect(relay.errors).toEqual([]);
     },
     TEST_BUDGET_MS,
   );

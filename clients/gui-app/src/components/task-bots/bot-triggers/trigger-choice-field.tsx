@@ -75,6 +75,7 @@ export function FixedChoiceField(
         label={props.label}
         summary={stored === null ? choices.all : tickedLabels(options, stored)}
         any={null}
+        offersAny={false}
         emptiable={false}
         search={null}
         options={options}
@@ -102,10 +103,15 @@ export function ListedChoiceField(
 ) {
   const { choices, stored } = props;
   const openLink = useOpenLink();
-  const list = useListedChoices(props.source, choices.scopeKind, true);
+  const { unsent } = choices;
+  const list = useListedChoices(
+    props.source,
+    choices.scopeKind,
+    true,
+    unsent !== null,
+  );
   const kept = useKeptChoices(choices, stored);
   const { manageUrl } = list;
-  const { unsent } = choices;
   const read = listRead(list, choices.plural);
   const fix =
     unsent === null || manageUrl === null
@@ -114,7 +120,7 @@ export function ListedChoiceField(
           label: unsent.fix,
           open: () => void openLink(manageUrl, "account", null),
         };
-  const { shown, entries } = choicesAtPlace({
+  const { near, shown, entries } = choicesAtPlace({
     choices,
     stored: kept,
     storedIds: props.storedIds,
@@ -124,14 +130,17 @@ export function ListedChoiceField(
   const options = [
     ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
+      const behind = entries.filter((entry) => entry.option === option);
+      // A ticked entry goes before one kept after it was unticked.
+      const entry =
+        behind.find((item) => stored?.includes(item.stored) === true) ??
+        behind.at(0);
       const notes = [
         projectsNote(props.source.provider, choices, option, all),
         blocked ? unsent.note : null,
       ].filter((note) => note !== null);
       return {
-        value:
-          entries.find((entry) => entry.option === option)?.stored ??
-          choices.store(option),
+        value: entry?.stored ?? choices.store(option),
         label: choiceLabel(choices, option),
         detail: null,
         note: notes.length === 0 ? null : notes.join(" · "),
@@ -161,27 +170,27 @@ export function ListedChoiceField(
     )
       ? read.text
       : null;
-  const none =
-    unsent !== null && shown !== null && shown.length > 0
-      ? shown.every((option) => option.sendsToTraycer === false)
-      : false;
+  const none = noneSends(choices, near);
+  const refused = isRefused(list);
+  const known =
+    read.status === "ready" || (unsent !== null && shown !== null && !refused);
   return (
     <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
         label={props.label}
         summary={
           stored === null
-            ? anySummary(choices, shown, none)
+            ? anySummary(choices, near, none)
             : pickedSummary(choices, stored, options, unread)
         }
         any={choices.any}
+        offersAny={!none}
         emptiable={choices.choose !== null}
         search={choices.searchable ? `Search ${choices.plural}` : null}
-        // Until the list is read, only what was ticked is known to be in it.
+        // A list that is read again without being asked to stays while it is,
+        // and after an outage. Without one, only what was ticked is known.
         options={
-          read.status === "ready"
-            ? options
-            : options.filter(({ value }) => kept.includes(value))
+          known ? options : tickedOptions(options, refused ? stored : kept)
         }
         values={stored}
         read={read}
@@ -273,20 +282,44 @@ function tickedLabels(
     .join(", ");
 }
 
+function tickedOptions(
+  options: readonly PickManyOption[],
+  ticked: readonly string[] | null,
+): readonly PickManyOption[] {
+  return options.filter(({ value }) => ticked?.includes(value) === true);
+}
+
+/** The server answered that the list isn't there to pick from, unlike an outage. */
+function isRefused({ status, retry }: BotTriggerScopeOptions): boolean {
+  return status !== "ready" && status !== "loading" && retry === null;
+}
+
+/** Whether the list was read and nothing in it can start the bot. */
+function noneSends(
+  { unsent }: ListedChoices,
+  near: readonly BotTriggerScopeOption[] | null,
+): boolean {
+  return (
+    unsent !== null &&
+    near !== null &&
+    near.every((option) => option.sendsToTraycer === false)
+  );
+}
+
 /** "Any rule", and how many of them can start the bot when not all can. */
 function anySummary(
   { any, unsent }: ListedChoices,
-  shown: readonly BotTriggerScopeOption[] | null,
+  near: readonly BotTriggerScopeOption[] | null,
   none: boolean,
 ): string {
-  if (unsent === null || shown === null) return any;
+  if (unsent === null || near === null) return any;
   if (none) return unsent.none;
   // One choice the service says nothing about leaves the number unknown.
-  if (shown.some((option) => option.sendsToTraycer === undefined)) return any;
-  const sending = shown.filter((option) => option.sendsToTraycer).length;
-  return sending === shown.length
+  if (near.some((option) => option.sendsToTraycer === undefined)) return any;
+  const sending = near.filter((option) => option.sendsToTraycer).length;
+  return sending === near.length
     ? any
-    : `${any} · ${sending} of ${shown.length}`;
+    : `${any} · ${sending} of ${near.length}`;
 }
 
 function listRead(list: BotTriggerScopeOptions, plural: string): PickManyRead {

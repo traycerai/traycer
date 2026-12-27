@@ -77,6 +77,17 @@ function row(
   });
 }
 
+const LOST_JIRA = {
+  id: "77777777-7777-4777-8777-777777777777",
+  environmentId: "env-1",
+  provider: "jira",
+  vendorAccountId: "site-1",
+  vendorAccountLabel: "Acme",
+  botAddress: null,
+  status: "disconnected",
+  statusReason: "credential_revoked",
+};
+
 /** Sentry at Acme, as the list reports it while its admin has a say. */
 function sentryAt(
   status: "awaiting_approval" | "connected",
@@ -149,6 +160,32 @@ function view(input: {
 }
 
 describe("proposalCardView", () => {
+  it.each([
+    ["connected", "a bot is in Jira by itself", 1, []],
+    ["connect", "no bot is", 0, []],
+    ["connect", "the shared connection lost its sign-in", 1, [LOST_JIRA]],
+  ] as const)(
+    "with Jira's tools connected alone says %s when %s",
+    (kind, _when, count, installs) => {
+      const entry = environmentConnectorSummarySchema.parse({
+        ...row(
+          "atlassian",
+          "connected",
+          installs.length === 0 ? null : "connected",
+        ),
+        events: { status: "disconnected", installs },
+        jiraBots: { count, siteUrls: [] },
+      });
+
+      expect(
+        view({ catalogueId: "atlassian", services: success([entry]) }),
+      ).toMatchObject({
+        kind,
+        ...(kind === "connect" ? { reconnect: true } : {}),
+      });
+    },
+  );
+
   it("hides an unknown catalogue id", () => {
     expect(
       view({

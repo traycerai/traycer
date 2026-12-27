@@ -182,6 +182,12 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
    */
   readonly chatRecordListAuthoritative: boolean;
   /**
+   * The {@link EpicControlProjection.statusCycle} the last applied list answer
+   * was asked under. `null` before the first, and after one the table held a
+   * row back from. The list is whole now only while the two are equal.
+   */
+  readonly chatRecordListCycle: number | null;
+  /**
    * The record table's ingest counter, projected.
    *
    * A caller captures one of these before issuing a list RPC and compares it
@@ -267,6 +273,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   ...EMPTY_PROJECTED_SLICES,
   chatRecords: EMPTY_CHATS_SLICE,
   chatRecordListAuthoritative: false,
+  chatRecordListCycle: null,
   chatIngestSeq: 0,
   chatSnapshotIncompleteSeq: 0,
   chatDeltaIncompleteSeq: 0,
@@ -330,6 +337,8 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** The authority epoch status has confirmed, or `null` while none is. */
+  readonly statusAuthorityEpoch: string | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -423,6 +432,11 @@ export interface EpicControlProjection {
    * that is held and resumed is still the same one.
    */
   readonly hasCurrentStatusSnapshot: boolean;
+  /**
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
+   */
+  readonly statusCycle: number;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`.
@@ -520,6 +534,7 @@ export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",
@@ -537,6 +552,7 @@ export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   conversionLoss: null,
   lesson: null,
   hasCurrentStatusSnapshot: false,
+  statusCycle: 0,
   durabilityLegsNegotiated: false,
   durabilityStatusNegotiated: false,
   retainedDurabilityStatus: null,

@@ -457,6 +457,11 @@ export function signedInUserId(state: AuthState): string | null {
     : null;
 }
 
+/** The id of the account on this device, verified or not; none signed out. */
+export function accountUserId(state: AuthState): string | null {
+  return state.contextMetadata?.userId ?? null;
+}
+
 export function showsAccountMenu(state: AuthState): boolean {
   return (
     state.status === "signed-in" ||

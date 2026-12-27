@@ -44,7 +44,7 @@ async function pressConnect(
   });
   const connect = vi.fn<UnifiedConnectorConnect>();
   serveListed(catalogueId, "disconnected");
-  renderLive({
+  const { queryClient } = renderLive({
     catalogueId,
     environmentResolver: environmentAnswer(ENVIRONMENT_ID),
     connect,
@@ -60,7 +60,7 @@ async function pressConnect(
   });
   fireEvent.click(await pressableConnect());
   await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
-  return { server, forBot: connect.mock.calls[0][0].forBot };
+  return { server, queryClient, forBot: connect.mock.calls[0][0].forBot };
 }
 
 describe("a connect card in a bot's chat", () => {
@@ -69,9 +69,7 @@ describe("a connect card in a bot's chat", () => {
     expect(forBot?.bot).toEqual(BOT);
     expect(opsOf(server, "gitlab.add")).toHaveLength(0);
 
-    act(() => {
-      forBot?.ended("connected", false);
-    });
+    act(() => forBot?.approvedInstall(GITLAB_CONNECTION.installKey));
 
     await waitFor(() =>
       expect(opsOf(server, "gitlab.add").map(({ write }) => write)).toEqual([
@@ -85,9 +83,7 @@ describe("a connect card in a bot's chat", () => {
     onTestFinished(coolAllEpics);
     const { server, forBot } = await pressConnect("gitlab", "owner", BOT, null);
 
-    act(() => {
-      forBot?.ended("connected", false);
-    });
+    act(() => forBot?.approvedInstall(GITLAB_CONNECTION.installKey));
 
     await waitFor(() => expect(server.state.gitlab?.bot).not.toBeNull());
     expect(server.requests.map(({ op }) => op)).toEqual([
@@ -97,6 +93,26 @@ describe("a connect card in a bot's chat", () => {
       "picture.update",
       "gitlab.add",
     ]);
+  });
+
+  it("does not add a bot when refresh sees a different GitLab install", async () => {
+    warmEpic(BOT.taskId, [chatProjection(BOT.botChatId, {})]);
+    onTestFinished(coolAllEpics);
+    const { server, forBot, queryClient } = await pressConnect(
+      "gitlab",
+      "owner",
+      BOT,
+      null,
+    );
+    const approved = "00000000-0000-4000-8000-000000000072";
+
+    act(() => forBot?.approvedInstall(approved));
+
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    const requests = server.requests.map(({ op }) => op);
+    expect(requests).toContain("gitlab.get");
+    expect(requests).not.toContain("gitlab.add");
+    expect(requests.filter((op) => op.startsWith("picture."))).toEqual([]);
   });
 
   it.each([

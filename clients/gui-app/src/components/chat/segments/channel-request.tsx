@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskConnectorAgain } from "./ask-again";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -65,8 +66,6 @@ interface ChannelRequestProps {
   readonly catalogueId: string;
   readonly channel: Channel;
   readonly dismissed: boolean;
-  /** Whether a dismissed request leaves its closed card behind. */
-  readonly keepsDismissed: boolean;
   readonly renderRequest: RenderProposalRequest;
 }
 
@@ -119,18 +118,18 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
         url={channel.url}
       />
     );
+  const canAnswer = canEdit && rowBot !== null;
   if (props.dismissed)
-    return props.keepsDismissed
-      ? renderRequest({
-          kind: "Connector",
-          readOnly: true,
-          subject: `Add ${name} to ${service}`,
-          verdict: "Dismissed",
-          body: <ChannelAsk {...card} />,
-          footer: null,
-        })
-      : null;
-  if (!canEdit || rowBot === null) {
+    return renderRequest({
+      kind: "Connector",
+      readOnly: true,
+      subject: `Add ${name} to ${service}`,
+      verdict: "Dismissed",
+      link: canAnswer ? <AskConnectorAgain blockId={props.blockId} /> : null,
+      body: <ChannelAsk {...card} />,
+      footer: null,
+    });
+  if (!canAnswer) {
     const ask = (footer: ReactNode): ReactNode =>
       renderRequest({
         kind: "Connector",
@@ -176,19 +175,14 @@ function OpenChannelRequest(
     const release = take("dismiss");
     if (release === null) return;
     void (async () => {
-      if (alsoLeave && leave !== null && !(await leave.run())) {
-        release();
-        return;
-      }
-      if (session === null || !hostCanDismiss) {
-        release();
-        return;
-      }
-      const answer = await dismissMutation
-        .mutateAsync(proposalDismissRequest(session, blockId))
-        .catch(() => null);
-      if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
-    })();
+      if (alsoLeave && leave !== null && !(await leave.run())) return;
+      if (session === null || !hostCanDismiss) return;
+      await dismissMutation.mutateAsync(
+        proposalDismissRequest(session, blockId),
+      );
+    })()
+      .catch(() => undefined)
+      .finally(release);
   };
   return (
     <ServiceRowFor
@@ -203,7 +197,7 @@ function OpenChannelRequest(
         row.added === null ? (
           renderRequest({
             kind: "Connector",
-            readOnly: false,
+            readOnly: row.readOnly ?? false,
             subject: `Add ${name} to ${service}`,
             verdict: null,
             body: <ChannelAsk {...props} />,
@@ -425,6 +419,7 @@ function ChannelActions(props: {
 }): ReactNode {
   const { always, canDismiss, locked, onClose, row } = props;
   const { add, leave, standing } = row;
+  if (row.readOnly) return standing;
   const leaveDisabled =
     locked || (leave === null ? !canDismiss : leave.disabled);
   if (standing !== null)

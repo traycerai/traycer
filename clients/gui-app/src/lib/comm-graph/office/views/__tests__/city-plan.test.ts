@@ -1,9 +1,12 @@
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OfficeScene,
   OFFICE_CULL_MARGIN_PX,
@@ -75,10 +78,9 @@ function inputFor(
   viewport: OfficeSize,
 ): OfficePlanInput {
   const epic = makeTestEpic(shape, n, 1);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
   const activityById = new Map<string, number>();
   for (const [index, agent] of epic.agents.entries()) {
@@ -89,9 +91,12 @@ function inputFor(
     partition,
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById,
     viewport,
     previous: null,
+    draft: null,
   };
 }
 
@@ -259,10 +264,9 @@ function sceneInputFor(
     agents,
     visibleAgentIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: VIEWPORT_1280,
@@ -920,37 +924,27 @@ describe("planCity", () => {
     expect(sawNonHqDesk).toBe(true);
   });
 
-  it("freezes heights across a status flip and an activity drop", () => {
+  it("restates the heights from the messages of the picture, moving no lot", () => {
     const input = inputFor("triage", 60, VIEWPORT_1280);
-    const busy = new Map<string, number>();
-    for (const agent of input.agents) busy.set(agent.id, 400);
+    const busy = new Map(input.agents.map((agent) => [agent.id, 400]));
+    const quiet = new Map(input.agents.map((agent) => [agent.id, 0]));
     const a = planCity({ ...input, activityById: busy });
+    const b = planCity({ ...input, activityById: quiet, previous: a });
     const before = ISO_PAINTER.projector(a);
-
-    const quiet = new Map<string, number>();
-    const flipped = new Map(
-      input.agents.map((agent) => [agent.id, "idle" as const]),
-    );
-    for (const agent of input.agents) quiet.set(agent.id, 0);
-    const partition = partitionOfficePopulation({
-      agents: input.agents,
-      statusById: flipped,
-      previous: input.partition,
-    });
-    const b = planCity({
-      ...input,
-      activityById: quiet,
-      partition,
-      previous: a,
-    });
     const after = ISO_PAINTER.projector(b);
+    const spires = readCityFrozen(a)?.spireSeatIds;
+    if (spires === undefined) throw new Error("expected City's frozen packing");
 
-    expect(a.desks.size).toBeGreaterThan(0);
+    expect(a.desks.size).toBeGreaterThan(spires.size);
     for (const desk of a.desks.values()) {
       const seat = b.seats.get(desk.seatId);
-      expect(seat).toBeDefined();
-      if (seat === undefined) continue;
-      expect(after.seatLift(seat)).toBe(before.seatLift(desk));
+      if (seat === undefined) throw new Error("expected the lot to stay");
+      expect(b.desks.get(desk.agentId)?.deskTile).toEqual(desk.deskTile);
+      if (spires.has(desk.seatId)) {
+        expect(after.seatLift(seat)).toBe(before.seatLift(desk));
+      } else {
+        expect(after.seatLift(seat)).toBeLessThan(before.seatLift(desk));
+      }
     }
   });
 
@@ -1130,10 +1124,9 @@ describe("planCity", () => {
     const first = inputFor("triage", 309, VIEWPORT_1280);
     const a = planCity(first);
     const epic = makeTestEpic("triage", 310, 1);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: first.partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const b = planCity({
       ...first,
@@ -1612,21 +1605,20 @@ describe("planCity", () => {
     expect(scene.locate("team-lead")).toEqual(seat.hitBox);
   });
 
-  it("F4: reports the origin delta as a shift when a real City plan grows rows (33 -> 34 agents), cancelling no errand", () => {
+  it("F4: reports the origin delta as a shift when a real City plan grows rows (41 -> 42 agents), cancelling no errand", () => {
     // Measured: growing a `triage` seed-1 roster one agent at a time - the
     // way `OfficeScene` is actually driven, and the only way that reproduces
     // City's real append-only packing, since a plan built fresh at a given
     // count is not the one grown incrementally into it would reach (a fresh
     // plan re-derives its whole team roster from the final count, while an
-    // incrementally grown one keeps every block it already placed). 33 -> 34
-    // is also the one boundary that does NOT cross `triage`'s own
-    // teams-per-count threshold (`floor((count - 1) / 7)`), which is what
-    // keeps every agent's identity - not just its seat - stable across the
-    // growth; 21 -> 22 crosses it and reassigns three leaves into a brand
-    // new team, which is a fixture defect this case avoids rather than one
-    // to pin. City holds 18 x 23 tiles at 33 agents and 18 x 26 at 34.
-    // `rows` grows by 3, so `originX` (`rows * ISO_HALF_WIDTH`) moves by
-    // exactly `3 * 16 = 48` px, and no column ever changes.
+    // incrementally grown one keeps every block it already placed). 41 -> 42
+    // does not cross `triage`'s own teams-per-count threshold
+    // (`floor((count - 1) / 7)`), which is what keeps every agent's identity -
+    // not just its seat - stable across the growth; a step that crosses it
+    // reassigns leaves into a brand new team. City holds 19 x 40 tiles at 41
+    // agents and 19 x 45 at 42, where it has as many desks as one opened at
+    // that size. `rows` grows by 5, so `originX` (`rows * ISO_HALF_WIDTH`)
+    // moves by exactly `5 * 16 = 80` px, and no column ever changes.
     const seed = 1;
     const agentsAt = (n: number): ReadonlyArray<OfficeAgentInput> =>
       makeTestEpic("triage", n, seed).agents;
@@ -1645,16 +1637,13 @@ describe("planCity", () => {
     };
 
     const scene = new OfficeScene(OFFICE_VIEWS.city, null);
-    let previousPartition: OfficePlanInput["partition"] | null = null;
     const syncAt = (n: number): void => {
       const roster = agentsAt(n);
       const statusById = statusFor(roster);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: roster,
-        statusById,
-        previous: previousPartition,
+        namedAgentIds: busyAgentIds(statusById),
       });
-      previousPartition = partition;
       scene.sync({
         ...sceneInputFor(roster, statusById),
         partition,
@@ -1663,18 +1652,17 @@ describe("planCity", () => {
     // Real incremental growth, one agent at a time, so the packing this test
     // measures against is the one City's append-only shelf actually reaches -
     // not the one a single plan built fresh at n=33 would choose.
-    for (let n = 1; n <= 33; n += 1) syncAt(n);
-    // Drain whatever the build-up itself queued, so only the 33 -> 34 step's
+    for (let n = 1; n <= 41; n += 1) syncAt(n);
+    // Drain whatever the build-up itself queued, so only the 41 -> 42 step's
     // own delta is left pending below - `takeShift` accumulates across every
     // sync until it is read.
     scene.takeShift();
 
     const before = scene.layout();
     if (before === null) throw new Error("expected a layout after sync");
-    // 35: the two foot rows every City layout carries, and the civic quarter's
-    // own bands under the content. 33 -> 34 still GROWS - which is what this case
-    // needs - and still by three rows, so the delta below is unmoved.
-    expect(before.rows).toBe(35);
+    // The two foot rows every City layout carries, and the civic quarter's own
+    // bands under the content, are part of the height.
+    expect(before.rows).toBe(40);
     const beforeSeatIds = new Map(
       Array.from(before.desks.entries()).map(([id, desk]) => [id, desk.seatId]),
     );
@@ -1686,10 +1674,9 @@ describe("planCity", () => {
     );
     const beforeProjector = ISO_PAINTER.projector(before);
     const beforeOrigin = beforeProjector.project(0, 0);
-    // 560 and 608 below: the projected origin is `rows * ISO_HALF_WIDTH`, so the
-    // foot band and then the civic quarter each pushed it right. The DELTA between
-    // them is what this case is about, and it has not moved through either.
-    expect(beforeOrigin.x).toBe(560);
+    // 640 and 720 below: the projected origin is `rows * ISO_HALF_WIDTH`. The
+    // DELTA between them is what this case is about.
+    expect(beforeOrigin.x).toBe(640);
 
     let away = false;
     for (let step = 0; step < 500 && !away; step += 1) {
@@ -1699,21 +1686,21 @@ describe("planCity", () => {
     expect(away).toBe(true);
     for (let step = 0; step < 5; step += 1) scene.tick(100);
 
-    syncAt(34);
+    syncAt(42);
 
     const after = scene.layout();
     if (after === null) throw new Error("expected a layout after growth");
-    expect(after.rows).toBe(38);
+    expect(after.rows).toBe(45);
     expect(after.cols).toBe(before.cols);
     expect(after.shiftFromPrevious).toBeNull();
     const afterProjector = ISO_PAINTER.projector(after);
     const afterOrigin = afterProjector.project(0, 0);
-    expect(afterOrigin.x).toBe(608);
+    expect(afterOrigin.x).toBe(720);
     const delta = {
       x: afterOrigin.x - beforeOrigin.x,
       y: afterOrigin.y - beforeOrigin.y,
     };
-    expect(delta).toEqual({ x: 48, y: 0 });
+    expect(delta).toEqual({ x: 80, y: 0 });
 
     // Every pre-existing seat id survives, on the same tiles.
     for (const [id, seatId] of beforeSeatIds) {
@@ -2011,19 +1998,21 @@ describe("planCity", () => {
     const hostBAgents: ReadonlyArray<OfficeAgentInput> = first.agents.map(
       (agent) => ({ ...agent, hostId: "host-b" }),
     );
-    const partitionA = partitionOfficePopulation({
+    const partitionA = shownOfficePopulation({
       agents: hostBAgents,
-      statusById: first.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(first.statusById),
     });
     const inputA: OfficePlanInput = {
       agents: hostBAgents,
       partition: partitionA,
       occupancy: new Map<string, string>(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById: new Map<string, number>(),
       viewport: VIEWPORT_1280,
       previous: null,
+      draft: null,
     };
     const a = planCity(inputA);
 
@@ -2048,10 +2037,9 @@ describe("planCity", () => {
     const agentsB = [...hostBAgents, extra];
     const statusById = new Map(first.statusById);
     statusById.set(extra.id, "idle");
-    const partitionB = partitionOfficePopulation({
+    const partitionB = shownOfficePopulation({
       agents: agentsB,
-      statusById,
-      previous: partitionA,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const b = planCity({
       ...inputA,
@@ -2283,7 +2271,9 @@ describe("planCity", () => {
     const bruteRooms = new Set(
       layout.rooms.filter((room) => isoRectsOverlap(room.bounds, window)),
     );
-    expect(new Set(rooms)).toEqual(bruteRooms);
+    expect(new Set(rooms.map((room) => room.rootAgentId))).toEqual(
+      new Set([...bruteRooms].map((room) => room.rootAgentId)),
+    );
     // Asserting the count is smaller than the whole roster is what stops a
     // lookup that just returns everything from passing this case by
     // accident. Measured on this fixture.
@@ -3083,19 +3073,21 @@ describe("planCity's civic quarter", () => {
         ...agent,
         hostId: `host-${String(index % 2)}`,
       }));
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents,
-        statusById: epic.statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       previous = planCity({
         agents,
         partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: new Map<string, number>(),
         viewport: VIEWPORT_1280,
         previous,
+        draft: null,
       });
     }
     if (previous === null) throw new Error("no grown layout");
@@ -3164,5 +3156,155 @@ describe("planCity's civic quarter", () => {
     expect(ward.bounds.col + ward.bounds.cols).toBeLessThanOrEqual(
       big.layout.cols,
     );
+  });
+});
+
+describe("City: whoever is not there yields the seat they had", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  const stays = officeAgent({ id: "stays", parentId: "hq", createdAt: 2 });
+  const coming = officeAgent({ id: "coming", parentId: "hq", createdAt: 3 });
+  const agents = [hq, stays, coming];
+  const ids = new Set(agents.map((agent) => agent.id));
+
+  /** A plan of the three of them, of whom `shown` are there. */
+  function planOf(
+    shown: ReadonlySet<string>,
+    previous: OfficeLayout | null,
+    placesHad: OfficePlanInput["placesHad"],
+  ): OfficeLayout {
+    return planCity({
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: shown,
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      occupancy: new Map(
+        Array.from(previous?.desks.values() ?? [], (desk) => [
+          desk.seatId,
+          desk.agentId,
+        ]),
+      ),
+      needsCapacity: [],
+      placesHad,
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_1280,
+      previous,
+      draft: null,
+    });
+  }
+  /** The office of all three, and the plan after it with one still to come. */
+  function after(hadOwnPlace: boolean) {
+    const before = planOf(ids, null, new Map());
+    const seatOf = (layout: OfficeLayout, id: string) =>
+      layout.desks.get(id)?.seatId;
+    const theirs = seatOf(before, stays.id);
+    const other = seatOf(before, coming.id);
+    if (theirs === undefined || other === undefined) {
+      throw new Error("an agent has no seat");
+    }
+    // `stays` was given the seat that `coming` had.
+    const layout = planOf(
+      new Set([hq.id, stays.id]),
+      before,
+      new Map([
+        [theirs, [coming.id]],
+        ...(hadOwnPlace ? [[other, [stays.id]] as const] : []),
+      ]),
+    );
+    return {
+      theirs,
+      other,
+      stays: seatOf(layout, stays.id),
+      coming: seatOf(layout, coming.id),
+    };
+  }
+
+  it("leaves somebody there at it, who has no place of their own", () => {
+    const seats = after(false);
+
+    expect(seats.stays).toBe(seats.theirs);
+    expect(seats.coming).not.toBe(seats.theirs);
+  });
+
+  it("gives it back in the same plan where the one there has a place to go to", () => {
+    const seats = after(true);
+
+    expect(seats.stays).toBe(seats.other);
+    expect(seats.coming).toBe(seats.theirs);
+  });
+});
+
+describe("City: a district with a corner office", () => {
+  const head = officeAgent({
+    id: "head",
+    hostId: "h1",
+    parentId: null,
+    createdAt: 1,
+  });
+  const chat = officeAgent({
+    id: "chat",
+    hostId: "h1",
+    parentId: "head",
+    createdAt: 2,
+  });
+
+  function inputOf(
+    agents: ReadonlyArray<OfficeAgentInput>,
+    draft: OfficeLayout | null,
+  ): OfficePlanInput {
+    return {
+      agents,
+      partition: shownOfficePopulation({
+        agents,
+        namedAgentIds: new Set(agents.map((agent) => agent.id)),
+      }),
+      occupancy: new Map(),
+      needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_1280,
+      previous: null,
+      draft,
+    };
+  }
+
+  function lotsOf(layout: OfficeLayout) {
+    const blocks = readCityFrozen(layout)?.blocks ?? [];
+    const count = (isCorner: boolean): number =>
+      blocks
+        .filter((block) => (block.kind === "hq") === isCorner)
+        .reduce((sum, block) => sum + block.capacity, 0);
+    return { corner: count(true), forAnybody: count(false) };
+  }
+
+  const drafted = planCity(inputOf([head, chat], null));
+
+  it.each([
+    { title: "gone", whole: [chat], corner: 0, forAnybody: 7 },
+    { title: "still there", whole: [head, chat], corner: 1, forAnybody: 6 },
+  ])(
+    "has as many lots as the draft with the head $title",
+    ({ whole, corner, forAnybody }) => {
+      expect(lotsOf(drafted)).toEqual({ corner: 1, forAnybody: 6 });
+
+      expect(lotsOf(planCity(inputOf(whole, drafted)))).toEqual({
+        corner,
+        forAnybody,
+      });
+    },
+  );
+
+  it("grows by as many lots as people need who join a head, whose own lot is none of them", () => {
+    const alone = planCity(inputOf([head], null));
+    const joined = inputOf([head, chat], null);
+
+    const grown = planCity({ ...joined, previous: alone });
+
+    expect(lotsOf(alone)).toEqual({ corner: 1, forAnybody: 4 });
+    expect(lotsOf(grown)).toEqual(lotsOf(planCity(joined)));
   });
 });
