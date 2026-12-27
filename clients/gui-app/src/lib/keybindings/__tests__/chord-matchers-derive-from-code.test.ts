@@ -320,6 +320,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the keeper reads the character to recognize typing, append the text and
   // notify the editor when the first character arrives.
   "gui-app/src/lib/composer/startup-keys.ts": 7,
+  // Whether a key typed a character: only the length of its `key` is read,
+  // and no character is matched.
+  "gui-app/src/lib/epics/writing-in-task.ts": 1,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // Cmd+Fn+Delete deletes to the end of the line in every text box: the named
