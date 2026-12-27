@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useSkillRepositoriesQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillSetMode,
@@ -120,7 +121,7 @@ export function SetModeQuestionDialog(props: {
             {props.description}
           </DialogDescription>
         </div>
-        <DialogFooter>
+        <DialogFooter ref={keepNoticesAbove}>
           <Button
             type="button"
             variant="ghost"

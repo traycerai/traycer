@@ -85,10 +85,10 @@ export function SkillTable(props: {
   const change = useSkillBulkChange(environment.environmentId);
   const under = (some: readonly ListedGroup[]) =>
     new Set(some.flatMap(({ group }) => group.rows));
+  const grouped = groups === null ? null : under(groups);
   const selection = useSkillTicks({
     // One that somebody gave to others meanwhile can stand under no heading.
-    listed:
-      groups === null ? rows : rows.filter((row) => under(groups).has(row)),
+    listed: grouped === null ? rows : rows.filter((row) => grouped.has(row)),
     unfolded:
       groups === null
         ? rows

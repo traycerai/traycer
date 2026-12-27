@@ -36,16 +36,18 @@ export function changedWithoutApproval(
   const skills = new Map<
     string,
     {
+      readonly at: number;
       readonly who: string;
       readonly did: string;
       readonly name: string;
       readonly skill: NamedSkill | null;
     }
   >();
-  for (const { by, lines } of entries)
+  for (const { at, by, lines } of entries)
     for (const line of lines)
       if (line.about === "skill" && !skills.has(line.skillId))
         skills.set(line.skillId, {
+          at,
           who: authorName(by),
           did: didOf(line.happened),
           name: line.name,
@@ -53,7 +55,7 @@ export function changedWithoutApproval(
         });
   if (skills.size === 0) return null;
   const [newest, ...others] = skills.values();
-  const { who, did, name, skill } = newest;
+  const { at, who, did, name, skill } = newest;
   const all =
     did !== MOVED && others.every((each) => each.did === did) ? did : "changed";
   return {
@@ -61,7 +63,7 @@ export function changedWithoutApproval(
       others.length === 0
         ? `${who} ${did} ${name}`
         : `${String(skills.size)} skills ${all} in ${environmentName}`,
-    at: entries[0].at,
+    at,
     skill: others.length === 0 ? skill : null,
   };
 }

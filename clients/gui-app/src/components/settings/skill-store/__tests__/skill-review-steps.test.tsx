@@ -363,6 +363,33 @@ describe("a review that steps through the changes waiting", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("stays on the review that a chat card opened while a decision was on its way, and tells what that came to", async () => {
+    const { alpha, beta, gamma } = threeSkills();
+    const shell = shellOf(alpha, beta, gamma);
+    const releaseGamma = shell.holdVersion("gamma-w");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openReviewAt(user, 0);
+    const review = await reviewShowing("alpha", "alpha-w");
+    const answer = shell.hold("write");
+    await decide(user, review, "Approve");
+    act(() =>
+      armSkillReviewOpenIntent({
+        environmentId: ENVIRONMENT_ID,
+        skillId: "gamma",
+        opens: { kind: "review", version: "gamma-w" },
+      }),
+    );
+    // Until the one asked for is drawn, the decided one is on screen.
+    expect(screen.getByRole("dialog", { name: "alpha" })).toBeTruthy();
+
+    answer();
+    await findNotice("Approved");
+    releaseGamma();
+
+    await reviewShowing("gamma", "gamma-w");
+  });
+
   it("steps nowhere while its decision is on its way, with the keyboard kept on the arrow, and then moves on", async () => {
     const { alpha, beta, gamma } = threeSkills();
     const shell = shellOf(alpha, beta, gamma);

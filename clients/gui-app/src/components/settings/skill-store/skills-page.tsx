@@ -679,9 +679,9 @@ function usePageSelection(input: {
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== null) {
-    const { opens } = queue.afterDecision;
+    const { opens, said: outcome, inWindow } = queue.afterDecision;
     setOpen(opens);
-    tell(queue.afterDecision.said, opens?.kind === "review");
+    tell(outcome, inWindow);
   } else if (
     text.kept === null &&
     goneFromLists(open, list, shown, deletedRead)
@@ -804,10 +804,14 @@ function useReviewQueue(input: {
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  /** Where a decision that has just landed takes the review, and what it came to; null when none has. */
+  /**
+   * Where a decision that has just landed takes the review, what it came to,
+   * and whether the next one's window says so; null when none has.
+   */
   readonly afterDecision: {
     readonly opens: OpenOverList | null;
     readonly said: string;
+    readonly inWindow: boolean;
   } | null;
   readonly onDecided: (decision: Decision) => void;
 } {
@@ -828,6 +832,16 @@ function useReviewQueue(input: {
     review !== null &&
     rows !== undefined &&
     ((input.shown === null && held !== null) || isListed(review, rows));
+  const next =
+    decided === null
+      ? null
+      : (reviewAfterDecision(decided.review, input.listStatus, rows, through) ??
+        input.onceClosed);
+  // The bell or a chat's card can open another review meanwhile. That one stays.
+  const elsewhere =
+    decided !== null &&
+    input.open?.kind === "review" &&
+    input.open.skillId !== decided.review.skill.skillId;
   return {
     shown,
     steps: counted
@@ -841,14 +855,9 @@ function useReviewQueue(input: {
       decided === null
         ? null
         : {
-            opens:
-              reviewAfterDecision(
-                decided.review,
-                input.listStatus,
-                rows,
-                through,
-              ) ?? input.onceClosed,
+            opens: elsewhere ? input.open : next,
             said: decided.said,
+            inWindow: !elsewhere && next?.kind === "review",
           },
     onDecided: setDecided,
   };

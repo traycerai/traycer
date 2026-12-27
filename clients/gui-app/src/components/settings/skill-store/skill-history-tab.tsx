@@ -19,6 +19,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
 import {
@@ -506,7 +507,7 @@ function RestoreStopsFollowingDialog(props: {
             {restoreStopsFollowingDescription(props.personal)}
           </DialogDescription>
         </div>
-        <DialogFooter>
+        <DialogFooter ref={keepNoticesAbove}>
           <Button
             type="button"
             variant="ghost"

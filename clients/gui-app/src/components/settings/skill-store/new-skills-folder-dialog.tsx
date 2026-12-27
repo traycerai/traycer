@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import {
   InputGroup,
   InputGroupAddon,
@@ -130,7 +131,7 @@ export function NewSkillsFolderDialog(props: {
               </p>
             )}
           </div>
-          <DialogFooter>
+          <DialogFooter ref={keepNoticesAbove}>
             <Button
               type="button"
               variant="ghost"
