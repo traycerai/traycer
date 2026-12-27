@@ -1,6 +1,6 @@
 import { createContext, use } from "react";
 import { OpeningBotContext } from "@/components/courier/chat-history-fact";
-import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
@@ -17,12 +17,12 @@ export function useCourierTouchLine(): boolean {
 }
 
 /**
- * Reserve the same space opposite the sender from the first frame. The
- * opening transcript has no action scope until the bot record arrives.
+ * Reserve the far-side action margin while a bot record is pending.
+ * Its actions can arrive after the transcript and wrap an inline time.
  */
 export function useCourierPointerBubbles(): boolean {
   const touch = useCourierTouchLine();
-  const scope = useCourierChatScope();
+  const scope = use(CourierChatScopeContext);
   const opening = use(OpeningBotContext);
   return !touch && (scope !== null || opening !== null);
 }

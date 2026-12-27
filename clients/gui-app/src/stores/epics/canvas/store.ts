@@ -178,6 +178,7 @@ import {
   updateCommGraphTileCamera,
   updateCommGraphTileOfficeCamera,
   updateCommGraphTileView,
+  updateOutsideActivityFilter,
   updateGitDiffTileView,
   updateSnapshotDiffTileView,
   updateSnapshotDiffTilePayload,
@@ -211,6 +212,7 @@ import {
   type EpicCanvasState,
   type CommGraphTileCamera,
   type CommGraphTileViewState,
+  type OutsideActivityFilter,
   type EpicPipGeometry,
   type EpicViewTab,
   type GitDiffTileViewState,
@@ -850,6 +852,11 @@ export interface EpicCanvasStore {
     tabId: string,
     tileId: string,
     dashboardTabId: string | null,
+  ) => void;
+  updateOutsideActivityFilterInTab: (
+    tabId: string,
+    instanceId: string,
+    filter: OutsideActivityFilter,
   ) => void;
   updateCommGraphTileViewInTab: (
     tabId: string,
@@ -3438,6 +3445,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               showDashboardTileTab(canvas, tileId, dashboardTabId),
+            ),
+          );
+        },
+
+        updateOutsideActivityFilterInTab: (tabId, instanceId, filter) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              updateOutsideActivityFilter(canvas, instanceId, filter),
             ),
           );
         },

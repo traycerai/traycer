@@ -1,0 +1,549 @@
+import {
+  EAGER_TAIL_ROW_COUNT,
+  skeletonOrdinalByRowId,
+} from "@/stores/chats/transcript-window";
+import { activityTargetOrdinal } from "./outside-fold-open";
+import { formatCount } from "@/lib/format-count";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import type {
+  OutsideArrival,
+  OutsidePost,
+  RowSkeletonEntry,
+} from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import type {
+  BotSend,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+
+export type ActivitySource = Exclude<TranscriptListRow, { kind: "fold" }>;
+export interface OutsidePart {
+  readonly row: ActivitySource;
+  readonly at: number;
+  readonly arrival: OutsideArrival | null;
+  readonly post: OutsidePost | null;
+  readonly answers: string | undefined;
+  readonly send: BotSend | null;
+  /** A failed send can answer a writer on the other side of a line boundary. */
+  readonly recipient?: OutsidePart;
+}
+
+export interface Conversation {
+  readonly id: string;
+  readonly place: string;
+  readonly name: string;
+  readonly provider: string;
+  readonly parts: OutsidePart[];
+  at: number;
+  count: number;
+  answered: number;
+  resolved: number;
+  unanswered: number;
+  active: number;
+  failed: number;
+}
+
+export interface ActivityLine {
+  readonly id: string;
+  readonly day: number;
+  readonly providers: readonly string[];
+  readonly name: string;
+  readonly counts: readonly string[];
+  readonly conversations: readonly Conversation[];
+  readonly answered: number;
+  readonly unanswered: number;
+  readonly count: number;
+  readonly active: number;
+  readonly failed: number;
+  readonly complete: boolean;
+  readonly replySearchAfter: number | null;
+}
+
+export interface Delivery {
+  readonly arrivals: Map<string, OutsidePart>;
+  readonly posted: Set<string>;
+  readonly checking: Set<string>;
+  readonly failed: Set<string>;
+}
+
+export function deliveries(): Delivery {
+  return {
+    arrivals: new Map(),
+    posted: new Set(),
+    checking: new Set(),
+    failed: new Set(),
+  };
+}
+
+export function recordDelivery(
+  index: Delivery,
+  post: Pick<OutsidePost, "answers" | "status">,
+): void {
+  if (post.answers !== undefined && post.status !== "dismissed")
+    index[post.status].add(post.answers);
+}
+
+function placeNoun(provider: string): string {
+  switch (provider) {
+    case "github":
+    case "gitlab":
+      return "repositories";
+    case "linear":
+    case "jira":
+      return "issues";
+    case "sentry":
+      return "projects";
+    case "pagerduty":
+      return "services";
+    case "slack":
+    case "discord":
+      return "channels";
+    default:
+      return "places";
+  }
+}
+
+function lineName(
+  places: ReadonlyMap<string, Conversation>,
+  providers: readonly string[],
+  posted: number,
+  complete: boolean,
+): string {
+  const first = places.values().next().value;
+  if (!first) return "Activity";
+  if (!complete && places.size > 1) return "Activity";
+  if (providers.length > 3) return `${formatCount(providers.length)} services`;
+  if (providers.length > 1) {
+    const names = providers.map((provider) => connectorProviderLabel(provider));
+    const last = names.pop();
+    return `${names.join(", ")} and ${last}`;
+  }
+  if (places.size > 1)
+    return `${formatCount(places.size)} ${placeNoun(first.provider)}`;
+  if (!complete || posted === 0) return first.name;
+  return posted === 1
+    ? `Sent to ${first.name}`
+    : `Sent ${formatCount(posted)} messages to ${first.name}`;
+}
+
+function noun(
+  kinds: ReadonlySet<OutsideArrival["category"]>,
+  count: number,
+): string {
+  const first = kinds.values().next().value;
+  let kind = kinds.size === 1 ? first : "event";
+  if (kinds.size === 2 && kinds.has("comment") && kinds.has("message"))
+    kind = "message";
+  return `${formatCount(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
+}
+
+function partSource(part: OutsidePart, index: Delivery) {
+  const target =
+    part.answers === undefined
+      ? undefined
+      : index.arrivals.get(part.answers)?.arrival;
+  const samePlace =
+    target &&
+    part.post &&
+    part.post.provider === target.provider &&
+    part.post.placeId === target.placeId;
+  return part.arrival ?? (samePlace ? target : part.post) ?? target;
+}
+
+function conversationFor(
+  part: OutsidePart,
+  index: Delivery,
+  groups: Map<string, Conversation>,
+): Conversation {
+  const source = partSource(part, index);
+  const provider = source?.provider ?? "";
+  const place = JSON.stringify([provider, source?.placeId]);
+  const id = JSON.stringify([
+    place,
+    source?.conversation ?? part.answers ?? part.row.key,
+  ]);
+  const known = groups.get(id);
+  if (known) return known;
+  const group: Conversation = {
+    id,
+    place,
+    provider,
+    name:
+      source?.name ||
+      (provider ? connectorProviderLabel(provider) : "Activity"),
+    parts: [],
+    at: part.at,
+    count: 0,
+    answered: 0,
+    resolved: 0,
+    unanswered: 0,
+    active: 0,
+    failed: 0,
+  };
+  groups.set(id, group);
+  return group;
+}
+
+function priority(group: Conversation): number {
+  if (group.failed) return 0;
+  return group.active ? 1 : 2;
+}
+
+function countMessage(
+  group: Conversation,
+  arrival: OutsideArrival,
+  index: Delivery,
+): void {
+  const { messageId, activity, replyable, count } = arrival;
+  const answered = index.posted.has(messageId);
+  const active = activity === "active" || index.checking.has(messageId);
+  if (active) group.active += count;
+  if (!replyable) return;
+  if (answered) group.answered += count;
+  else if (!active && activity === "ended" && !index.failed.has(messageId))
+    group.unanswered += count;
+}
+
+interface Interval {
+  id: string;
+  day: number;
+  parts: readonly OutsidePart[];
+  replySearchAfter: number | null;
+  complete: boolean;
+}
+
+interface Incident {
+  at: number;
+  resolved: boolean;
+  active: boolean;
+  group: Conversation;
+}
+
+function countIncidents(
+  group: Conversation,
+  arrival: OutsideArrival,
+  incidents: Map<string, Incident>,
+): boolean {
+  const known = arrival.incidents ?? [];
+  for (const incident of known) {
+    const key = JSON.stringify([group.place, incident.id]);
+    const prior = incidents.get(key);
+    if (prior) group.count--;
+    if (!prior || prior.at <= incident.at)
+      incidents.set(key, {
+        ...incident,
+        group,
+        active: arrival.activity === "active",
+      });
+  }
+  return known.length >= arrival.count;
+}
+
+function recordPart(group: Conversation, part: OutsidePart, index: Delivery) {
+  const { post } = part;
+  const recipient =
+    post?.status === "failed" && part.answers !== undefined
+      ? index.arrivals.get(part.answers)
+      : undefined;
+  group.parts.push(recipient ? { ...part, recipient } : part);
+  group.at = Math.max(group.at, part.at);
+  if (post?.status === "failed") group.failed++;
+  if (
+    post?.status === "checking" &&
+    (part.answers === undefined || !index.arrivals.has(part.answers))
+  )
+    group.active++;
+}
+
+function countIncidentStates(
+  incidents: Iterable<Incident>,
+  knownResolution: boolean,
+): void {
+  for (const incident of incidents) {
+    if (incident.active) incident.group.active++;
+    if (knownResolution && incident.resolved) incident.group.resolved++;
+  }
+}
+
+function collect(parts: readonly OutsidePart[], index: Delivery) {
+  const groups = new Map<string, Conversation>();
+  const places = new Map<string, Conversation>();
+  const kinds = new Set<OutsideArrival["category"]>();
+  const incidents = new Map<string, Incident>();
+  const counted = new Set<string>();
+  let posted = 0;
+  let postsOnly = true;
+  let knownResolution = true;
+  for (const part of parts) {
+    const group = conversationFor(part, index, groups);
+    recordPart(group, part, index);
+    const { arrival, post } = part;
+    if (!arrival && !post) continue;
+    if (group.provider) places.set(group.place, group);
+    if (post?.status === "posted") posted++;
+    else postsOnly = false;
+    if (!arrival || counted.has(arrival.messageId)) continue;
+    counted.add(arrival.messageId);
+    if (arrival.count > 0) kinds.add(arrival.category);
+    group.count += arrival.count;
+    if (arrival.category === "incident") {
+      if (!countIncidents(group, arrival, incidents)) knownResolution = false;
+    } else countMessage(group, arrival, index);
+  }
+  countIncidentStates(incidents.values(), knownResolution);
+  return { groups, places, kinds, posted, postsOnly };
+}
+
+function activityCounts(
+  conversations: readonly Conversation[],
+  kinds: ReadonlySet<OutsideArrival["category"]>,
+  complete: boolean,
+) {
+  const sum = (
+    field:
+      | "resolved"
+      | "answered"
+      | "unanswered"
+      | "count"
+      | "active"
+      | "failed",
+  ) => conversations.reduce((n, group) => n + group[field], 0);
+  const count = sum("count"),
+    resolved = sum("resolved"),
+    answered = sum("answered"),
+    unanswered = sum("unanswered"),
+    active = sum("active"),
+    failed = sum("failed");
+
+  const counts: string[] = [];
+  if (complete) {
+    if (count) counts.push(noun(kinds, count));
+    if (answered) counts.push(`${formatCount(answered)} answered`);
+    if (resolved) counts.push(`${formatCount(resolved)} resolved`);
+    if (active) counts.push(`${formatCount(active)} in progress`);
+    if (failed) counts.push(`${formatCount(failed)} not sent`);
+  } else if (failed) counts.push("Not sent");
+  return { counts, count, answered, unanswered, active, failed };
+}
+
+export function activityLine(
+  { id, day, parts, complete, replySearchAfter }: Interval,
+  index: Delivery,
+): ActivityLine {
+  const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
+  if (!places.size) {
+    for (const group of groups.values())
+      if (group.provider) places.set(group.place, group);
+  }
+  const providers = [
+    ...new Set([...places.values()].map((place) => place.provider)),
+  ];
+  const conversations = [...groups.values()].sort(
+    (a, b) => priority(a) - priority(b) || b.at - a.at,
+  );
+  const totals = activityCounts(conversations, kinds, complete);
+  return {
+    id,
+    day,
+    providers,
+    name: lineName(places, providers, postsOnly ? posted : 0, complete),
+    ...totals,
+    replySearchAfter:
+      totals.answered === totals.count ? null : replySearchAfter,
+    conversations,
+    complete,
+  };
+}
+
+function byPlace(groups: readonly Conversation[]): Map<string, Conversation[]> {
+  const places = new Map<string, Conversation[]>();
+  for (const group of groups) {
+    const list = places.get(group.place);
+    if (list) list.push(group);
+    else places.set(group.place, [group]);
+  }
+  return places;
+}
+
+/** The tab gives failed sends their own section, then each place one heading. */
+export function orderedConversations(
+  groups: readonly Conversation[],
+): Conversation[] {
+  const newest = groups.toSorted((a, b) => b.at - a.at);
+  const places = byPlace(newest.filter((group) => !group.failed));
+  return [
+    ...newest.filter((group) => group.failed),
+    ...Array.from(places.values()).flat(),
+  ];
+}
+
+export interface ActivityPreview {
+  readonly group: Conversation;
+  readonly latest: OutsidePart;
+  readonly failure: OutsidePart | null;
+}
+
+export interface ActivityCard {
+  readonly group: Conversation;
+  readonly counts: readonly string[];
+  readonly rows: readonly ActivityPreview[];
+}
+
+function newest(parts: readonly OutsidePart[]): OutsidePart {
+  return parts.reduce((a, b) => (a.at > b.at ? a : b));
+}
+
+/** A later answer or background step must not displace the incoming message. */
+function previewRow(groups: readonly Conversation[]): ActivityPreview {
+  const parts = groups.flatMap((group) => group.parts);
+  const arrivals = parts.filter((part) => part.arrival);
+  const messages = arrivals.length
+    ? arrivals
+    : parts.filter((part) => part.post);
+  const latest = newest(messages.length ? messages : parts);
+  const failed = parts.filter((part) => part.post?.status === "failed");
+  const failure = failed.length ? newest(failed) : null;
+  return { group: groups[0], latest, failure };
+}
+
+function byPriority(a: ActivityPreview, b: ActivityPreview): number {
+  return priority(a.group) - priority(b.group) || b.latest.at - a.latest.at;
+}
+
+export function previewConversations(line: ActivityLine): ActivityCard[] {
+  // A bot step can lack a target until its body arrives. Keep it in Show all,
+  // but only make cards for places the index or the loaded messages identify.
+  const placed = line.conversations.filter((group) => group.provider !== "");
+  const places = byPlace(placed);
+  if (places.size === 1) {
+    const rows = placed
+      .map((group) => previewRow([group]))
+      .sort(byPriority)
+      .slice(0, 3);
+    return [{ group: rows[0].group, counts: [], rows }];
+  }
+  return Array.from(places.values(), previewRow)
+    .sort(byPriority)
+    .slice(0, 4)
+    .map((row) => {
+      const groups = places.get(row.group.place) ?? [];
+      const kinds = new Set<OutsideArrival["category"]>();
+      for (const group of groups) {
+        for (const { arrival } of group.parts) {
+          if (arrival?.count) kinds.add(arrival.category);
+        }
+      }
+      const { counts } = activityCounts(groups, kinds, line.complete);
+      return { group: row.group, counts, rows: [row] };
+    });
+}
+
+export interface ActivityItem {
+  readonly line: ActivityLine;
+  readonly open: boolean;
+  readonly content:
+    | { kind: "head"; sends: readonly BotSend[] }
+    | {
+        kind: "preview";
+        cards: readonly ActivityCard[];
+        expanded: ReadonlySet<string>;
+        more: boolean;
+      }
+    | { kind: "thread"; group: Conversation };
+  readonly demand: readonly number[];
+}
+
+/** Without activity facts the saved source must load first. Once found,
+ * hold the line and its boundaries only where the index cannot describe them. */
+export function activityTabOrdinals(
+  line: ActivityLine | undefined,
+  rows: readonly TranscriptListRow[],
+  skeleton: readonly (RowSkeletonEntry | undefined)[] | undefined,
+  legacyMember: string | undefined,
+): number[] {
+  if (!skeleton) return [];
+  const saved =
+    legacyMember === undefined
+      ? undefined
+      : activityTargetOrdinal(skeletonOrdinalByRowId(skeleton), legacyMember);
+  if (!line && legacyMember !== undefined)
+    return saved === undefined ? [] : [saved];
+  if (!line)
+    return skeleton.flatMap((entry, at) =>
+      entry?.outside?.kind === "mixed" ? [at] : [],
+    );
+  const needed = new Set<number>();
+  const include = (row: TranscriptListRow | undefined) => {
+    const at = row?.ordinal;
+    if (
+      at !== null &&
+      at !== undefined &&
+      (legacyMember !== undefined || skeleton[at]?.outside?.kind === "mixed")
+    )
+      needed.add(at);
+  };
+  for (const group of line.conversations)
+    for (const part of group.parts) include(part.row);
+  const head = rows.findIndex((row) => row.key === line.id);
+  if (head >= 0) {
+    include(rows[head - 1]);
+    let after = head + 1;
+    while (after < rows.length) {
+      const row = rows[after];
+      if (row.kind !== "hydrated" || row.activity?.line !== line) break;
+      after++;
+    }
+    include(rows[after]);
+    if (saved !== undefined) {
+      // The store combines consecutive holds into a single range. A loaded
+      // boundary already tells us where the line ends.
+      const includePage = (start: number, step: -1 | 1) => {
+        for (let i = 0; i < EAGER_TAIL_ROW_COUNT; i++) {
+          const index = start + i * step;
+          if (index < 0 || index >= rows.length) break;
+          const row = rows[index];
+          if (row.kind !== "placeholder" || row.unavailable || !row.entry)
+            break;
+          needed.add(row.ordinal);
+          // Check the row just after the saved member on its own. It may be
+          // the person's message separating this activity from a later one.
+          if (row.ordinal === saved + 1) break;
+        }
+      };
+      includePage(head - 1, -1);
+      includePage(after, 1);
+    }
+  }
+  return [...needed];
+}
+
+export function activityTabWaiting(
+  rows: readonly TranscriptListRow[],
+  demand: readonly number[],
+  indexComplete: boolean,
+): boolean {
+  if (!indexComplete) return true;
+  if (!demand.length) return false;
+  const needed = new Set(demand);
+  return rows.some(
+    (row) =>
+      row.kind === "placeholder" && !row.unavailable && needed.has(row.ordinal),
+  );
+}
+
+export function conversationDemand(
+  group: Conversation,
+  expanded: boolean,
+): number[] {
+  const first = group.parts.find((p) => p.arrival) ?? group.parts[0];
+  const last = group.parts.findLast((p) => p.post?.status === "posted");
+  const needed = expanded
+    ? group.parts
+    : group.parts.filter(
+        (p) => p === first || p === last || p.post?.status === "failed",
+      );
+  return [
+    ...new Set(
+      needed.flatMap(({ row }) => (row.ordinal === null ? [] : [row.ordinal])),
+    ),
+  ];
+}

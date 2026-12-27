@@ -463,6 +463,8 @@ function rowSettlements(
   return settlements;
 }
 
+const activityWriters = new WeakMap<object, boolean>();
+
 /**
  * Whether a row the list holds is another person's message, or the divider of
  * a fold that holds one. A line saying what happened in a place outside is
@@ -473,8 +475,21 @@ function holdsOtherPersonMessage(
   authorship: Authorship,
   teamChat: boolean,
 ): boolean {
-  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
-  if (row.outsideFold?.head?.written === true) return true;
+  if (row.kind !== "hydrated") return false;
+  if (row.activity?.content.kind === "head") {
+    const { line } = row.activity;
+    const known = activityWriters.get(line);
+    if (known !== undefined) return known;
+    const written = line.conversations.some((group) =>
+      group.parts.some(
+        ({ arrival }) =>
+          arrival?.category === "message" || arrival?.category === "comment",
+      ),
+    );
+    activityWriters.set(line, written);
+    return written;
+  }
+  if (row.model.role !== "user") return false;
   // A fork can carry its source's members. A message from a connected service
   // still has an outside author, even on a personal computer.
   if (!teamChat && row.model.externalMessage === undefined) return false;
@@ -531,6 +546,13 @@ function walkTurn(
     if (drawn?.has(segment) === false) continue;
     run.time = at;
     run.endsOnRequest = isRequestItem(segment);
+    const sentAt = courierReplyTime(segment, message);
+    if (sentAt !== null)
+      markUnread(
+        walk.unseen,
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
+        marks,
+      );
     if (!isReplyBubble(segment)) {
       run.endsOnBubble = false;
       continue;
@@ -542,13 +564,6 @@ function walkTurn(
       at,
       walk.now,
     );
-    const sentAt = courierReplyTime(segment, message);
-    if (sentAt !== null)
-      markUnread(
-        walk.unseen,
-        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
-        marks,
-      );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
@@ -629,23 +644,28 @@ function endRun(walk: Walk, marks: MutableMarks): void {
   walk.run = null;
 }
 
-/**
- * Whether `row` is the divider of a closed fold, which draws no bubble. A
- * divider, closed or open, stands between runs as a day does.
- */
-function atClosedFold(
+function atActivityLine(
   walk: Walk,
   row: HydratedRow,
   marks: MutableMarks,
 ): boolean {
-  const head = row.outsideFold?.head ?? null;
-  if (head === null) return false;
+  const item = row.activity;
+  if (!item || item.content.kind === "thread") return false;
   endRun(walk, marks);
-  if (head.open) return false;
-  for (const send of head.sends) {
-    markUnread(walk.unseen, { rowKey: row.key, send }, marks);
-  }
+  if (item.content.kind === "head")
+    for (const send of item.content.sends)
+      markUnread(walk.unseen, { rowKey: row.key, send }, marks);
   return true;
+}
+
+function endsActivity(
+  row: HydratedRow,
+  next: TranscriptListRow | undefined,
+): boolean {
+  return (
+    row.activity !== undefined &&
+    (next?.kind !== "hydrated" || next.activity?.line !== row.activity.line)
+  );
 }
 
 /**
@@ -668,7 +688,7 @@ function drawnSegments(
     )) {
       drawn.add(segment);
     }
-    if (row.outsideFold?.end === true) break;
+    if (endsActivity(row, rows[at + 1])) break;
   }
   return drawn;
 }
@@ -772,35 +792,39 @@ export function courierThreadMarks(
     authors: context.authors,
   };
   const now = context.now;
-  let previousMessageId: string | null = null;
+  let previousMessage: ChatMessage | null = null;
   let afterFold = false;
 
   for (const [index, row] of rows.entries()) {
     if (afterFold) {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
     }
-    afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
+    afterFold = row.kind === "hydrated" && endsActivity(row, rows[index + 1]);
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
       marks.unreadMore = true;
       continue;
     }
     const message = row.model;
-    if (message.id === previousMessageId) {
-      // A later part of the message the previous item started.
+    if (
+      message === previousMessage ||
+      (message.id === previousMessage?.id && row.part !== null)
+    ) {
+      // Long-turn parts share their full model. Activity pieces instead
+      // carry only the segments they draw, even with the same message id.
       if (walk.run?.messageId === message.id) walk.run.anchor = row.key;
       continue;
     }
-    previousMessageId = message.id;
+    previousMessage = message;
     const floor = walk.days.floor;
     const opened = dayAbove(walk.days, row, index);
     if (opened !== null) {
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
       endRun(walk, marks);
     }
-    if (atClosedFold(walk, row, marks)) continue;
+    if (atActivityLine(walk, row, marks)) continue;
     const drawn = drawnSegments(row, rows, index);
     walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }
