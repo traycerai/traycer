@@ -8,9 +8,17 @@ import {
   within,
 } from "@testing-library/react";
 import type { ChatQueueState } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { DraftsFindFilesResponse } from "@traycer/protocol/host/drafts/schemas";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import {
   openSentDraft,
   selectSentDraftQueue,
@@ -39,6 +47,7 @@ import {
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import {
+  findFilesTestState,
   HOST_ID,
   MOCK_HOST_BINDING,
   SAVED_CREATOR_USER_ID,
@@ -49,6 +58,11 @@ import {
 vi.mock("@/lib/host/runtime", async (original) => ({
   ...(await original<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => binding,
+}));
+vi.mock("@/hooks/auth/use-verified-session", async (original) => ({
+  ...(await original<typeof import("@/hooks/auth/use-verified-session")>()),
+  useSignInLifetimeWhile: (active: boolean) =>
+    active ? SAVED_CREATOR_USER_ID : null,
 }));
 const binding = {
   ...MOCK_HOST_BINDING,
@@ -99,7 +113,19 @@ function pausedQueue(): ChatQueueState {
   };
 }
 
-async function startWithFollowUp(queue: ChatQueueState) {
+function enter(text: string) {
+  act(() =>
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(text), null),
+  );
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+}
+
+async function startWithFollowUp(
+  queue: ChatQueueState,
+  setup: "ordinary" | "file",
+) {
   const locks = installFakeWebLocks();
   onTestFinished(() => {
     locks.releaseAll();
@@ -118,7 +144,17 @@ async function startWithFollowUp(queue: ChatQueueState) {
     clientActionId: "first-action",
     createdAt: 1,
   });
-  const content = textOnlyDraftOf(FIRST_TEXT);
+  const text = textOnlyDraftOf(FIRST_TEXT);
+  const content =
+    setup === "file"
+      ? {
+          ...text,
+          content: [
+            ...(text.content ?? []),
+            ...(docOfFileNodes([fileNodeAttrs({})]).content ?? []),
+          ],
+        }
+      : text;
   expect(
     await queueOpeningFollowUp(
       chat,
@@ -145,11 +181,11 @@ async function startWithFollowUp(queue: ChatQueueState) {
     timestamp: 2,
     sessionAnchor: null,
   });
-  const grant = () =>
+  const open = (current: ChatQueueState) =>
     openStreamWith(
       stream,
       {
-        queue,
+        queue: current,
         messageDelivery: {
           messageId,
           revision: 2,
@@ -162,24 +198,31 @@ async function startWithFollowUp(queue: ChatQueueState) {
     );
   // Lose the stream in the same turn as the opening proof, before the driver can drain.
   act(() => {
-    grant();
+    open(queue);
     stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
   });
-  putInComposer(SECOND_TEXT);
-  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+  if (setup === "file") enter(SECOND_TEXT);
+  else {
+    putInComposer(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+  }
   return {
     stream,
-    grant,
+    grant: () => open(queue),
+    open,
     frames: () =>
       sendFramesOf(stream).map((frame) => textInContent(frame.content)),
   };
 }
 
 it("keeps a disconnected Enter in the opening queue while a bot starts", async () => {
-  const { frames, grant } = await startWithFollowUp({
-    status: "idle",
-    items: [],
-  });
+  const { frames, grant } = await startWithFollowUp(
+    {
+      status: "idle",
+      items: [],
+    },
+    "ordinary",
+  );
   await waitFor(() =>
     expect(
       selectSentDraftQueue(
@@ -198,7 +241,10 @@ it("keeps a disconnected Enter in the opening queue while a bot starts", async (
 it.each(["accepted", "refused"] as const)(
   "keeps a disconnected Enter behind a new bot follow-up on a paused queue until it is %s",
   async (outcome) => {
-    const { frames, grant, stream } = await startWithFollowUp(pausedQueue());
+    const { frames, grant, stream } = await startWithFollowUp(
+      pausedQueue(),
+      "ordinary",
+    );
     await screen.findByText("Sends when reconnected");
     expect(frames()).toEqual([]);
     grant();
@@ -232,3 +278,44 @@ it.each(["accepted", "refused"] as const)(
     await waitFor(() => expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]));
   },
 );
+
+it("keeps later Enter behind the offline message when the queue resumes during file supply", async () => {
+  const asked = Promise.withResolvers<void>();
+  const found = Promise.withResolvers<DraftsFindFilesResponse>();
+  findFilesTestState.answer = () => {
+    asked.resolve();
+    return found.promise;
+  };
+  onTestFinished(() => {
+    findFilesTestState.answer = null;
+    found.resolve({ missing: [], unread: [] });
+  });
+  const queue = pausedQueue();
+  const { stream, frames, open } = await startWithFollowUp(queue, "file");
+  await screen.findByText("Sends when reconnected");
+  open({
+    status: "running",
+    items: queue.items.map((item) => ({ ...item, status: "pending" as const })),
+  });
+  await asked.promise;
+  await screen.findByText("Sends after the message above.");
+  const third = "check the build";
+  enter(third);
+  await waitFor(() =>
+    expect(textInContent(readComposerDraftSnapshot(CHAT_ADDRESS).content)).toBe(
+      "",
+    ),
+  );
+  expect(frames()).toEqual([]);
+  await act(async () => {
+    found.resolve({ missing: [], unread: [] });
+    await found.promise;
+  });
+  await waitFor(() => expect(frames()).toEqual([FIRST_TEXT]));
+  acceptMessage(stream, sendFramesOf(stream)[0]);
+  await waitFor(() => expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]));
+  acceptMessage(stream, sendFramesOf(stream)[1]);
+  await waitFor(() =>
+    expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT, third]),
+  );
+});

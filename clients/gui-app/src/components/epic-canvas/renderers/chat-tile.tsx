@@ -8469,7 +8469,12 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
+      // Resuming a paused opening must not let new follow-ups skip a
+      // message already waiting in the reconnect queue.
+      if (
+        !reconnectingQueue &&
+        openingHoldsMessage(opening, liveState, activeEditingQueueItemId)
+      ) {
         return enqueueFollowUp(
           openingChat,
           input,
@@ -8579,6 +8584,7 @@ function useChatTileSessionViewModel(
       profile,
       handle.store,
       canParkMessage,
+      reconnectingQueue,
       opening,
       captureOpeningPress,
       openingChat,
