@@ -47,10 +47,12 @@ it("keeps an authored sibling edit when two windows increment the same starting 
     .getState()
     .replaceDraft(address, editedContent, null);
   sibling.composer.recordComposerAuthoredEdit(address);
-  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
-    draftId,
+  const successor = sibling.composer.readComposerDraftSnapshot(address);
+  expect(successor.draftId).not.toBeNull();
+  expect(successor.draftId).not.toBe(draftId);
+  expect(successor).toMatchObject({
     content: editedContent,
-    revision: sentRevision,
+    revision: sentRevision + 1,
   });
   await main.flush();
   const before = await openRenderer(main, ledger, "w3");
@@ -79,8 +81,8 @@ it("keeps an authored sibling edit when two windows increment the same starting 
   expect(after.composer.readComposerDraftSnapshot(address).content).toEqual(
     editedContent,
   );
-  expect(after.composer.readComposerDraftSnapshot(address).draftId).not.toBe(
-    draftId,
+  expect(after.composer.readComposerDraftSnapshot(address).draftId).toBe(
+    successor.draftId,
   );
 });
 

@@ -512,6 +512,62 @@ describe("the picture a bot takes into a server", () => {
 
 describe("a bot's row for a server", () => {
   it.each([
+    {
+      name: "Discord Helper",
+      line: "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
+    },
+    {
+      name: "clyde bot",
+      line: "Discord doesn’t allow “Clyde” in a sender name. Answers come from Traycer.",
+    },
+  ])(
+    "says why Discord answers as Traycer for $name",
+    async ({ name, line }) => {
+      const { server } = discordWith(
+        [discordServer("1", "Alpha", [botThere({ name })])],
+        [],
+      );
+      mount(server, EDITABLE);
+
+      await screen.findByText(`@${name} · Alpha`);
+      const row = discordRows()[0];
+      expect(within(row).getByText(line, { exact: true })).not.toBeNull();
+      expect(
+        within(row).getByRole("button", { name: "Open in Discord" }),
+      ).not.toBeNull();
+    },
+  );
+
+  it("shows the sender name note only in its server row for someone who may only look", async () => {
+    const { server } = discordWith(
+      [
+        discordServer("1", "Alpha", [botThere({})]),
+        discordServer("2", "Beta", [
+          botThere({ id: OTHER_ROW_ID, name: "Discord Helper" }),
+        ]),
+      ],
+      [],
+    );
+    mount(server, { ...EDITABLE, canEdit: false });
+
+    await screen.findByText("@Triage Bot · Alpha");
+    const rows = discordRows();
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).queryByText(/Discord doesn’t allow/)).toBeNull();
+    expect(
+      within(rows[1]).getByText(
+        "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
+        { exact: true },
+      ),
+    ).not.toBeNull();
+    expect(
+      rows.flatMap((row) =>
+        within(row).queryAllByText(/Discord doesn’t allow/),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
     { suggestion: "Triage Bot 2", offered: "Triage Bot 2" },
     { suggestion: null, offered: "Triage Bot" },
   ])(

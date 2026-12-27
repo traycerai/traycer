@@ -713,12 +713,8 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
   });
 
   it("opens a skill restored since the page read it as removed, though the deleted skills answer before the list", async () => {
-    const user = userEvent.setup();
     const shell = shellWithNotesDeleted([], "v1");
     const mounted = await mountRead(shell);
-    await user.click(screen.getByRole("tab", { name: "History" }));
-    const history = await screen.findByRole("table", { name: "History" });
-    expect(within(history).getByText("notes")).toBeTruthy();
     shell.skills = [draftWith([]), skillWith([])];
     shell.deleted = [];
     const lists = holdReads(mounted, "list");

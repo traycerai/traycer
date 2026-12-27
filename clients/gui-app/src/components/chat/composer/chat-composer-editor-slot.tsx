@@ -55,7 +55,9 @@ interface ChatComposerEditorSlotProps {
   readonly isActive: boolean;
   readonly disabled: boolean;
   readonly onUserInput?: (wasEmpty: boolean) => void;
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },

@@ -623,7 +623,7 @@ function settledNotice(
   settlement: SkillSettlement,
 ): string {
   if (!isNewSkill(skill))
-    return settlement.choice === "accept" ? "Accepted" : "Declined";
+    return settlement.choice === "accept" ? "Approved" : "Declined";
   return settlement.choice === "accept"
     ? `Approved. Agents can use ${settlement.change.name} now.`
     : `Declined. ${skillName(skill)} is not added.`;
@@ -739,7 +739,7 @@ export function useSkillBulkSettle(
     onSuccess: (result) => {
       const { choice, total, settled, stale, failed, firstError } = result;
       if (total === 0) return;
-      const verb = choice === "accept" ? "Accepted" : "Declined";
+      const verb = choice === "accept" ? "Approved" : "Declined";
       const changes = settled.flatMap(({ versions }) => versions).length;
       if (changes === total) {
         toast.success(

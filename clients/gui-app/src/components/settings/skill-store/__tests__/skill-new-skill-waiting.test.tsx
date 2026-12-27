@@ -92,7 +92,7 @@ describe("Needs approval with nothing in it", () => {
     await openPageTab("Needs approval");
     expect(await screen.findByText(NEW_ONES_WAIT)).toBeTruthy();
 
-    screen.getByRole("button", { name: "What new skills start as" }).focus();
+    screen.getByRole("button", { name: "How new skills start" }).focus();
     await userEvent.setup().keyboard("{Enter}");
 
     const sources = screen.getByRole("tab", { name: "Sources" });
@@ -485,6 +485,6 @@ describe("the review of a new skill waiting for approval", () => {
     expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
     expect(within(review).queryByText(/^New skill from/)).toBeNull();
     await accept(user, review);
-    await findNotice("Accepted");
+    await findNotice("Approved");
   });
 });

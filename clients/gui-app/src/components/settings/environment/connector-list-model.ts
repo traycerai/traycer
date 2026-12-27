@@ -918,6 +918,7 @@ export function botCount(count: number, more: boolean): string {
 
 /** What the usage read says of a connected service. */
 export interface ConnectorUse {
+  readonly configuredOnly?: boolean;
   readonly environmentId: string;
   /** Null for several GitHub accounts, which are an install each. */
   readonly installKey: string | null;
@@ -1015,6 +1016,9 @@ function connectorUse(
   return {
     environmentId: usage.environmentId,
     installKey: only?.installKey ?? null,
+    ...(installs.some(
+      (row) => row.complete && row.githubNamedBots === null,
+    ) && { configuredOnly: true }),
     connectedBy: only?.connectedBy ?? null,
     connected: service.events?.status === "connected",
     bots,

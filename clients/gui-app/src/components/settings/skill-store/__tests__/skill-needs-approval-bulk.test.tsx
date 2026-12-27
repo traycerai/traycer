@@ -199,7 +199,7 @@ describe("Needs approval rows and Variation A header", () => {
       "deployShip releases safely.",
       "New skill",
       "Scribe",
-      "All of Acme",
+      "Every agent in Acme.",
       "1h",
     ]);
     expect(rowSays("triage")[1]).toBe("Change");
@@ -211,7 +211,7 @@ describe("Needs approval rows and Variation A header", () => {
       "review-rulesEdited hereFrom Release bot and acme/skills.",
       "2 changes",
       "Release bot, acme/skills",
-      "All of Acme",
+      "Every agent in Acme.",
       "25m",
     ]);
   });

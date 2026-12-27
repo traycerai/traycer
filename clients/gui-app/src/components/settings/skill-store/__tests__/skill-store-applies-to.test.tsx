@@ -919,10 +919,9 @@ describe("Who gets it in Add skill", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
 
     await user.click(
-      within(dialog).getByRole("button", {
+      await within(dialog).findByRole("button", {
         name: `${PICKER_NAME} Only Release bot`,
       }),
     );

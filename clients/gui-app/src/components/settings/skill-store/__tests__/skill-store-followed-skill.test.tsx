@@ -224,7 +224,7 @@ describe("a followed skill's setting", () => {
     const dialog = await openDeploy(userEvent.setup());
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
     const proposing = within(openModeSelect(dialog)).getByRole("option", {
-      name: /^Auto-update, agents propose/,
+      name: /^Auto-update, agents open PRs/,
     });
 
     shell.repositories = READ_ONLY;

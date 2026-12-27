@@ -295,7 +295,7 @@ describe("a review opened from the skill", () => {
 
     await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    await findNotice("Accepted");
+    await findNotice("Approved");
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     expect(within(dialog).getByRole("tab", { name: "History" })).toBeTruthy();
   });
@@ -318,7 +318,7 @@ describe("a review opened from the skill", () => {
 
     await user.click(within(review).getByRole("button", { name: "Delete it" }));
 
-    await findNotice("Accepted");
+    await findNotice("Approved");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(noticeIsShown("This changed while you were looking.")).toBe(false);
   });

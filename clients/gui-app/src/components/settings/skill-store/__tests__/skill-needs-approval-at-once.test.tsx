@@ -109,7 +109,7 @@ describe("bulk Accept with several writes on their way at once", () => {
       writes.answer(writes.unanswered()[0]);
     }
 
-    expect(await findNotice("Accepted 8 changes.")).toBeTruthy();
+    expect(await findNotice("Approved 8 changes.")).toBeTruthy();
     expect(shell.writes()).toHaveLength(8);
     expect(writes.mostUnanswered()).toBe(6);
   });
@@ -135,7 +135,7 @@ describe("bulk Accept with several writes on their way at once", () => {
 
     expect(
       await findNotice(
-        "Accepted 2 of 4. The rest changed or couldn't be saved.",
+        "Approved 2 of 4. The rest changed or couldn't be saved.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

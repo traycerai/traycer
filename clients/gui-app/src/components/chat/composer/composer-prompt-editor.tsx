@@ -62,7 +62,11 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
-import { composerDocumentJson } from "./editor/extensions/dropped-path-extension";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
+import {
+  composerDocumentJson,
+  withBareCode,
+} from "./editor/extensions/dropped-path-extension";
 import { useComposerCompositionReport } from "./composer-composition";
 import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
@@ -396,7 +400,9 @@ export interface ComposerPromptEditorProps {
       ) => ReadonlyArray<PastedComposerImageOutcome>)
     | null;
   /** An editor mutation caused by typing, editor commands, or a drop/paste. */
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   /**
    * A real document mutation (Tiptap's own `docChanged`-gated `update` event -
    * typing, pasting, an image insert/remove, or a programmatic `setContent`).
@@ -689,7 +695,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
-        if (authored) onAuthoredDocumentChange?.();
+        if (authored)
+          onAuthoredDocumentChange?.(() => {
+            const before: unknown = transaction.before.toJSON();
+            return isJsonContent(before, 0) ? withBareCode(before) : undefined;
+          });
       },
       onSelectionUpdate({ editor: updatedEditor, transaction }) {
         if (projectingContentRef.current) return;

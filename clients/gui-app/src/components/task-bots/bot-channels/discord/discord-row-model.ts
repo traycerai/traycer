@@ -1,8 +1,9 @@
-import type {
-  DiscordBot,
-  DiscordBotRefusal,
-  DiscordServer,
-  DiscordWaitingBot,
+import {
+  discordRefusedSenderWord,
+  type DiscordBot,
+  type DiscordBotRefusal,
+  type DiscordServer,
+  type DiscordWaitingBot,
 } from "@traycer/protocol/environment/connector-discord-bots";
 import { connectorFailureLine } from "@traycer/protocol/environment/connector-list";
 import {
@@ -104,6 +105,8 @@ interface DiscordButton {
 /** How a bot stands with a server in one line, and what can be done about it. */
 export interface DiscordRowState {
   readonly status: ServiceRowStatus;
+  /** Why its answers don't come under its own name. */
+  readonly note: string | null;
   readonly button: DiscordButton | null;
   /** The browser trip that is under way, with its own ways back. */
   readonly attempt: ReturnView | null;
@@ -160,6 +163,7 @@ const OPEN: DiscordButton = {
 };
 
 const NOTHING: Omit<DiscordRowState, "status"> = {
+  note: null,
   button: null,
   attempt: null,
   asksAdmin: false,
@@ -233,6 +237,13 @@ function browserTrip(view: ReturnView): DiscordRowState {
   };
 }
 
+function senderNote(name: string): string | null {
+  const word = discordRefusedSenderWord(name);
+  return word === null
+    ? null
+    : `Discord doesn’t allow “${word}” in a sender name. Answers come from Traycer.`;
+}
+
 function live(
   entry: BotInDiscord,
   state: Extract<BotInDiscord["state"], { readonly kind: "live" }>,
@@ -249,6 +260,7 @@ function live(
   return {
     ...NOTHING,
     status: plain(`@${entry.name}${server}`),
+    note: senderNote(entry.name),
     button: OPEN,
     menu: true,
   };
@@ -291,6 +303,7 @@ function readOnly(state: DiscordRowState): DiscordRowState {
   return {
     ...NOTHING,
     status: state.status,
+    note: state.note,
     button: state.button?.press === "open" ? state.button : null,
   };
 }

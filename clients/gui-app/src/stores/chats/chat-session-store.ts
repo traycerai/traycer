@@ -10508,7 +10508,7 @@ function buildChatSessionStore(
       return true;
     };
 
-    const upcomingReadCanCover = (
+    const upcomingReadOverlap = (
       id: string,
       mark: HydrationRequestMark,
       target: {
@@ -10516,67 +10516,92 @@ function buildChatSessionStore(
         readonly transcript: TranscriptWindow;
         readonly now: number;
       },
-    ): number => {
+    ): (OrdinalRange & { expiresAt: number }) | null => {
       const { range, transcript, now } = target;
       const { sentAt, write, partialRewrites, wait } = mark;
-      const expiresAt = sentAt + UPCOMING_READ_SUPPRESS_MS;
+      if (wait === null) return null;
+      const expiresAt = Math.min(
+        wait.deadline,
+        sentAt + UPCOMING_READ_SUPPRESS_MS,
+      );
       if (
-        wait === null ||
         partialRewrites !== null ||
         expiresAt <= now ||
-        wait.deadline <= now ||
         wait.epoch !== transcript.epoch ||
-        write !== activeTurnWriteMark ||
-        wait.range.fromOrdinal > range.fromOrdinal ||
-        wait.range.toOrdinal < range.toOrdinal
+        write !== activeTurnWriteMark
       )
-        return 0;
+        return null;
+      const fromOrdinal = Math.max(wait.range.fromOrdinal, range.fromOrdinal);
+      const toOrdinal = Math.min(wait.range.toOrdinal, range.toOrdinal);
+      if (fromOrdinal >= toOrdinal) return null;
+      // Only ordinary viewport reads can split another visible read.
+      if (
+        (!mark.viewportRead || wait.speculative || !mark.completeIndex) &&
+        (fromOrdinal !== range.fromOrdinal || toOrdinal !== range.toOrdinal)
+      )
+        return null;
       const entry = liveHydrationEntry(id, mark, now);
       if (
         entry === undefined ||
         entry.superseded === "all" ||
         entry.superseded.size !== 0 ||
-        !fitsSingleRangeHint(
-          transcript,
-          wait.range.fromOrdinal,
-          range.toOrdinal,
-        )
+        !fitsSingleRangeHint(transcript, wait.range.fromOrdinal, toOrdinal)
       )
-        return 0;
-      return expiresAt;
+        return null;
+      return { fromOrdinal, toOrdinal, expiresAt };
     };
 
-    // Suppress a duplicate visible ask only briefly while a recent covering
-    // read is in flight, so truncation or a dropped reply cannot block visible
-    // rows until the full request timeout.
-    const holdForUpcomingRead = (
+    const gapOutsideUpcomingReads = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
-      now: number,
-    ): boolean => {
-      if (
-        !transcript.skeletonComplete ||
-        range.toOrdinal >= transcriptTailEnd(transcript) ||
-        writingTurnId() !== null
-      )
-        return false;
-      let suppressUntil = 0;
+    ): OrdinalRange | null => {
+      const now = performance.now();
+      const overlaps: OrdinalRange[] = [];
+      let suppressUntil = Infinity;
       for (const [id, mark] of hydrationRequestMarks) {
-        suppressUntil = Math.max(
-          suppressUntil,
-          upcomingReadCanCover(id, mark, { range, transcript, now }),
+        const overlap = upcomingReadOverlap(id, mark, {
+          range,
+          transcript,
+          now,
+        });
+        if (overlap === null) continue;
+        overlaps.push(overlap);
+        suppressUntil = Math.min(suppressUntil, overlap.expiresAt);
+      }
+      if (overlaps.length === 0) return range;
+      // The viewport planner starts at the first unseated gap. Send the
+      // last uncovered piece first, so if the middle lands it can still
+      // find the earlier piece without waiting for this answer.
+      const gaps: OrdinalRange[] = [];
+      let { fromOrdinal } = range;
+      overlaps.sort((a, b) => a.fromOrdinal - b.fromOrdinal);
+      for (const covered of overlaps) {
+        if (covered.fromOrdinal > fromOrdinal)
+          gaps.push({ fromOrdinal, toOrdinal: covered.fromOrdinal });
+        fromOrdinal = Math.max(fromOrdinal, covered.toOrdinal);
+      }
+      if (fromOrdinal < range.toOrdinal)
+        gaps.push({ fromOrdinal, toOrdinal: range.toOrdinal });
+
+      // A split can expose hidden rows at either edge in Focused.
+      const visibleGaps =
+        transcript.focused === null
+          ? gaps
+          : gaps.flatMap((gap) => transcriptHydrationGaps(transcript, gap));
+      // Wake for a covering read or work still unsent. When this send
+      // completes coverage, its normal deadline owns recovery. Repeatedly
+      // waking for each other's expiry would alternate lost reads forever.
+      if (visibleGaps.length !== 1) {
+        clearUpcomingRead();
+        upcomingReadTimer = window.setTimeout(
+          () => {
+            upcomingReadTimer = null;
+            if (!disposed && windowedLine) requestPlannedHydration();
+          },
+          Math.max(0, suppressUntil - now),
         );
       }
-      if (suppressUntil <= now) return false;
-      clearUpcomingRead();
-      upcomingReadTimer = window.setTimeout(
-        () => {
-          upcomingReadTimer = null;
-          if (!disposed && windowedLine) requestPlannedHydration();
-        },
-        Math.max(0, suppressUntil - now),
-      );
-      return true;
+      return visibleGaps.at(-1) ?? null;
     };
 
     const keepPendingTailWait = (
@@ -10665,13 +10690,50 @@ function buildChatSessionStore(
         return true;
       if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
         return true;
-      if (
-        !options.passive &&
-        !options.required &&
-        holdForUpcomingRead(range, transcript, now)
-      )
-        return true;
       return keepPendingTailWait(range, transcript, now);
+    };
+
+    const uncoveredRead = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      plan: {
+        readonly required: boolean;
+        readonly passive: boolean;
+        readonly speculative: boolean;
+      },
+    ): OrdinalRange | null => {
+      const waiting = keepHydrationWait(range, transcript, plan);
+      if (
+        plan.required ||
+        plan.speculative ||
+        !transcript.skeletonComplete ||
+        range.toOrdinal >= transcriptTailEnd(transcript) ||
+        writingTurnId() !== null
+      )
+        return waiting ? null : range;
+      const missing = waiting
+        ? null
+        : gapOutsideUpcomingReads(range, transcript);
+      const visible = visibleTranscriptRange;
+      if (
+        missing !== null ||
+        visible === null ||
+        range.fromOrdinal < visible.fromOrdinal ||
+        range.toOrdinal >= visible.toOrdinal
+      )
+        return missing;
+
+      // A short answer can leave a hole after the pending first gap.
+      // Look past it while that request is still on the wire.
+      for (const later of transcriptHydrationGaps(transcript, {
+        fromOrdinal: range.toOrdinal,
+        toOrdinal: visible.toOrdinal,
+      })) {
+        if (keepHydrationWait(later, transcript, plan)) continue;
+        const uncovered = gapOutsideUpcomingReads(later, transcript);
+        if (uncovered !== null) return uncovered;
+      }
+      return null;
     };
 
     const passiveReadMatches = (
@@ -11571,26 +11633,29 @@ function buildChatSessionStore(
         tryCache: boolean;
       },
     ): OrdinalRange | null => {
-      const ordinary =
+      const cacheable =
         !plan.passive &&
         !plan.required &&
         next.toOrdinal < transcriptTailEnd(window) &&
         canReuseHeldRecords(client);
       const gap =
-        ordinary && !window.skeletonComplete
+        cacheable && !window.skeletonComplete
           ? firstGapWithoutCarry(
               window,
               next,
               plan.speculative ? null : visibleTranscriptRange,
             )
           : next;
-      if (gap === null || keepHydrationWait(gap, window, plan)) return null;
-      if (!ordinary || !window.skeletonComplete) return gap;
+      if (gap === null) return null;
+      const missing = uncoveredRead(gap, window, plan);
       if (
+        missing === null ||
+        !cacheable ||
+        !window.skeletonComplete ||
         (!plan.tryCache && !plan.speculative) ||
-        !restoreCachedPage(client, window, next)
+        !restoreCachedPage(client, window, missing)
       )
-        return next;
+        return missing;
       // An ordinary hit can expose one read-ahead page. Never keep
       // reopening a gap that eviction just made again.
       if (plan.tryCache) sendPlannedHydration(false);
@@ -11633,7 +11698,6 @@ function buildChatSessionStore(
         tryCache,
       });
       if (next === null) return;
-      clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
       const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
