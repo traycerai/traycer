@@ -1499,17 +1499,18 @@ function toolSearchUnits(
           reading,
         );
   const unitId = chatFindSegmentUnitId(segment.id);
+  const owningChain =
+    post === undefined
+      ? parentChain
+      : [
+          ...parentChain,
+          deriveInterviewCollapsibleKey(reading.tileInstanceId, unitId),
+        ];
   return compactUnits([
     chatFindUnit({
       unitId,
       text: text.join("\n"),
-      owningChain:
-        post === undefined
-          ? parentChain
-          : [
-              ...parentChain,
-              deriveInterviewCollapsibleKey(reading.tileInstanceId, unitId),
-            ],
+      owningChain,
     }),
     genericToolImageGallerySearchUnit(segment, parentChain),
     connectorLineSearchUnit(
@@ -1520,13 +1521,7 @@ function toolSearchUnits(
     ),
     ...(post === undefined
       ? []
-      : postDetails(segment.id, post, reading, [
-          ...parentChain,
-          deriveInterviewCollapsibleKey(
-            reading.tileInstanceId,
-            chatFindSegmentUnitId(segment.id),
-          ),
-        ])),
+      : postDetails(segment.id, post, reading, owningChain)),
   ]);
 }
 
