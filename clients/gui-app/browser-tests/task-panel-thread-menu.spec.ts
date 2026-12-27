@@ -164,6 +164,24 @@ test.describe("desktop, 1280 wide", () => {
     await expectWorkerDeletion(dialog);
   });
 
+  test("holding Space on Delete both cannot approve a worker arriving during the press", async ({
+    page,
+  }) => {
+    await openPanel(page, "&view=bots", false);
+    await threadRow(page, THREAD).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Delete both" }).focus();
+    await page.keyboard.down("Space");
+    await page.evaluate(() => window.__taskPanelProbe?.addThreadWorker());
+    const updated = dialog.getByRole("button", { name: "Delete all 3" });
+    await expect(updated).toBeVisible();
+    await page.keyboard.up("Space");
+    await expect(updated).not.toBeFocused();
+    await expect(updated).toBeEnabled();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+  });
+
   test("the row's ... is drawn on hover and focus, and opens the same menu", async ({
     page,
   }, testInfo) => {

@@ -5,6 +5,7 @@
  * store; only the writes the menu sends, the task's cloud chats and the
  * activity the host reports are replaced, so each write is a spy.
  */
+import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
@@ -286,7 +287,7 @@ function published(
 }
 
 function warmTask(extra: ChatProjection[]): void {
-  warmEpic(EPIC_ID, [
+  const chats = [
     bot(BOT, "Release helper", {}),
     thread(LIVE, "Live thread", {}),
     thread("t-old", "Old thread", { archivedAt: 50 }),
@@ -296,12 +297,14 @@ function warmTask(extra: ChatProjection[]): void {
       archivedAt: 41,
     }),
     ...extra,
-  ]);
+  ];
+  warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST);
   act(() => {
     handle.store.setState({
+      tree: fixtureTreeSlice(chats.map((chat) => ({ ...chat, type: "chat" }))),
       snapshotLoaded: true,
       chatRecordListAuthoritative: true,
       permissionRole: "owner",

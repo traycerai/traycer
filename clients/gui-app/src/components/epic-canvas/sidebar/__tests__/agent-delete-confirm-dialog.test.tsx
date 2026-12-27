@@ -10,7 +10,10 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import {
+  EMPTY_RECORD_STAND_INS,
+  type ChatProjection,
+} from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   setGivenPlaces,
@@ -77,26 +80,30 @@ vi.mock("@/hooks/use-epic-store", () => ({
     selector: (
       state: Pick<
         OpenEpicState,
-        "tree" | "chatRecordListAuthoritative" | "chats" | "chatMigration"
+        | "tree"
+        | "chatRecordListAuthoritative"
+        | "chats"
+        | "chatMigration"
+        | "recordStandIns"
       >,
     ) => T,
   ): T =>
     selector({
       ...dialogRuntime.state,
       chats: CHATS_SLICE,
+      recordStandIns: EMPTY_RECORD_STAND_INS,
       chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     }),
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  // A task with no bots in it: the nested delete records the bots it takes as
-  // leaving, and takes none here.
   useOpenEpicHandle: () => ({
     epicId: "epic-1",
     store: {
       getState: () => ({
         ...dialogRuntime.state,
-        chats: { allIds: [], byId: {} },
+        chats: CHATS_SLICE,
+        recordStandIns: EMPTY_RECORD_STAND_INS,
         artifacts: { allIds: [], byId: {} },
         deletedArtifacts: { allIds: [], byId: {} },
         chatMigration: EMPTY_CHAT_MIGRATION_SLICE,

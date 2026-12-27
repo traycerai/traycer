@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -9,16 +9,18 @@ import {
   ConfirmDestructiveDialog,
   type ConfirmDestructiveDialogProps,
 } from "@/components/ui/confirm-destructive-dialog";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { useSurfacePinFleet } from "@/hooks/host/use-surface-host-pin";
+import { readSurfacePinFleet } from "@/lib/host/surface-pin-fleet";
+import {
+  recheckThreadDelete,
+  threadDeleteMembers,
+  threadDeleteMode,
+} from "@/lib/epics/thread-delete";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useRulesReturningToBot } from "@/hooks/bot-connectors/use-rules-returning-to-bot";
 import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
-import {
-  agentSubtreeDeleteIds,
-  describeTreeDeleteDisclosure,
-  selectNestedAgentsKnown,
-} from "@/lib/epic-tree-cascade";
+import { describeTreeDeleteDisclosure } from "@/lib/epic-tree-cascade";
 import { NESTED_AGENTS_LOADING } from "@/lib/epics/agent-subtree-delete";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
@@ -58,47 +60,66 @@ function withReturns(
   );
 }
 
+function useThreadDeletePlan(
+  { nodeId, open, blockedReason: rootBlock }: AgentDeleteConfirmDialogProps,
+  checked: boolean,
+) {
+  const fleet = useSurfacePinFleet();
+  const confirmed = useEpicStore(
+    useShallow((state) =>
+      open ? threadDeleteMembers(state, nodeId) : new Map<string, string>(),
+    ),
+  );
+  const ids = useMemo(() => [...confirmed.keys()], [confirmed]);
+  const mode = useEpicStore((state) =>
+    threadDeleteMode(state, nodeId, ids, fleet),
+  );
+  const canChoose = mode === "choice";
+  const includeNestedAgents = mode === "workers" || (canChoose && checked);
+  const blockedReason = useAgentSubtreeDeleteBlocker(ids);
+  const description = useEpicStore((state) =>
+    open && mode !== "loading"
+      ? describeTreeDeleteDisclosure({
+          tree: state.tree,
+          kind: mode === "workers" ? "thread" : "agent",
+          nodeIds: [nodeId],
+          nestedAgentsKnown: true,
+          includeNestedAgents,
+        }).description
+      : null,
+  );
+  const confirmBlock =
+    includeNestedAgents || mode === "loading"
+      ? (blockedReason ?? rootBlock)
+      : rootBlock;
+  return {
+    actionBlock:
+      confirmBlock ?? (mode === "loading" ? NESTED_AGENTS_LOADING : null),
+    confirmed,
+    ids,
+    mode,
+    canChoose,
+    includeNestedAgents,
+    blockedReason,
+    description,
+  };
+}
+
 function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   const checkboxId = useId();
   const [checked, setChecked] = useState(false);
   const deletion = useEpicDeleteAgentSubtree();
   const handle = useOpenEpicHandle();
-  const ids = useEpicStore(
-    useShallow((state) =>
-      props.open ? agentSubtreeDeleteIds(state.tree, props.nodeId) : [],
-    ),
-  );
-  const blockedReason = useAgentSubtreeDeleteBlocker(ids);
-  const { known, description, canChoose, includeNestedAgents } = useEpicStore(
-    useShallow((state) => {
-      const known = selectNestedAgentsKnown(state);
-      const workers =
-        known &&
-        ids.length > 1 &&
-        chatTitleKindIn(state, props.nodeId) === "thread" &&
-        ids.every(
-          (id) => id === props.nodeId || chatTitleKindIn(state, id) === "agent",
-        );
-      // A nested bot needs an explicit choice even if it arrived while the dialog was open.
-      const canChoose = known && ids.length > 1 && !workers;
-      const includeNestedAgents = workers || (canChoose && checked);
-      return {
-        known,
-        canChoose,
-        includeNestedAgents,
-        description:
-          props.open && known
-            ? describeTreeDeleteDisclosure({
-                tree: state.tree,
-                kind: workers ? "thread" : "agent",
-                nodeIds: [props.nodeId],
-                nestedAgentsKnown: known,
-                includeNestedAgents,
-              }).description
-            : null,
-      };
-    }),
-  );
+  const {
+    actionBlock,
+    confirmed,
+    ids,
+    mode,
+    canChoose,
+    includeNestedAgents,
+    blockedReason,
+    description,
+  } = useThreadDeletePlan(props, checked);
   const deletedIds = includeNestedAgents ? ids : [props.nodeId];
   const returning = useRulesReturningToBot(
     props.nodeId,
@@ -117,9 +138,6 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
   if (checked && (!canChoose || (!pending && blockedReason !== null))) {
     setChecked(false);
   }
-  const confirmBlock = includeNestedAgents
-    ? (blockedReason ?? props.blockedReason)
-    : props.blockedReason;
   const cascadeAction =
     ids.length === 2 ? "Delete both" : `Delete all ${ids.length}`;
   return (
@@ -133,9 +151,18 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       actionLabel={includeNestedAgents ? cascadeAction : props.actionLabel}
       isPending={pending}
       cascadeSummary={null}
-      blockedReason={known ? confirmBlock : NESTED_AGENTS_LOADING}
+      actionKey={JSON.stringify([mode, includeNestedAgents, ...confirmed])}
+      blockedReason={actionBlock}
       onConfirm={() => {
+        const recheck = recheckThreadDelete(props.nodeId, confirmed);
         if (!includeNestedAgents) {
+          const now = handle.store.getState();
+          if (
+            recheck(now, ids) !== null ||
+            threadDeleteMode(now, props.nodeId, ids, readSurfacePinFleet()) !==
+              mode
+          )
+            return;
           props.onConfirm();
           return;
         }
@@ -152,7 +179,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
             const result = await deletion.deleteSubtree(
               props.nodeId,
               ids,
-              null,
+              recheck,
             );
             // Per bot: one deleted before the run stopped is still leaving.
             for (const botId of leavingBots) {
