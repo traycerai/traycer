@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -29,6 +35,7 @@ import {
   diffLines,
   findNotice,
   historyVersion,
+  listedSkill,
   minutesAgo,
   mountSkillsPage,
   signInAsPerson,
@@ -719,6 +726,51 @@ describe("Restore this version", () => {
       expect(rest.join("")).not.toContain("Current");
     });
     expect(entriesOf(dialog)).toHaveLength(3);
+  });
+
+  it("is greyed while another skill has the name that version had, saying so, and not once that one is gone", async () => {
+    const shell = new SkillStoreShell();
+    const renamed = skillInUse("v2", {});
+    const taker = listedSkill({ skillId: "taker" });
+    if (taker.inUse === null) throw new Error("taker has a copy");
+    shell.skills = [
+      renamed,
+      { ...taker, inUse: { ...taker.inUse, name: "first-name" } },
+    ];
+    shell.histories.set("notes", [
+      historyVersion({ version: "v1", reason: "First draft" }),
+      historyVersion({ version: "v2", reason: "Renamed" }),
+    ]);
+    shell.addVersion("v1", { "SKILL.md": "a line\n" }, { name: "first-name" });
+    shell.addVersion("v2", { "SKILL.md": "a line\n" }, { name: "notes" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openHistory(user);
+    await user.click(
+      await within(dialog).findByRole("button", { name: /First draft/ }),
+    );
+    const restore = () =>
+      within(dialog).getByRole("button", { name: "Restore this version" });
+    await waitFor(() =>
+      expect(restore().getAttribute("aria-description")).toBe(
+        "This name is in use. Rename it in the file.",
+      ),
+    );
+    await user.click(restore());
+    expect(shell.writes()).toEqual([]);
+
+    shell.skills = [renamed];
+    fireEvent(window, new Event("focus"));
+
+    await waitFor(() =>
+      expect(restore().getAttribute("aria-description")).toBeNull(),
+    );
+    await user.click(restore());
+    await waitFor(() =>
+      expect(shell.writes()).toMatchObject([
+        { kind: "restore", version: "v1" },
+      ]),
+    );
   });
 });
 

@@ -238,6 +238,7 @@ export function SkillDialog(props: {
           <SkillHistoryTab
             environmentId={environmentId}
             skill={skill}
+            listed={props.listed}
             openedAt={props.historyAt}
           />
         }

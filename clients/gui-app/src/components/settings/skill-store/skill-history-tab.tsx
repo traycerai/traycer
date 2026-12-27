@@ -13,7 +13,10 @@ import {
 } from "@/components/ui/dialog";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenSkillSaveInChat } from "@/hooks/skill-store/use-open-skill-save-in-chat";
-import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import {
+  useSkillHistoryQuery,
+  useSkillVersionQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillRestore,
@@ -30,6 +33,7 @@ import {
   READ_SKILL_FAILED,
   RESTORE_STOPS_FOLLOWING_TITLE,
   UNAVAILABLE_WHILE_WAITING,
+  whyNameRefused,
   derivedFromLine,
   restoreInRepository,
   restoreStopsFollowingDescription,
@@ -65,6 +69,8 @@ const ENTRIES_READ_AHEAD = 6;
 export function SkillHistoryTab(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
+  /** The skills listed with it, whose names a version of it cannot bring back. */
+  readonly listed: readonly ListedSkill[];
   readonly openedAt: string | null;
 }): ReactNode {
   const { skill } = props;
@@ -83,6 +89,10 @@ export function SkillHistoryTab(props: {
           : {
               skill: changeable,
               unavailable: restoreUnavailable(skill, locked),
+              whyNameRefused: (name) =>
+                name === changeable.name
+                  ? null
+                  : whyNameRefused(name, { skills: props.listed }),
               confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,
@@ -115,6 +125,8 @@ function restoreUnavailable(
 type RestoreTarget = {
   readonly skill: ChangeableSkill;
   readonly unavailable: string | null;
+  /** Why the skill cannot have a version's name again; null where it can. */
+  readonly whyNameRefused: (name: string) => string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
   readonly markerVersion: string | null;
@@ -352,6 +364,7 @@ function ChosenEntry(props: {
             skill={props.restore.skill}
             version={entry.version}
             unavailable={props.restore.unavailable}
+            whyNameRefused={props.restore.whyNameRefused}
             confirmStopsFollowing={confirmStopsFollowing}
             personal={props.restore.personal}
           />
@@ -475,6 +488,7 @@ function RestoreThisVersion(props: {
   readonly skill: ChangeableSkill;
   readonly version: string;
   readonly unavailable: string | null;
+  readonly whyNameRefused: (name: string) => string | null;
   readonly confirmStopsFollowing: boolean;
   readonly personal: boolean;
 }): ReactNode {
@@ -483,7 +497,15 @@ function RestoreThisVersion(props: {
   } | null>(null);
   const restore = useSkillRestore(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
-  const reason = props.unavailable;
+  // Read already, since the comparison beside it is on screen.
+  const { data } = useSkillVersionQuery(
+    props.environmentId,
+    props.skill.skillId,
+    props.version,
+  );
+  const reason =
+    props.unavailable ??
+    (data === undefined ? null : props.whyNameRefused(data.name));
   // A skill that turns restoring off, or no longer needs the notice, closes
   // the confirmation.
   const showConfirm =
