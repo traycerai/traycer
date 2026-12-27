@@ -1,3 +1,4 @@
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   hostOsOfPlatform,
@@ -104,7 +105,7 @@ export interface HostListRowItem {
   readonly displayLabel: string;
   readonly kind: "computer" | "sandbox";
   readonly isStillLocal: boolean;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly platformLabel: string | null;
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -551,7 +552,7 @@ function resolveSandboxDisplayStatus(
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostSummary | undefined,
-  isThisMac: boolean,
+  localLabel: string | null,
 ): {
   readonly dotTone: HostListRowItem["dotTone"];
   readonly isOnline: boolean;
@@ -575,8 +576,8 @@ function resolveComputerDisplayStatus(
     };
   }
   let statusWord: string | null = null;
-  if (isThisMac) {
-    statusWord = "This Mac";
+  if (localLabel !== null) {
+    statusWord = localLabel;
   } else if (!isOnline) {
     statusWord = "Offline";
   }
@@ -645,7 +646,7 @@ function resolveRowIdentity(input: {
   readonly shortId: string;
   readonly isDuplicateName: boolean;
   readonly displayLabel: string;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 } {
   const { ctx, hostId, explicitLocalName, scopeHost, sbSummary, record } =
     input;
@@ -664,14 +665,18 @@ function resolveRowIdentity(input: {
   const displayLabel = idInfo.isDuplicateName
     ? `${name} · ${idInfo.shortId}`
     : name;
-  const isThisMac =
+  const isLocal =
     scopeHost?.isLocalMachine === true || ctx.fallbackThisMacIds.has(hostId);
   return {
     name,
     shortId: idInfo.shortId,
     isDuplicateName: idInfo.isDuplicateName,
     displayLabel,
-    isThisMac,
+    localLabel: isLocal
+      ? thisComputerLabel(
+          hostOsOfPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null),
+        )
+      : null,
   };
 }
 
@@ -756,7 +761,7 @@ function resolveRowDisplayStatus(input: {
   readonly isAutomationSandbox: boolean;
   readonly scopeHost: HostScopeOption | undefined;
   readonly record: EnvironmentHostSummary | undefined;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
 }): {
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
@@ -772,7 +777,7 @@ function resolveRowDisplayStatus(input: {
   return resolveComputerDisplayStatus(
     input.scopeHost,
     input.record,
-    input.isThisMac,
+    input.localLabel,
   );
 }
 
@@ -835,7 +840,7 @@ function buildSingleHostRow(
     isAutomationSandbox,
     scopeHost,
     record,
-    isThisMac: identity.isThisMac,
+    localLabel: identity.localLabel,
   });
   const versions = resolveRowVersions(scopeHost, record);
   const policyRoute = resolveRowPolicyRoute(ctx, hostId, isSandbox, scopeHost);
@@ -969,7 +974,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
       envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
   }
   envHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   const stillLocalHosts: HostListRowItem[] = [];
@@ -988,7 +994,8 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
     );
   }
   stillLocalHosts.sort(
-    (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+    (left, right) =>
+      Number(right.localLabel !== null) - Number(left.localLabel !== null),
   );
 
   return { envHosts, stillLocalHosts, latestVersion: highestLatest };

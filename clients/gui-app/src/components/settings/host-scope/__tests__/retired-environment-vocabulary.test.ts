@@ -173,9 +173,9 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/skill-store/skill-dialog-words.ts",
     texts: ["Unavailable while it is Frozen."],
   },
-  // The picker leads with the host name. On non-Macs this is a trailing status.
+  // Local identity accompanies the host name. It never replaces that name.
   {
-    file: "components/settings/environment/environment-host-controls-model.ts",
+    file: "components/settings/host-scope/this-computer-label.ts",
     texts: ["This computer"],
   },
   // This single-row badge identifies the physical computer, not an environment scope.

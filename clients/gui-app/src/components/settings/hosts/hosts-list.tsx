@@ -396,7 +396,7 @@ function HostListRowIcon(props: { readonly host: HostListRowItem }): ReactNode {
   if (props.host.kind === "sandbox") {
     return <Server className="size-4 shrink-0" aria-hidden />;
   }
-  if (props.host.isThisMac) {
+  if (props.host.localLabel !== null) {
     return <Laptop className="size-4 shrink-0" aria-hidden />;
   }
   return <Monitor className="size-4 shrink-0" aria-hidden />;

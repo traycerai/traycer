@@ -88,7 +88,7 @@ function computer(input: {
     displayLabel: input.name,
     kind: "computer",
     isStillLocal: input.isStillLocal,
-    isThisMac: input.isThisMac,
+    localLabel: input.isThisMac ? "This Mac" : null,
     platformLabel: "macOS",
     dotTone: input.online ? "online" : "offline",
     isOnline: input.online,

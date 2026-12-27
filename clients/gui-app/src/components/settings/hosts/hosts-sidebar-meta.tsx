@@ -1,3 +1,5 @@
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useMemo, type ReactNode } from "react";
 import { CircleArrowUp } from "lucide-react";
@@ -56,10 +58,12 @@ function renderLocalHostSidebarMeta(
     localHost.health.state === "online" ||
     localHost.health.state === "reported-reachable";
   const canUpdate = isOnline && localHost.updateState === "available";
-  const meta = localHost.isLocalMachine ? "This Mac" : null;
+  const meta = localHost.isLocalMachine
+    ? thisComputerLabel(hostOsOfPlatform(localHost.platform))
+    : null;
   if (meta === null && !canUpdate) return null;
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5">
+    <span className="inline-flex min-w-0 items-center gap-1.5">
       {meta === null ? null : (
         <span
           data-testid="settings-hosts-sidebar-meta"
@@ -74,7 +78,7 @@ function renderLocalHostSidebarMeta(
 }
 
 /**
- * Trailing count, "This Mac" tag, and update mark on the sidebar's `Hosts` /
+ * Trailing count, local computer tag, and update mark on the sidebar's `Hosts` /
  * `Host` row. Causes zero host dials (reads only `authn-v3` host inventory and
  * already-known scope state).
  */

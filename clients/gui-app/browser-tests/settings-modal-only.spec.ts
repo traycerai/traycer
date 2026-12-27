@@ -100,6 +100,31 @@ function titleBar(page: Page) {
 test.describe("desktop window", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
+  test("a narrow local Hosts row fits its unknown-platform label", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 990, height: 840 });
+    await openLocal(page, "worktrees");
+
+    const row = page.getByTestId("settings-sidebar-item-host");
+    const title = row.getByText("Host", { exact: true });
+    const meta = row.getByTestId("settings-hosts-sidebar-meta");
+    await expect(title).toBeVisible();
+    await expect(meta).toHaveText("This computer");
+
+    const bounds = await boxOf(row);
+    for (const part of [title, meta]) {
+      const box = await boxOf(part);
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        bounds.x + bounds.width + 0.5,
+      );
+      expect(
+        await part.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
   test("the loading ring stays centered in the pane beside the Settings rail", async ({
     page,
   }) => {
