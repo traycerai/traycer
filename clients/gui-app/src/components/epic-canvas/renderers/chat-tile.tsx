@@ -1290,15 +1290,17 @@ function useReturningChatOwner(
     returningOwner &&
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
-  const { keepShown, deferRelay, relayExpired } = useRecoveringComputer(
+  const { keepShown, deferRelay, fallback } = useRecoveringComputer(
     hostId,
     liveOwner ? previous : null,
+    useOwnerStreamVerdict(liveOwner ? previous : null, viewer, undefined) ===
+      "snapshot",
   );
   const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
   const route = useReturningRoute(
     liveOwner ? hostId : null,
     keepOwner,
-    relayExpired ? "offline" : ownerPoolState,
+    fallback ? "offline" : ownerPoolState,
   );
   return {
     keepOwner,

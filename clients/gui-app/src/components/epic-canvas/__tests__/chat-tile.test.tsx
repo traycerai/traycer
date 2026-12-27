@@ -18402,7 +18402,7 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it.each(["returns", "expires"] as const)(
+  it.each(["returns", "expires", "boots"] as const)(
     "keeps the live editor when a local team computer is briefly listed as remote until it %s",
     async (ending) => {
       const team = { kind: "team", id: "team-1", name: "Team" } as const;
@@ -18480,6 +18480,23 @@ describe("<ChatTile />", () => {
       await expectEditor();
       act(() => {
         authority.advance(9624);
+        if (ending === "boots") {
+          directoryListTestState.entries = [
+            {
+              ...MOCK_HOST_ENTRY,
+              owner: team,
+              websocketUrl: null,
+              transportDialability: "not-dialable",
+            },
+          ];
+          publishPoolDirectoryChange();
+          expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
+            kind: "local",
+            owner: team,
+            websocketUrl: null,
+            transportDialability: "not-dialable",
+          });
+        }
         authority.publishFleet(
           [{ ...fleetHost(HOST_ID, "local"), teamOwned: true }],
           HOST_ID,
@@ -18491,7 +18508,7 @@ describe("<ChatTile />", () => {
       act(() => {
         authority.advance(1);
       });
-      if (ending === "expires") {
+      if (ending !== "returns") {
         const remaining = 90_000 - (11 + 489 + 55 + 197 + 447 + 9624 + 1);
         act(() => {
           authority.advance(remaining - 1);

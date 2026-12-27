@@ -4,9 +4,9 @@ import {
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   chatEditorRecovery,
   type EditorWait,
@@ -17,28 +17,35 @@ const hostId = localEntry.hostId;
 const owner = { kind: "team", id: "team", name: "Team" } as const;
 const local = { ...localEntry, owner };
 const remote = { ...remoteEntry(hostId, null), owner };
+const rows = {
+  local,
+  booting: {
+    ...local,
+    websocketUrl: null,
+    transportDialability: "not-dialable",
+  },
+  missing: null,
+  remote,
+  stale: {
+    ...remote,
+    transportDialability: "not-dialable",
+    remoteStatus: { ...remote.remoteStatus, connectivity: "offline" },
+  },
+} as const;
 const editor = { draft: "kept words" };
-
+type Wait = EditorWait<typeof editor>;
+type Input = EditorRecoveryInput<typeof editor>;
 type Signal = "on" | "off" | "loss" | "A" | "B" | "deadline";
-type Row = "gone" | "remote" | "local";
-type Step = Signal | Row;
 
-// The signal has its own lifetime. Either window can authenticate first,
-// on either side of the signal clearing or of the original deadline.
-function* orders(prefix: Step[], remaining: Step[]): Generator<Step[]> {
+// The outage signal has its own lifetime. Both replacements and expiry
+// require a loss. No order between the two windows is assumed.
+function* orders(prefix: Signal[], remaining: Signal[]): Generator<Signal[]> {
   if (remaining.length === 0) yield prefix;
   for (const event of remaining) {
     if (event === "off" && !prefix.includes("on")) continue;
     if (
-      event !== "on" &&
-      event !== "off" &&
-      event !== "loss" &&
+      (event === "A" || event === "B" || event === "deadline") &&
       !prefix.includes("loss")
-    )
-      continue;
-    if (
-      event === "local" &&
-      (remaining.includes("gone") || remaining.includes("remote"))
     )
       continue;
     yield* orders(
@@ -48,7 +55,7 @@ function* orders(prefix: Step[], remaining: Step[]): Generator<Step[]> {
   }
 }
 
-async function authorityTrace(events: Signal[]) {
+async function startComputer() {
   const listeners = new Set<(active: boolean) => void>();
   let outage = false;
   const authority = mountTestSelectionAuthority({
@@ -66,137 +73,161 @@ async function authorityTrace(events: Signal[]) {
     },
   });
   await Promise.resolve();
-  const snapshots = [authority.snapshot()];
-  for (const event of events) {
-    switch (event) {
-      case "on":
-      case "off":
-        outage = event === "on";
-        for (const fn of listeners) fn(outage);
-        break;
-      case "loss":
-        authority.loseSession(hostId);
-        break;
-      case "B":
-        authority.connectOtherWindowFirst(hostId);
-        break;
-      case "A":
-        authority.connectComputer(hostId);
-        break;
-      case "deadline":
-        authority.advance(90_000);
-        break;
-    }
-    snapshots.push(authority.snapshot());
-  }
-  return snapshots;
+  return {
+    authority,
+    setOutage: (active: boolean) => {
+      outage = active;
+      for (const fn of listeners) fn(active);
+    },
+  };
 }
 
-function isSignal(event: Step): event is Signal {
-  return event !== "gone" && event !== "remote" && event !== "local";
-}
-
-function checkBoundaries(
-  wait: EditorWait<typeof editor>,
-  input: EditorRecoveryInput<typeof editor>,
-  order: Step[],
-) {
-  if ((!input.ready || input.entry !== local) && wait.held?.deadline !== 90_000)
-    throw new Error(`Changed the cutoff in ${order.join(" ")}`);
+function checkBoundaries(wait: Wait, input: Input, where: string) {
   for (const terminal of [
+    { allowed: false, recoveries: [] },
     { allowed: false },
-    { recoveries: [] },
-    { handle: null },
+    { handle: null, sessionOpen: false },
   ]) {
     const ended = chatEditorRecovery(wait, { ...input, ...terminal });
-    if (ended.keepShown || ended.deferRelay)
-      throw new Error(`Terminal event kept the editor in ${order.join(" ")}`);
+    if (ended.keepShown || ended.deferRelay || ended.local)
+      throw new Error(`Removal or denial kept the editor at ${where}`);
   }
+  const replacement = { draft: "new editor" };
+  const remounted = chatEditorRecovery(wait, { ...input, handle: replacement });
+  if (remounted.deferRelay || remounted.local?.handle === editor)
+    throw new Error(`Remount inherited a local identity at ${where}`);
 }
 
-function checkStep(
-  wait: EditorWait<typeof editor>,
-  input: EditorRecoveryInput<typeof editor>,
-  event: { active: boolean; step: Step | "initial"; order: Step[] },
-) {
-  const { active, step, order } = event;
+interface Frame {
+  readonly aOpen: boolean;
+  readonly bOpen: boolean;
+  readonly lost: boolean;
+  readonly expired: boolean;
+  readonly where: string;
+}
+
+function checkRow(wait: Wait, input: Input, frame: Frame) {
+  const { aOpen, lost, expired, where } = frame;
   const next = chatEditorRecovery(wait, input);
-  if (
-    next.keepShown !== active ||
-    next.deferRelay !== (active && input.entry === remote)
-  )
-    throw new Error(
-      `Wrong wait or relay switch at ${step} in ${order.join(" ")}`,
-    );
-  if (active) {
-    if (
-      next.local?.handle !== editor ||
-      next.local.handle.draft !== "kept words"
-    )
-      throw new Error(`Lost the editor at ${step} in ${order.join(" ")}`);
-    checkBoundaries(next, input, order);
-  }
-  if (step === "deadline" && input.entry === remote && !next.relayExpired)
-    throw new Error(`No fallback at expiry in ${order.join(" ")}`);
+  const blocked = !aOpen && input.entry !== local;
+  const waiting = lost && !expired;
+  const relay = input.entry === remote || input.entry === rows.stale;
+  if (next.deferRelay !== (relay && (waiting || aOpen)))
+    throw new Error(`Unexpected relay change at ${where}`);
+  if (waiting && !next.keepShown)
+    throw new Error(`Lost the original editor at ${where}`);
+  if (waiting && blocked && next.held?.deadline !== 90_000)
+    throw new Error(`Lost the original cutoff at ${where}`);
+  if (next.fallback !== (expired && blocked && wait.held !== null))
+    throw new Error(`Incorrect fallback at ${where}`);
+  checkBoundaries(next, input, where);
   return next;
 }
 
-function checkOrder(order: Step[], snapshots: SelectionAuthoritySnapshot[]) {
-  let wait: EditorWait<typeof editor> = { local: null, held: null };
-  let entry: typeof local | typeof remote | null = local;
-  let index = 0;
-  let active = false;
-  for (const step of ["initial", ...order] as const) {
-    if (step === "gone") entry = null;
-    else if (step === "remote") entry = remote;
-    else if (step === "local") entry = local;
-    else if (step !== "initial") index++;
-    if (step === "loss") active = true;
-    if (step === "deadline") active = false;
-    const snapshot = snapshots[index];
-    const ready =
-      snapshot.leases.find((lease) => lease.hostId === hostId)?.status ===
-      "ready";
-    const input = {
+// Directory delivery can precede loss, occur between the selection and
+// lease events, or follow either window's return. At each publication try
+// every row from every distinct prior wait. Only the saved handle/team and
+// pinned deadline survive a render, so identical states share the next step.
+function visitRows(waits: Wait[], frame: Frame): Wait[] {
+  const { leases, editorRecoveries } = useSelectionAuthorityStore.getState();
+  const leaseReady =
+    leases.find((lease) => lease.hostId === hostId)?.status === "ready";
+  const distinct = new Map<number | undefined, Wait>();
+  for (const wait of waits) {
+    for (const [name, entry] of Object.entries(rows)) {
+      const next = checkRow(
+        wait,
+        {
+          hostId,
+          handle: editor,
+          entry,
+          leaseReady,
+          sessionOpen: frame.aOpen,
+          allowed: true,
+          recoveries: editorRecoveries,
+        },
+        {
+          ...frame,
+          where: `${frame.where}, row ${name}, A=${frame.aOpen}, B=${frame.bOpen}`,
+        },
+      );
+      if (
+        next.local?.handle !== editor ||
+        next.local.handle.draft !== "kept words" ||
+        next.local.teamId !== owner.id
+      )
+        throw new Error(`Unexpected local identity at ${frame.where}`);
+      distinct.set(next.held?.deadline, next);
+    }
+  }
+  return [...distinct.values()];
+}
+
+async function checkOrder(order: Signal[]) {
+  const { authority, setOutage } = await startComputer();
+  const first = chatEditorRecovery<typeof editor>(
+    { local: null, held: null },
+    {
       hostId,
       handle: editor,
-      ready,
-      entry,
+      entry: local,
+      leaseReady: true,
+      sessionOpen: true,
       allowed: true,
-      recoveries: snapshot.editorRecoveries ?? [],
-    };
-    wait = checkStep(wait, input, { active, step, order });
+      recoveries: [],
+    },
+  );
+  const state = { aOpen: true, bOpen: false, lost: false, expired: false };
+  let waits = visitRows([first], { ...state, where: "before loss" });
+  for (const event of order) {
+    const where = `${order.join(" ")} at ${event}`;
+    switch (event) {
+      case "on":
+      case "off":
+        setOutage(event === "on");
+        break;
+      case "loss":
+        state.aOpen = false;
+        state.lost = true;
+        authority.loseSession(hostId);
+        break;
+      case "B":
+        state.bOpen = true;
+        authority.connectOtherWindowFirst(hostId);
+        waits = visitRows(waits, {
+          ...state,
+          where: where + " selection before lease",
+        });
+        break;
+      case "A":
+        state.aOpen = true;
+        authority.connectComputer(hostId);
+        break;
+      case "deadline":
+        state.expired = true;
+        authority.advance(90_000);
+        break;
+    }
+    authority.advance(0);
+    waits = visitRows(waits, { ...state, where });
   }
 }
 
-it("keeps the original editor through every interleaving of session loss, local outage, discovery, two returns and expiry", async () => {
-  // The renderer's row changes independently of the shared authority.
-  // Replay each real authority trace across all its directory orderings.
-  const traces = new Map<string, SelectionAuthoritySnapshot[]>();
+it("checks every recovery order with missing, booting, local, relay and stale relay rows", async () => {
   let count = 0;
-  for (const order of orders(
-    [],
-    ["on", "off", "loss", "gone", "remote", "local", "B", "A", "deadline"],
-  )) {
-    const signals = order.filter(isSignal);
-    const key = signals.join(" ");
-    let snapshots = traces.get(key);
-    if (!snapshots) {
-      snapshots = await authorityTrace(signals);
-      traces.set(key, snapshots);
-    }
-    checkOrder(order, snapshots);
+  for (const order of orders([], ["on", "off", "loss", "B", "A", "deadline"])) {
+    await checkOrder(order);
     count++;
   }
-  expect(traces.size).toBe(90);
-  expect(count).toBe(8640);
+  expect(count).toBe(90);
 });
 
 it("never defers a sandbox, a different team, a different handle or a cold open", () => {
   const input = {
     hostId,
     handle: editor,
-    ready: true,
+    leaseReady: true,
+    sessionOpen: false,
     allowed: true,
     entry: local,
     recoveries: [{ hostId, deadline: 90_000 }],

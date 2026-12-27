@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -58,7 +59,12 @@ export function useChatComputerReturn(
 export function useRecoveringComputer(
   hostId: string | null,
   handle: ChatSessionStoreHandle | null,
+  sessionOpen: boolean,
 ) {
+  const removed = useSelectionAuthorityStore(
+    (state) =>
+      hostId !== null && fleetConfirmsHostAbsent(state.fleetMembership, hostId),
+  );
   const door = useHostDoorState(hostId);
   const [wait, setWait] = useState<EditorWait<ChatSessionStoreHandle>>({
     local: null,
@@ -68,8 +74,9 @@ export function useRecoveringComputer(
     hostId,
     handle,
     entry: useHostDirectoryEntry(hostId),
-    ready: useHostLease(hostId)?.status === "ready",
-    allowed: door === null || !doorStateRefusesForGood(door.kind),
+    leaseReady: useHostLease(hostId)?.status === "ready",
+    sessionOpen,
+    allowed: !removed && (door === null || !doorStateRefusesForGood(door.kind)),
     recoveries: useSelectionAuthorityStore((state) => state.editorRecoveries),
   });
   const { held, local } = result;
@@ -84,7 +91,7 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
-  const { recovering } = useRecoveringComputer(hostId, null);
+  const { recovering } = useRecoveringComputer(hostId, null, false);
   if (view === "live" && recovering && !isStartedHostEntry(computer))
     return true;
   return (
