@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { SkillPlace } from "@/lib/skill-store/skill-store-answers";
+import type {
+  SkillInUse,
+  SkillPlace,
+} from "@/lib/skill-store/skill-store-answers";
 import { reachWords } from "@/lib/skill-store/skill-store-words";
 
 function bot(name: string | null): SkillPlace {
@@ -28,7 +31,7 @@ function task(name: string | null): SkillPlace {
 describe("who a skill is only for, named", () => {
   it.each<{
     readonly given: string;
-    readonly places: readonly SkillPlace[];
+    readonly places: SkillInUse["places"];
     readonly says: string;
   }>([
     {
