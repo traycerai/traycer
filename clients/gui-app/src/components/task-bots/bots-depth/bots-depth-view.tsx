@@ -1,4 +1,11 @@
-import { useMemo, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { PanelRightOpen } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -140,6 +147,25 @@ function BotsDepthBody(props: {
       depth: laneDepths(lane, true).total,
     })),
   );
+  // The room kept above the list for lanes that are not open is scrolled out
+  // of sight, so the list starts at the top of the tile and stays there.
+  const spare =
+    box.lift -
+    drawingBox(
+      height,
+      lanes.map(({ row, lane }) => ({
+        top: row.top,
+        depth: laneDepths(lane, false).total,
+      })),
+    ).lift;
+  const drawingRef = useRef<HTMLDivElement>(null);
+  const scrolledSpare = useRef(0);
+  useLayoutEffect(() => {
+    const drawing = drawingRef.current;
+    if (drawing === null) return;
+    drawing.scrollTop += spare - scrolledSpare.current;
+    scrolledSpare.current = spare;
+  }, [spare]);
   const select = (rowId: string | null, next: WorkerFilter): void => {
     setSelectedId(rowId);
     setFilter(next);
@@ -152,12 +178,22 @@ function BotsDepthBody(props: {
       data-testid="bots-depth-view"
     >
       <div
-        className="max-h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4"
+        // Without its own scroll anchoring: the browser would move the scroll
+        // as a lane grows, and the list stays put.
+        className="h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4 [overflow-anchor:none]"
         data-testid="bots-depth-drawing"
+        ref={drawingRef}
       >
         <div
-          className="relative"
-          style={{ width: box.width, height: box.height }}
+          // Room below, so the room above can always be scrolled away.
+          className="relative min-h-[calc(100%+var(--spare))]"
+          style={
+            {
+              width: box.width,
+              height: box.height,
+              "--spare": `${String(spare)}px`,
+            } as CSSProperties
+          }
         >
           {
             // Lowest row first, so a row's lane covers the lane of the row

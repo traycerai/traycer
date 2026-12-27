@@ -39,6 +39,11 @@ test("every row of the list takes a press where it is drawn", async ({
 }, testInfo) => {
   await open(page);
   await page.screenshot({ path: testInfo.outputPath("a-at-rest.png") });
+  // The room kept for open lanes is scrolled away: the list starts in view.
+  const drawing = await boxOf(page.getByTestId("bots-depth-drawing"));
+  const top = await boxOf(page.getByTestId("bots-depth-row").first());
+  expect(top.y).toBeGreaterThanOrEqual(drawing.y);
+  expect(top.y).toBeLessThan(drawing.y + 200);
   const rows = page.getByTestId("bots-depth-row");
   const count = await rows.count();
   expect(count).toBeGreaterThan(2);
@@ -78,10 +83,13 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
   const all = await workers.getByTestId("bots-depth-worker").count();
   expect(all).toBeGreaterThan(0);
 
-  // By coordinates: the block must take the press where it is drawn.
-  const block = await centreOf(
-    lane(page, RELEASE_BOT).getByTestId("bots-depth-archived"),
+  // By coordinates: the block must take the press where it is drawn. It
+  // stands at the lane's far end, above the top of the tile until scrolled to.
+  const archivedBlock = lane(page, RELEASE_BOT).getByTestId(
+    "bots-depth-archived",
   );
+  await archivedBlock.scrollIntoViewIfNeeded();
+  const block = await centreOf(archivedBlock);
   await page.mouse.click(block.x, block.y);
   await expect(
     workers.getByRole("button", { name: /^Archived/ }),
@@ -110,8 +118,9 @@ test("a drawing taller than the tile scrolls inside it", async ({ page }) => {
   const before = await boxOf(first);
 
   const scrolled = await drawing.evaluate((element) => {
+    const from = element.scrollTop;
     element.scrollTop = element.scrollHeight;
-    return element.scrollTop;
+    return element.scrollTop - from;
   });
   expect(scrolled).toBeGreaterThan(0);
   await nextFrames(page, 2);
