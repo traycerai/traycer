@@ -1,12 +1,24 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { act, StrictMode, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WhatsNewTour } from "@/components/whats-new/whats-new-tour";
+import { WhatsNewWait } from "@/components/whats-new/whats-new-wait";
 import {
   HoldLaunchCover,
   LaunchCoverExit,
   useHoldLaunchCover,
   useLaunchCoverUp,
 } from "@/lib/launch/launch-cover";
+import { createAppQueryClient } from "@/lib/query-client";
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({ claimWhatsNew: vi.fn() }),
+}));
+vi.mock("@/components/whats-new/load-whats-new-page", () => ({
+  loadWhatsNewPage: () => new Promise(() => undefined),
+}));
 
 /** The cover's own animations, and those of the pieces inside it. */
 interface CoverAnimations {
@@ -120,6 +132,31 @@ describe("the launch cover", () => {
       <StrictMode>
         <LaunchCoverExit />
       </StrictMode>,
+    );
+    await pass(0);
+    expect(cover.dataset.leaving).toBe("app");
+  });
+
+  it.each([
+    ["the question whether the tour is owed", <WhatsNewWait key="wait" />],
+    ["the tour's code", <WhatsNewTour key="tour" />],
+  ])("hides the blank screen of %s", async (_name, blank) => {
+    const { cover, animations } = addCover();
+    const client = createAppQueryClient();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <LaunchCoverExit />
+        {blank}
+      </QueryClientProvider>,
+    );
+    await end(animations);
+    await pass(500);
+    expect(cover.dataset.leaving).toBeUndefined();
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <LaunchCoverExit />
+      </QueryClientProvider>,
     );
     await pass(0);
     expect(cover.dataset.leaving).toBe("app");
