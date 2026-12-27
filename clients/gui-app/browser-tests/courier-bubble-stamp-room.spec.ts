@@ -327,17 +327,24 @@ for (const { name, use } of VIEWPORTS) {
       const at = (hours: number, minutes: number): Promise<void> =>
         page.evaluate(
           ([h, m]) => {
-            window.__bubbleTime?.setLastAt(new Date().setHours(h, m, 0, 0));
+            const yesterday = new Date();
+            yesterday.setDate(yesterday.getDate() - 1);
+            yesterday.setHours(h, m, 0, 0);
+            window.__bubbleTime?.setLastAt(yesterday.getTime());
           },
           [hours, minutes],
         );
 
       await at(9, 59);
-      await expect(personBubble(page).locator("time")).toHaveText("9:59 AM");
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "Yesterday at 9:59 AM",
+      );
       await drawFrames(page, 6);
       const before = await personBubble(page).evaluate(measureOwnLine);
       await at(10, 0);
-      await expect(personBubble(page).locator("time")).toHaveText("10:00 AM");
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "Yesterday at 10:00 AM",
+      );
       await drawFrames(page, 6);
       const after = await personBubble(page).evaluate(measureOwnLine);
 
@@ -348,6 +355,37 @@ for (const { name, use } of VIEWPORTS) {
         expect(reading.timeVisible).toBe(true);
         expect(reading.belowTheBlock).toBe(true);
         expect(reading.insideBubble).toBe(true);
+        expect(Math.abs(reading.timeRightGap)).toBeLessThanOrEqual(0.5);
+      }
+    });
+
+    test("a bubble keeps its box as a relative time ages from Just now to 1 minute ago to 10 minutes ago", async ({
+      page,
+    }) => {
+      await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
+      await openLoaded(page, "?block");
+      await expect(personBubble(page).locator("time")).toHaveText("Just now");
+      await drawFrames(page, 6);
+      const justNow = await personBubble(page).evaluate(measureOwnLine);
+
+      await page.clock.fastForward(60_000);
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "1 minute ago",
+      );
+      await drawFrames(page, 6);
+      const oneMinute = await personBubble(page).evaluate(measureOwnLine);
+
+      await page.clock.fastForward(9 * 60_000);
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "10 minutes ago",
+      );
+      await drawFrames(page, 6);
+      const tenMinutes = await personBubble(page).evaluate(measureOwnLine);
+
+      for (const reading of [oneMinute, tenMinutes]) {
+        expect(reading.bubbleWidth).toBeCloseTo(justNow.bubbleWidth, 1);
+        expect(reading.bubbleHeight).toBeCloseTo(justNow.bubbleHeight, 1);
+        expect(reading.stampWidth).toBeCloseTo(justNow.stampWidth, 1);
         expect(Math.abs(reading.timeRightGap)).toBeLessThanOrEqual(0.5);
       }
     });

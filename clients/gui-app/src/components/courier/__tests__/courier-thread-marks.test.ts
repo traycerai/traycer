@@ -9,7 +9,7 @@ import {
   settledRow,
 } from "@/components/courier/__tests__/courier-failure-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { courierDayClockLabel } from "@/components/courier/courier-time-label";
 import {
   courierSegmentKey,
   courierThreadMarks,
@@ -55,7 +55,7 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       authors: null,
       viewerUserId: null,
       ownerUserId: null,
-    }).cardRunTime.get("turn") ?? null
+    }).cardRunTime.get("turn")?.label ?? null
   );
 }
 
@@ -227,18 +227,18 @@ describe("courierThreadMarks, the time on each bubble", () => {
 
     expect(marks.personBubbleTime.get("message-0")).toEqual({
       at: START,
-      label: courierClockLabel(START),
+      label: courierDayClockLabel(START, CONTEXT.now),
     });
     expect(marks.personBubbleTime.get("message-2")).toEqual({
       at: START + 5 * MINUTE,
-      label: courierClockLabel(START + 5 * MINUTE),
+      label: courierDayClockLabel(START + 5 * MINUTE, CONTEXT.now),
     });
     for (const id of ["a", "b"]) {
       expect(
         marks.botBubbleTime.get(courierSegmentKey("message-1", id)),
       ).toEqual({
         at: START + MINUTE,
-        label: courierClockLabel(START + MINUTE),
+        label: courierDayClockLabel(START + MINUTE, CONTEXT.now),
       });
     }
     expect(marks.personBubbleTime.size).toBe(2);
@@ -308,7 +308,10 @@ describe("courierThreadMarks, the time on each bubble", () => {
     const marks = courierThreadMarks([row(answer), row(fromAgent)], CONTEXT);
 
     expect([...marks.personBubbleTime]).toEqual([
-      [answer.id, { at: START, label: courierClockLabel(START) }],
+      [
+        answer.id,
+        { at: START, label: courierDayClockLabel(START, CONTEXT.now) },
+      ],
     ]);
   });
 
@@ -337,7 +340,10 @@ describe("courierThreadMarks, the time on each bubble", () => {
     );
 
     expect([...marks.cardRunTime]).toEqual([
-      ["message-0", courierClockLabel(START)],
+      [
+        "message-0",
+        { at: START, label: courierDayClockLabel(START, CONTEXT.now) },
+      ],
     ]);
   });
 
@@ -634,11 +640,11 @@ describe("courierThreadMarks, a group chat", () => {
 
     expect(marks.personBubbleTime.get("message-1")).toEqual({
       at: START + MINUTE,
-      label: courierClockLabel(START + MINUTE),
+      label: courierDayClockLabel(START + MINUTE, VIEWER_CONTEXT.now),
     });
     expect(marks.personBubbleTime.get("message-0")).toEqual({
       at: START,
-      label: courierClockLabel(START),
+      label: courierDayClockLabel(START, VIEWER_CONTEXT.now),
     });
   });
 
