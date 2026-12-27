@@ -50,14 +50,20 @@ export const HOST_ID = mockLocalHostEntry.hostId;
 const REAL_SET_TIMEOUT = globalThis.setTimeout;
 const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
 
+/**
+ * Lets the timers of a second or less run for real under fake timers. Every
+ * delay is read as a browser reads it: its lowest 32 bits, signed, and 0 for
+ * one below that. Node takes a delay below 0 for 1 ms.
+ */
 export function runShortTimersForReal(): void {
   const fakeSetTimeout = globalThis.setTimeout;
   const fakeClearTimeout = globalThis.clearTimeout;
-  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay) =>
-    delay === undefined || delay <= 1_000
-      ? REAL_SET_TIMEOUT(callback, delay ?? 0)
-      : fakeSetTimeout(callback, delay),
-  );
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay) => {
+    const ms = Math.max(0, (delay ?? 0) | 0);
+    return ms <= 1_000
+      ? REAL_SET_TIMEOUT(callback, ms)
+      : fakeSetTimeout(callback, ms);
+  });
   vi.spyOn(globalThis, "clearTimeout").mockImplementation((id) => {
     REAL_CLEAR_TIMEOUT(id);
     fakeClearTimeout(id);
