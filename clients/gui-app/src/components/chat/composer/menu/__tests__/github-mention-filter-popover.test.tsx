@@ -140,8 +140,13 @@ describe("GithubMentionFilterPopover", () => {
     expect(onReturnFocus).toHaveBeenCalledWith(null);
   });
 
-  it("hands focus and the first typed character to the editor immediately without double-firing on close", async () => {
-    const onReturnFocus = vi.fn();
+  it("hands focus and the first typed character to the editor immediately without breaking a later Escape close", async () => {
+    const editor = document.createElement("div");
+    editor.tabIndex = 0;
+    document.body.appendChild(editor);
+    const onReturnFocus = vi.fn(() => {
+      editor.focus();
+    });
     const user = userEvent.setup();
     render(
       <GithubMentionFilterPopover
@@ -159,10 +164,68 @@ describe("GithubMentionFilterPopover", () => {
 
     fireEvent.keyDown(radio, { key: "a" });
     expect(onReturnFocus).toHaveBeenCalledExactlyOnceWith("a");
-    await flush();
-
-    expect(screen.queryByRole("radiogroup", { name: "State" })).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("radiogroup", { name: "State" })).toBeNull();
+    });
+    // Flush the microtask queue to prove `onCloseAutoFocus` did not fire a
+    // second return-focus call.
+    await act(async () => {
+      await Promise.resolve();
+    });
     expect(onReturnFocus).toHaveBeenCalledExactlyOnceWith("a");
+
+    // Reopening the popover and closing via Escape must still return focus
+    // (the focus-outside triggered by `editor.focus()` above must not linger).
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await screen.findByRole("radiogroup", { name: "State" });
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("radiogroup", { name: "State" })).toBeNull();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onReturnFocus).toHaveBeenNthCalledWith(2, null);
+    editor.remove();
+  });
+
+  it("keeps keyboard focus on another control in the same menu instead of pulling it back to the editor", async () => {
+    const onReturnFocus = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <div data-slot="composer-menu">
+        <GithubMentionFilterPopover
+          filter={{
+            section: "pull-requests",
+            epicId: "epic-1",
+            repositories: [],
+            selected: DEFAULT_PULL_REQUEST_MENTION_FILTER,
+          }}
+          onReturnFocus={onReturnFocus}
+        />
+        <button type="button">Refresh pull requests</button>
+      </div>,
+    );
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await screen.findByRole("radiogroup", { name: "State" });
+
+    const refresh = screen.getByRole("button", {
+      name: "Refresh pull requests",
+    });
+    act(() => refresh.focus());
+    await waitFor(() => {
+      expect(screen.queryByRole("radiogroup", { name: "State" })).toBeNull();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(document.activeElement).toBe(refresh);
+    expect(onReturnFocus).not.toHaveBeenCalled();
   });
 
   it("does not return focus to the composer when the close came from an outside interaction", async () => {

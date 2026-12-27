@@ -184,19 +184,28 @@ export function GithubMentionFilterPopover(
         side="bottom"
         className="w-[min(90vw,14rem)] overflow-hidden"
         onOpenAutoFocus={undefined}
-        onInteractOutside={(event) => {
-          // An outside interaction moves focus where the user POINTED, and
+        onPointerDownOutside={(event) => {
+          // A pointer press outside moves focus where the user POINTED, and
           // returning the caret to the composer over it would steal focus
-          // from the control they just chose - the next keystrokes would land
-          // in the mention query instead of their target. The trigger and
-          // other controls inside the same menu (Refresh, mention rows) are
-          // exempt: they prevent mousedown focus, so closing from them still
-          // returns focus to the editor instead of stranding it on body.
+          // from the control they just chose. The trigger and other controls
+          // inside the same menu (Refresh, mention rows) are exempt because
+          // they prevent mousedown focus, so closing from them returns focus
+          // to the editor instead of stranding it on body.
           const target = event.target;
           if (target instanceof Node && triggerRef.current?.contains(target)) {
             return;
           }
           if (isInsideSameMenu(target, composerId)) {
+            return;
+          }
+          closedByOutsideInteractionRef.current = true;
+        }}
+        onFocusOutside={(event) => {
+          // A keyboard focus move (e.g. Tab/Shift+Tab onto Refresh or outside
+          // the menu) already placed focus on its intended destination; do not
+          // pull it back to the editor unless focus moved back to the trigger.
+          const target = event.target;
+          if (target instanceof Node && triggerRef.current?.contains(target)) {
             return;
           }
           closedByOutsideInteractionRef.current = true;
@@ -208,6 +217,7 @@ export function GithubMentionFilterPopover(
           event.preventDefault();
           if (handedFocusToEditorRef.current) {
             handedFocusToEditorRef.current = false;
+            closedByOutsideInteractionRef.current = false;
             return;
           }
           if (closedByOutsideInteractionRef.current) {
