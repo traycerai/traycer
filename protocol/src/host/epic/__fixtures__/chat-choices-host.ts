@@ -180,12 +180,9 @@ export class ChatChoicesHostDouble {
 
   private applyPress(
     task: Task,
-    request: Exclude<Request, { kind: "read" }>,
+    request: Extract<Request, { kind: "takeBack" }>,
     chat: (typeof request.chats)[number],
   ): ChatChoiceResult {
-    if (!task.open && request.kind === "save") {
-      return { chatId: chat.chatId, status: "too-late" };
-    }
     const current = task.choices.get(chat.chatId);
     if ((current?.number ?? 0) !== chat.seen) {
       return {
@@ -195,35 +192,22 @@ export class ChatChoicesHostDouble {
         connections: [],
       };
     }
-    if (request.kind === "takeBack") {
-      if (current?.status !== "waiting" || task.making.has(chat.chatId)) {
-        return { chatId: chat.chatId, status: "too-late" };
-      }
-      task.number += 1;
-      task.choices.set(chat.chatId, {
-        chatId: chat.chatId,
-        number: task.number,
-        status: "taken-back",
-        place: null,
-        threadsTold: false,
-      });
-      const takenBack = [...task.choices.values()]
-        .filter((entry) => entry.status === "taken-back")
-        .sort((left, right) => left.number - right.number);
-      if (takenBack.length > 100)
-        task.choices.delete(takenBack[0]?.chatId ?? "");
-      return { chatId: chat.chatId, status: "taken-back", number: task.number };
+    if (current?.status !== "waiting" || task.making.has(chat.chatId)) {
+      return { chatId: chat.chatId, status: "too-late" };
     }
     task.number += 1;
-    const choice: ChatChoice = {
+    task.choices.set(chat.chatId, {
       chatId: chat.chatId,
       number: task.number,
-      status: "waiting",
-      place: request.place,
-      threadsTold: "threadsTold" in chat ? chat.threadsTold : false,
-    };
-    task.choices.set(chat.chatId, choice);
-    return { chatId: chat.chatId, status: "saved", number: task.number };
+      status: "taken-back",
+      place: null,
+      threadsTold: false,
+    });
+    const takenBack = [...task.choices.values()]
+      .filter((entry) => entry.status === "taken-back")
+      .sort((left, right) => left.number - right.number);
+    if (takenBack.length > 100) task.choices.delete(takenBack[0]?.chatId ?? "");
+    return { chatId: chat.chatId, status: "taken-back", number: task.number };
   }
 
   /** Destinations count as bots unless an existing standing choice says otherwise. */
@@ -249,50 +233,47 @@ export class ChatChoicesHostDouble {
         results.push({ chatId: chat.chatId, status: "saved", number: 0 });
       }
     }
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const chat of request.chats) {
-        if (!eligible.has(chat.chatId)) continue;
-        const destination =
-          request.place.kind === "bot" ? undefined : request.place.botChatId;
-        const parentMismatch =
-          request.place.kind === "thread" &&
-          request.place.parentChatId !== request.place.botChatId;
-        const destinationChoice =
-          destination === undefined ? undefined : task.choices.get(destination);
-        const destinationIsNotBot =
-          destinationChoice !== undefined &&
-          destinationChoice.status !== "taken-back" &&
-          !eligible.has(destination ?? "");
-        const dependants = [...task.choices.values()].filter(
-          (choice) =>
-            choice.status !== "taken-back" &&
-            choice.place.kind !== "bot" &&
-            choice.place.botChatId === chat.chatId,
+    // A standing non-bot choice has no chats under it, so one refusal cannot cause another.
+    for (const chat of request.chats) {
+      if (!eligible.has(chat.chatId)) continue;
+      const destination =
+        request.place.kind === "bot" ? undefined : request.place.botChatId;
+      const parentMismatch =
+        request.place.kind === "thread" &&
+        request.place.parentChatId !== request.place.botChatId;
+      const destinationChoice =
+        destination === undefined ? undefined : task.choices.get(destination);
+      const destinationIsNotBot =
+        destinationChoice !== undefined &&
+        destinationChoice.status !== "taken-back" &&
+        destinationChoice.place.kind !== "bot" &&
+        !eligible.has(destination ?? "");
+      const dependants = [...task.choices.values()].filter(
+        (choice) =>
+          choice.status !== "taken-back" &&
+          choice.place.kind !== "bot" &&
+          choice.place.botChatId === chat.chatId,
+      );
+      const underChoice =
+        request.place.kind !== "bot" &&
+        dependants.length > 0 &&
+        !dependants.every((choice) => eligible.has(choice.chatId));
+      if (
+        parentMismatch ||
+        (destination !== undefined && requestChats.has(destination)) ||
+        destinationIsNotBot ||
+        underChoice
+      ) {
+        eligible.delete(chat.chatId);
+        const index = results.findIndex(
+          (result) => result.chatId === chat.chatId,
         );
-        const underChoice =
-          request.place.kind !== "bot" &&
-          dependants.length > 0 &&
-          !dependants.every((choice) => eligible.has(choice.chatId));
-        if (
-          parentMismatch ||
-          (destination !== undefined && requestChats.has(destination)) ||
-          destinationIsNotBot ||
-          underChoice
-        ) {
-          eligible.delete(chat.chatId);
-          const index = results.findIndex(
-            (result) => result.chatId === chat.chatId,
-          );
-          results[index] = {
-            chatId: chat.chatId,
-            status: "refused",
-            reason: underChoice ? "under-a-choice" : "not-a-bot",
-            connections: [],
-          };
-          changed = true;
-        }
+        results[index] = {
+          chatId: chat.chatId,
+          status: "refused",
+          reason: underChoice ? "under-a-choice" : "not-a-bot",
+          connections: [],
+        };
       }
     }
     let standing = [...task.choices.values()].filter(

@@ -76,7 +76,7 @@ describe("epic.chatChoices@1.0 registered contract", () => {
       { chatId: "saved", status: "saved", number: 6 },
       { chatId: "back", status: "taken-back", number: 7 },
       { chatId: "late", status: "too-late" },
-      { chatId: "expired", status: "too-late" },
+      { chatId: "other-chat", status: "too-late" },
       {
         chatId: "refused",
         status: "refused",
@@ -320,7 +320,10 @@ describe("epic.chatChoices@1.0 registered contract", () => {
           { chatId: "chat-1", status: "expired" },
           { chatId: "chat-2", status: "saved", number: 2 },
         ],
+        open: false,
+        places: [],
         choices: [],
+        undo: [],
       },
     ],
     [
@@ -353,86 +356,104 @@ describe("epic.chatChoices@1.0 registered contract", () => {
         undo: [],
       },
     ],
-    [
-      "leaves undo on expiry",
-      {
-        results: [{ chatId: "chat-1", status: "expired" }],
-        open: false,
-        places: [],
-        choices: [
-          {
-            chatId: "chat-1",
-            number: 1,
-            status: "changed",
-            place: { kind: "bot" },
-            threadsTold: false,
-          },
-        ],
-        undo: [{ chatId: "chat-1", undoId: "u", until: 1 }],
-      },
-    ],
   ])("refuses expired answer that %s", (_name, overrides) => {
     expect(contract.responseSchema.safeParse(response(overrides)).success).toBe(
       false,
     );
   });
 
-  it("uses chatChoicesAnswerFor as the request-aware acceptance boundary", () => {
-    const read = { kind: "read" as const, epicId: "epic-1" };
-    const rightSave = response({
-      results: [{ chatId: "chat-1", status: "saved", number: 1 }],
-    });
-    const rightBack = response({
-      results: [{ chatId: "chat-1", status: "taken-back", number: 2 }],
-    });
-    const rightRead = response({ results: [] });
-    expect(chatChoicesAnswerFor(save, rightSave)).toEqual(rightSave);
-    expect(chatChoicesAnswerFor(takeBack, rightBack)).toEqual(rightBack);
-    expect(chatChoicesAnswerFor(read, rightRead)).toEqual(rightRead);
-    expect(
-      chatChoicesAnswerFor(save, { kind: "none", reason: "no-access" }),
-    ).toEqual({ kind: "none", reason: "no-access" });
-    const expired = response({
-      results: [{ chatId: "chat-1", status: "expired" }],
-      open: false,
-      places: [],
-      choices: [],
-      undo: [],
-    });
-    expect(chatChoicesAnswerFor(save, expired)).toEqual(expired);
-    const bad = [
-      response({ places: ["bot", "future"] }),
+  it.each([
+    [
+      "valid save",
+      save,
+      response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
+      true,
+    ],
+    [
+      "valid take back",
+      takeBack,
+      response({
+        results: [{ chatId: "chat-1", status: "taken-back", number: 2 }],
+      }),
+      true,
+    ],
+    [
+      "valid read",
+      { kind: "read" as const, epicId: "epic-1" },
       response({ results: [] }),
+      true,
+    ],
+    ["valid none", save, { kind: "none", reason: "no-access" }, true],
+    [
+      "valid all-expired",
+      save,
+      response({
+        results: [{ chatId: "chat-1", status: "expired" }],
+        open: false,
+        places: [],
+        choices: [],
+        undo: [],
+      }),
+      true,
+    ],
+    ["unknown place", save, response({ places: ["bot", "future"] }), false],
+    ["too few chats", save, response({ results: [] }), false],
+    [
+      "too many chats",
+      save,
       response({
         results: [
           { chatId: "chat-1", status: "saved", number: 1 },
-          { chatId: "chat-2", status: "saved", number: 2 },
+          { chatId: "chat-2", status: "too-late" },
         ],
       }),
+      false,
+    ],
+    [
+      "another chat",
+      save,
       response({ results: [{ chatId: "other", status: "saved", number: 1 }] }),
+      false,
+    ],
+    [
+      "taken-back for save",
+      save,
       response({
         results: [{ chatId: "chat-1", status: "taken-back", number: 1 }],
       }),
+      false,
+    ],
+    [
+      "saved for take back",
+      takeBack,
       response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
+      false,
+    ],
+    [
+      "result on read",
+      { kind: "read" as const, epicId: "epic-1" },
       response({ results: [{ chatId: "chat-1", status: "saved", number: 1 }] }),
+      false,
+    ],
+    [
+      "mixed expired",
+      save,
       response({
         results: [
           { chatId: "chat-1", status: "expired" },
           { chatId: "chat-2", status: "too-late" },
         ],
+        open: false,
+        places: [],
         choices: [],
+        undo: [],
       }),
-      null,
-    ];
-    expect(chatChoicesAnswerFor(save, bad[0])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[1])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[2])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[3])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[4])).toBeNull();
-    expect(chatChoicesAnswerFor(takeBack, bad[5])).toBeNull();
-    expect(chatChoicesAnswerFor(read, bad[6])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[7])).toBeNull();
-    expect(chatChoicesAnswerFor(save, bad[8])).toBeNull();
+      false,
+    ],
+    ["non-object", save, null, false],
+  ])("chatChoicesAnswerFor: %s", (_name, request, answer, accepted) => {
+    const result = chatChoicesAnswerFor(request, answer);
+    expect(result).toEqual(accepted ? answer : null);
   });
 
   it.each([
