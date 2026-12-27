@@ -9,6 +9,7 @@ import {
   server,
   stamp,
   THREAD,
+  THREAD_BOT,
 } from "./webhook-card-live-test-support";
 import {
   secondWebhookBindingId,
@@ -46,6 +47,7 @@ async function foundIn(
         <TriggerProposalContext
           value={{
             bot: chat,
+            threadBot: chat === THREAD ? THREAD_BOT : null,
             hostId: "host-1",
             canEdit: true,
             publishedCopy: false,

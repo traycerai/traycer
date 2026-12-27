@@ -592,34 +592,31 @@ describe("WebhookCardLive, without the list", () => {
     expect(screen.queryByText("Requests go to")).toBeNull();
   });
 
-  const listedFor = () =>
-    calls.flatMap((call) =>
-      "op" in call && call.op === "webhooks.list" ? [call.bot] : [],
-    );
-
   it("reads the bot's webhooks for a card in its thread", async () => {
     mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
     await card("Webhook added", "Alerts");
 
-    expect(listedFor()).toEqual([BOT]);
+    expect(
+      calls.flatMap((call) =>
+        "op" in call && call.op === "webhooks.list" ? [call.bot] : [],
+      ),
+    ).toEqual([BOT]);
   });
 
-  it("finds the bot of a teammate's thread in the cloud's list", async () => {
-    state.thread = null;
-    state.listedThreads = { [THREAD.botChatId]: BOT.botChatId };
-    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
-    await card("Webhook added", "Alerts");
+  it("offers nothing that opens the settings of a bot the task has no record of", async () => {
+    const user = userEvent.setup();
+    mount({
+      chat: THREAD,
+      recorded: false,
+      stamp: ADDED,
+      webhooks: [ALERTS],
+    });
 
-    expect(listedFor()).toEqual([BOT]);
-  });
+    await user.click(await findButton("More for Alerts"));
 
-  it("leaves out a record of the thread's id that is another person's", async () => {
-    state.thread = { userId: "user-2", threadOf: "their-bot" };
-    state.listedThreads = { [THREAD.botChatId]: BOT.botChatId };
-    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
-    await card("Webhook added", "Alerts");
-
-    expect(listedFor()).toEqual([BOT]);
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Key", "Pause", "Remove"]);
   });
 
   it("names the bot's computer, not its thread's, for requests that wait", async () => {

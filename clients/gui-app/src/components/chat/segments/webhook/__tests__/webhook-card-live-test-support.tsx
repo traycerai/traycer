@@ -41,6 +41,7 @@ export const BOT = {
 export const WORKER_ID = "worker-chat";
 /** A thread of the bot, as the thread's own tile keys it. */
 export const THREAD = { ...BOT, botChatId: "thread-chat" };
+export const THREAD_BOT = { key: BOT, hostId: "bot-host" };
 export const HOUR_MS = 3_600_000;
 
 type Told = (request: ChatTriggerProposalRequest) => Promise<unknown>;
@@ -50,12 +51,10 @@ const hoisted = vi.hoisted(() => ({
   openedChats: [] as string[],
   /** Whether the card's computer has `chat.triggerProposal`. */
   settles: true,
-  /** The task's own record of the thread; null for a teammate's, not held. */
-  thread: {} as { readonly userId?: string; readonly threadOf?: string } | null,
-  /** The threads only the cloud's list names, by id: the bot of each. */
-  listedThreads: {} as Record<string, string>,
   /** The computers the app knows, by id: the name of each. */
   computers: {} as Record<string, string>,
+  /** Whether the task has a record of the bot. */
+  recorded: true,
 }));
 export const state = hoisted;
 
@@ -88,22 +87,6 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
       ? { label: state.computers[hostId] }
       : null,
 }));
-vi.mock(
-  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
-    >()),
-    useListedCloudChat: (read: {
-      ownerUserId: string | null;
-      chatId: string;
-    }) =>
-      read.ownerUserId === BOT.botOwnerKey &&
-      Object.hasOwn(state.listedThreads, read.chatId)
-        ? { threadOf: state.listedThreads[read.chatId] }
-        : null,
-  }),
-);
 vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useMaybeEpicStore: (
@@ -115,20 +98,14 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
       chats: {
         byId: {
           [WORKER_ID]: chatProjection(WORKER_ID, { title: "Alert watcher" }),
-          [BOT.botChatId]: chatProjection(BOT.botChatId, {
-            title: "The bot",
-            userId: BOT.botOwnerKey,
-            hostId: "bot-host",
-          }),
-          ...(state.thread === null
-            ? {}
-            : {
-                [THREAD.botChatId]: chatProjection(THREAD.botChatId, {
-                  title: "The thread",
-                  threadOf: BOT.botChatId,
-                  ...state.thread,
+          ...(state.recorded
+            ? {
+                [BOT.botChatId]: chatProjection(BOT.botChatId, {
+                  title: "The bot",
+                  userId: BOT.botOwnerKey,
                 }),
-              }),
+              }
+            : {}),
         },
       },
     }),
@@ -198,6 +175,8 @@ interface Scene {
   readonly session: boolean;
   /** The chat the card is in. */
   readonly chat: typeof BOT;
+  /** Whether the task has a record of the bot. */
+  readonly recorded: boolean;
   /** Drawn as the chat's published copy does. */
   readonly copy: boolean;
   readonly startedAt: number;
@@ -213,6 +192,7 @@ const SCENE: Scene = {
   right: "may",
   session: true,
   chat: BOT,
+  recorded: true,
   copy: false,
   startedAt: 0,
   turnId: null,
@@ -226,6 +206,7 @@ export function mount(changes: Partial<Scene>) {
     ...changes,
   };
   server.webhooks = scene.webhooks;
+  state.recorded = scene.recorded;
   readsRight = scene.session && scene.right !== "unread";
   state.computer = (request) => {
     calls.push(request);
@@ -257,6 +238,7 @@ export function mount(changes: Partial<Scene>) {
   };
   const session: TriggerProposalSession = {
     bot: scene.chat,
+    threadBot: scene.chat === THREAD ? THREAD_BOT : null,
     hostId: "host-1",
     canEdit: scene.canEdit,
     publishedCopy: scene.copy,
@@ -344,8 +326,6 @@ beforeEach(() => {
   state.openedChats = [];
   readsRight = false;
   state.settles = true;
-  state.thread = {};
-  state.listedThreads = {};
   state.computers = {};
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

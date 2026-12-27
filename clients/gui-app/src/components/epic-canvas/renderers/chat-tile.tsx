@@ -375,6 +375,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { useThreadBot } from "@/components/chat/segments/webhook/use-thread-bot";
 import type {
   EpicNodeRef,
   SnapshotDiffTileRef,
@@ -1710,8 +1711,10 @@ function useTriggerSession({
     bot,
     canEdit && chatKind === "bot" && chat?.hostId === session?.hostId,
   );
+  const threadBot = useThreadBot(bot, ownerUserId);
   return {
     bot,
+    threadBot,
     canEdit,
     canWrite,
     canDismissConnect,

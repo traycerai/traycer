@@ -35,6 +35,7 @@ import {
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { webhookStatus } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { WebhookStatusLine } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -47,15 +48,11 @@ import {
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
 import { useKnownWebhook } from "./use-known-webhook";
+import { ownersChatRow, webhookBotOf } from "./use-thread-bot";
 import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
 } from "./use-webhook-card-answer";
-import {
-  ownersChatRow,
-  useWebhookBotHostId,
-  useWebhookCardBot,
-} from "./use-webhook-card-bot";
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
@@ -85,13 +82,8 @@ interface CardProps {
  */
 export function WebhookCardLive(props: CardProps): ReactNode {
   const session = use(TriggerProposalContext);
-  const bot = useWebhookCardBot(session === null ? null : session.bot);
   const running = useWebhookCardRunning();
-  if (
-    session === null ||
-    bot === null ||
-    props.stamp.forkedWithoutAnswer === true
-  ) {
+  if (session === null || props.stamp.forkedWithoutAnswer === true) {
     return (
       <PlainCard
         blockId={props.blockId}
@@ -111,7 +103,6 @@ export function WebhookCardLive(props: CardProps): ReactNode {
     <BotWebhookCard
       key={session.hostId}
       {...props}
-      bot={bot}
       session={session}
       running={running}
     />
@@ -120,12 +111,12 @@ export function WebhookCardLive(props: CardProps): ReactNode {
 
 function BotWebhookCard(
   props: CardProps & {
-    readonly bot: ConnectorBotKey;
     readonly session: TriggerProposalSession;
     readonly running: boolean;
   },
 ): ReactNode {
-  const { blockId, bot, session } = props;
+  const { blockId, session } = props;
+  const { key: bot, hostId: botHostId } = webhookBotOf(session);
   const { hostId, publishedCopy } = session;
   const { botChatId: chatId } = session.bot;
   const canEditProposals = useCanEditProposals();
@@ -162,11 +153,7 @@ function BotWebhookCard(
       (props.stamp.state === "waiting" || props.stamp.state === "failed"),
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
-  const botHostId = useWebhookBotHostId(bot);
-  // The bot's own chat is on the computer that draws its cards.
-  const computer = useComputerName(
-    bot.botChatId === chatId ? hostId : botHostId,
-  );
+  const computer = useComputerName(botHostId);
   const receiver = useReceiverLink(
     bot,
     chatId,
@@ -418,10 +405,17 @@ function EditedCard(
     readonly dialog: WebhookDialog | null;
     readonly opener: HTMLElement | null;
   }>({ dialog: null, opener: null });
-  const openTriggers =
-    (kind: "edit" | "requests") =>
-    (opener: HTMLElement): void =>
-      openBotWebhook(bot.taskId, bot.botChatId, { kind, bindingId }, opener);
+  // The bot's settings open on the task's own record of it.
+  const opensSettings = useMaybeEpicStore(
+    ({ chats }) =>
+      chatRow(chats.byId, bot.botChatId)?.userId === bot.botOwnerKey,
+    false,
+  );
+  const openTriggers = (kind: "edit" | "requests") =>
+    opensSettings
+      ? (opener: HTMLElement): void =>
+          openBotWebhook(bot, { kind, bindingId }, opener)
+      : null;
   const openDialog =
     (dialog: WebhookDialog) =>
     (opener: HTMLElement): void =>
