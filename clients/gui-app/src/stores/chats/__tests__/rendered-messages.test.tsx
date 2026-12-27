@@ -5800,6 +5800,125 @@ describe("useRenderedMessages head/tail partition", () => {
   });
 });
 
+describe("Session ended after a later turn", () => {
+  const stopped = "Stopped when Traycer closed.";
+  const waiting =
+    "Stopped when Traycer closed. It continues when Traycer opens again.";
+
+  function cutTurn(turnId: string, code: string, message: string): Message {
+    return {
+      ...assistantMessage(turnId, 2000),
+      blocks: [
+        {
+          type: "error",
+          blockId: turnId + "-ending",
+          timestamp: 2000,
+          status: "completed",
+          message,
+          code,
+          recoverable: true,
+          failure: null,
+        },
+      ],
+    };
+  }
+
+  it.each(["HOST_SHUTDOWN", "TURN_ENDING_UNRECORDED"])(
+    "keeps %s until the next turn starts, including before its first token",
+    (code) => {
+      const cut = cutTurn("cut", code, waiting);
+      const messages = [cut, userMessageAt("next", 3000)];
+      const hook = renderRenderedMessages({ messages });
+      const ending = () => hook.result.current[0]?.segments[0];
+      expect(ending()).toMatchObject({ message: waiting });
+      hook.patch({
+        activeTurn: {
+          ...RUNNING_ACTIVE_TURN,
+          turnId: "next-turn",
+          startedAt: 3100,
+          updatedAt: 3100,
+        },
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({
+        activeTurn: null,
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage("next-turn", 3100),
+            blocks: [plainTextBlock("answer", 3200, "All done.")],
+          },
+        ],
+      });
+      expect(ending()).toMatchObject({ message: stopped });
+      hook.patch({ messages: [cut] });
+      expect(ending()).toMatchObject({ message: waiting });
+    },
+  );
+
+  it("recognizes a later turn outside the loaded window and ignores slices of the cut turn", () => {
+    const skeleton = [
+      { rowId: "assistant:cut:part:0" },
+      { rowId: "assistant:cut:part:1" },
+      { rowId: "user-next" },
+    ];
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      skeleton,
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({
+      skeleton: [...skeleton, undefined, { rowId: "assistant:later" }],
+    });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("uses a later turn.started even without an answer record", () => {
+    const start: ChatEvent = {
+      eventId: "start",
+      type: "turn.started",
+      turnId: "another",
+      timestamp: 1000,
+      actor: null,
+      clientActionId: null,
+      message: null,
+      messageId: null,
+      queueItemId: null,
+      approvalId: null,
+      blockId: null,
+      severity: "info",
+      metadata: null,
+    };
+    const hook = renderRenderedMessages({
+      messages: [cutTurn("cut", "HOST_SHUTDOWN", waiting)],
+      events: [start],
+    });
+    const ending = () => hook.result.current[0]?.segments[0];
+    expect(ending()).toMatchObject({ message: waiting });
+    hook.patch({ events: [{ ...start, timestamp: 3000 }] });
+    expect(ending()).toMatchObject({ message: stopped });
+  });
+
+  it("shortens only the earlier promise in a reopened chat", () => {
+    const manual = "Stopped when Traycer closed. Send a message to continue.";
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("first", "HOST_SHUTDOWN", waiting),
+        cutTurn("other", "CLAUDE_RUNTIME_DISPOSED", waiting),
+        cutTurn("manual", "HOST_SHUTDOWN", manual),
+        cutTurn("latest", "TURN_ENDING_UNRECORDED", waiting),
+      ],
+    });
+    expect(result.current.map((row) => row.segments[0])).toMatchObject([
+      { message: stopped },
+      { message: waiting },
+      { message: manual },
+      { message: waiting },
+    ]);
+  });
+});
+
 describe("useRenderedMessages turn.stopped", () => {
   function terminalEvent(input: {
     readonly type: Extract<

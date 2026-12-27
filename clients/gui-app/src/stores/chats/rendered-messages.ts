@@ -214,6 +214,11 @@ export interface RenderedMessagesDisplayContext {
 }
 
 export interface RenderedMessagesInput {
+  /** Also covers later turns whose records are outside the loaded window. */
+  readonly skeleton?: readonly ({ readonly rowId: string } | undefined)[];
+  /** In Focused, the full chat's last settled assistant record, or its index. */
+  readonly latestForkable?: string | null;
+  readonly detailedSkeleton?: RenderedMessagesInput["skeleton"];
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly events: ReadonlyArray<OpenChatEvent>;
   /**
@@ -1808,6 +1813,12 @@ export function useRenderedMessages(
   const persisted = useMemo(() => {
     const rows = renderPersistedMessages({
       messages: partition.settled,
+      continuation: {
+        running: activeTurnId ?? liveTurnKey,
+        skeleton: input.skeleton,
+        latestForkable: input.latestForkable,
+        detailedSkeleton: input.detailedSkeleton,
+      },
       userMessagesById,
       profileLabelsByTurnKey,
       contextByTurnKey,
@@ -1828,6 +1839,10 @@ export function useRenderedMessages(
     return withFinishedTurns(rows, finishedTurns);
   }, [
     finishedTurns,
+    input.skeleton,
+    input.latestForkable,
+    input.detailedSkeleton,
+    liveTurnKey,
     partition,
     userMessagesById,
     profileLabelsByTurnKey,
@@ -2948,6 +2963,12 @@ interface AssistantTurnAccumulator {
 }
 
 interface PersistedMessagesRenderInput {
+  readonly continuation?: {
+    readonly running: string | null;
+    readonly skeleton: RenderedMessagesInput["skeleton"];
+    readonly latestForkable: RenderedMessagesInput["latestForkable"];
+    readonly detailedSkeleton: RenderedMessagesInput["skeleton"];
+  };
   /** Records whose rows this call emits (one head/tail partition). */
   readonly messages: ReadonlyArray<OpenMessage>;
   /**
@@ -3390,6 +3411,104 @@ function legacyRowAnchorFor(
   return contextByTurnKey.get(turnKey)?.legacyRowAnchorAt ?? null;
 }
 
+// The host stores this exact promise on both clean shutdown and crash
+// recovery. Other endings can ask the person to send a message instead.
+function promisesContinuation(
+  block: OpenContentBlock,
+): block is Extract<OpenContentBlock, { type: "error" }> {
+  return (
+    block.type === "error" &&
+    (block.code === "HOST_SHUTDOWN" ||
+      block.code === "TURN_ENDING_UNRECORDED") &&
+    block.message ===
+      "Stopped when Traycer closed. It continues when Traycer opens again."
+  );
+}
+
+export function lastTurnPromisesContinuation(
+  messages: readonly OpenMessage[],
+): boolean {
+  let last: string | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const key = assistantTurnKey(message);
+    if (last !== undefined && last !== key) break;
+    if (message.blocks.some(promisesContinuation)) return true;
+    last = key;
+  }
+  return false;
+}
+
+function hasContinued(
+  args: PersistedAssistantTurnRenderInput,
+  acc: AssistantTurnAccumulator,
+  turnKey: string,
+): boolean {
+  const evidence = args.input.continuation;
+  if (!evidence || !acc.blocks.some(promisesContinuation)) return false;
+  // Each turn enters the accumulator once, in transcript order. A person's
+  // next message alone does not mean work has started.
+  if (args.emittedTurns.size < args.turnAccumulator.size) return true;
+  const { running, skeleton } = evidence;
+  if (running !== null && running !== turnKey) return true;
+  // A turn can start and end without leaving an assistant record.
+  for (const [key, timing] of args.input.turnLifecycleTimingByTurnKey) {
+    if (
+      key !== turnKey &&
+      timing.startedAt !== null &&
+      timing.startedAt > acc.timestamp
+    )
+      return true;
+  }
+  // A cut with this error is itself a fork boundary. Focused receives
+  // the full chat's latest boundary even when it hides that turn. Ignore
+  // a boundary still naming an earlier loaded record after a live update.
+  const latest = evidence.latestForkable ?? null;
+  if (
+    latest !== null &&
+    running === null &&
+    !args.input.messages.some((record) => record.messageId === latest)
+  )
+    return true;
+  return (
+    laterTurnInIndex(skeleton, turnKey) ||
+    laterTurnInIndex(evidence.detailedSkeleton, turnKey)
+  );
+}
+
+function laterTurnInIndex(
+  skeleton: RenderedMessagesInput["skeleton"],
+  turnKey: string,
+): boolean {
+  // A cold window can have the cut turn but only the later turn's row id.
+  if (!skeleton?.length) return false;
+  const index = skeleton.findLastIndex(
+    (row) => row && assistantRowTurnKey(row.rowId) === turnKey,
+  );
+  return (
+    index >= 0 &&
+    skeleton.findLastIndex(
+      (row) => row && assistantRowTurnKey(row.rowId) !== null,
+    ) > index
+  );
+}
+
+function displayTurnEnding(
+  acc: AssistantTurnAccumulator,
+  continued: boolean,
+): AssistantTurnAccumulator {
+  if (!continued) return acc;
+  return {
+    ...acc,
+    blocks: acc.blocks.map((block) =>
+      promisesContinuation(block)
+        ? { ...block, message: "Stopped when Traycer closed." }
+        : block,
+    ),
+  };
+}
+
 function renderPersistedAssistantMessageTurn(
   args: PersistedAssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
@@ -3399,6 +3518,7 @@ function renderPersistedAssistantMessageTurn(
   const acc = turnAccumulator.get(turnKey);
   if (acc === undefined) return [];
   emittedTurns.add(turnKey);
+  const continued = hasContinued(args, acc, turnKey);
 
   const checkpointView = input.checkpointViews.get(turnKey) ?? null;
   // The "Changes" group is held back until the assistant turn completes, so
@@ -3447,6 +3567,7 @@ function renderPersistedAssistantMessageTurn(
     nestedSteeredUsersSignature(acc.blocks, args.userMessagesById),
     completionToken,
     String(retryTurnEnded),
+    String(continued),
     timing.cacheToken,
     runState ?? "none",
     String(timing.rowAnchorAt),
@@ -3469,7 +3590,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
-    acc,
+    acc: displayTurnEnding(acc, continued),
     turnKey,
     checkpointView,
     turnComplete,

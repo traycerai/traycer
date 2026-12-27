@@ -500,6 +500,7 @@ import {
 } from "@/components/chat/segments/subagent-open-as-chat";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
+  lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -7170,6 +7171,23 @@ function useChatTileSessionViewModel(
     state.restoringWithdrawnMessageId,
     state.restoringWithdrawnOrigin,
   ]);
+  // Focused can omit a whole settled turn. Only watch Detailed's index
+  // when that could leave a promise on screen. Never open it for this.
+  const focused = transcript.transcriptWindow.focused !== null;
+  const checkContinuation = useMemo(
+    () =>
+      focused &&
+      activeTurnId === null &&
+      lastTurnPromisesContinuation(transcript.messages),
+    [focused, activeTurnId, transcript.messages],
+  );
+  const detailedSkeleton = useStore(
+    handle.transcripts?.storeOf("detailed") ?? handle.store,
+    (session) =>
+      checkContinuation && session.transcriptWindow.focused === null
+        ? session.transcriptWindow.skeleton
+        : undefined,
+  );
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -7177,6 +7195,12 @@ function useChatTileSessionViewModel(
       // Published in the same `set` as `messages`, so the rows and what they
       // render WITH can never be a frame apart - see `row-context.ts`.
       rowContext: transcript.transcriptRowContext,
+      skeleton: transcript.transcriptWindow.skeleton,
+      latestForkable: checkContinuation
+        ? (transcript.transcriptDerived?.latestForkableAssistantMessageId ??
+          null)
+        : null,
+      detailedSkeleton,
       setupCardWindows,
       pendingUserMessages,
       reconnectOrder: props.evictedSend?.reconnectOrder,
