@@ -636,9 +636,12 @@ function SkillDialogTabs(props: {
     props.opensOnHistory && props.history !== null ? "history" : "skill";
   return (
     <Tabs defaultValue={opensOn} className="min-h-0 flex-1 gap-0">
-      {/* The padding is the list's own, so that its rule runs from edge to edge. */}
       <div className="shrink-0 pt-2">
-        <TabsList variant="line" className="w-full justify-start px-5">
+        <TabsList
+          variant="line"
+          inset="dialog"
+          className="w-full justify-start"
+        >
           <TabsTrigger value="skill" className="flex-none">
             Skill
           </TabsTrigger>
