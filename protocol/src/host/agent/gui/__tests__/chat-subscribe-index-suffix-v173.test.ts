@@ -196,3 +196,54 @@ describe("projectChatServerFrameForVersion", () => {
     expect(projected).not.toHaveProperty("snapshot.indexSuffix");
   });
 });
+
+it("serves named first-screen runs only to 1.76 and bounds their total", () => {
+  const frame = snapshotFrame(
+    { ...priming, fromOrdinal: 0, entries: [entry, entry, entry] },
+    null,
+  );
+  const run = { ...frame.snapshot.tail, fromOrdinal: 0, rowIds: [entry.rowId] };
+  const snapshot = {
+    ...frame.snapshot,
+    focusedIndex: { ruleVersion: 17 },
+    openingRows: [run],
+  };
+  const served = { ...frame, snapshot };
+  for (const schema of [
+    chatSubscribeV176.serverFrameSchema,
+    openChatSubscribeWindowedServerFrameSchema,
+    chatSubscribeWindowedServerFrameSchema,
+  ]) {
+    expect(schema.parse(served)).toHaveProperty("snapshot.openingRows", [run]);
+    for (const openingRows of [
+      [run, run],
+      [{ ...run, rowIds: [] }],
+      [
+        run,
+        {
+          ...run,
+          fromOrdinal: 1,
+          rowIds: Array.from({ length: 20 }, () => entry.rowId),
+        },
+      ],
+    ]) {
+      expect(
+        schema.safeParse({ ...frame, snapshot: { ...snapshot, openingRows } })
+          .success,
+      ).toBe(false);
+    }
+  }
+  for (const method of [
+    chatSubscribeV172,
+    chatSubscribeV173,
+    chatSubscribeV174,
+    chatSubscribeV175,
+  ]) {
+    const projected = projectChatServerFrameForVersion(
+      served,
+      method.schemaVersion,
+    );
+    expect(projected).not.toHaveProperty("snapshot.openingRows");
+    expect(method.serverFrameSchema.safeParse(projected).success).toBe(true);
+  }
+});

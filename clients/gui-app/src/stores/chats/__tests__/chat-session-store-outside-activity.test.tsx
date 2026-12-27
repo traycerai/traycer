@@ -140,7 +140,20 @@ function coldChat(
         }),
       );
     },
-    prime: (fromOrdinal: number) => {
+    prime: (
+      fromOrdinal: number,
+      served: "inline" | "mismatch" | "partial" | undefined,
+    ) => {
+      const openingRows =
+        served &&
+        [29, 51].map((at) => ({
+          fromOrdinal: at,
+          rowIds: [
+            served === "mismatch" && at === 29 ? "stale" : entries[at].rowId,
+          ],
+          messages: snapshotOf(chat, at).snapshot.tail.messages.slice(0, 1),
+          events: [],
+        }));
       const tail = snapshotOf(chat, 60);
       callbacks.onWindowedSnapshot(
         inIndex(index, {
@@ -150,6 +163,8 @@ function coldChat(
             ...tail.snapshot,
             chatKind: kind,
             chatRole: { kind },
+            openingRows:
+              served === "partial" ? openingRows?.slice(1) : openingRows,
             indexRevision: null,
             indexSuffix: {
               base: null,
@@ -467,7 +482,7 @@ it.each([
 
 it("asks together for the screen above a primed line and accepts reversed answers", () => {
   const chat = coldChat("focused", "bot", current, [29, 51]);
-  chat.prime(0);
+  chat.prime(0, undefined);
   const ready = chat.draw(AT_THE_NEWEST);
   expect(chat.asked()).toEqual([
     [51, 51],
@@ -484,7 +499,7 @@ it("asks together for the screen above a primed line and accepts reversed answer
 });
 it("leaves unconfirmed carried history out of a short priming suffix", () => {
   const chat = coldChat("focused", "bot", current, [29, 51]);
-  chat.prime(50);
+  chat.prime(50, undefined);
   const ready = chat.draw(AT_THE_NEWEST);
   expect(ready.current).toBe(false);
   expect(chat.asked()).toEqual([]);
@@ -498,7 +513,7 @@ it.each(["closed", "reconnecting", "unavailable"] as const)(
   "ends the folded opening wait on %s",
   (reason) => {
     const chat = coldChat("focused", "bot", current, [51]);
-    chat.prime(0);
+    chat.prime(0, undefined);
     const ready = chat.draw(AT_THE_NEWEST);
     expect(ready.current).toBe(false);
     expect(chat.asked()).toEqual([[51, 51]]);
@@ -518,7 +533,7 @@ it("keeps a screen of isolated gaps live even at the simultaneous request limit"
     current,
     [1, 3, 5, 7, 9, 11, 13, 15, 17],
   );
-  chat.prime(0);
+  chat.prime(0, undefined);
   const ready = chat.draw(AT_THE_NEWEST);
   expect(chat.asked()).toHaveLength(8);
   act(() => {
@@ -532,7 +547,7 @@ it("keeps a screen of isolated gaps live even at the simultaneous request limit"
 
 it("ignores superseded classes before and inside the priming suffix", () => {
   const chat = coldChat("focused", "bot", current, [51]);
-  chat.prime(50);
+  chat.prime(50, undefined);
   const window = chat.state().transcriptWindow;
   const first = window.carriedSkeleton[50];
   const skipped = window.carriedSkeleton[51];
@@ -559,7 +574,7 @@ it.each(["same", "changed", "append", "split"])(
   (change) => {
     const chat = coldChat("focused", "bot", current, [40, 51]);
     chat.ordinaryPrefix(30);
-    chat.prime(0);
+    chat.prime(0, undefined);
     const ready = chat.draw(AT_THE_NEWEST);
     const original = [
       [51, 51],
@@ -595,11 +610,52 @@ it.each(["before", "after"])(
       [51, 51],
       [29, 29],
     ]);
-    if (order === "after") act(() => chat.prime(0));
+    if (order === "after") act(() => chat.prime(0, undefined));
     act(() => chat.answer(1));
     act(() => chat.answer(0));
-    if (order === "before") act(() => chat.prime(0));
+    if (order === "before") act(() => chat.prime(0, undefined));
     expect(ready.current).toBe(true);
     expect(chat.asked()).toHaveLength(2);
   },
 );
+
+it.each(["inline", "partial", "mismatch"] as const)(
+  "seats %s first-screen bodies in a priming snapshot",
+  (served) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.prime(0, served);
+    const ready = chat.draw(AT_THE_NEWEST);
+    expect(chat.asked()).toEqual(served === "inline" ? [] : [[29, 29]]);
+    if (served !== "inline") {
+      expect(ready.current).toBe(false);
+      act(chat.serve);
+    }
+    expect(ready.current).toBe(true);
+    expect(chat.state().messages.map((m) => m.messageId)).toEqual(
+      expect.arrayContaining(["u-29", "u-51"]),
+    );
+    act(() => chat.chunk(0, 80));
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(served === "inline" ? 0 : 1);
+  },
+);
+
+it("does not carry an opening read across a new digest in the live primer", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.openingTail();
+  const ready = chat.draw(AT_THE_NEWEST);
+  act(() => chat.chunk(0, 80));
+  chat.reviseBody(29);
+  act(() => chat.prime(0, undefined));
+  act(() => chat.chunk(0, 80));
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+    [29, 29],
+  ]);
+  act(() => chat.answer(0));
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => chat.answer(2));
+  expect(ready.current).toBe(true);
+});

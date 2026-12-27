@@ -9616,6 +9616,21 @@ function indexSuffixFor<
     ),
   };
 }
+/** A Focused 1.76 primer can serve the ordinary rows above a folded
+ * tail. Each run names its rows in the same index, before the tail. */
+function orderedOpeningRows(
+  runs: readonly { fromOrdinal: number; rowIds?: string[] | undefined }[],
+): boolean {
+  let end = 0;
+  let count = 0;
+  for (const { fromOrdinal, rowIds } of runs) {
+    if (!rowIds?.length || fromOrdinal < end) return false;
+    count += rowIds.length;
+    end = fromOrdinal + rowIds.length;
+  }
+  return count <= 20;
+}
+
 const indexSuffixFieldsV173 = indexSuffixFor(rowSkeletonEntrySchemaV172);
 const indexSuffixFields = indexSuffixFor(rowSkeletonEntrySchemaV176);
 
@@ -9769,6 +9784,14 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
     ...focusedIndexFieldsV172,
     ...indexSuffixFields,
+    openingRows: lazySchema(() =>
+      z
+        .array(chatTranscriptWindowSchema)
+        .min(1)
+        .max(20)
+        .refine(orderedOpeningRows)
+        .optional(),
+    ),
   }),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
@@ -9843,6 +9866,14 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
     ...environmentSecretsFieldsV170,
     ...focusedIndexFieldsV172,
     ...indexSuffixFields,
+    openingRows: lazySchema(() =>
+      z
+        .array(openChatTranscriptWindowSchema)
+        .min(1)
+        .max(20)
+        .refine(orderedOpeningRows)
+        .optional(),
+    ),
   }),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
@@ -11055,6 +11086,14 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
         ...environmentSecretsFieldsV170,
         ...focusedIndexFieldsV172,
         ...indexSuffixFields,
+        openingRows: lazySchema(() =>
+          z
+            .array(openChatTranscriptWindowSchema)
+            .min(1)
+            .max(20)
+            .refine(orderedOpeningRows)
+            .optional(),
+        ),
       }),
       turnState:
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(

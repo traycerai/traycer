@@ -3541,6 +3541,7 @@ export function applyWindowedSnapshot(
      */
     readonly indexRevision: number | null;
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
+    readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
@@ -3954,41 +3955,67 @@ function seatWindowSnapshot(
       ? keepSpansBefore(boundedBase, input.tail.fromOrdinal)
       : boundedBase;
   }
-  // Keyed by row id exactly as a range's is, so a tail seated on the
-  // positional ids `tailRowIdsFor` falls back to simply misses every lookup
-  // rather than seating context under the wrong row.
-  const tailRowContext = input.tail.rowContext ?? {};
-  const seatBase = separatePositionalTailFromOldPrefix(
-    boundedBase,
-    input.tail,
-    tailRowIds,
-  );
-  return seatSnapshotTailSpan({
-    base: seatBase,
-    tail: input.tail,
-    rowIds: tailRowIds,
-    rowContext: tailRowContext,
-    setupEvidence: setupEvidenceForRows(
-      setupEventsForServe(
-        seatBase,
-        {
-          fromOrdinal: input.tail.fromOrdinal,
-          rowIds: tailRowIds,
-          rowContext: tailRowContext,
-          incompleteRowIds: input.tail.incompleteRowIds,
-        },
-        input.tail.events,
-        input.tail.rowIds !== undefined,
+  let seated = boundedBase;
+  const seat = (tail: OpenChatTranscriptWindow, rowIds: readonly string[]) => {
+    const rowContext = tail.rowContext ?? {};
+    const served = {
+      fromOrdinal: tail.fromOrdinal,
+      rowIds,
+      rowContext,
+      incompleteRowIds: tail.incompleteRowIds,
+    };
+    const base = separatePositionalTailFromOldPrefix(seated, tail, rowIds);
+    return seatSnapshotTailSpan({
+      base,
+      tail,
+      rowIds,
+      rowContext,
+      setupEvidence: setupEvidenceForRows(
+        setupEventsForServe(
+          base,
+          served,
+          tail.events,
+          tail.rowIds !== undefined,
+        ),
+        served,
       ),
-      { fromOrdinal: input.tail.fromOrdinal, rowIds: tailRowIds },
-    ),
-    clock,
-    activeTurnId,
-    witnesses,
-    confirmsBodyProof:
-      input.indexRevision !== null && boundedBase.skeletonComplete,
-    interviewAuthority: input.interviewAuthority,
-  });
+      clock,
+      activeTurnId,
+      witnesses,
+      confirmsBodyProof: input.indexRevision !== null && base.skeletonComplete,
+      interviewAuthority: input.interviewAuthority,
+    });
+  };
+  if (input.openingRows) {
+    for (const run of input.openingRows) {
+      const ids = openingRunIds(boundedBase, run, input.tail.fromOrdinal);
+      if (ids) seated = seat(run, ids);
+    }
+  }
+  return seat(input.tail, tailRowIds);
+}
+
+// Only this primer can vouch for a sparse run. An absent or mismatched
+// body remains an ordinary gap for the first-screen planner.
+function openingRunIds(
+  window: TranscriptWindow,
+  tail: OpenChatTranscriptWindow,
+  before: number,
+) {
+  if (
+    !window.focused ||
+    window.openingSuffixFrom === undefined ||
+    tail.fromOrdinal < window.openingSuffixFrom ||
+    !tail.rowIds
+  )
+    return null;
+  const ids = tailRowIdsFor(window, { rowCount: before, tail });
+  if (!ids || tail.fromOrdinal + ids.length > before) return null;
+  return ids.every(
+    (id, i) => window.carriedSkeleton[tail.fromOrdinal + i]?.rowId === id,
+  )
+    ? ids
+    : null;
 }
 
 /**
@@ -4066,6 +4093,31 @@ export function openingEntry(window: TranscriptWindow, ordinal: number) {
   )
     return window.carriedSkeleton[ordinal];
   return undefined;
+}
+
+/** Compare pre-live reads to the primer now, before its matching index
+ * chunks replace the last evidence of what the opening read asked for. */
+export function openingReadStillCurrent(
+  before: TranscriptWindow,
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): boolean {
+  if (window.openingSuffixFrom === undefined) return true;
+  for (
+    let at = Math.max(range.fromOrdinal, window.openingSuffixFrom);
+    at < range.toOrdinal;
+    at++
+  ) {
+    const held = openingEntry(before, at);
+    const current = openingEntry(window, at);
+    if (
+      !held ||
+      held.rowId !== current?.rowId ||
+      held.bodyDigest !== current.bodyDigest
+    )
+      return false;
+  }
+  return true;
 }
 
 /** A fence follows its row across a move. A deleted row has no fence. */

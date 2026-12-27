@@ -250,6 +250,7 @@ import {
   recordSharingOrdinals,
   partialRewriteMatcher,
   refreshSeatedRows,
+  openingReadStillCurrent,
   restreamBodyObservations,
   retireRows,
   rowsContinueTurn,
@@ -14049,6 +14050,7 @@ function buildChatSessionStore(
           : before,
         {
           indexSuffix: snapshot.indexSuffix,
+          openingRows: snapshot.openingRows,
           epoch,
           rowCount,
           indexRevision,
@@ -16157,7 +16159,8 @@ function buildChatSessionStore(
           recovery.range(openingRead.requestId) !== undefined &&
           openingRead.epoch === before.epoch &&
           before.epoch === window.epoch &&
-          !window.invalidated
+          !window.invalidated &&
+          openingReadStillCurrent(before, window, openingRead.range)
         )
           keepRequests.add(openingRead.requestId);
     };

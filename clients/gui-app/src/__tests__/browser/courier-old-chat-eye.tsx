@@ -592,12 +592,28 @@ function sendSnapshot(
   }
   const chat = pagedChat(callbacks);
   const answer = pagedAnswer(chat);
-  if (activity === "suffix") {
+  if (activity === "suffix" || activity === "inline") {
     const { snapshot } = answer;
     callbacks.onWindowedSnapshot({
       ...answer,
       snapshot: {
         ...snapshot,
+        openingRows:
+          activity === "inline"
+            ? [
+                [0, 17],
+                [29, 29],
+              ].map(([fromOrdinal, toOrdinal]) => {
+                const { rowIds, messages, events } = rangeOf(ADDRESS, chat, {
+                  fromOrdinal,
+                  toOrdinal,
+                  epoch: chat.epoch,
+                  requestId: "inline",
+                  maxBytes: 524288,
+                }).range;
+                return { fromOrdinal, rowIds, messages, events };
+              })
+            : undefined,
         indexRevision: null,
         indexSuffix: {
           base: null,
@@ -627,7 +643,7 @@ function sendSnapshot(
     });
     return;
   }
-  if (activity === "split" || activity === "suffix") {
+  if (activity === "split" || activity === "suffix" || activity === "inline") {
     const { chunk } = index;
     const cut = 8;
     callbacks.onSkeletonChunk({

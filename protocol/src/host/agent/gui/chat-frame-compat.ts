@@ -2671,7 +2671,8 @@ function projectOutsideIndex(
       : { ...frame, changes };
   }
   if (frame.kind === "snapshot" && isRecord(frame.snapshot)) {
-    const suffix = frame.snapshot.indexSuffix;
+    const { openingRows, ...withoutRows } = frame.snapshot;
+    const suffix = withoutRows.indexSuffix;
     // A long 1.76 primer is optional. Earlier readers get the same rows
     // from the index stream and cannot decode more than 256 here.
     if (
@@ -2679,12 +2680,13 @@ function projectOutsideIndex(
       Array.isArray(suffix.entries) &&
       suffix.entries.length > 256
     ) {
-      const { indexSuffix: _indexSuffix, ...snapshot } = frame.snapshot;
+      const { indexSuffix: _indexSuffix, ...snapshot } = withoutRows;
       return { ...frame, snapshot };
     }
     const indexSuffix = projectIndexEntries(suffix);
-    if (indexSuffix !== frame.snapshot.indexSuffix)
-      return { ...frame, snapshot: { ...frame.snapshot, indexSuffix } };
+    if (indexSuffix !== suffix)
+      return { ...frame, snapshot: { ...withoutRows, indexSuffix } };
+    if (openingRows !== undefined) return { ...frame, snapshot: withoutRows };
   }
   return frame;
 }
