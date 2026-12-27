@@ -1,4 +1,3 @@
-import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
 import type {
   MigrationLessonSettingsRequest,
@@ -202,19 +201,11 @@ function renderPanel(peers: AccountWidePeers) {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
-  function Probe() {
-    return (
-      <span data-testid="guide-complete">
-        {String(useGettingStartedGuideIsComplete())}
-      </span>
-    );
-  }
   function App() {
     return (
       <QueryClientProvider client={peers.queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <GettingStartedSettingsPanel />
-          <Probe />
         </RunnerHostProvider>
       </QueryClientProvider>
     );
@@ -406,22 +397,18 @@ describe("Getting started migration lesson card", () => {
     expect(
       screen.getByTestId("getting-started-card-lesson").textContent,
     ).not.toMatch(/Complete|Not started/);
-    expect(screen.getByTestId("guide-complete").textContent).toBe("false");
     await waitFor(() => exactMethods(peers, [METHOD]));
   });
 
-  it("keeps the sidebar guide entry and shows only the card when all steps are done", async () => {
+  it("shows the card after the finished steps", async () => {
     harness.stepsDone = true;
     const { peers } = mount(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(screen.getByTestId("getting-started-card-lesson")).toBeTruthy();
-    expect(screen.getAllByTestId(/^getting-started-card-/)).toHaveLength(1);
-    expect(screen.getByTestId("guide-complete").textContent).toBe("false");
+    expect(screen.getByRole("status").textContent).toBe("4 of 4 complete");
     await waitFor(() => exactMethods(peers, [METHOD]));
   });
 
-  it("changes from the identical true-card setup to no card and a hidden sidebar entry when the answer is false", async () => {
+  it("changes from the identical true-card setup to no card when the answer is false", async () => {
     harness.stepsDone = true;
     const shown = mount(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
@@ -436,10 +423,9 @@ describe("Getting started migration lesson card", () => {
       expect(hasCachedAnswer(hidden.peers, answer)).toBe(true);
     });
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
   });
 
-  it("hides the card and guide entry for a refused answer", async () => {
+  it("hides the card for a refused answer", async () => {
     harness.stepsDone = true;
     mount(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
@@ -451,11 +437,10 @@ describe("Getting started migration lesson card", () => {
     const answer = { outcome: "refused", reason: "not-known-yet" } as const;
     await waitFor(() => expect(hasCachedAnswer(peers, answer)).toBe(true));
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, [METHOD]);
   });
 
-  it("hides the card and the guide entry when the question fails", async () => {
+  it("hides the card when the question fails", async () => {
     harness.stepsDone = true;
     mount(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
@@ -476,7 +461,6 @@ describe("Getting started migration lesson card", () => {
       ).toBe(true);
     });
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, [METHOD]);
   });
 
@@ -494,10 +478,8 @@ describe("Getting started migration lesson card", () => {
     const { peers } = mount(pending);
     await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD]));
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     resolve(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
-    expect(screen.getByTestId("guide-complete").textContent).toBe("false");
     exactMethods(peers, [METHOD]);
   });
 
@@ -511,7 +493,6 @@ describe("Getting started migration lesson card", () => {
     const { peers } = mountScenario(migrated(true), [], true);
     expectReadNotStarted(peers, COMPUTER_HOST_ID);
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, []);
   });
 
@@ -525,11 +506,10 @@ describe("Getting started migration lesson card", () => {
     const { peers } = mountScenario(migrated(true), null, false);
     expectReadNotStarted(peers, undefined);
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     exactMethods(peers, []);
   });
 
-  it("sends the question once when Settings and the guide-complete probe mount together", async () => {
+  it("sends the question once", async () => {
     const { peers } = mount(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
     exactMethods(peers, [METHOD]);
@@ -557,7 +537,6 @@ describe("Getting started migration lesson card", () => {
         expect(peers.sentMethods()).toEqual([METHOD, METHOD]),
       );
       expect(screen.getByTestId("getting-started-card-lesson")).toBeTruthy();
-      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
       expect(screen.getByRole("dialog")).toBeTruthy();
 
       if (outcome === "error") {
@@ -580,7 +559,6 @@ describe("Getting started migration lesson card", () => {
       await waitFor(() =>
         expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull(),
       );
-      expect(screen.getByTestId("guide-complete").textContent).toBe("true");
       expect(screen.queryByRole("dialog")).toBeNull();
       await refresh;
       expect(peers.sentMethods()).toEqual([METHOD, METHOD]);
@@ -588,7 +566,6 @@ describe("Getting started migration lesson card", () => {
       host.queueRead(answered(true, "on"));
       await peers.queryClient.invalidateQueries({ queryKey: key });
       await screen.findByTestId("getting-started-card-lesson");
-      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
       expect(screen.queryByRole("dialog")).toBeNull();
       exactMethods(peers, [METHOD, METHOD, METHOD]);
     },
@@ -1152,7 +1129,6 @@ describe("Getting started migration lesson card", () => {
       rerenderApp();
       host.queueRead(answered(true, "off"));
       await peers.queryClient.invalidateQueries({ queryKey: keyA });
-      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
       fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
       const secondBox = await screen.findByRole("checkbox", {
         name: "Don't show for migrated tasks",

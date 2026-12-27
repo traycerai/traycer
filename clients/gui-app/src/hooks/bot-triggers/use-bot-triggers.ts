@@ -90,6 +90,7 @@ import {
   selectionComplete,
   showsStoredTriggers,
   touchAt,
+  setByHand,
   triggerProvider,
   visibleTriggerServices,
   type BindingTouch,
@@ -157,6 +158,7 @@ export type BotTriggersController = {
   readonly canEdit: boolean;
   readonly supportsPause: boolean;
   readonly unread: (provider: string) => boolean;
+  /** The services a person can add a trigger of, or edit one. */
   readonly available: readonly BotTriggerServiceAdvertisement[];
   /** The server refused this person the list itself. */
   readonly refused: boolean;
@@ -335,7 +337,9 @@ export function useBotTriggers(input: {
       rememberProviderClosed(current, key, next),
     );
   }, []);
-  const available = read.visible.filter(({ provider }) => !unread(provider));
+  const available = read.visible.filter(
+    ({ provider }) => !unread(provider) && setByHand(provider),
+  );
   const planned = servicesForWrites(available, closed);
   const stamp = heldStamp(bot, viewer);
   const [held, setHeld] = useState<Held>(() => emptyHeld(stamp, viewer.client));

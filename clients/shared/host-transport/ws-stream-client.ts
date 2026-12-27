@@ -1,4 +1,8 @@
-import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  hostDispatchIsCurrent,
+  hostWithdrawal,
+  noteHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
   LocalOpenAuth,
@@ -5119,7 +5123,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     binaryPayload: Uint8Array | null,
   ): boolean {
     try {
-      socket.send(JSON.stringify(envelope));
+      const payload = JSON.stringify(envelope);
+      noteHostHandoff(hostWithdrawal(envelope) ?? null);
+      socket.send(payload);
       if (binaryPayload !== null) {
         socket.send(binaryPayload);
       }

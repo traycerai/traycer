@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { STORE_KEYS, persistKey } from "@/lib/persist";
-import { ONBOARDING_STEPS } from "@/components/onboarding/onboarding-steps";
 import {
-  clampOnboardingStep,
-  isLastOnboardingStep,
   onboardingCompletedCount,
   onboardingGuideCount,
   ONBOARDING_PERSIST_VERSION,
@@ -15,8 +12,6 @@ const PERSIST_KEY = persistKey(STORE_KEYS.onboarding);
 const DESKTOP = { browserView: true };
 /** The mobile app and the web build: no browser bridge, so no cookie guide. */
 const NO_BROWSER = { browserView: false };
-const STEP_COUNT = ONBOARDING_STEPS.length;
-const LAST_STEP = STEP_COUNT - 1;
 
 function resetStore(): void {
   window.localStorage.clear();
@@ -25,7 +20,6 @@ function resetStore(): void {
     setupReminderDismissed: false,
     moveInvitationAnswered: false,
     completedAt: null,
-    step: 0,
   });
 }
 
@@ -33,9 +27,8 @@ describe("useOnboardingStore", () => {
   beforeEach(resetStore);
   afterEach(resetStore);
 
-  it("initializes on the first step, not yet complete", () => {
+  it("initializes with nothing set up", () => {
     expect(useOnboardingStore.getState().completedAt).toBeNull();
-    expect(useOnboardingStore.getState().step).toBe(0);
     expect(useOnboardingStore.getState().setupProgress).toEqual({
       agents: -1,
       appearance: -1,
@@ -101,73 +94,15 @@ describe("useOnboardingStore", () => {
     expect(typeof useOnboardingStore.getState().completedAt).toBe("number");
   });
 
-  it("advance moves to the next step for the active session", () => {
-    useOnboardingStore.getState().advance(STEP_COUNT);
-
-    expect(useOnboardingStore.getState().step).toBe(1);
-  });
-
-  it("advance on the last step completes the tour instead of overrunning", () => {
-    useOnboardingStore.setState({ step: LAST_STEP });
-
-    useOnboardingStore.getState().advance(STEP_COUNT);
-
-    expect(useOnboardingStore.getState().step).toBe(LAST_STEP);
-    expect(typeof useOnboardingStore.getState().completedAt).toBe("number");
-  });
-
-  it("advance completes on the last step of a shorter tour", () => {
-    const shorterCount = STEP_COUNT - 1;
-    useOnboardingStore.setState({ step: shorterCount - 1 });
-
-    useOnboardingStore.getState().advance(shorterCount);
-
-    expect(useOnboardingStore.getState().step).toBe(shorterCount - 1);
-    expect(typeof useOnboardingStore.getState().completedAt).toBe("number");
-  });
-
-  it("retreat moves back and clamps at the first step", () => {
-    useOnboardingStore.setState({ step: 2 });
-    useOnboardingStore.getState().retreat(STEP_COUNT);
-    expect(useOnboardingStore.getState().step).toBe(1);
-
-    useOnboardingStore.setState({ step: 0 });
-    useOnboardingStore.getState().retreat(STEP_COUNT);
-    expect(useOnboardingStore.getState().step).toBe(0);
-  });
-
-  it("retreat leaves the visible step when the tour shrinks under the user", () => {
-    const shorterCount = STEP_COUNT - 1;
-    useOnboardingStore.setState({ step: STEP_COUNT - 1 });
-
-    useOnboardingStore.getState().retreat(shorterCount);
-
-    expect(useOnboardingStore.getState().step).toBe(shorterCount - 2);
-  });
-
-  it("clampOnboardingStep holds a stale position inside the tour being shown", () => {
-    expect(clampOnboardingStep(999, STEP_COUNT)).toBe(LAST_STEP);
-    expect(clampOnboardingStep(999, STEP_COUNT - 1)).toBe(LAST_STEP - 1);
-    expect(clampOnboardingStep(-3, STEP_COUNT)).toBe(0);
-  });
-
-  it("isLastOnboardingStep reflects whether the final step is showing", () => {
-    expect(isLastOnboardingStep(0, STEP_COUNT)).toBe(false);
-    expect(isLastOnboardingStep(LAST_STEP, STEP_COUNT)).toBe(true);
-    expect(isLastOnboardingStep(LAST_STEP - 1, STEP_COUNT - 1)).toBe(true);
-  });
-
-  it("reset clears completion, step, and setup reminder dismissal", () => {
+  it("reset clears completion and setup reminder dismissal", () => {
     useOnboardingStore.getState().complete();
     useOnboardingStore.getState().completeSetup("agents");
-    useOnboardingStore.setState({ step: 4 });
     useOnboardingStore.getState().dismissSetupReminder();
     useOnboardingStore.getState().answerMoveInvitation();
 
     useOnboardingStore.getState().reset();
 
     expect(useOnboardingStore.getState().completedAt).toBeNull();
-    expect(useOnboardingStore.getState().step).toBe(0);
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
     expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
     expect(
@@ -194,26 +129,6 @@ describe("useOnboardingStore", () => {
     expect(parsed.state?.moveInvitationAnswered).toBe(true);
   });
 
-  it("restart returns to the first step without clearing completion", () => {
-    useOnboardingStore.setState({ completedAt: 123, step: 4 });
-
-    useOnboardingStore.getState().restart();
-
-    expect(useOnboardingStore.getState().completedAt).toBe(123);
-    expect(useOnboardingStore.getState().step).toBe(0);
-  });
-
-  it("reseat sets the position directly, clamped at 0, without touching completion", () => {
-    useOnboardingStore.setState({ completedAt: 123, step: 0 });
-
-    useOnboardingStore.getState().reseat(3);
-    expect(useOnboardingStore.getState().step).toBe(3);
-    expect(useOnboardingStore.getState().completedAt).toBe(123);
-
-    useOnboardingStore.getState().reseat(-1);
-    expect(useOnboardingStore.getState().step).toBe(0);
-  });
-
   it("persists completedAt to localStorage under its store key", async () => {
     useOnboardingStore.getState().complete();
 
@@ -229,10 +144,9 @@ describe("useOnboardingStore", () => {
     expect(typeof parsed.state?.completedAt).toBe("number");
   });
 
-  it("persists setup progress but not the step", async () => {
+  it("persists setup progress", async () => {
     useOnboardingStore.getState().complete();
     useOnboardingStore.setState({
-      step: 2,
       setupProgress: { agents: 1, appearance: 2, cookies: 0 },
     });
 
@@ -257,7 +171,7 @@ describe("useOnboardingStore", () => {
     });
   });
 
-  it("rehydrates completion but ignores stale persisted step", async () => {
+  it("rehydrates completion from a record that still has a step", async () => {
     const timestamp = 1_600_000_000_000;
     window.localStorage.setItem(
       PERSIST_KEY,
@@ -274,7 +188,6 @@ describe("useOnboardingStore", () => {
     await useOnboardingStore.persist.rehydrate();
 
     expect(useOnboardingStore.getState().completedAt).toBe(timestamp);
-    expect(useOnboardingStore.getState().step).toBe(0);
     expect(useOnboardingStore.getState().setupProgress).toEqual({
       agents: 0,
       appearance: 2,

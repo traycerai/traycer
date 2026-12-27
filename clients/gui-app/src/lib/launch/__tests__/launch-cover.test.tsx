@@ -18,6 +18,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
 }));
 vi.mock("@/components/whats-new/load-whats-new-page", () => ({
   loadWhatsNewPage: () => new Promise(() => undefined),
+  loadFirstRun: () => new Promise(() => undefined),
 }));
 
 /** The cover's own animations, and those of the pieces inside it. */
@@ -139,7 +140,7 @@ describe("the launch cover", () => {
 
   it.each([
     ["the question whether the tour is owed", <WhatsNewWait key="wait" />],
-    ["the tour's code", <WhatsNewTour key="tour" />],
+    ["the tour's code", <WhatsNewTour key="tour" setsUp={false} />],
   ])("hides the blank screen of %s", async (_name, blank) => {
     const { cover, animations } = addCover();
     const client = createAppQueryClient();

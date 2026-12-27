@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { AlertTriangle, ChevronRight } from "lucide-react";
 import type { SandboxRefusalCopy } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
+import { isSandboxRefusal } from "@/components/chat/segments/error-row-words";
 import { FailureList } from "@/components/chat/segments/failure-list";
 import { FailureTime } from "@/components/chat/segments/failure-time";
 import { useFailuresOpen } from "@/components/chat/segments/use-failures-open";
@@ -38,8 +39,8 @@ export function FailureReasons(props: {
  */
 export function FailureCard(props: {
   readonly failures: ReadonlyArray<CourierFailure>;
-  /** The last failure's refusal, worded for whoever pays for its sandbox. */
-  readonly sandboxRefusal: SandboxRefusalCopy | null;
+  /** The last failure's refusal, shown even when the list is folded. */
+  readonly refusal: SandboxRefusalCopy | null;
   readonly message: string;
   /** The heading of a failure that stands alone. */
   readonly title: string;
@@ -47,12 +48,12 @@ export function FailureCard(props: {
   readonly remedies: ReactNode;
   readonly actions: ReactNode;
 }): ReactNode {
-  const { failures, sandboxRefusal, message } = props;
+  const { failures, refusal, message } = props;
   const firstId = failures[0].error.id;
   const { open, setOpen, find } = useFailuresOpen(firstId);
   const alone = failures.length === 1;
   const words = failureRunWords(failures);
-  const folds = !alone || sandboxRefusal === null;
+  const folds = !alone || refusal === null;
   const foldLabel = alone ? "Details" : `All ${String(failures.length)}`;
   return (
     <Collapsible
@@ -60,7 +61,7 @@ export function FailureCard(props: {
       onOpenChange={setOpen}
       data-testid="failure-card"
       data-failure-presentation={words.broke ? "error" : "interrupted"}
-      data-sandbox-refusal={sandboxRefusal === null ? undefined : "true"}
+      data-sandbox-refusal={isSandboxRefusal(refusal) ? "true" : undefined}
       data-chat-find-unit={alone ? chatFindSegmentUnitId(firstId) : undefined}
       className="group/failures w-full"
     >
@@ -92,10 +93,10 @@ export function FailureCard(props: {
               <FailureReasons reasons={words.reasons} />
             </span>
           )}
-          {sandboxRefusal === null ? (
+          {refusal === null ? (
             <StoppedNote failures={failures} />
           ) : (
-            <RefusalNote refusal={sandboxRefusal} found={alone} />
+            <RefusalNote refusal={refusal} found={alone} />
           )}
           <div data-find-skip="">
             {props.remedies}

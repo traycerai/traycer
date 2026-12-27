@@ -1,0 +1,74 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 6ee53e1..694bd16 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -3667,9 +3667,16 @@ handlers.focus = function (view) {
+     view.dom.classList.add("ProseMirror-focused");
+     view.domObserver.start();
+     view.focused = true;
+-    setTimeout(function () {
+-      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange())) selectionToDOM(view);
+-    }, 20);
++    // Upstream commit 2978d100a6, released in 1.42.9. Drop this patch when updating past that.
++    var startSel = view.domSelectionRange();
++    if (!view.domObserver.currentSelection.eq(startSel)) {
++      var focusNode = startSel.focusNode,
++        focusOffset = startSel.focusOffset;
++      setTimeout(function () {
++        var newSel = view.domSelectionRange();
++        if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus()) selectionToDOM(view);
++      }, 20);
++    }
+   }
+ };
+ handlers.blur = function (view, _event) {
+diff --git a/dist/index.js b/dist/index.js
+index 012237d..5aac016 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3908,10 +3908,16 @@ handlers.focus = view => {
+         view.dom.classList.add("ProseMirror-focused");
+         view.domObserver.start();
+         view.focused = true;
+-        setTimeout(() => {
+-            if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
+-                selectionToDOM(view);
+-        }, 20);
++        // Upstream commit 2978d100a6, released in 1.42.9. Drop this patch when updating past that.
++        let startSel = view.domSelectionRange();
++        if (!view.domObserver.currentSelection.eq(startSel)) {
++            let { focusNode, focusOffset } = startSel;
++            setTimeout(() => {
++                let newSel = view.domSelectionRange();
++                if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus())
++                    selectionToDOM(view);
++            }, 20);
++        }
+     }
+ };
+ handlers.blur = (view, _event) => {
+diff --git a/src/input.ts b/src/input.ts
+index a2036a5..2911203 100644
+--- a/src/input.ts
++++ b/src/input.ts
+@@ -839,10 +839,16 @@ handlers.focus = view => {
+     view.dom.classList.add("ProseMirror-focused")
+     view.domObserver.start()
+     view.focused = true
+-    setTimeout(() => {
+-      if (view.docView && view.hasFocus() && !view.domObserver.currentSelection.eq(view.domSelectionRange()))
+-        selectionToDOM(view)
+-    }, 20)
++    // Upstream commit 2978d100a6, released in 1.42.9. Drop this patch when updating past that.
++    let startSel = view.domSelectionRange()
++    if (!view.domObserver.currentSelection.eq(startSel)) {
++      let {focusNode, focusOffset} = startSel
++      setTimeout(() => {
++        let newSel = view.domSelectionRange()
++        if (newSel.focusNode == focusNode && newSel.focusOffset == focusOffset && view.docView && view.hasFocus())
++          selectionToDOM(view)
++      }, 20)
++    }
+   }
+ }
+ 
