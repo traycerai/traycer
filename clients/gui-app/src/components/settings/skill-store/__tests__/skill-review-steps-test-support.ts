@@ -5,7 +5,9 @@ import {
   SkillStoreShell,
   answered,
   listedSkill,
+  labeledModeSelectOf,
   minutesAgo,
+  modeValue,
   needsApprovalRowButtons,
   said,
   waitingChange,
@@ -162,4 +164,32 @@ export async function openPicker(
 
 export function applyButton(panel: HTMLElement): HTMLElement {
   return within(panel).getByRole("button", { name: "Apply" });
+}
+
+/** A skill nobody has shared or used: its review is a new skill's. */
+export function newSkill(
+  skillId: string,
+  waiting: readonly WaitingChange[],
+): ListedSkill {
+  return { ...skillWaiting(skillId, waiting), shared: null, inUse: null };
+}
+
+export function newSkillWaiting(skillId: string, minutes: number): ListedSkill {
+  return newSkill(skillId, [
+    changeOn(skillId, `${skillId}-w`, minutesAgo(minutes)),
+  ]);
+}
+
+/** The review of a new skill, once it shows its "Mode" choice. */
+export async function newSkillReviewShowing(
+  skillId: string,
+): Promise<HTMLElement> {
+  const review = await screen.findByRole("dialog", { name: skillId });
+  await within(review).findByRole("combobox", { name: "Mode" });
+  return review;
+}
+
+/** Which setting a new skill's "Mode" dropdown currently shows. */
+export function onceAccepted(review: HTMLElement): string {
+  return modeValue(labeledModeSelectOf(review, "Mode"));
 }

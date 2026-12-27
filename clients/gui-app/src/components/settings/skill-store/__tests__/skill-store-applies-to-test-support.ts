@@ -76,7 +76,7 @@ export function acmeBotRow(bot: typeof PLANNER): PlaceRow {
 }
 
 /** The search's answer: each of the team's tasks with its bot, and one task of Personal's. */
-export function teamPlaces(): PlaceRow[] {
+function teamPlaces(): PlaceRow[] {
   return [
     environmentRow(ACME_PLACE),
     environmentRow(PERSONAL_PLACE),
