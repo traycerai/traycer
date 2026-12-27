@@ -31,8 +31,8 @@
  * 5. `life` that does not fit: every chat is refused with `not-allowed`, and
  *    nothing is kept.
  * 6. A choice is about the place it names, whatever the migration gives the
- *    chat. A thread goes right under the chosen bot: any other parent is
- *    refused with `not-a-bot`.
+ *    chat. A thread goes right under the chosen bot: `parentChatId` is that
+ *    bot, and any other is refused with `not-a-bot`.
  * 7. A choice that ended `refused` is final: the computer never tries it
  *    again. Its entry goes when the chat's place is changed in the ordinary
  *    way, or the chat is deleted.
@@ -59,7 +59,7 @@ import {
 
 /**
  * The most chats one request may name, and the most choices that can stand for
- * one task: a `save` past that is refused with `too-many`.
+ * one task: a chat past that is refused with `too-many`.
  */
 export const CHAT_CHOICES_MAX_CHATS = 100;
 
@@ -159,8 +159,8 @@ const refusedSchema = lazySchema(() =>
  * What a `save` or a `takeBack` did for one chat:
  *
  * - `saved`, `taken-back`: done, and stored on that computer.
- * - `too-late`: the migration has ended (`save`), or the choice is being made
- *   or was made (`takeBack`). Nothing was done.
+ * - `too-late`: no choice can be saved any more (`save`), or this one is being
+ *   made or was made (`takeBack`). Nothing was done.
  * - `expired`: the computer no longer keeps the task's choices.
  * - `refused`: nothing was done for this chat.
  */
@@ -176,8 +176,8 @@ const chatChoiceResultSchema = lazySchema(() =>
 export type ChatChoiceResult = z.infer<typeof chatChoiceResultSchema>;
 
 /**
- * Rises for each new choice and each take back, and is never used twice, also
- * not after a choice was taken back.
+ * Each save and each take back gives the chat's entry a new number, and none
+ * is used twice. What becomes of a choice leaves its number as it is.
  */
 const choiceNumberSchema = lazySchema(() => z.number().int().positive());
 
