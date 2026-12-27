@@ -27,9 +27,9 @@ const mocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   sessionClient: null as HostClient<HostRpcRegistry> | null,
   layoutStore: null as RecordsCanvasLayoutStore | null,
-  /** Renders of the board's frame, and the files it was given to load. */
+  /** Renders of the board's frame, and the sources it has been given. */
   frameRenders: 0,
-  frameLoads: 0,
+  frameSourceChanges: 0,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -57,7 +57,8 @@ vi.mock(
     useRecordsCanvasLayout: () => ({ store: mocks.layoutStore, failure: null }),
   }),
 );
-// A real frame loads its file each time it is given another source.
+// The stand-in loads nothing: it counts each source it is given, the first one
+// and every other object after it.
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: {
     readonly title: string;
@@ -65,7 +66,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   }) => {
     mocks.frameRenders += 1;
     useEffect(() => {
-      mocks.frameLoads += 1;
+      mocks.frameSourceChanges += 1;
     }, [props.source]);
     return <iframe title={props.title} />;
   },
@@ -125,7 +126,7 @@ afterEach(() => {
   mocks.sessionClient = null;
   mocks.phone = false;
   mocks.frameRenders = 0;
-  mocks.frameLoads = 0;
+  mocks.frameSourceChanges = 0;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -213,7 +214,7 @@ describe("an open canvas's Share button", () => {
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   });
 
-  it("comes and goes without its board being drawn or loaded again", async () => {
+  it("comes and goes without its board being drawn or given its source again", async () => {
     let answer = (_share: GetArtifactShareResponse): void => undefined;
     let reading = new Promise<GetArtifactShareResponse>((resolve) => {
       answer = resolve;
@@ -221,8 +222,11 @@ describe("an open canvas's Share button", () => {
     const tile = mountCanvas(() => reading);
     const frame = await screen.findByTitle("Home");
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-    const drawn = { renders: mocks.frameRenders, loads: mocks.frameLoads };
-    expect(drawn.loads).toBe(1);
+    const drawn = {
+      renders: mocks.frameRenders,
+      sources: mocks.frameSourceChanges,
+    };
+    expect(drawn.sources).toBe(1);
 
     await act(async () => {
       answer(shareable());
@@ -233,7 +237,7 @@ describe("an open canvas's Share button", () => {
     expect(screen.getByTitle("Home")).toBe(frame);
     expect({
       renders: mocks.frameRenders,
-      loads: mocks.frameLoads,
+      sources: mocks.frameSourceChanges,
     }).toEqual(drawn);
 
     reading = Promise.resolve(NOTHING);
@@ -245,7 +249,7 @@ describe("an open canvas's Share button", () => {
     expect(screen.getByTitle("Home")).toBe(frame);
     expect({
       renders: mocks.frameRenders,
-      loads: mocks.frameLoads,
+      sources: mocks.frameSourceChanges,
     }).toEqual(drawn);
   });
 });
