@@ -615,7 +615,11 @@ describe("Atlassian with no bot in Jira yet", () => {
 
     await user.click(add);
 
-    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    const newBot = await screen.findByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    // It takes presses a moment after it is drawn, and no press opened it.
+    await waitFor(() => expect(newBot.style.pointerEvents).toBe("auto"));
     expect(screen.queryByText(PICKER)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Ship the release" }));
     expect(screen.getByDisplayValue("Add yourself to Jira")).toBeTruthy();
