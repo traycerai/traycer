@@ -7314,6 +7314,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
           afterListMove,
         );
+        // A page can restart the restore in the same commit that moved
+        // the row. Disconnecting drops the previous observer's pending
+        // records, and the new observer only sees subsequent writes.
+        afterListMove();
       }
       const releaseRestore = (): void => {
         if (observer) {
