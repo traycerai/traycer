@@ -342,7 +342,7 @@ import {
   type CourierUnreadLine,
   type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
-import { DetailedUnreadRowContext } from "@/components/courier/courier-thread-context";
+import { DetailedUnreadRowContext, RevealUnreadReplyContext } from "@/components/courier/courier-thread-context";
 import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
@@ -962,7 +962,8 @@ interface PendingScrollRequestLanding {
    * Who is owed the outcome: the `owner` that passed the request, or no one
    * for a landing on the New line, which the transcript asks of itself.
    */
-  readonly source: "owner" | "new-line";
+  readonly source: "owner" | "new-line" | "minimap";
+  readonly releaseRow?: () => void;
   readonly requestId: number;
   readonly messageId: string;
   readonly blockId: string | null;
@@ -980,23 +981,6 @@ interface PendingScrollRequestLanding {
    * without this field.
    */
   readonly state: "pending" | "suspended";
-}
-
-// Wait for the identified reply, never scroll to an estimate or to
-// another row occupying an ordinal from an earlier index.
-function requestTargetKey(
-  request: PendingScrollRequestLanding,
-  rows: readonly TranscriptListRow[],
-  closedOver: ReadonlyMap<string, string>,
-): string | null {
-  if (request.waitingForUnread) return null;
-  if (!request.unread) return request.messageId;
-  return loadedUnreadKey(
-    request.messageId,
-    request.unread.blockId,
-    rows,
-    closedOver,
-  );
 }
 
 // A held screen contains only the bubbles still on screen. Compare the
@@ -1063,7 +1047,9 @@ function unreadLanding(
   hold: ChatMessagesProps["holdTranscriptOrdinal"],
   requestId: number,
 ): PendingScrollRequestLanding | null {
-  const id = line.target?.firstRowId ?? line.rowKey;
+  const row = rows.find((candidate) => candidate.key === line.rowKey);
+  const activity = row?.kind === "hydrated" && row.activity?.content.kind === "head";
+  const id = line.target?.firstRowId ?? (activity ? line.loadedReply?.rowKey : null) ?? line.rowKey;
   const base: PendingScrollRequestLanding = {
     kind: "boundary",
     source: "new-line",
@@ -1074,12 +1060,14 @@ function unreadLanding(
     state: "pending",
   };
   if (line.pending) return { ...base, waitingForUnread: line.showing };
-  // Keep the host identity on the request, even when New is on the fold.
-  const row = rows.find((candidate) => candidate.key === line.rowKey);
+  // A projected heading is hydrated even when the reply itself is cold.
   const blockId = line.target?.firstBlockId;
-  if (!blockId) return row?.kind === "hydrated" ? base : null;
+  if (!blockId) return row?.kind === "hydrated"
+    ? { ...base, blockId: activity ? line.loadedReply?.blockId ?? null : null }
+    : null;
   const unread = { blockId, showing: line.showing };
-  if (row?.kind === "hydrated") return { ...base, unread };
+  if (row?.kind === "hydrated" && (!activity || row.activity?.content.kind === "head" &&
+      row.activity.content.sends.some(send => send.blockId === blockId))) return { ...base, unread };
   const ordinal = row?.ordinal ?? line.target.ordinal;
   if (ordinal === null || !hold) return null;
   return {
@@ -4020,6 +4008,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rows: projectedRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
+    pieces: activityPieces,
   } = useFoldedOutsideRows({
     enabled: projectBotRows || worker,
     rows: unfoldedChatRows,
@@ -4568,25 +4557,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const messagesRef = useRef(messages);
   const renderedMessagesRef = useRef(renderedMessages);
   const movedSandboxesRef = useRef(movedSandboxes);
-  // Whether a closed fold holds the row with this id, held or known only by
-  // the skeleton. An effect event, like `showsUndisturbedList`, rather than a
-  // memoised callback: a callback kept across renders keeps its render's scope,
-  // and two kept with different dependencies link each render's scope to an
-  // earlier one, holding every past transcript window (and the minimap items
-  // derived from it) for as long as the chat is mounted.
-  const foldHoldsRow = useEffectEvent(
-    (rowId: string): boolean =>
-      oldHistoryCutNow?.kind === "fold" &&
-      !oldHistoryOpen &&
-      foldHoldsRowId(
-        {
-          cut: oldHistoryCutNow,
-          messages: messagesRef.current,
-          window: transcriptWindow,
-        },
-        rowId,
-      ),
-  );
   const listRowsRef = useRef(listRows);
   // Read through a ref for the same reason as `listRowsRef`: the visible-rows
   // callback below keeps one identity for LegendList's passive slot.
@@ -5506,6 +5476,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
       pending.unread?.holdAt?.(null);
+      pending.releaseRow?.();
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
@@ -5516,7 +5487,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (pending?.unread) settleScrollRequest(pending.requestId, "cancelled");
+      if (pending?.unread || pending?.releaseRow) settleScrollRequest(pending.requestId, "cancelled");
     },
     [settleScrollRequest],
   );
@@ -6028,6 +5999,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const visibleTailTranscriptRef = useRef(transcriptWindow);
   const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+  const activityPiecesRef = useRef(activityPieces);
   const activityTargetsRef = useRef(activityTargets);
   const closedOutsideRowsRef = useRef(closedOutsideRows);
   const exchangePeersRef = useRef(exchangePeers);
@@ -6043,13 +6015,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
-    activityTargetsRef.current=activityTargets;
+    activityTargetsRef.current = activityTargets;
+    activityPiecesRef.current = activityPieces;
     closedOutsideRowsRef.current = closedOutsideRows;
     exchangePeersRef.current = exchangePeers;
     lineEndsRef.current = lineEnds;
   }, [
     chatRows,
     activityTargets,
+    activityPieces,
     closedOutsideRows,
     dependentOmittedRowIds,
     exchangePeers,
@@ -6066,20 +6040,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowIndexByKeyRef.current = listIndex;
   }, [listIndex]);
 
-  /**
-   * Opens the closed fold over the row `rowKey` names, whose row is then listed.
-   * False when no closed fold is over it.
-   */
-  const openOutsideFoldOver = useCallback(
-    (rowKey: string): boolean => {
-      const target=activityTargetsRef.current.get(rowKey);
+  // Navigation retries after each disclosure has committed. An old-history
+  // fold can hide the entire line from the current projection.
+  const openFoldOverRow = useCallback(
+    (messageId: string, rowKey: string): boolean => {
+      if (oldHistoryCutNow?.kind === "fold" && !oldHistoryOpen &&
+          foldHoldsRowId({cut: oldHistoryCutNow, messages: messagesRef.current,
+            window: transcriptWindowRef.current}, messageId)) {
+        setOldHistoryOpen(true);
+        return true;
+      }
+      const target = activityTargetsRef.current.get(rowKey);
       if (!target || !closedOutsideRowsRef.current.has(target.key)) return false;
-      const state=activityGroupOpenStore.getState();
-      state.setOpen(target.line,true);
-      state.setOpen(target.conversation,true);
+      const state = activityGroupOpenStore.getState();
+      state.setOpen(target.line, true);
+      state.setOpen(target.conversation, true);
       return true;
     },
-    [activityGroupOpenStore],
+    [activityGroupOpenStore, oldHistoryCutNow, oldHistoryOpen],
   );
 
   // The navigation a re-seat was made for runs once the list holds the new
@@ -6585,7 +6563,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (placement === "in-view" && !unreadChipHeldRef.current) {
       // A row still loading shows the line but not the reply.
       const row = rows.find(({ key }) => key === line.rowKey);
-      if (row?.kind === "hydrated") {
+      if (row?.kind === "hydrated" && row.activity?.content.kind !== "head") {
         unreadChipArmedRef.current = false;
         if (lineStandsAtReply(line, rows, unreadReplyPassedRef.current))
           markUnreadLineSeen(line, rows);
@@ -7386,12 +7364,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
       const { requestId } = request;
-      const target = requestTargetKey(
-        request,
-        chatRowsRef.current,
-        closedOutsideRowsRef.current,
+      if (request.waitingForUnread) return false;
+      const target = request.messageId;
+      const address = request.unread?.blockId ?? request.blockId;
+      const partKey = chatTimelineRowKeyForBlock(
+        renderedMessagesRef.current, target, address, splitLongTurns,
       );
-      if (target === null) return false;
+      const piece = address === null ? undefined : activityPiecesRef.current.get(partKey)?.find(
+        row => row.model.segments.some(segment => segmentContainsBlockId(segment, address)),
+      );
+      const rowKey = piece?.key ?? partKey;
+      if (openFoldOverRow(target, rowKey)) return false;
+      if (request.unread && loadedUnreadKey(target, address, chatRowsRef.current, undefined) === null)
+        return false;
+      // Hydration can reveal nested cards that were unknown at issue time.
+      const containers = containersOfBlock(
+        piece ? [piece.model] : renderedMessagesRef.current,
+        target, address, backgroundToolBlockIdsRef.current,
+      );
+      for (const container of containers) {
+        if (container.kind === "subagent")
+          useSubagentOpenStore.getState().setOpen(instanceId, container.id, true);
+        else activityGroupOpenStore.getState().setOpen(container.id, true);
+      }
       const { messageId, blockId } = drawnChatBlock(
         renderedMessagesRef.current,
         {
@@ -7408,8 +7403,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
       const list = chatTimelineRef.current;
       const lookup = createLandingRowLookup(messageId, blockId, splitLongTurns);
-      const landingRow = () =>
-        lookup(renderedMessagesRef.current, rowIndexByKeyRef.current);
+      const landingRow = () => {
+        if (piece || request.unread) {
+          return {rowKey, index: rowIndexByKeyRef.current.get(rowKey)};
+        }
+        return lookup(renderedMessagesRef.current, rowIndexByKeyRef.current);
+      };
       const { rowKey: initialKey, index: initialIndex } = landingRow();
       if (!list) return false;
       if (initialIndex === undefined) {
@@ -7881,6 +7880,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return true;
     },
     [
+      activityGroupOpenStore,
+      instanceId,
+      openFoldOverRow,
       beginImperativeScrollOperation,
       blockReveal,
       courierSkin,
@@ -8594,7 +8596,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   ]);
 
   // Numbered below zero, apart from every owner's request.
-  const nextUnreadLineLandingIdRef = useRef(-1);
+  const nextLocalLandingIdRef = useRef(-1);
   // A press requests only the first unread row. Until its body arrives
   // the ordinary request owner handles cancellation by input or a newer jump.
   const landOnUnreadLine = useCallback(
@@ -8609,13 +8611,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         line,
         chatRowsRef.current,
         holdTranscriptOrdinal,
-        nextUnreadLineLandingIdRef.current,
+        nextLocalLandingIdRef.current,
       );
       if (!landing) return false;
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      nextUnreadLineLandingIdRef.current -= 1;
+      nextLocalLandingIdRef.current -= 1;
       releaseForExplicitNavigation();
       pendingScrollRequestLandingRef.current = landing;
       clearNavigationHighlight();
@@ -9598,9 +9600,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   ]);
 
   const onMinimapItemSelect = useCallback(
-    (messageId: string): void =>
-      navigateToMessage(messageId, false, true, null),
-    [navigateToMessage],
+    (messageId: string): void => {
+      if (!activityTargetsRef.current.has(messageId)) {
+        navigateToMessage(messageId, false, true, null);
+        return;
+      }
+      const ordinal = skeletonOrdinalByRowId(rowSkeleton).get(messageId);
+      const superseded = pendingScrollRequestLandingRef.current;
+      if (superseded) settleScrollRequest(superseded.requestId, "cancelled");
+      releaseForExplicitNavigation();
+      const landing: PendingScrollRequestLanding = {
+        kind: "message",
+        source: "minimap",
+        requestId: nextLocalLandingIdRef.current--,
+        messageId,
+        blockId: null,
+        glide: false,
+        state: "pending",
+        releaseRow: ordinal === undefined ? undefined : holdTranscriptOrdinal?.(ordinal),
+      };
+      pendingScrollRequestLandingRef.current = landing;
+      if (landScrollRequestRow(landing))
+        scrollRequestLandingIssuedRef.current = landing.requestId;
+    },
+    [navigateToMessage, rowSkeleton, holdTranscriptOrdinal, landScrollRequestRow, releaseForExplicitNavigation, settleScrollRequest],
   );
 
   // Find scans the records the client HOLDS. On the windowed line that is a
@@ -9680,19 +9703,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       (oldHistoryCutNow === null ||
         !isOldHistoryRow(oldHistoryCutNow, message)),
     [courierSkin, oldHistoryCutNow],
-  );
-  const openFoldOverRow = useCallback(
-    (messageId: string, rowKey: string): void => {
-      openOutsideFoldOver(rowKey);
-      if (oldHistoryCutNow?.kind !== "fold" || oldHistoryOpen) return;
-      const fold = {
-        cut: oldHistoryCutNow,
-        messages: messagesRef.current,
-        window: transcriptWindowRef.current,
-      };
-      if (foldHoldsRowId(fold, messageId)) setOldHistoryOpen(true);
-    },
-    [oldHistoryCutNow, oldHistoryOpen, openOutsideFoldOver],
   );
   const {
     onRenderedDataChange: onChatFindRenderedDataChange,
@@ -10212,39 +10222,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const messageId =
       request.kind === "boundary" ? request.rowId : request.messageId;
     const blockId = request.kind === "boundary" ? null : request.blockId;
-    const containers = containersOfBlock(
-      renderedMessagesRef.current,
-      messageId,
-      blockId,
-      backgroundToolBlockIdsRef.current,
-    );
-    for (const container of containers) {
-      // NOT routed through requestMeasuredItemChange: this effect always
-      // runs from a layout effect, and flushSync is a documented no-op (with
-      // a console warning - "React cannot flush when React is already
-      // rendering") when called from inside React's own commit/effect pass,
-      // since it cannot re-enter a synchronous work loop. The store update
-      // still applies (React schedules and commits it before paint, same as
-      // any layout-effect-triggered update) - it just isn't guaranteed
-      // synchronous by the time navigateToMessage runs right below, so its
-      // scrollToIndex can race a still-collapsed measurement on the first
-      // frame. Same tradeoff this call already had; wrapping
-      // it added a warning without actually closing the race.
-      if (container.kind === "subagent")
-        useSubagentOpenStore.getState().setOpen(instanceId, container.id, true);
-      else activityGroupOpenStore.getState().setOpen(container.id, true);
-    }
-    // A row a closed fold holds is not listed: open the fold, and the landing
-    // below lands once its rows are.
-    if (foldHoldsRow(messageId)) setOldHistoryOpen(true);
-    openOutsideFoldOver(
-      chatTimelineRowKeyForBlock(
-        renderedMessagesRef.current,
-        messageId,
-        blockId,
-        splitLongTurns,
-      ),
-    );
     // A newer request supersedes whatever the previous one was still doing.
     const superseded = pendingScrollRequestLandingRef.current;
     if (superseded !== null)
@@ -10280,12 +10257,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // and keeps retrying while the row key is not rendered yet.
     scrollRequestRef.current = null;
   }, [
-    activityGroupOpenStore,
     closeSubagentDrillIn,
     clearNavigationHighlight,
     courierSkin,
     instanceId,
-    openOutsideFoldOver,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
     scrollRequest?.requestId,
@@ -10319,17 +10294,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       (unreadReport?.pending || transcriptWindow?.invalidated)
     )
       return;
-    // Explicit message jumps reveal their target. New stays on the closed
-    // divider until the reader opens it, including after a cold read.
-    if (pending.source === "owner") {
-      const rowKey = chatTimelineRowKeyForBlock(
-        renderedMessagesRef.current,
-        pending.messageId,
-        pending.blockId,
-        splitLongTurns,
-      );
-      if (openOutsideFoldOver(rowKey)) return;
-    }
     if (landScrollRequestRow(pending)) {
       scrollRequestLandingIssuedRef.current = pending.requestId;
     }
@@ -10337,9 +10301,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fullscreenPinnedRowKeys,
     landScrollRequestRow,
     listRows,
-    openOutsideFoldOver,
+    activityTargets,
     scrollRequest?.requestId,
-    splitLongTurns,
     unreadReport?.pending,
     transcriptWindow?.invalidated,
   ]);
@@ -10545,6 +10508,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   className="contents"
                   inert={subagentDrillIn.openId !== null}
                 >
+                  <RevealUnreadReplyContext value={goToUnreadLine}>
                   <ActivityTabContext value={{epicId,chatId:taskId,instanceId,hostId}}>
                   {courierSkin ? (
                     <CourierThreadProvider
@@ -10572,6 +10536,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     </DetailedUnreadRowContext>
                   )}
                   </ActivityTabContext>
+                  </RevealUnreadReplyContext>
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout
@@ -10582,6 +10547,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       <ChatTurnMinimap
                         ref={minimapHotspotRef}
                         rows={chatRows}
+                        activity={activityTargets.size && !heldScreen ? {
+                          source: unfoldedChatRows,
+                          targets: activityTargets,
+                        } : undefined}
                         listStartRef={listStartRef}
                         transcriptWindow={transcriptWindow}
                         senderFirst={false}

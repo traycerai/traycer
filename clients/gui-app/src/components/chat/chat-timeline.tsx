@@ -71,6 +71,7 @@ import {
   CourierThreadContext,
   useCourierThreadMarks,
   DetailedUnreadRowContext,
+  RevealUnreadReplyContext,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
@@ -1399,7 +1400,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      {detailedNew === rowKey ? <CourierNewDivider /> : null}
+      {detailedNew === rowKey ? <CourierNewDivider hidden={false} /> : null}
       {activity === null ? (
         said
       ) : (
@@ -1449,15 +1450,19 @@ function ChatTimelineWithoutRows(props: {
 }
 
 /** Above the first message the person had not seen when the chat came on screen. */
-function CourierNewDivider() {
+function CourierNewDivider({ hidden }: { readonly hidden: boolean }) {
+  const reveal = use(RevealUnreadReplyContext);
+  const Divider = hidden && reveal ? "button" : "div";
   return (
-    <div
+    <Divider
+      type={Divider === "button" ? "button" : undefined}
+      onClick={hidden ? reveal ?? undefined : undefined}
       data-unread-divider
       data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
     >
       New
-    </div>
+    </Divider>
   );
 }
 
@@ -1534,7 +1539,7 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
-      {activity !== null && marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
+      {activity !== null && marks.unreadFrom === rowKey ? <CourierNewDivider hidden={activity.content.kind === "head"} /> : null}
       <CourierRowContent rowKey={rowKey} message={message} part={part} marks={marks} share={share} activity={activity}/>
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
@@ -1586,7 +1591,7 @@ function CourierRowContent(props: {
           findUnitId={courierLineFindUnitId(message.id)}
         />
       )}
-      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
+      {marks.unreadFrom === rowKey ? <CourierNewDivider hidden={false} /> : null}
       {linesOnly ? null : (
         <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
           {said}
