@@ -51,6 +51,7 @@ import {
   isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   sameChat,
+  fillMatchedChatPublicId,
 } from "./types";
 import { isNeutralCamera } from "./tile-schema/comm-graph-tile";
 import {
@@ -373,11 +374,16 @@ function tileContentMatches(
 ): boolean {
   if (node.type === "chat" || node.type === "published-chat") {
     if (ref.type !== node.type || !isChatTabTileRef(ref)) return false;
+    if (
+      ref.type === "published-chat" &&
+      node.ownerUserId !== undefined &&
+      ref.ownerUserId !== node.ownerUserId
+    )
+      return false;
     // A tagged storage-address open needs a tile already qualified for that owner.
     if (
       node.type === "chat" &&
-      typeof node.publicId !== "string" &&
-      typeof ref.publicId !== "string" &&
+      (typeof node.publicId !== "string" || typeof ref.publicId !== "string") &&
       node.ownerUserId !== undefined &&
       ref.ownerUserId !== node.ownerUserId
     )
@@ -390,6 +396,21 @@ function tileContentMatches(
 /** The bound host of a tile kind that has one; null for the rest. */
 function tileHostId(ref: TileIdentity): string | null {
   return ref.hostId ?? null;
+}
+
+function fillOpenChat(
+  state: EpicCanvasState,
+  held: EpicCanvasTileRef,
+  incoming: EpicCanvasTileRef,
+): EpicCanvasState {
+  if (!isChatTabTileRef(held) || !isChatTabTileRef(incoming)) return state;
+  const identified = fillMatchedChatPublicId(held, incoming);
+  return identified === held
+    ? state
+    : {
+        ...state,
+        tilesByInstanceId: withTile(state.tilesByInstanceId, identified),
+      };
 }
 
 /**
@@ -479,13 +500,11 @@ export function findAddressTile(
         continue;
       }
       const location = { pane, index, instanceId, ref };
-      if (sameChat(ref, node)) {
+      if (canCheckEarlierChatTile(ref, node, checkedOwnerUserId)) {
+        if (legacy === null) legacy = location;
+        else foreign = true;
+      } else if (sameChat(ref, node)) {
         hit ??= location;
-      } else if (
-        legacy === null &&
-        canCheckEarlierChatTile(ref, node, checkedOwnerUserId)
-      ) {
-        legacy = location;
       } else {
         foreign = true;
       }
@@ -779,6 +798,7 @@ export function placeTile(
   }
   const existing = findPaneTabForRef(state, node);
   if (existing !== null) {
+    const filled = fillOpenChat(state, existing.ref, node);
     const focused: TilePlacement = {
       kind: "focused-existing",
       instanceId: existing.instanceId,
@@ -793,10 +813,10 @@ export function placeTile(
       return recordPaneActivation(paneWithPreview, existing.instanceId);
     });
     if (root === state.root && state.activePaneId === existing.pane.id) {
-      return { canvas: state, placement: focused };
+      return { canvas: filled, placement: focused };
     }
     return {
-      canvas: { ...state, root, activePaneId: existing.pane.id },
+      canvas: { ...filled, root, activePaneId: existing.pane.id },
       placement: focused,
     };
   }
@@ -1124,11 +1144,11 @@ export function withFixedChatPane(
   const [instanceId] = fixed.tabInstanceIds;
   const held = state.tilesByInstanceId[instanceId];
   const heldId = held === undefined ? null : tileChatId(held);
-  return held !== undefined &&
-    isChatTabTileRef(held) &&
-    (sameChat(held, node) || (heldId !== null && isBot(heldId)))
-    ? state
-    : replaceTab(state, fixed.id, instanceId, node);
+  if (held !== undefined && isChatTabTileRef(held)) {
+    if (sameChat(held, node)) return fillOpenChat(state, held, node);
+    if (heldId !== null && isBot(heldId)) return state;
+  }
+  return replaceTab(state, fixed.id, instanceId, node);
 }
 
 interface ChatTab {
@@ -1154,7 +1174,10 @@ function withChatFixedOnLeft(
   node: EpicCanvasTileRef,
   open: ChatTab | null,
 ): EpicCanvasState {
-  const ref = open?.ref ?? node;
+  const ref =
+    open !== null && isChatTabTileRef(open.ref) && isChatTabTileRef(node)
+      ? fillMatchedChatPublicId(open.ref, node)
+      : (open?.ref ?? node);
   const rest =
     open === null ? state : closeTab(state, open.pane.id, ref.instanceId);
   const tilesByInstanceId = withTile(rest.tilesByInstanceId, ref);
@@ -1272,7 +1295,7 @@ export function placeTileInBackgroundTab(
   const existing = findPaneTabForRef(state, node);
   if (existing !== null) {
     return {
-      canvas: state,
+      canvas: fillOpenChat(state, existing.ref, node),
       placement: { kind: "focused-existing", instanceId: existing.instanceId },
     };
   }
@@ -1676,12 +1699,20 @@ export function replaceTab(
   if (other !== null && pane.fixed === true) {
     // A fixed pane can't close its tile, so the other tab gives way.
     const without = closeTab(state, other.pane.id, other.instanceId);
-    return replaceTab(without, paneId, instanceId, node);
+    const replacement =
+      isChatTabTileRef(node) && isChatTabTileRef(other.ref)
+        ? fillMatchedChatPublicId(node, other.ref)
+        : node;
+    return replaceTab(without, paneId, instanceId, replacement);
   }
   if (other !== null) {
     const wasActive =
       state.activePaneId === paneId && pane.activeTabId === instanceId;
-    const closed = closeTab(state, paneId, instanceId);
+    const closed = closeTab(
+      fillOpenChat(state, other.ref, node),
+      paneId,
+      instanceId,
+    );
     return wasActive ? openTile(closed, node, false, null) : closed;
   }
   const rename = (id: string): string =>
@@ -1978,6 +2009,7 @@ export function dropOnTabStrip(
   if (source.kind === "node") {
     const existing = findPaneTabForRef(state, source.node);
     if (existing !== null) {
+      state = fillOpenChat(state, existing.ref, source.node);
       if (existing.pane.id === targetPaneId) {
         return reorderTabInPane(
           state,
@@ -2089,6 +2121,25 @@ export function splitPaneAtEdge(
   return placeAtPaneEdge(state, targetPaneId, position, source).canvas;
 }
 
+function splitOpenTileAtEdge(
+  state: EpicCanvasState,
+  target: { readonly paneId: string; readonly position: EdgeDropPosition },
+  existing: PaneTabLocation,
+  incoming: EpicCanvasTileRef,
+): PlacedCanvas {
+  const result = placeAtPaneEdge(state, target.paneId, target.position, {
+    kind: "tab",
+    sourcePaneId: existing.pane.id,
+    tabId: existing.instanceId,
+    node: existing.ref,
+  });
+  if (result.placement.kind === "not-placed") return result;
+  return {
+    ...result,
+    canvas: fillOpenChat(result.canvas, existing.ref, incoming),
+  };
+}
+
 /**
  * {@link splitPaneAtEdge}, reporting the instance the new pane holds: a `node`
  * not yet open is `created`; a moved tab, including the tab a `node` already
@@ -2115,12 +2166,12 @@ export function placeAtPaneEdge(
   if (source.kind === "node") {
     const existing = findPaneTabForRef(state, source.node);
     if (existing !== null) {
-      return placeAtPaneEdge(state, targetPaneId, position, {
-        kind: "tab",
-        sourcePaneId: existing.pane.id,
-        tabId: existing.instanceId,
-        node: existing.ref,
-      });
+      return splitOpenTileAtEdge(
+        state,
+        { paneId: targetPaneId, position },
+        existing,
+        source.node,
+      );
     }
   }
 

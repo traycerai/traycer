@@ -59,6 +59,7 @@ import {
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import {
   isChatTabTileRef,
+  canFillChatPublicId,
   isPublishedChatTileRef,
   type ChatTabTileRef,
   type EpicCanvasState,
@@ -1682,7 +1683,8 @@ function publicIdForCanvasChat(
   const copy = isPublishedChatTileRef(tile);
   const chatId = copy ? tile.chatId : tile.id;
   const ownerHostId = copy ? tile.ownerHostId : tile.hostId;
-  const ownerUserId = tile.ownerUserId ?? viewerUserId;
+  const ownerUserId = tile.ownerUserId;
+  if (ownerUserId === undefined || !canFillChatPublicId(tile)) return null;
   const fromRecord = publicIdOfHeldChat(
     { taskId, chatId, ownerHostId, ownerUserId },
     epicState.chatRecordRefs,

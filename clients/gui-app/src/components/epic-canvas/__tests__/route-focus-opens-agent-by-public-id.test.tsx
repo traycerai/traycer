@@ -846,7 +846,7 @@ describe("a route that names an agent by its public id", () => {
       store.setActiveTab(TAB_ID);
     }
 
-    it("fills and focuses the saved tile with no stated public id, without filing a new expectation", async () => {
+    it("focuses the ownerless saved tile without filling it or filing a new expectation", async () => {
       seedTabsHoldingTheChat(OWNER_KEY, null);
       answerNow(agentAnswer(EPIC_ID));
 
@@ -865,7 +865,7 @@ describe("a route that names an agent by its public id", () => {
         useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
           "inst-in-the-tab"
         ],
-      ).toMatchObject({ id: CHAT_ID, publicId: PUBLIC_ID });
+      ).toMatchObject({ id: CHAT_ID, publicId: null });
     });
 
     it("does not publish reuse when a layout effect replaces the listed owner before publication", async () => {

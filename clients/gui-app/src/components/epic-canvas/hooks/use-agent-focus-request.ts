@@ -1,7 +1,3 @@
-import {
-  chatIdsForCanvasMatch,
-  withKnownChatTilePublicId,
-} from "@/lib/chats/chat-open-tile-ref";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   readAddressServingHost,
@@ -497,10 +493,8 @@ function activeTileMatchesRequest(
   const active = input.activeArtifactRef;
   return (
     active?.type === "chat" &&
-    sameChat(
-      withKnownChatTilePublicId(input.epicId, active, undefined, undefined),
-      { id: answer.target.id, publicId: answer.publicId },
-    )
+    typeof active.publicId === "string" &&
+    sameChat(active, { id: answer.target.id, publicId: answer.publicId })
   );
 }
 
@@ -579,20 +573,10 @@ function answeredPlacementIn(
     addressOwnerUserId: ownerUserId,
   };
   const canvas = state.canvasByTabId[tab.tabId];
-  const match =
-    state.openTabOrder.includes(tab.tabId) && canvas !== undefined
-      ? chatIdsForCanvasMatch({
-          taskId: tab.epicId,
-          canvas,
-          node: probe.node,
-          checkedOwner: ownerUserId,
-          state,
-        })
-      : null;
   const hit =
-    match === null
-      ? null
-      : openTileHit({ ...probe, node: match.node }, match.canvas);
+    state.openTabOrder.includes(tab.tabId) && canvas !== undefined
+      ? openTileHit(probe, canvas)
+      : null;
   if (
     hasUnprovenChatOccupant(
       state,

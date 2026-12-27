@@ -40,6 +40,16 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const openTile = vi.hoisted(() => vi.fn());
+const poolOwnerState = vi.hoisted(() =>
+  vi.fn<() => "legacy" | "ready">(() => "legacy"),
+);
+
+vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chats/chat-owner-pool-state")
+  >()),
+  useChatOwnerPoolState: poolOwnerState,
+}));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -62,6 +72,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   openTile.mockReset();
+  poolOwnerState.mockReset();
   __resetTabNavigationControllerForTesting();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -283,6 +294,7 @@ describe("an open task's nested agent row", () => {
   );
 
   it("fills and focuses the saved tab of an agent clicked in an inactive task", async () => {
+    poolOwnerState.mockReturnValue("ready");
     const chatId = "bot-a";
     const hostId = "host-a";
     const publicId = "claimed-bot-a";

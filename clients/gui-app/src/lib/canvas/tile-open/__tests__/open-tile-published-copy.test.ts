@@ -91,6 +91,34 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
     expect(tabKinds(tabId)).toEqual(["chat:Their bot", "chat:Neighbour"]);
   });
 
+  it("reuses the copy through the same reader after the owner computer changes", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    const copy = savedCopy(OWNER_ID, "old-owner-computer");
+    store.openTileInTab(tabId, copy);
+    store.openTileInTab(tabId, NEIGHBOUR);
+
+    openTileWithNavigation(
+      tileIntent(
+        { ...savedCopy(OWNER_ID, OWNER_HOST_ID), publicId: "claimed-copy" },
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
+      (_epicId, _tabId, prepare) => prepare(),
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(canvas?.tilesByInstanceId).toEqual({
+      [copy.instanceId]: copy,
+      [NEIGHBOUR.instanceId]: NEIGHBOUR,
+    });
+    expect(
+      collectPanes(canvas?.root ?? null).map((pane) => pane.activeTabId),
+    ).toEqual([copy.instanceId]);
+  });
+
   it("closes a copy saved beside the chat's own tab", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(EPIC_ID, "Task");

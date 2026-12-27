@@ -63,15 +63,12 @@ export function useChatRowOpenRef(args: {
   const publicId = useSyncExternalStore(
     (listener) => subscribeToRegisteredEpics(registry, [epicId], listener),
     () =>
-      knownChatPublicId(
-        {
-          taskId: epicId,
-          chatId: nodeId,
-          ownerHostId,
-          ownerUserId,
-        },
-        undefined,
-      ),
+      knownChatPublicId({
+        taskId: epicId,
+        chatId: nodeId,
+        ownerHostId,
+        ownerUserId,
+      }),
     () => null,
   );
   return useCallback(

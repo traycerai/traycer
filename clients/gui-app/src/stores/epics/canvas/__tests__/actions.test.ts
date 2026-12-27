@@ -1656,7 +1656,7 @@ describe("findAddressTile", () => {
     expect(
       findAddressTile(
         holding({ ...CHAT_A_ARTIFACT, publicId: "renamed-chat" }),
-        CHAT_A,
+        { ...CHAT_A, publicId: CHAT_A.id },
         undefined,
       ),
     ).toEqual({ hit: null, foreign: true });
@@ -1678,12 +1678,28 @@ describe("findAddressTile", () => {
         { ...CHAT_A_ARTIFACT, instanceId: "a", publicId: "renamed-chat" },
         tagged("b", "owner-b"),
       ),
-      CHAT_A,
+      { ...CHAT_A, publicId: CHAT_A.id },
       undefined,
     );
 
     expect(found.foreign).toBe(true);
     expect(found.hit?.instanceId).toBe("b");
+  });
+
+  it("prefers the checked identity over an earlier id-less tab", () => {
+    const checked = { ...CHAT_A_ARTIFACT, publicId: "their-claimed-id" };
+    const found = findAddressTile(
+      holding(tagged("legacy", null), {
+        ...checked,
+        instanceId: "identified",
+        ownerUserId: "owner-a",
+      }),
+      checked,
+      "owner-a",
+    );
+
+    expect(found.foreign).toBe(true);
+    expect(found.hit?.instanceId).toBe("identified");
   });
 
   it("dedupes equal public IDs on one computer and keeps a second computer bound", () => {

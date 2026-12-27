@@ -1,4 +1,3 @@
-import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
 import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 /**
  * Runs one {@link TileOpenPlan}. The resolver decides,
@@ -44,6 +43,7 @@ import { markTileOpenRequested } from "./tile-open-provenance";
 import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
+  fillMatchedChatPublicId,
   isChatTabTileRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
@@ -255,18 +255,16 @@ function fillFocusedChatPublicId(
   instanceId: string,
 ): void {
   const state = useEpicCanvasStore.getState();
-  const taskId = state.tabsById[tabId]?.epicId;
   const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-  if (taskId === undefined || tile === undefined || !isChatTabTileRef(tile))
+  if (
+    tile === undefined ||
+    !isChatTabTileRef(tile) ||
+    !isChatTabTileRef(args.node)
+  )
     return;
-  if (typeof tile.publicId === "string") return;
-  const identified = withKnownChatTilePublicId(taskId, tile, undefined, state);
-  const checkedId =
-    args.addressAuthority !== undefined && args.node.type === "chat"
-      ? args.node.publicId
-      : null;
-  const publicId = identified.publicId ?? checkedId;
-  if (typeof publicId === "string") fillChatTilePublicId(tabId, tile, publicId);
+  const filled = fillMatchedChatPublicId(tile, args.node);
+  if (filled !== tile && typeof filled.publicId === "string")
+    fillChatTilePublicId(tabId, tile, filled.publicId);
 }
 
 /** Receives the placement a canvas reducer reported for one open. */

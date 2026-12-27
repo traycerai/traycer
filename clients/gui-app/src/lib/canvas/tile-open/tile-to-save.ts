@@ -19,7 +19,7 @@ export function tileToSave(
   node: EpicCanvasTileRef,
   checkedOwner: string | undefined,
 ): EpicCanvasTileRef {
-  const tile = withKnownChatTilePublicId(taskId, node, checkedOwner, undefined);
+  const tile = withKnownChatTilePublicId(taskId, node, checkedOwner);
   const isCopy = isPublishedChatTileRef(tile);
   if (!isCopy && tile.type !== "chat") return tile;
   const chatId = isCopy ? tile.chatId : tile.id;

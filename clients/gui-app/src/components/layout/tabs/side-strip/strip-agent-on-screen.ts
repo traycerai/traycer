@@ -1,5 +1,4 @@
 import { useShallow } from "zustand/react/shallow";
-import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import {
   findPaneTabForRef,
   type TileIdentity,
@@ -68,13 +67,7 @@ export function useAgentOnScreen(
     useShallow((state) => {
       const canvas = state.canvasByTabId[tabId];
       if (presence === "hidden" || canvas === undefined) return null;
-      const match = chatIdsForCanvasMatch({
-        taskId: state.tabsById[tabId]?.epicId,
-        canvas,
-        node,
-        state,
-      });
-      return onScreenTileOf(match.canvas, match.node, presence);
+      return onScreenTileOf(canvas, node, presence);
     }),
   );
 }

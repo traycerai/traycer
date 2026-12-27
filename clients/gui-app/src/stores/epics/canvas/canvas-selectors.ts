@@ -1,4 +1,3 @@
-import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 /**
  * Selector / hook layer over `useEpicCanvasStore`. Per-id selector
  * factories are documented in `selector_usage_readme.md`: construct once
@@ -623,13 +622,7 @@ export function findOpenTileInTab(
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
   if (canvas === undefined) return null;
-  const match = chatIdsForCanvasMatch({
-    taskId: state.tabsById[tabId]?.epicId,
-    canvas,
-    node,
-    state,
-  });
-  const found = findPaneTabForRef(match.canvas, match.node);
+  const found = findPaneTabForRef(canvas, node);
   if (found === null) return null;
   return { paneId: found.pane.id, instanceId: found.instanceId };
 }

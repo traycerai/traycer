@@ -1,3 +1,4 @@
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
 import type { FileArtifactVersion } from "@traycer/protocol/host/epic/file-artifact-versions";
 import type { PendingBrowserTabRequest } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
@@ -893,28 +894,90 @@ export function isPublishedChatTileRef(
 }
 
 export type ChatIdentity = {
+  readonly hostId?: string | null | undefined;
+  readonly ownerHostId?: string | null | undefined;
   readonly publicId?: string | null | undefined;
   readonly ownerUserId?: string | null | undefined;
 } & ({ readonly id: string } | { readonly chatId: string });
 
-/** Logical chat identity for tab matching. Backing addresses and readers are chosen separately. */
-export function chatIdentityKey(chat: ChatIdentity): string {
-  return (
-    chat.publicId ?? ("chatId" in chat ? chat.chatId : chat.id)
-  ).toLowerCase();
+function chatStorageId(chat: ChatIdentity): string {
+  return "chatId" in chat ? chat.chatId : chat.id;
 }
 
+function hasChatComputer(hostId: string | null | undefined): hostId is string {
+  return (
+    typeof hostId === "string" &&
+    hostId.length > 0 &&
+    hostId !== UNKNOWN_HOST_PLACEHOLDER
+  );
+}
+
+function chatOrigin(chat: ChatIdentity): string | null | undefined {
+  return chat.ownerHostId === undefined ? chat.hostId : chat.ownerHostId;
+}
+
+/** With only one stated ID, compare addresses. Copies match on their reader. */
 export function sameChat(left: ChatIdentity, right: ChatIdentity): boolean {
-  if (
-    typeof left.publicId !== "string" &&
-    typeof right.publicId !== "string" &&
-    typeof left.ownerUserId === "string" &&
-    typeof right.ownerUserId === "string" &&
-    left.ownerUserId !== right.ownerUserId
-  ) {
-    return false;
+  if (typeof left.publicId === "string" && typeof right.publicId === "string") {
+    return !hasConflictingChatPublicIds(left.publicId, right.publicId);
   }
-  return chatIdentityKey(left) === chatIdentityKey(right);
+  if (chatStorageId(left) !== chatStorageId(right)) return false;
+  // The caller applies the binding its legacy open path requires.
+  if (
+    typeof left.ownerUserId !== "string" ||
+    typeof right.ownerUserId !== "string"
+  )
+    return true;
+  if (left.ownerUserId !== right.ownerUserId) return false;
+  const copies =
+    typeof left.ownerHostId === "string" &&
+    typeof right.ownerHostId === "string" &&
+    left.hostId !== undefined &&
+    right.hostId !== undefined;
+  const leftHost = copies ? left.hostId : chatOrigin(left);
+  const rightHost = copies ? right.hostId : chatOrigin(right);
+  return (
+    !hasChatComputer(leftHost) ||
+    !hasChatComputer(rightHost) ||
+    leftHost === rightHost
+  );
+}
+
+// An owner tag supplied to reuse an older tile does not identify its chat.
+const inferredChatOwners = new WeakSet<ChatIdentity>();
+
+export function noteInferredChatOwner(tile: ChatIdentity): void {
+  inferredChatOwners.add(tile);
+}
+
+export function canFillChatPublicId(tile: ChatIdentity): boolean {
+  return (
+    typeof tile.ownerUserId === "string" &&
+    hasChatComputer(chatOrigin(tile)) &&
+    (tile.ownerHostId === undefined || hasChatComputer(tile.hostId)) &&
+    !inferredChatOwners.has(tile)
+  );
+}
+
+/** A match can supply an ID only across a fully stated backing address. */
+export function fillMatchedChatPublicId<T extends ChatIdentity>(
+  held: T,
+  incoming: ChatIdentity,
+): T {
+  const hostId = chatOrigin(held);
+  if (
+    typeof held.publicId === "string" ||
+    typeof incoming.publicId !== "string" ||
+    !canFillChatPublicId(held) ||
+    (held.ownerHostId !== undefined &&
+      incoming.ownerHostId !== undefined &&
+      !hasChatComputer(incoming.hostId)) ||
+    held.ownerUserId !== incoming.ownerUserId ||
+    hostId !== chatOrigin(incoming) ||
+    chatStorageId(held) !== chatStorageId(incoming)
+  )
+    return held;
+  return { ...held, publicId: incoming.publicId };
 }
 
 export function hasConflictingChatPublicIds(

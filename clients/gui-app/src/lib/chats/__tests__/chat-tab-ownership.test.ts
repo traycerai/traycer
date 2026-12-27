@@ -528,36 +528,44 @@ describe("replaceMovedChatTabsInEpic", () => {
     },
   );
 
-  it("replaces a saved source with the already identified destination of the same owner", () => {
-    const publicId = "claimed-bot";
-    const source = {
-      ...chatTab("inst-source", OLD_HOST),
-      ownerUserId: VIEWER_ID,
-    };
-    const destination = {
-      ...chatTab("inst-destination", NEW_HOST),
-      ownerUserId: VIEWER_ID,
-      publicId,
-    };
-    const tab = openTaskTab([source, destination], "inst-source");
-
-    expect(
-      replaceMovedChatTabsInEpic({
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        publicId,
-        ownerHostId: NEW_HOST,
-        sourceHostId: OLD_HOST,
+  it.each(["source", "destination"])(
+    "reuses and identifies the saved destination when only the %s states the ID",
+    (identified) => {
+      const publicId = "claimed-bot";
+      const source = {
+        ...chatTab("inst-source", OLD_HOST),
         ownerUserId: VIEWER_ID,
-        name: undefined,
-      }),
-    ).toBe(true);
+        ...(identified === "source" ? { publicId } : {}),
+      };
+      const destination = {
+        ...chatTab("inst-destination", NEW_HOST),
+        ownerUserId: VIEWER_ID,
+        ...(identified === "destination" ? { publicId } : {}),
+      };
+      const tab = openTaskTab([source, destination], "inst-source");
 
-    expect(tab.pane()).toEqual({
-      tabInstanceIds: [destination.instanceId],
-      activeTabId: destination.instanceId,
-    });
-  });
+      expect(
+        replaceMovedChatTabsInEpic({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          publicId,
+          ownerHostId: NEW_HOST,
+          sourceHostId: OLD_HOST,
+          ownerUserId: VIEWER_ID,
+          name: undefined,
+        }),
+      ).toBe(true);
+
+      expect(tab.pane()).toEqual({
+        tabInstanceIds: [destination.instanceId],
+        activeTabId: destination.instanceId,
+      });
+      const saved = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId,
+      ).flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}));
+      expect(saved).toEqual([{ ...destination, publicId }]);
+    },
+  );
 
   it("keeps the remembered mark on the tab that replaces a moved bot's", () => {
     const tab = openTaskTab(

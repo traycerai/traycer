@@ -10,10 +10,8 @@ import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
-  canvasWithKnownChatIds,
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
-  knownChatPublicId,
 } from "@/lib/chats/chat-open-tile-ref";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { displayTitle } from "@/lib/display-title";
@@ -29,6 +27,7 @@ import {
   isChatTabTileRef,
   isPublishedChatTileRef,
   sameChat,
+  fillMatchedChatPublicId,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
@@ -137,15 +136,14 @@ export function openCreatedThread(created: TaskChatOpen): void {
  * copy itself for an owner it cannot reach.
  */
 export function taskChatTileRef(request: TaskChatOpen): EpicCanvasTileRef {
-  const input = withTaskChatPublicId(request);
   return (
-    openTabOfChat(input) ??
+    openTabOfChat(request) ??
     makeChatOpenTileRef({
-      ...input,
+      ...request,
       ownerIsUnreachable: false,
       ownerRefusesStore: readHostRefusesEpicStore(
-        input.ownerHostId,
-        input.taskId,
+        request.ownerHostId,
+        request.taskId,
       ),
     })
   );
@@ -159,7 +157,7 @@ export function taskChatTileRef(request: TaskChatOpen): EpicCanvasTileRef {
 export function taskChatOpensPublishedCopy(
   input: Omit<TaskChatOpen, "name">,
 ): boolean {
-  const open = openTabOfChat(withTaskChatPublicId(input));
+  const open = openTabOfChat(input);
   if (open !== null) return isPublishedChatTileRef(open);
   return chatOpensPublishedCopy({
     isChat: true,
@@ -184,15 +182,14 @@ export function taskChatOpensPublishedCopy(
 export function taskChatDropTileRef(
   request: TaskChatOpen & { readonly viewTabId: string },
 ): EpicCanvasTileRef {
-  const input = withTaskChatPublicId(request);
-  const open = openTabOfChatInView(input.viewTabId, input);
+  const open = openTabOfChatInView(request.viewTabId, request);
   if (open !== null) return { ...open, instanceId: uuidv4() };
   return makeChatOpenTileRef({
-    ...input,
+    ...request,
     ownerIsUnreachable: false,
     ownerRefusesStore: readHostRefusesEpicStore(
-      input.ownerHostId,
-      input.taskId,
+      request.ownerHostId,
+      request.taskId,
     ),
   });
 }
@@ -209,9 +206,8 @@ function openTabOfChatInView(
   input: Omit<TaskChatOpen, "name">,
 ): EpicCanvasTileRef | null {
   const state = useEpicCanvasStore.getState();
-  const saved = state.canvasByTabId[viewTabId];
-  if (saved === undefined) return null;
-  const canvas = canvasWithKnownChatIds(input.taskId, saved, state);
+  const canvas = state.canvasByTabId[viewTabId];
+  if (canvas === undefined) return null;
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (
@@ -219,21 +215,12 @@ function openTabOfChatInView(
       isChatTabTileRef(ref) &&
       (isPublishedChatTileRef(ref) ? ref.ownerHostId : ref.hostId) ===
         ownerHostId &&
-      sameChat(ref, input)
+      sameChat(ref, { ...input, ownerHostId })
     ) {
-      return ref;
+      return fillMatchedChatPublicId(ref, input);
     }
   }
   return null;
-}
-
-function withTaskChatPublicId<T extends Omit<TaskChatOpen, "name">>(
-  input: T,
-): T & { readonly publicId: string | null } {
-  return {
-    ...input,
-    publicId: input.publicId ?? knownChatPublicId(input, undefined),
-  };
 }
 
 /**

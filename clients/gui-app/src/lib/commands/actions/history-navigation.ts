@@ -1,5 +1,7 @@
-import { isChatTabTileRef } from "@/stores/epics/canvas/types";
-import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
+import {
+  fillMatchedChatPublicId,
+  isChatTabTileRef,
+} from "@/stores/epics/canvas/types";
 import type { RouterHistory } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
@@ -553,22 +555,13 @@ function showRestoredTile(
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
   if (node !== closedNode && canvas !== undefined) {
-    const match = chatIdsForCanvasMatch({
-      taskId: state.tabsById[tabId]?.epicId,
-      canvas,
-      node,
-      state,
-    });
-    const openTab = findPaneTabForRef(match.canvas, match.node);
+    const openTab = findPaneTabForRef(canvas, node);
     if (openTab !== null) {
-      const saved = canvas.tilesByInstanceId[openTab.instanceId];
-      if (
-        saved !== undefined &&
-        isChatTabTileRef(saved) &&
-        isChatTabTileRef(openTab.ref) &&
-        typeof openTab.ref.publicId === "string"
-      ) {
-        fillChatTilePublicId(tabId, saved, openTab.ref.publicId);
+      const saved = openTab.ref;
+      if (isChatTabTileRef(saved) && isChatTabTileRef(node)) {
+        const filled = fillMatchedChatPublicId(saved, node);
+        if (filled !== saved && typeof filled.publicId === "string")
+          fillChatTilePublicId(tabId, saved, filled.publicId);
       }
       state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
       return;
