@@ -1,0 +1,32 @@
+---
+title: "Bot skills"
+description: "Turn a repeated instruction into a skill, see which skills a bot uses, and review changes."
+---
+
+Use the bot's [description](/bots/create) for its job. Use a skill for a procedure you want it to repeat.
+
+For example, once you've worked out a good review process, ask the bot to save it.
+
+> Save our checkout review checklist as a skill. Include how to run the tests, how to tell a flaky failure from a regression, and the format we use for findings.
+
+## See What the Bot Uses
+
+In **Bots**, open the bot's **…** menu and choose **Skills**. This opens **Settings** › **Skills** for that bot. You can also open **Edit bot** and click **Browse** next to **Skills**.
+
+Open a skill to read its instructions. Check **Who gets it** to see where it applies. The skill's setting determines when edits take effect.
+
+| Setting | What happens to edits |
+| --- | --- |
+| **Supervised** | An agent's proposed change waits for approval. |
+| **Self-evolving** | Agents can put their edits to use immediately. |
+| **Frozen** | The skill stays as it is. You can't edit it while it's frozen. |
+
+Skills that follow a GitHub repository can have different options. For example, **Auto-update, agents open PRs** lets agents suggest changes through pull requests in the repository.
+
+## Review a Change
+
+1. In **Settings** › **Skills**, open **Needs approval**.
+2. Open the proposed change and compare it with the instructions you want the bot to follow. If you want help checking it, choose **Review with an agent** when available.
+3. For an ordinary edit, choose **Approve** or **Decline**. If the change needs a team admin, you can read it while it waits.
+
+A request to save a skill can leave a proposal waiting here. Check its status before relying on the new instructions in another chat.

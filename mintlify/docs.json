@@ -60,6 +60,19 @@
             ]
           },
           {
+            "group": "Bots",
+            "pages": [
+              "bots/overview",
+              "bots/create",
+              "bots/threads-and-workers",
+              "bots/triggers-and-schedules",
+              "bots/approvals-and-questions",
+              "bots/work-items",
+              "bots/skills",
+              "bots/manage"
+            ]
+          },
+          {
             "group": "Panels",
             "pages": [
               "panels/index",

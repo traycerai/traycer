@@ -1,0 +1,42 @@
+---
+title: "Triggers and schedules"
+description: "Have a bot respond to an event, check which chat receives it, or follow a scheduled job in Claude Code."
+---
+
+In **Edit bot**, use **Channels** to choose where people can talk to the bot. Use **Triggers** to start work when something happens, such as a pull request opening in a repository. Both use [connectors](/connectors/overview).
+
+## Ask in Chat
+
+<Steps>
+  <Step title="Describe the event and the job">
+    In the bot's chat, say which service, account, and project you mean. You can also open **Edit bot** › **Triggers** and click **Ask in chat**.
+
+    > When someone opens a pull request in our checkout repository on GitHub, review it for missing tests. Send the findings here and wait for me before posting a review.
+  </Step>
+  <Step title="Review the proposal">
+    Check the account, event, and scope on the card. If prompted, click **Connect** to set up the service. Use **Edit** when available to narrow the request. Read what the card will allow for future events, then choose **Allow** or **Not now**.
+  </Step>
+  <Step title="Check where events go">
+    Open **Edit bot** › **Triggers**. If the trigger shows **Goes to**, click the name to open the thread or worker that receives the events.
+  </Step>
+</Steps>
+
+## Add a Trigger by Hand
+
+In **Triggers**, click **Add by hand**. For an event trigger, choose the service and account, pick the events and places to watch, and set any filters the service offers. Click **Save**. If the panel asks for a team admin, ask one to make the change.
+
+## Pause or Change a Trigger
+
+Where a trigger has a switch, turn it off to pause it. The row shows **Paused**. Turn the switch back on to resume. Use the pencil to edit a trigger or the trash icon to remove it. If you removed it by mistake, click **Undo** while the row offers it.
+
+**Without asking** lists permissions you've given for future changes. Choose **Ask again** to require approval next time. To stop an existing trigger, pause or remove the trigger itself.
+
+## Timed Runs in Claude Code
+
+For a short check on a timer, ask Claude Code to schedule a job in the current chat. For example, “Check the build again in five minutes and tell me whether it passed.”
+
+Open **Background** to see the **Scheduled job**, its schedule, and the prompt. **Next run** appears when there's a future run time. Ask Claude to cancel a job you no longer need.
+
+<Note>
+  Scheduled jobs last only as long as the session. They stop ten minutes after the last real activity. A job already running at that point finishes first. Use an event trigger for work that needs to start when a connected service sends an event.
+</Note>

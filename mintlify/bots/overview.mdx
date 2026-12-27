@@ -1,0 +1,34 @@
+---
+title: "Bots"
+description: "Give a bot a job in a Task, then choose when to start a thread, add a worker, or create another bot."
+---
+
+A **bot** is the agent you come back to by name in a [Task](/concepts/tasks-and-workspace-folders). It has a main chat, a description you can edit, and its own list of threads. You can give it work in chat or have it start when something happens in a connected service.
+
+For example, you could keep a bot called **Review** in your project. Tell it what to look for in every review, then start a thread for each pull request. A separate **Docs** bot in the same Task can work on the release notes.
+
+## Which Chat Should I Use?
+
+| What you want to do | Where to start |
+| --- | --- |
+| Continue the conversation with Review | Open **Review** in **Bots**. |
+| Discuss one pull request separately | Choose **New thread** on Review. |
+| Have someone check the tests while Review reads the changes | Ask Review to start a worker. |
+| Give documentation its own instructions and conversations | Choose **Add a bot** in the Task. |
+
+The bot keeps its name and job across threads. The [coding agent](/agents-and-models/coding-agents) you choose in the message box runs that conversation. A bot, a thread, and a worker each have their own chat history. A new bot can use the Task's files, terminals, and artifacts, but it starts without reading the other chats. Point it to the decision or artifact it needs.
+
+<CardGroup cols={2}>
+  <Card title="Create a bot" href="/bots/create">
+    Choose a computer, send the first message, and set up the bot's profile.
+  </Card>
+  <Card title="Threads and workers" href="/bots/threads-and-workers">
+    Follow a side discussion or check work the bot handed off.
+  </Card>
+  <Card title="Triggers and schedules" href="/bots/triggers-and-schedules">
+    Start work from an event or check when a scheduled job runs.
+  </Card>
+  <Card title="Work items" href="/bots/work-items">
+    Find what the Task delivered and see what changed afterward.
+  </Card>
+</CardGroup>

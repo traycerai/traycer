@@ -1,0 +1,45 @@
+---
+title: "Create a bot"
+description: "Add a bot to a Task, choose where it works, and give it a name, description, and mascot."
+---
+
+<Steps>
+  <Step title="Open the Task">
+    In **Bots**, click **Add a bot** (+). If you're starting a new Task, you can give its first bot a job right away.
+  </Step>
+  <Step title="Choose where to work">
+    Check the computer and folders in the message box. Use **Add folder** to give the bot the project you want it to work on. Choose a coding agent and model.
+
+    Choose the computer that has your project before sending. Switching computers doesn't copy your local files.
+  </Step>
+  <Step title="Send the first message">
+    Pick a suggested job, or choose **Something else** when offered and write your own. With an empty message box, picking a suggested job can send it right away.
+
+    For a review bot, try this message.
+
+    > Review the changes in this folder against the main branch. Look for behavior changes that lack a test. Give me a short list with file names and line numbers. Leave the files unchanged.
+  </Step>
+</Steps>
+
+## Where the Bot Runs
+
+- **Your computer.** Choose the computer that has the files and tools you need. To use a second computer, [connect it as a host](/concepts/hosts/remote-hosts).
+- **A sandbox.** Choose an existing sandbox or start a new one when the picker offers it. A sandbox is a separate computer in the cloud, billed by the hour while awake. Check the size, price, and whose credits it uses before starting it.
+- **Traycer cloud.** If you can open Traycer but have no computer connected, the message box offers **Start a sandbox** and **Connect a computer**. Pick one to give the bot a computer to run on.
+
+## Edit the Profile
+
+Open the bot's **…** menu in **Bots** and choose **Edit bot**. Select **Profile** if the window has tabs.
+
+| Field | What to set |
+| --- | --- |
+| **Name** | Pick a name another active bot in this Task isn't using, such as **Review**. |
+| **Description** | Write what the bot should do across conversations. The bot reads it, and other agents see it when choosing a bot. |
+| **Mascot** | Pick a color or click **Customize** to change its look. **Random** gives you a new combination. |
+| **Privacy** | **Make private** limits the bot and its threads to you. **Share with task** lets collaborators view and clone the bot. |
+
+Click **Save**. For Review, a useful description is “Check pull requests for changes in behavior and missing tests. Explain the risk and suggest a test for each finding.” Put the pull request number in a [thread](/bots/threads-and-workers) so the description works for the next review too.
+
+<Tip>
+  A bot's profile is also where you can browse its [skills](/bots/skills). To set up work that starts on its own, open [Triggers](/bots/triggers-and-schedules).
+</Tip>
