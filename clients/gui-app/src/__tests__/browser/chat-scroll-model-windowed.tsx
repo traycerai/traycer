@@ -268,6 +268,14 @@ const SETTINGS: ChatRunSettings = {
  * next lands below it, in its own block. The host accepts its answer at once.
  */
 const QUESTION = params.get("question");
+// Question cards already register their session. Connect the list to it
+// when testing passive follow with the bots view providers.
+const LIST_HOST_ID =
+  params.has("questionSession") ||
+  params.has("passiveFollow") ||
+  params.has("proofSession")
+    ? HOST_ID
+    : null;
 
 function questionFor(requestId: string): ChatRequestInput {
   const typed = { pick: null, type: "text" as const, options: [] };
@@ -3411,11 +3419,7 @@ function WindowedFixtureBody(): ReactElement {
                     taskTitle="Chat scroll model"
                     taskId={TASK_ID}
                     epicId={EPIC_ID}
-                    hostId={
-                      params.has("passiveFollow") || params.has("proofSession")
-                        ? HOST_ID
-                        : null
-                    }
+                    hostId={LIST_HOST_ID}
                     payerHostId={null}
                     messages={messages}
                     transcriptWindow={transcriptWindow}
