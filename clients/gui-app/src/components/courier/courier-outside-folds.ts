@@ -1,3 +1,5 @@
+import { shallow } from "zustand/shallow";
+import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
 import {
   outsideArrival,
   outsidePost,
@@ -69,9 +71,26 @@ interface Inputs {
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
   readonly skeleton: TranscriptWindow["skeleton"];
+  readonly carried?: TranscriptWindow["skeleton"];
+  readonly awaitingIndex?: boolean;
   readonly opened: ReadonlySet<string>;
 }
 type Disposition = "fold" | "end" | "quiet";
+function textDisposition(
+  segment: Extract<MessageSegment, { kind: "text" }>,
+  only: boolean,
+): Disposition {
+  if (segment.connectorPost) return "fold";
+  if (segment.externalReply?.status === "refused") return "end";
+  if (isCourierPersonSend(segment))
+    return only && segment.reading === "skippable" ? "fold" : "end";
+  if (isRecoveryReply(segment)) return "end";
+  return outsideBlockDisposition(
+    { type: "text", answersEvent: courierAnsweredEvent(segment) },
+    only,
+  );
+}
+
 function disposition(segment: MessageSegment, only: boolean): Disposition {
   if (isCourierLine(segment)) return "quiet";
   switch (segment.kind) {
@@ -79,15 +98,7 @@ function disposition(segment: MessageSegment, only: boolean): Disposition {
       if (segment.feedbackDraft) return "end";
       return outsideBlockDisposition({ ...segment, type: "tool_call" }, only);
     case "text":
-      if (segment.connectorPost) return "fold";
-      if (segment.externalReply?.status === "refused") return "end";
-      if (isCourierPersonSend(segment))
-        return only && segment.reading === "skippable" ? "fold" : "end";
-      if (isRecoveryReply(segment)) return "end";
-      return outsideBlockDisposition(
-        { type: "text", answersEvent: courierAnsweredEvent(segment) },
-        only,
-      );
+      return textDisposition(segment, only);
     case "approval":
     case "interview":
     case "error":
@@ -173,6 +184,12 @@ function boundary(walk: Walk, row: TranscriptListRow): void {
   walk.order.push(row);
 }
 
+function isPerson(
+  entry: NonNullable<TranscriptWindow["skeleton"][number]>,
+): boolean {
+  return entry.role === "user" && !entry.sentByAgent && !entry.personReaction;
+}
+
 function cold(
   walk: Walk,
   row: Extract<ActivitySource, { kind: "placeholder" }>,
@@ -180,8 +197,7 @@ function cold(
 ): void {
   const entry = row.entry;
   if (!fact && walk.indexed && entry) {
-    if (entry.role === "user" && !entry.sentByAgent && !entry.personReaction)
-      return boundary(walk, row);
+    if (isPerson(entry)) return boundary(walk, row);
     walk.order.push(row);
     return;
   }
@@ -359,11 +375,19 @@ function assistant(
   }
 }
 
+function factFor(row: Loaded, input: Inputs): OutsideRow | undefined {
+  const entry = row.ordinal === null ? undefined : input.skeleton[row.ordinal];
+  if (entry?.rowId === row.model.id || entry?.rowId === row.key)
+    return entry.outside;
+  if (!input.carried?.length) return entry?.outside;
+  const at = skeletonOrdinalByRowId(input.carried).get(row.model.id);
+  return at === undefined ? undefined : input.carried[at]?.outside;
+}
+
 function visit(walk: Walk, row: TranscriptListRow, input: Inputs): void {
   if (row.kind === "fold") return boundary(walk, row);
   if (row.kind === "placeholder") return cold(walk, row, row.entry?.outside);
-  const fact =
-    row.ordinal === null ? undefined : input.skeleton[row.ordinal]?.outside;
+  const fact = factFor(row, input);
   if (row.model.role === "assistant") return assistant(walk, row, fact, input);
   if (fact?.kind === "end") return boundary(walk, row);
   if (row.model.agentSenderInfo || courierExchangeOf(row.model)) {
@@ -427,7 +451,7 @@ function linkPart(
 ): void {
   const { targets, closedOver } = output;
   const row = part.row;
-  if (!visible) {
+  if (!visible || row.kind === "placeholder") {
     closedOver.set(row.key, target.line);
     if (part.send) closedOver.set(part.send.blockId, target.line);
   }
@@ -551,9 +575,11 @@ function drawPreview(
     );
 }
 
-export function foldOutsideActivity(input: Inputs): FoldedOutsideRows {
+function classify(input: Inputs): Walk {
   const walk: Walk = {
-    indexed: input.skeleton.some((entry) => entry?.outside !== undefined),
+    indexed:
+      input.skeleton.some((entry) => entry?.outside !== undefined) ||
+      Boolean(input.carried?.some((entry) => entry?.outside !== undefined)),
     pieces: new Map(),
     index: deliveries(),
     order: [],
@@ -563,18 +589,143 @@ export function foldOutsideActivity(input: Inputs): FoldedOutsideRows {
     uncertain: false,
   };
   for (const row of input.rows) visit(walk, row, input);
-  const rows: TranscriptListRow[] = [];
-  const targets = new Map<string, ActivityTarget>();
-  const closedOver = new Map<string, string>();
+  if (input.awaitingIndex && !input.carried?.length) {
+    for (const item of walk.order) if (!("kind" in item)) item.complete = false;
+  }
+  return walk;
+}
+
+interface CachedInterval {
+  readonly interval: Interval;
+  readonly line: ActivityLine;
+  readonly output: Output;
+  readonly opened: readonly string[];
+}
+
+function sameDelivery(id: string, before: Delivery, now: Delivery): boolean {
+  return (
+    before.posted.has(id) === now.posted.has(id) &&
+    before.checking.has(id) === now.checking.has(id) &&
+    before.failed.has(id) === now.failed.has(id)
+  );
+}
+
+function samePart(
+  a: OutsidePart,
+  b: OutsidePart,
+  before: Delivery,
+  now: Delivery,
+): boolean {
+  if (
+    a.row.key !== b.row.key ||
+    a.at !== b.at ||
+    a.answers !== b.answers ||
+    !isTranscriptListRowUnchanged(a.row, b.row)
+  )
+    return false;
+  if (!shallow(a.post, b.post) || !shallow(a.arrival, b.arrival)) return false;
+  if (a.arrival && !sameDelivery(a.arrival.messageId, before, now))
+    return false;
+  return (
+    a.answers === undefined ||
+    shallow(before.arrivals.get(a.answers), now.arrivals.get(a.answers))
+  );
+}
+
+function reuseInterval(
+  item: Interval,
+  previous: CachedInterval | undefined,
+  before: Delivery,
+  now: Delivery,
+): boolean {
+  if (
+    !previous ||
+    previous.interval.complete !== item.complete ||
+    previous.interval.parts.length !== item.parts.length
+  )
+    return false;
+  return item.parts.every((p, i) =>
+    samePart(previous.interval.parts[i], p, before, now),
+  );
+}
+
+function newOutput(): Output {
+  return { rows: [], targets: new Map(), closedOver: new Map() };
+}
+
+function appendInterval(output: Output, drawn: Output): void {
+  for (const row of drawn.rows) output.rows.push(row);
+  for (const [id, target] of drawn.targets)
+    if (!output.targets.has(id)) output.targets.set(id, target);
+  for (const [key, id] of drawn.closedOver) output.closedOver.set(key, id);
+}
+
+interface Projection {
+  readonly input: Inputs;
+  readonly walk: Walk;
+  readonly intervals: ReadonlyMap<string, CachedInterval>;
+  readonly result: FoldedOutsideRows;
+}
+
+function sameSources(input: Inputs, before: Inputs): boolean {
+  return (
+    before.rows === input.rows &&
+    before.skeleton === input.skeleton &&
+    before.carried === input.carried &&
+    before.awaitingIndex === input.awaitingIndex &&
+    before.turnEvents === input.turnEvents
+  );
+}
+
+function project(input: Inputs, prior: Projection | null): Projection {
+  const same = prior && sameSources(input, prior.input);
+  if (same && shallow(prior.input.opened, input.opened)) return prior;
+  const walk = same ? prior.walk : classify(input);
+  const output = newOutput();
   const lines = new Map<string, ActivityLine>();
+  const intervals = new Map<string, CachedInterval>();
   for (const item of walk.order) {
     if ("kind" in item) {
-      rows.push(item);
+      output.rows.push(item);
       continue;
     }
-    const line = activityLine(item, walk.index);
-    lines.set(line.id, line);
-    materialize(line, input.opened, { rows, targets, closedOver }, item.parts);
+    const previous = prior?.intervals.get(item.id);
+    const reusable =
+      previous &&
+      prior &&
+      (same || reuseInterval(item, previous, prior.walk.index, walk.index));
+    const line = reusable ? previous.line : activityLine(item, walk.index);
+    const opened = [...input.opened].filter(
+      (key) => key === item.id || key.startsWith(item.id + ":"),
+    );
+    let drawn = previous?.output;
+    if (!drawn || !reusable || !shallow(opened, previous.opened)) {
+      drawn = newOutput();
+      materialize(line, input.opened, drawn, item.parts);
+    }
+    intervals.set(item.id, { interval: item, line, output: drawn, opened });
+    lines.set(item.id, line);
+    appendInterval(output, drawn);
   }
-  return { rows, pieces: walk.pieces, targets, closedOver, lines };
+  return {
+    input,
+    walk,
+    intervals,
+    result: { ...output, pieces: walk.pieces, lines },
+  };
+}
+
+export function foldOutsideActivity(input: Inputs): FoldedOutsideRows {
+  return project(input, null).result;
+}
+
+/** One previous projection per reader. Nothing in the cache owns session lifetime. */
+export function createActivityProjection(): (
+  input: Inputs,
+) => FoldedOutsideRows {
+  let previous: Projection | null = null;
+  return (input) => {
+    previous = project(input, previous);
+    return previous.result;
+  };
 }

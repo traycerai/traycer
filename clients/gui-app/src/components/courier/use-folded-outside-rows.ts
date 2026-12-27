@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import {
-  foldOutsideActivity,
+  createActivityProjection,
   type FoldedOutsideRows,
 } from "./courier-outside-folds";
 import type { OutsideTurnEvents } from "./outside-events";
@@ -15,17 +15,30 @@ export function useFoldedOutsideRows(input: {
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
   readonly skeleton: TranscriptWindow["skeleton"] | undefined;
+  readonly carried?: TranscriptWindow["skeleton"];
+  readonly awaitingIndex?: boolean;
   readonly openStore: StoreApi<ActivityGroupOpenState>;
 }): FoldedOutsideRows {
-  const { enabled, rows, turnEvents, skeleton, openStore } = input;
+  const {
+    enabled,
+    rows,
+    turnEvents,
+    skeleton,
+    openStore,
+    carried,
+    awaitingIndex,
+  } = input;
+  const project = useMemo(() => createActivityProjection(), []);
   const opened = useOpenActivity(openStore);
   return useMemo(
     () =>
       enabled
-        ? foldOutsideActivity({
+        ? project({
             rows,
             turnEvents,
             skeleton: skeleton ?? [],
+            carried,
+            awaitingIndex,
             opened: new Set(opened),
           })
         : {
@@ -35,6 +48,15 @@ export function useFoldedOutsideRows(input: {
             targets: new Map(),
             lines: new Map(),
           },
-    [enabled, rows, turnEvents, skeleton, opened],
+    [
+      enabled,
+      rows,
+      turnEvents,
+      skeleton,
+      opened,
+      project,
+      carried,
+      awaitingIndex,
+    ],
   );
 }

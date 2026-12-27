@@ -3396,6 +3396,21 @@ function legacyRowAnchorFor(
   return contextByTurnKey.get(turnKey)?.legacyRowAnchorAt ?? null;
 }
 
+function firstInput(timing: TurnLifecycleTiming | null): string | null {
+  return timing?.first ?? null;
+}
+
+function inputSignature(
+  first: string | null,
+  users: ReadonlyMap<string, OpenUserMessage>,
+): string {
+  if (!first) return "";
+  const message = users.get(first)?.message;
+  if (!message || message.kind !== "external" || message.webhook?.test)
+    return "";
+  return first;
+}
+
 function renderPersistedAssistantMessageTurn(
   args: PersistedAssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
@@ -3454,9 +3469,7 @@ function renderPersistedAssistantMessageTurn(
     completionToken,
     String(retryTurnEnded),
     timing.cacheToken,
-    lifecycleTiming?.first,
-    lifecycleTiming?.first &&
-      args.userMessagesById.get(lifecycleTiming.first)?.message.kind,
+    inputSignature(firstInput(lifecycleTiming), args.userMessagesById),
     runState ?? "none",
     String(timing.rowAnchorAt),
     String(timing.elapsedStartedAt),
@@ -3478,7 +3491,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
-    first: lifecycleTiming?.first ?? null,
+    first: firstInput(lifecycleTiming),
     acc,
     turnKey,
     checkpointView,

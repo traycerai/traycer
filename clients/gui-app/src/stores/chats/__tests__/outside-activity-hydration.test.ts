@@ -258,8 +258,6 @@ describe("outside activity in a long indexed transcript", () => {
     );
 
     const latePostEntry = skeleton[latePostOrdinal];
-    if (latePostEntry === undefined)
-      throw new Error("Expected indexed late post");
     const checking = latePostEntry.outside;
     expect(checking).toEqual(latePost);
     if (latePost.kind !== "work") throw new Error("Expected the checking post");
