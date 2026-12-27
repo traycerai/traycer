@@ -1,5 +1,5 @@
 import { installFrameReader } from "./support/painted-frames";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
 
@@ -904,6 +904,28 @@ test.describe("answer field stays in view while the chat grows", () => {
   });
 });
 
+// A bare scrollTop write can be corrected while the transcript follows
+// its tail. Wheel over the transcript so it observes the reader leaving.
+async function wheelTranscript(page: Page, delta: number) {
+  await page.mouse.move(400, 300);
+  await page.mouse.wheel(0, delta);
+}
+
+async function showTopEdge(page: Page, target: Locator, pixels: number) {
+  await settle(page, 4);
+  const delta = await target.evaluate((node, visible) => {
+    const scroll = node.closest('[data-testid="chat-messages-scroll"]');
+    if (!scroll) throw new Error("missing chat scroll area");
+    return (
+      node.getBoundingClientRect().top -
+      scroll.getBoundingClientRect().bottom +
+      visible
+    );
+  }, pixels);
+  await wheelTranscript(page, delta);
+  await settle(page, 4);
+}
+
 test.describe("numbered question rows", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -991,14 +1013,10 @@ test.describe("numbered question rows", () => {
     await ask(page, "q1");
     const pick = page.getByRole("button", { name: "Option A" });
     await pick.focus();
-    await page.locator(SCROLL).evaluate((node) => {
-      node.scrollTop = 0;
-    });
+    await wheelTranscript(page, -900);
     await expect(pick).not.toBeInViewport();
     await page.keyboard.press("1");
-    await page.locator(SCROLL).evaluate((node) => {
-      node.scrollTop = node.scrollHeight;
-    });
+    await wheelTranscript(page, 1800);
     await expect(pick).toBeInViewport();
     await expect(pick).toHaveAttribute("aria-pressed", "false");
   });
@@ -1015,13 +1033,8 @@ test.describe("when a card leaves the transcript viewport", () => {
   }) => {
     await ask(page, "q2");
     const cards = page.locator("[data-request-card]");
-    await page.locator(SCROLL).evaluate((node) => {
-      const last = node.querySelectorAll("[data-request-card]")[1];
-      node.scrollTop +=
-        last.getBoundingClientRect().top -
-        node.getBoundingClientRect().bottom +
-        8;
-    });
+    await showTopEdge(page, cards.last(), 8);
+    await expect(cards.last()).toBeInViewport();
     await expect(
       cards.last().getByRole("button", { name: "Option B" }),
     ).not.toBeInViewport();
@@ -1054,15 +1067,11 @@ test.describe("when a card leaves the transcript viewport", () => {
   test("a click still sends if the question scrolls out during its highlight", async ({
     page,
   }) => {
-    const scroll = page.locator(SCROLL);
     await page.getByRole("button", { name: "Option B" }).click();
-    await scroll.evaluate((node) => {
-      node.scrollTop = 0;
-    });
+    await wheelTranscript(page, -900);
     await nextFrames(page, 20);
-    await scroll.evaluate((node) => {
-      node.scrollTop = node.scrollHeight;
-    });
+    await expect(page.locator("[data-request-card]")).not.toBeInViewport();
+    await wheelTranscript(page, 1800);
     await expect(page.locator("[data-request-card]")).toHaveAttribute(
       "data-settled",
       "",
@@ -1075,16 +1084,7 @@ test.describe("when a card leaves the transcript viewport", () => {
     await ask(page, "q2");
     const cards = page.locator("[data-request-card]");
     const second = cards.last().getByRole("button", { name: "Option B" });
-    await second.evaluate((row) => {
-      const scroll = row.closest<HTMLElement>(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      if (!scroll) throw new Error("missing chat scroll area");
-      scroll.scrollTop +=
-        row.getBoundingClientRect().top -
-        scroll.getBoundingClientRect().bottom +
-        2;
-    });
+    await showTopEdge(page, second, 2);
     await expect(second).toBeInViewport();
     await expect(
       cards.last().getByText("Option B", { exact: true }),
