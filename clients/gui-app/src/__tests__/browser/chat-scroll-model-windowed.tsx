@@ -2218,6 +2218,7 @@ function noMessageActions(): null {
 
 function editLastMessage(
   message: ChatMessage,
+  isActive: boolean,
   closeEditor: () => void,
 ): ChatMessageActions | null {
   if (message.persistentMessageId !== `message-${String(TURNS * 2 - 2)}`) {
@@ -2230,7 +2231,7 @@ function editLastMessage(
     enabled: true,
     confirmingDelete: false,
     editing: {
-      isActive: false,
+      isActive,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2730,7 +2731,9 @@ function fixtureRenderedRowIsCurrent(
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
-  const [editLastOpen, setEditLastOpen] = useState(EDIT_LAST);
+  const [editLast, setEditLast] = useState<"active" | "inactive" | null>(
+    EDIT_LAST ? "inactive" : null,
+  );
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
@@ -3251,6 +3254,7 @@ function WindowedFixtureBody(): ReactElement {
         });
       },
       mountNow: (): void => setBlank(false),
+      openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
       sendToPerson: (text: string): void => host.appendToolTurn(text),
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
@@ -3340,10 +3344,12 @@ function WindowedFixtureBody(): ReactElement {
                     coldRewrittenMessageIds={state.coldRewrittenMessageIds}
                     backgroundItems={state.backgroundItems}
                     getMessageActions={
-                      editLastOpen
+                      editLast !== null
                         ? (message) =>
-                            editLastMessage(message, () =>
-                              setEditLastOpen(false),
+                            editLastMessage(
+                              message,
+                              editLast === "active",
+                              () => setEditLast(null),
                             )
                         : noMessageActions
                     }
