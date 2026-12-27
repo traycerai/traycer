@@ -317,7 +317,9 @@ export interface TranscriptWindow {
    */
   readonly focused: FocusedIndexIdentity | null;
   /** Background delivery evidence is valid only for the matching row and digest. */
-  readonly activityReplies?: ReadonlyMap<string, ActivityReply> | undefined;
+  readonly activityReplies?:
+    | Pick<ReadonlyMap<string, ActivityReply>, "get">
+    | undefined;
   /** Which view opens folded activity from an index that describes it. */
   readonly outsideView?: "worker" | "focused" | undefined;
   /** A named, empty Focused reply between the auxiliary snapshot and its class update. */

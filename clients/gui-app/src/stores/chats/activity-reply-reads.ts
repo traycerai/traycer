@@ -68,6 +68,8 @@ function deliveries(
  * Share the search across mounted headers and tabs on this transcript. */
 export function activityReplyReads(read: () => void) {
   const readers = new Set<{ after: number }>();
+  const facts = new Map<string, ActivityReply>();
+  const arrivalIds = new WeakMap<TranscriptWindow["skeleton"], Set<string>>();
   const asked = new Map<string, string>();
   const answered = new Map<string, string>();
   let index: TranscriptWindow["skeleton"] | null = null;
@@ -155,12 +157,37 @@ export function activityReplyReads(read: () => void) {
     return cursor === start ? null : { fromOrdinal: start, toOrdinal: cursor };
   }
 
+  // An estimate may fit the budget while the actual encoded page does not.
+  // Only positive progress proves the remaining rows were never attempted.
+  function resumeShortPage(
+    window: TranscriptWindow,
+    range: OpenChatRangeResponse,
+    end: number,
+  ): void {
+    const at = range.truncatedAtOrdinal;
+    if (
+      at === undefined ||
+      !range.rowIds.length ||
+      at !== range.fromOrdinal + range.rowIds.length ||
+      at >= end
+    )
+      return;
+    for (let i = at; i < end; i++) {
+      const entry = window.skeleton[i];
+      if (entry && asked.get(entry.rowId) === entry.bodyDigest)
+        asked.delete(entry.rowId);
+    }
+    cursor = Math.min(cursor, at);
+  }
+
   function accept(
     window: TranscriptWindow,
     range: OpenChatRangeResponse,
     chatId: string,
+    end: number,
   ): TranscriptWindow {
     if (window.invalidated || window.epoch !== range.epoch) return window;
+    resumeShortPage(window, range, end);
     const targets = new Map<string, string | undefined>();
     for (const [offset, id] of range.rowIds.entries()) {
       const entry = window.skeleton[range.fromOrdinal + offset];
@@ -177,12 +204,43 @@ export function activityReplyReads(read: () => void) {
     }
     const replies = deliveries(chatId, range, targets);
     if (!replies.size) return window;
-    const activityReplies = new Map(window.activityReplies);
+    return publishCredits(window, replies);
+  }
+
+  // A mixed post may name a plain input or a message in another chat. Such
+  // replies cannot change a line here. Build the lookup only on the first
+  // actual post for this index, never on a token or for an ordinary chat.
+  function publishCredits(
+    window: TranscriptWindow,
+    replies: ReadonlyMap<string, Credit[]>,
+  ): TranscriptWindow {
+    let arrivals = arrivalIds.get(window.skeleton);
+    if (!arrivals) {
+      arrivals = new Set<string>();
+      for (const entry of window.skeleton) {
+        const fact = entry?.outside;
+        if (fact?.kind === "arrival") arrivals.add(fact.messageId);
+      }
+      arrivalIds.set(window.skeleton, arrivals);
+    }
+    let changed = false;
     for (const [id, credits] of replies) {
       const bodyDigest = answered.get(id);
-      if (bodyDigest) activityReplies.set(id, { bodyDigest, credits });
+      if (
+        !bodyDigest ||
+        !credits.some(
+          (post) => post.answers !== undefined && arrivals.has(post.answers),
+        )
+      )
+        continue;
+      facts.set(id, { bodyDigest, credits });
+      changed = true;
     }
-    return { ...window, activityReplies };
+    // Readers get a new lookup identity only for a relevant change. Only the
+    // search owns the table and a lookup still requires the row's digest.
+    return changed
+      ? { ...window, activityReplies: { get: (id) => facts.get(id) } }
+      : window;
   }
 
   return { watch, schedule, next, accept };

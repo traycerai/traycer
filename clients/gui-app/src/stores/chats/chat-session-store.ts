@@ -11796,14 +11796,20 @@ function buildChatSessionStore(
       mark: HydrationRequestMark | undefined,
       current: OpenChatRangeResponse,
     ): boolean => {
-      if (!mark?.backgroundAnswer) return false;
+      // Promotion changes who needs the body, not the search that asked
+      // for it. Keep its credits even when normal eviction drops the page.
+      if (!mark?.backgroundAnswer && !mark?.wait?.backgroundAnswer)
+        return false;
       const previous = get().transcriptWindow;
       const transcriptWindow = replyReads.accept(
         previous,
         current,
         options.chatId,
+        mark.wait?.range.toOrdinal ??
+          current.fromOrdinal + current.rowIds.length,
       );
       if (transcriptWindow !== previous) set({ transcriptWindow });
+      if (!mark.backgroundAnswer) return false;
       retireObservedTurnWrites();
       settleRangeRecordCache(
         rangeRecordCache.settle(get().transcriptWindow.records),

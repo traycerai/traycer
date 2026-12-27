@@ -1,3 +1,16 @@
+import {
+  outsideRow,
+  priya,
+  turn,
+  posted,
+  reply,
+  drawWorker,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  createActivityProjection,
+  foldOutsideActivity,
+} from "@/components/courier/courier-outside-folds";
+import { evictTranscriptWindowToBudget } from "@/stores/chats/transcript-window";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { activityReplyReads } from "@/stores/chats/activity-reply-reads";
 import { MAX_HISTORY_READ_ROWS } from "@/stores/chats/transcript-window";
@@ -13,7 +26,10 @@ import {
 } from "@/stores/chats/chat-session-store";
 import { jumpLandingPlace } from "@/components/chat/chat-messages-scroll-helpers";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
-import type { TranscriptIndex } from "@/stores/chats/transcript-window";
+import type {
+  TranscriptIndex,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import {
   holdsFirstScreen,
   useFirstScreenLoaded,
@@ -31,9 +47,15 @@ import {
   answerAsk,
   askAt,
   chatOf,
+  hostChat,
   snapshotOf,
 } from "./focused-exchange-chat-fixtures";
-import { hostAnswer, hostSkeleton } from "./held-records-host-fixture";
+import {
+  CHAT_ID,
+  hostAnswer,
+  hostSkeleton,
+  userMessage,
+} from "./held-records-host-fixture";
 import { emitOpeningText } from "./opening-text-frames";
 
 const handles: ChatSessionStoreHandle[] = [];
@@ -50,11 +72,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function postedPair() {
+  return [
+    outsideRow(priya("u-0", 0)),
+    outsideRow(priya("u-1", 1)),
+    ...[2, 3].map((i) =>
+      turn("t-" + String(i), i, [
+        posted("post", i, "u-" + String(i - 2)),
+        reply("send", i, null),
+      ]),
+    ),
+  ];
+}
+
 function coldChat(
   index: TranscriptIndex,
   kind: "agent" | "bot",
   minor: number,
-  mixed: readonly number[] | number | null,
+  mixed: readonly number[] | number | "posts" | null,
 ) {
   const session = fakeStreams(true, minor);
   const handle = createChatSessionStore({
@@ -68,9 +103,20 @@ function coldChat(
   const stream = streamAt(session, 0);
   connect(stream);
   const size = typeof mixed === "number" ? mixed + 21 : 80;
-  const base = chatOf(size, () => false);
+  const base =
+    mixed === "posts"
+      ? hostChat(
+          [
+            ...postedPair(),
+            ...Array.from({ length: size - 4 }, (_, i) =>
+              userMessage("u-" + String(i + 4), i + 4),
+            ),
+          ],
+          () => false,
+        )
+      : chatOf(size, () => false);
   const entries = base.entries.map((entry, ordinal): RowSkeletonEntry => {
-    if (minor < current || mixed === null) return entry;
+    if (minor < current || mixed === null || mixed === "posts") return entry;
     if (
       typeof mixed === "number"
         ? ordinal > 0 && ordinal <= mixed
@@ -188,6 +234,26 @@ function coldChat(
           },
         }),
       );
+    },
+    refused: () => {
+      const request = askAt(stream, -1);
+      callbacks.onRange(
+        hostAnswer(
+          chatOf(size, () => false),
+          request,
+          request.epoch - 1,
+        ),
+      );
+    },
+    shortAnswer: () => {
+      const request = askAt(stream, -1);
+      const reply = hostAnswer(
+        chat,
+        { ...request, maxBytes: 1 },
+        request.epoch,
+      );
+      expect(reply.range.truncatedAtOrdinal).toBe(request.fromOrdinal + 1);
+      callbacks.onRange(reply);
     },
     unavailable: () => {
       const request = askAt(stream, -1);
@@ -901,3 +967,168 @@ it("does not retry unavailable or timed-out rows on remount", () => {
   expect(chat.asked()).toHaveLength(3);
   remount();
 });
+
+function indexRows(skeleton: TranscriptWindow["skeleton"]) {
+  return skeleton.flatMap((entry, ordinal) =>
+    entry
+      ? [
+          {
+            kind: "placeholder" as const,
+            entry,
+            key: entry.rowId,
+            ordinal,
+            provenance: "index" as const,
+          },
+        ]
+      : [],
+  );
+}
+
+const answerCases = [false, true].flatMap((raised) =>
+  ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
+    ["mounted", "unmounted", "evicted"].map((mount) => ({
+      raised,
+      outcome,
+      mount,
+    })),
+  ),
+);
+it.each(answerCases)(
+  "keeps delivery credit on $outcome when $mount (raised $raised)",
+  ({ raised, outcome, mount }) => {
+    const chat = coldChat("focused", "bot", current, "posts");
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+    const watch = () => chat.state().watchActivityReplies(0);
+    let release = watch();
+    vi.advanceTimersByTime(100);
+    expect(chat.asked()).toEqual([[2, 3]]);
+    const drop = raised
+      ? chat.state().holdTranscriptOrdinal(outcome === "cut" ? 2 : 3)
+      : null;
+    if (mount === "unmounted") release();
+    if (outcome === "complete") chat.serve();
+    if (outcome === "cut") chat.shortAnswer();
+    drop?.();
+    if (outcome === "refused") chat.refused();
+    if (outcome === "unavailable") chat.unavailable();
+    const retry = outcome !== "complete" && outcome !== "cut";
+    if (retry) {
+      chat.reconnect();
+      chat.chunk(0, 80);
+    }
+    if (mount === "unmounted") release = watch();
+    vi.advanceTimersByTime(100);
+    if (outcome !== "complete") {
+      expect(chat.asked().slice(1)).toEqual([retry ? [2, 3] : [3, 3]]);
+      chat.serve();
+    }
+    const evict = () =>
+      chat.store.setState(({ transcriptWindow }) => ({
+        transcriptWindow: evictTranscriptWindowToBudget(
+          transcriptWindow,
+          0,
+          null,
+          [],
+        ),
+      }));
+    if (mount === "evicted") {
+      release();
+      evict();
+      expect(chat.state().transcriptWindow.records.messages.size).toBe(20);
+      release = watch();
+      vi.advanceTimersByTime(100);
+    }
+    const { skeleton, activityReplies } = chat.state().transcriptWindow;
+    const cold = foldOutsideActivity({
+      skeleton,
+      activityReplies,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    const [line] = cold.lines.values();
+    const [fresh] = drawWorker(postedPair(), []).lines.values();
+    expect(fresh.answered).toBe(2);
+    expect(line.answered).toBe(fresh.answered);
+    expect(chat.asked()).toHaveLength(outcome === "complete" ? 1 : 2);
+    release();
+  },
+);
+
+it.each([64, 128, 256])(
+  "only revisits gaps when a delivery answers the line across %i pages",
+  (count) => {
+    const chat = coldChat("focused", "bot", current, []);
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+    const host = hostChat(
+      [
+        outsideRow(priya("arrival", 0)),
+        ...Array.from({ length: count }, (_, i) => [
+          userMessage("person-" + String(i), 2 * i + 1),
+          turn("t-" + String(i), 2 * i + 2, [
+            posted(
+              "post",
+              2 * i + 2,
+              i === count - 1 ? "arrival" : "unrelated-" + String(i),
+            ),
+            reply("send", 2 * i + 2, null),
+          ]),
+        ]).flat(),
+      ],
+      () => false,
+    );
+    const skeleton = host.entries;
+    let window: TranscriptWindow = {
+      ...chat.state().transcriptWindow,
+      skeleton,
+      rowCount: skeleton.length,
+      spans: [],
+    };
+    const search = activityReplyReads(() => undefined);
+    const release = search.watch(0);
+    const project = createActivityProjection();
+    const input = {
+      skeleton,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    let currentDraw = project(input);
+    let reads = 0;
+    let publications = 0;
+    for (let i = 0; i < count; i++) {
+      const gap = search.next(window, 1);
+      if (!gap) throw new Error("Expected another gap");
+      const request = {
+        requestId: String(i),
+        epoch: window.epoch,
+        fromOrdinal: gap.fromOrdinal,
+        toOrdinal: gap.toOrdinal - 1,
+        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+      };
+      const answer = hostAnswer(host, request, window.epoch);
+      const next = search.accept(window, answer.range, CHAT_ID, gap.toOrdinal);
+      if (
+        next.activityReplies !== window.activityReplies &&
+        next.activityReplies
+      ) {
+        publications++;
+        const spy = vi.spyOn(next.activityReplies, "get");
+        currentDraw = project({
+          ...input,
+          activityReplies: next.activityReplies,
+        });
+        reads += spy.mock.calls.length;
+        spy.mockRestore();
+      }
+      window = next;
+    }
+    const [line] = currentDraw.lines.values();
+    expect(line.answered).toBe(1);
+    expect(reads).toBe(count);
+    expect(publications).toBe(1);
+    release();
+  },
+);
