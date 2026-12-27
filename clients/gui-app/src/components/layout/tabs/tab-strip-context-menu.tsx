@@ -265,6 +265,7 @@ interface EpicTabMenuItemsProps {
 function EpicTabMenuHeader(
   props: EpicTabMenuItemsProps & { readonly children?: ReactNode },
 ): ReactNode {
+  if (!props.canEditTitle && props.children === undefined) return null;
   return (
     <>
       {props.canEditTitle ? (

@@ -935,6 +935,14 @@ describe("useTabStripController", () => {
         expect(queryClient.isFetching()).toBe(0);
       });
       expect(screen.queryByTestId(`tab-pin-history-${epicId}`)).toBeNull();
+      const separator = '[data-slot="context-menu-separator"]';
+      expect(
+        screen
+          .getByRole("menu")
+          .querySelector(
+            `:scope > ${separator}:first-child, ${separator} + ${separator}`,
+          ),
+      ).toBeNull();
     },
   );
 
