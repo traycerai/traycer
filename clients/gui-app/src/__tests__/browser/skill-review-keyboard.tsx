@@ -33,8 +33,8 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * Three changes wait, listed newest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
- * is accepted only through "Replace & approve". `bravo`'s would give it to
- * everyone. The store settles whatever it is asked to.
+ * is accepted only through "Replace & approve". `alpha`'s names nobody it is
+ * for, and `bravo`'s would give the skill to everyone. The store settles whatever it is asked to.
  *
  * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets
  * it", with two bots to narrow it to. After the window event `hold-writes`, a
@@ -83,7 +83,7 @@ interface Waiting {
 }
 
 const WAITING: readonly Waiting[] = [
-  { name: "alpha", minutesAgo: 10, source: null, places: PLACES },
+  { name: "alpha", minutesAgo: 10, source: null, places: [] },
   {
     name: "bravo",
     minutesAgo: 20,

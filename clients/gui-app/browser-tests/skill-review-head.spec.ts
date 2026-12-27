@@ -56,7 +56,8 @@ for (const { width, name, says } of [
 test("keeps its arrows and what is under it in place from one change to the next at a phone's width", async ({
   page,
 }) => {
-  await openReview(page, 400, "bravo");
+  // The first says nothing of who gets it, and the next has a chip for it.
+  await openReview(page, 400, "alpha");
   const next = page.getByRole("button", { name: "Next change" });
   const files = page.getByText("SKILL.md", { exact: true });
   const places = async (name: string) => {
@@ -66,9 +67,9 @@ test("keeps its arrows and what is under it in place from one change to the next
     const head = page.getByRole("heading", { name }).locator("..");
     return { next: await boxOf(next), headHeight: (await boxOf(head)).height };
   };
-  const first = await places("bravo");
+  const first = await places("alpha");
 
   await next.click();
 
-  expect(await places("imported-notes")).toEqual(first);
+  expect(await places("bravo")).toEqual(first);
 });
