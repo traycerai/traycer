@@ -55,6 +55,7 @@ export function ListeningLevelSelect(props: {
   // Holds the level being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<PlaceLevel>();
   const [open, setOpen] = useState(false);
+  const [prepared, setPrepared] = useState(false);
   const saving = slot.holder !== null;
   // Shut for good, so that it does not open by itself once the lock lifts.
   if (props.locked && open) setOpen(false);
@@ -68,6 +69,12 @@ export function ListeningLevelSelect(props: {
     ? ["everything", "mentions", ...(canTurnOff ? ["off" as const] : [])]
     : props.offered.filter((choice) => choice !== "off" || canTurnOff);
   const choices = levelChoices(offered, row.level);
+  function restricted(choice: PlaceLevel): boolean {
+    return mentionsOnly && choice !== "mentions" && choice !== "off";
+  }
+  // Closed menus mount a detached option tree per channel. Only a restricted
+  // level needs its rich explanation portalled from the selected option.
+  const prepare = () => setPrepared(true);
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -84,7 +91,10 @@ export function ListeningLevelSelect(props: {
         value={level}
         open={open}
         disabled={props.locked}
-        onOpenChange={(next) => setOpen(next && !saving)}
+        onOpenChange={(next) => {
+          if (next) prepare();
+          setOpen(next && !saving);
+        }}
         onValueChange={pick}
       >
         <SelectTrigger
@@ -93,30 +103,35 @@ export function ListeningLevelSelect(props: {
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
+          onFocus={prepare}
+          onPointerEnter={prepare}
+          onPointerDown={prepare}
           onKeyDown={ignoreTypedLetter}
         >
           <SelectValue>
-            {level === "off"
+            {!restricted(level)
               ? levelLabel(props.provider, row, level)
               : undefined}
           </SelectValue>
         </SelectTrigger>
-        <SelectContent align="end">
-          {choices.map((choice) =>
-            mentionsOnly && choice !== "mentions" && choice !== "off" ? (
-              <SelectItem key={choice} value={choice} align="start" disabled>
-                <span className="flex flex-col">
+        {prepared || restricted(level) ? (
+          <SelectContent align="end">
+            {choices.map((choice) =>
+              restricted(choice) ? (
+                <SelectItem key={choice} value={choice} align="start" disabled>
+                  <span className="flex flex-col">
+                    {levelLabel(props.provider, row, choice)}
+                    <span className="text-ui-xs">Not allowed by Discord</span>
+                  </span>
+                </SelectItem>
+              ) : (
+                <SelectItem key={choice} value={choice}>
                   {levelLabel(props.provider, row, choice)}
-                  <span className="text-ui-xs">Not allowed by Discord</span>
-                </span>
-              </SelectItem>
-            ) : (
-              <SelectItem key={choice} value={choice}>
-                {levelLabel(props.provider, row, choice)}
-              </SelectItem>
-            ),
-          )}
-        </SelectContent>
+                </SelectItem>
+              ),
+            )}
+          </SelectContent>
+        ) : null}
       </Select>
       {save.isError && !saving && save.variables !== row.level ? (
         <p role="alert" className="basis-full text-ui-xs text-destructive">

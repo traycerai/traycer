@@ -56,6 +56,7 @@ import {
   openInBotsPane,
   openInSidePane,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import * as select from "@/components/ui/select";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 const shared = vi.hoisted(() => ({
@@ -932,6 +933,28 @@ describe("every channel and thread", () => {
       .queryAllByRole("heading", { level: 3 })
       .map((heading) => heading.textContent);
   }
+
+  it("prepares choices only for the channel the viewer reaches", async () => {
+    const items = vi.spyOn(select, "SelectItem");
+    onTestFinished(() => {
+      items.mockRestore();
+    });
+    const user = setupConnectorUser();
+    await showPlaces(user, TEAM_PLACES);
+    const trigger = levelOf("#random");
+    expect(trigger.textContent).toBe("Mentions");
+    expect(
+      items.mock.calls.filter(([props]) => props.value === "mentions"),
+    ).toHaveLength(0);
+    await user.hover(trigger);
+    expect(
+      items.mock.calls.filter(([props]) => props.value === "mentions"),
+    ).toHaveLength(1);
+    await user.click(trigger);
+    expect(document.activeElement).toBe(
+      screen.getByRole("option", { name: "Mentions" }),
+    );
+  });
 
   it("lists a team's channels under its name, the teams by name", async () => {
     const user = setupConnectorUser();

@@ -1625,31 +1625,40 @@ describe("what a bot hears in its servers", () => {
     }
   });
 
-  it("keeps Everything in sight, off, where Discord allows mentions only", async () => {
-    const { discord, server } = discordWith(
-      [discordServer("1", "Alpha", [botThere({})])],
-      [],
-    );
-    discord.list = { ...discord.list, readsAllMessages: false };
-    server.state.places = placesPage({
-      places: [placeRow({ place: "C1", name: "general" })],
-      levels: { place: ["mentions"], thread: ["mentions"] },
-    });
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    await user.click(
-      await screen.findByRole("button", { name: "Discord settings" }),
-    );
+  it.each(["mentions", "everything"] as const)(
+    "keeps Everything visible and disabled when Discord allows mentions only (current level %s)",
+    async (level) => {
+      const { discord, server } = discordWith(
+        [discordServer("1", "Alpha", [botThere({})])],
+        [],
+      );
+      discord.list = { ...discord.list, readsAllMessages: false };
+      server.state.places = placesPage({
+        places: [placeRow({ place: "C1", name: "general", level })],
+        levels: { place: ["mentions"], thread: ["mentions"] },
+      });
+      const user = userEvent.setup();
+      mount(server, EDITABLE);
+      await user.click(
+        await screen.findByRole("button", { name: "Discord settings" }),
+      );
 
-    await user.click(
-      await screen.findByRole("combobox", { name: /What it hears in/ }),
-    );
+      const trigger = await screen.findByRole("combobox", {
+        name: /What it hears in/,
+      });
+      expect(trigger.textContent).toBe(
+        level === "everything"
+          ? "EverythingNot allowed by Discord"
+          : "Mentions",
+      );
+      await user.click(trigger);
 
-    const option = await screen.findByRole("option", {
-      name: /Everything.*Not allowed by Discord/,
-    });
-    expect(option.getAttribute("aria-disabled")).toBe("true");
-  });
+      const option = await screen.findByRole("option", {
+        name: /Everything.*Not allowed by Discord/,
+      });
+      expect(option.getAttribute("aria-disabled")).toBe("true");
+    },
+  );
 
   it("opens for somebody who asks for it while the row is already there", async () => {
     const { server } = discordWith(
