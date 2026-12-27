@@ -43,8 +43,12 @@ import {
   useOpenPlaceActivityTab,
 } from "./outside-activity-tab";
 
+function isFailure(count: string): boolean {
+  return count === "Not sent" || count.endsWith(" not sent");
+}
+
 function phoneCountOrder(count: string): string {
-  if (count.endsWith("not sent")) return "@max-md/activity:order-first";
+  if (isFailure(count)) return "@max-md/activity:order-first";
   if (count.endsWith("in progress")) return "@max-md/activity:order-1";
   if (count.endsWith("answered") || count.endsWith("resolved"))
     return "@max-md/activity:order-2";
@@ -82,8 +86,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
           </span>
           <span className="contents @max-md/activity:order-last @max-md/activity:flex @max-md/activity:h-5 @max-md/activity:w-full @max-md/activity:flex-wrap @max-md/activity:gap-x-3 @max-md/activity:overflow-hidden @max-md/activity:leading-5">
             {line.counts.map((count) => {
-              const status =
-                count.endsWith("not sent") || count.endsWith("in progress");
+              const status = isFailure(count) || count.endsWith("in progress");
               return (
                 <span
                   key={count}
@@ -91,7 +94,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
                     "relative inline-flex items-center gap-1 whitespace-nowrap",
                     phoneCountOrder(count),
                     status &&
-                      (count.endsWith("not sent")
+                      (isFailure(count)
                         ? "text-destructive"
                         : "text-info-foreground"),
                   )}
@@ -216,6 +219,27 @@ function ActivityClock({
   );
 }
 
+// In a narrow column the writer and clock share the first row. The message
+// gets the full second row, including the space below the clock.
+function PreviewWords({
+  writer,
+  text,
+}: {
+  readonly writer: string;
+  readonly text: string | undefined;
+}): ReactNode {
+  return (
+    <span className="min-w-0 flex-1 truncate @max-xs/preview:contents">
+      <b className="truncate font-semibold text-foreground">{writer}</b>{" "}
+      {text ? (
+        <span className="col-start-2 -col-end-1 row-start-2 truncate text-foreground/80">
+          {text}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 export function ConversationPreview(props: {
   readonly group: Conversation;
   readonly expanded: boolean;
@@ -227,7 +251,7 @@ export function ConversationPreview(props: {
   const Chevron = expanded ? ChevronDown : ChevronRight;
   const openLink = useOpenLink();
   return (
-    <div data-find-skip="" className="min-w-0 text-ui-sm">
+    <div data-find-skip="" className="@container/preview min-w-0 text-ui-sm">
       {heading ? (
         <div className="flex items-center gap-1.5 px-1.5 pt-1.5 pb-1 text-ui-xs text-muted-foreground">
           <ExternalProviderMark provider={group.provider} />
@@ -250,7 +274,7 @@ export function ConversationPreview(props: {
         type="button"
         onClick={toggle}
         aria-expanded={expanded}
-        className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-px rounded-md p-1.5 text-left hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring"
+        className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-px @max-xs/preview:gap-x-1.5 rounded-md p-1.5 text-left hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring"
       >
         <span
           aria-hidden
@@ -261,9 +285,7 @@ export function ConversationPreview(props: {
         >
           {computeInitials(writer, "")}
         </span>
-        <span className="truncate">
-          <b className="font-semibold">{writer}</b> {text}
-        </span>
+        <PreviewWords writer={writer} text={text} />
         <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
           <ActivityClock at={at} />
           <Chevron aria-hidden className="size-3" />
@@ -271,7 +293,7 @@ export function ConversationPreview(props: {
         {answer || group.active ? (
           <span
             className={cn(
-              "col-start-2 truncate",
+              "col-start-2 truncate @max-xs/preview:-col-end-1",
               group.active ? "text-info-foreground" : "text-muted-foreground",
             )}
           >
@@ -372,30 +394,27 @@ function CardMessage({
   if (part.arrival || (part.post && part.answers === undefined))
     text = previewText(part, model);
   else if (part.post?.status === "posted") text = "Sent";
-  return (
-    <>
-      {single ? (
-        <span
-          aria-hidden
-          className={cn(
-            "grid size-5.5 shrink-0 place-items-center rounded-full text-overline font-semibold",
-            avatarColor(writer),
-          )}
-        >
-          {computeInitials(writer, "")}
-        </span>
-      ) : null}
-      <span className="min-w-0 flex-1 truncate text-foreground/80">
-        <b
-          className={cn(
-            "text-foreground",
-            single ? "font-semibold" : "font-medium",
-          )}
-        >
+  if (!single)
+    return (
+      <span className="w-full truncate text-foreground/80">
+        <b className="font-medium text-foreground @max-xs:block @max-xs:truncate">
           {writer}
         </b>{" "}
         {text}
       </span>
+    );
+  return (
+    <>
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-5.5 shrink-0 place-items-center rounded-full text-overline font-semibold",
+          avatarColor(writer),
+        )}
+      >
+        {computeInitials(writer, "")}
+      </span>
+      <PreviewWords writer={writer} text={text} />
     </>
   );
 }
@@ -426,7 +445,7 @@ function PlaceCard({
                 <span
                   className={cn(
                     "whitespace-nowrap",
-                    count.endsWith("not sent") && "text-destructive",
+                    isFailure(count) && "text-destructive",
                     count.endsWith("in progress") && "text-info-foreground",
                   )}
                 >
@@ -460,12 +479,16 @@ function ConversationCardRow({
   const setOpen = useSetActivityGroupOpen();
   const { latest, group, failure } = row;
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="@container/preview flex min-w-0 items-center gap-2">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setOpen(conversationId(line.id, group.id), !expanded)}
-        className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.75 text-left outline-none hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1.75 text-left outline-none hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
+          !failure &&
+            "@max-xs/preview:grid @max-xs/preview:grid-cols-[auto_minmax(0,1fr)_auto] @max-xs/preview:gap-y-px @max-xs/preview:gap-x-1.5",
+        )}
       >
         {failure ? (
           <FailureWords recipient={failure.recipient} />
@@ -612,25 +635,27 @@ export function OutsideConversationMessage({
   const openLink = useOpenLink();
   return (
     <OutsideConversationContext value>
-      <div className="mr-1.5 ml-9 flex min-w-0 flex-col gap-1 border-l py-1 pl-3">
-        {part && scope && message.role === "assistant" ? (
-          // The reply’s hover actions rise above it. Keep the clock clear of their buttons.
-          <div className="flex gap-2 text-ui-xs text-muted-foreground md:pointer-fine:mb-4">
-            <b className="font-semibold text-foreground">{scope.botName}</b>
-            <CourierCardRunTime time={part} className="tabular-nums" />
-          </div>
-        ) : null}
-        {children}
-        {url ? (
-          <button
-            type="button"
-            className="flex w-fit items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground"
-            onClick={(event) => void openLink(url, "app", event)}
-          >
-            Open in {connectorProviderLabel(group.provider)}
-            <ArrowUpRight aria-hidden className="size-3" />
-          </button>
-        ) : null}
+      <div className="@container/thread min-w-0">
+        <div className="mr-1.5 ml-9 flex min-w-0 flex-col gap-1 border-l py-1 pl-3 @max-xs/thread:mx-0 @max-xs/thread:pl-1.5">
+          {part && scope && message.role === "assistant" ? (
+            // The reply’s hover actions rise above it. Keep the clock clear of their buttons.
+            <div className="flex flex-wrap gap-x-2 text-ui-xs text-muted-foreground md:pointer-fine:mb-4 wrap-anywhere">
+              <b className="font-semibold text-foreground">{scope.botName}</b>
+              <CourierCardRunTime time={part} className="tabular-nums" />
+            </div>
+          ) : null}
+          {children}
+          {url ? (
+            <button
+              type="button"
+              className="flex w-fit items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground"
+              onClick={(event) => void openLink(url, "app", event)}
+            >
+              Open in {connectorProviderLabel(group.provider)}
+              <ArrowUpRight aria-hidden className="size-3" />
+            </button>
+          ) : null}
+        </div>
       </div>
     </OutsideConversationContext>
   );

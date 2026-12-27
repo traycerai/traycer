@@ -80,6 +80,7 @@ export function CourierBotBubble(props: {
         "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         fills ? "w-full" : "w-fit",
         pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+        "@max-xs/thread:max-w-full",
         !inConversation && COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.

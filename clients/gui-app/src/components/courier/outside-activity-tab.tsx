@@ -22,15 +22,25 @@ import type {
   OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
 import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
-import { conversationId } from "./outside-fold-open";
+import type { FoldedOutsideRows } from "./courier-outside-folds";
+import { activityPartTargetKey, conversationId } from "./outside-fold-open";
 import { useCourierSkin } from "./courier-skin-context";
 import type { ActivityLine, Conversation } from "./outside-activity";
 import { ActivityTabContext } from "./outside-activity-context";
 
-interface VisibleActivity {
+type ActivityIndex = Pick<FoldedOutsideRows, "lines" | "targets">;
+
+export function activityTabLine(
+  { lines, targets }: ActivityIndex,
+  { lineId, memberKey }: Pick<OutsideActivityTileRef, "lineId" | "memberKey">,
+): ActivityLine | undefined {
+  const target = memberKey === undefined ? undefined : targets.get(memberKey);
+  return lines.get(target?.line ?? lineId);
+}
+
+interface VisibleActivity extends ActivityIndex {
   readonly store: StoreApi<ChatSessionState>;
   readonly courier: boolean;
-  readonly lines: ReadonlyMap<string, ActivityLine>;
 }
 
 const useVisibleActivity = create<ReadonlyMap<string, VisibleActivity>>(
@@ -40,7 +50,8 @@ const useVisibleActivity = create<ReadonlyMap<string, VisibleActivity>>(
 /** A sibling tab must read the same row boundaries as the chat that opened it. */
 export function usePublishActivityLines(
   instanceId: string,
-  lines: ReadonlyMap<string, ActivityLine>,
+  lines: ActivityIndex["lines"],
+  targets: ActivityIndex["targets"],
 ): void {
   const courier = useCourierSkin();
   const session = useChatTileSession();
@@ -54,10 +65,11 @@ export function usePublishActivityLines(
   useLayoutEffect(() => {
     if (!store) return;
     useVisibleActivity.setState(
-      (current) => new Map(current).set(instanceId, { store, courier, lines }),
+      (current) =>
+        new Map(current).set(instanceId, { store, courier, lines, targets }),
       true,
     );
-  }, [instanceId, store, courier, lines]);
+  }, [instanceId, store, courier, lines, targets]);
   useLayoutEffect(() => {
     if (!store) return;
     return () => {
@@ -73,12 +85,12 @@ export function usePublishActivityLines(
 export function useVisibleActivityLine(
   store: StoreApi<ChatSessionState>,
   courier: boolean,
-  lineId: string,
+  node: Pick<OutsideActivityTileRef, "lineId" | "memberKey">,
 ): ActivityLine | undefined {
   return useVisibleActivity((views) => {
     for (const view of views.values()) {
       if (view.store === store && view.courier === courier) {
-        const line = view.lines.get(lineId);
+        const line = activityTabLine(view, node);
         if (line) return line;
       }
     }
@@ -153,6 +165,15 @@ function openInCopy(
   }
 }
 
+function activityMember(
+  line: ActivityLine,
+  place: Conversation | null,
+): Pick<OutsideActivityTileRef, "memberKey"> {
+  const group = place ?? line.conversations.at(0);
+  const part = group?.parts.find((item) => item.arrival) ?? group?.parts.at(0);
+  return part ? { memberKey: activityPartTargetKey(part) } : {};
+}
+
 function useOpenActivityTarget(): (
   line: ActivityLine,
   filter: OutsideActivityFilter,
@@ -188,6 +209,7 @@ function useOpenActivityTarget(): (
       ownerUserId: ownerUserId ?? undefined,
       courier,
       lineId: line.id,
+      ...activityMember(line, place),
       day: line.day,
       name: place?.name ?? line.name,
       place: place?.place ?? null,

@@ -207,7 +207,7 @@ function Activity({
   history: History;
 }): ReactNode {
   const { store } = history.handle;
-  const line = useVisibleActivityLine(store, node.courier, node.lineId);
+  const line = useVisibleActivityLine(store, node.courier, node);
   return (
     <OutsideActivityView
       node={node}

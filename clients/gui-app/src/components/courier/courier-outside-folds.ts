@@ -628,12 +628,13 @@ function linkPart(
 ): void {
   const { targets, closedOver } = output;
   const row = part.row;
+  const partKey = activityPartTargetKey(part);
   if (!visible || row.kind === "placeholder") {
     closedOver.set(row.key, target.line);
-    if (part.send) closedOver.set(part.send.blockId, target.line);
+    if (part.send) closedOver.set(partKey, target.line);
   }
   if (!targets.has(row.key)) targets.set(row.key, target);
-  targets.set(activityPartTargetKey(part), target);
+  targets.set(partKey, target);
   if (part.post) targets.set(part.post.blockId, target);
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {
@@ -668,7 +669,9 @@ function materialize(
       );
   }
   const sends = parts.flatMap((part) =>
-    part.send && output.closedOver.has(part.send.blockId) ? [part.send] : [],
+    part.send && output.closedOver.has(activityPartTargetKey(part))
+      ? [part.send]
+      : [],
   );
   const at = line.conversations[0].at;
   rows.push(
@@ -716,21 +719,26 @@ function drawPreview(
     if (preview.failure?.recipient) hold(preview.failure.recipient);
   }
   // Open threads are independent of the preview limit, including jump targets.
-  const threads: Loaded[] = [];
+  const threads: ActivitySource[] = [];
   for (const group of line.conversations) {
     if (!expanded.has(group.id)) continue;
     for (const part of group.parts) {
       hold(part);
-      if (part.row.kind === "hydrated")
-        threads.push({
-          ...part.row,
-          activity: {
-            line,
-            open: true,
-            content: { kind: "thread", group },
-            demand: [],
-          },
-        });
+      // Keep the indexed position and key so scrolling into a gap requests
+      // its body even when the preview has left the viewport.
+      if (part.row.kind === "placeholder") {
+        threads.push(part.row);
+        continue;
+      }
+      threads.push({
+        ...part.row,
+        activity: {
+          line,
+          open: true,
+          content: { kind: "thread", group },
+          demand: [],
+        },
+      });
     }
   }
   rows.push(

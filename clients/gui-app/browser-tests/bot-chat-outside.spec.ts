@@ -541,3 +541,37 @@ for (const width of [1350, 1440]) {
     expect((await boxOf(chat)).width).toBe(width);
   });
 }
+
+for (const [view, writer, question] of [
+  ["delivery", "Omar Farouk", "Does the export include archived projects?"],
+  ["activity", "Mia Chen", "Can you invite me to the channel?"],
+] as const) {
+  test(`a narrow desktop column keeps the ${view} preview and message readable`, async ({
+    page,
+  }) => {
+    // Three columns between the sidebars leave 250px each, with desktop bubbles.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(fixture("bot-chat-outside") + "?view=" + view);
+    await page.addStyleTag({ content: "#root { width: 250px; }" });
+    if (view === "delivery")
+      await page.getByTestId("outside-fold").getByRole("button").click();
+    const row = page.getByRole("button", { name: new RegExp(writer) });
+    await expect(row).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const sender = await boxOf(row.getByText(writer, { exact: true }));
+    const preview = await boxOf(row.getByText(question, { exact: true }));
+    expect(preview.y).toBeGreaterThanOrEqual(sender.y + sender.height);
+    expect(preview.width).toBeGreaterThan((await boxOf(row)).width * 0.65);
+    await row.click();
+    const bubble = page
+      .locator('[data-courier-highlight-surface="person"]')
+      .filter({ hasText: question });
+    await expect(bubble).toBeVisible();
+    const frame = await boxOf(bubble);
+    expect(frame.width).toBeGreaterThan((await boxOf(row)).width * 0.75);
+    if (view === "delivery") {
+      const clock = await boxOf(bubble.locator("time"));
+      expect(clock.x + clock.width).toBeLessThanOrEqual(frame.x + frame.width);
+    }
+  });
+}

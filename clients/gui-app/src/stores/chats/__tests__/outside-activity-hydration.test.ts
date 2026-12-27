@@ -1,3 +1,13 @@
+import {
+  drawRun,
+  DAY_ONE,
+  IDLE,
+  asListed,
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { rowSkeletonOf } from "./paged-chat-frames";
+import { windowOf } from "./transcript-list-rows-fixtures";
 import { assert, describe, expect, it } from "vitest";
 import type {
   OutsidePost,
@@ -11,6 +21,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  activityOrdinalRange,
+  transcriptListRows,
   visibleOrdinalRange,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
@@ -402,5 +414,99 @@ describe("outside activity in a long indexed transcript", () => {
     const afterPlan = planTranscriptHydration(window, afterScroll, []);
     expect(beforePlan).toEqual(beforeRun);
     expect(afterPlan).toEqual(afterRun);
+  });
+});
+
+describe("an expanded Slack thread beyond the activity preview", () => {
+  const messages = Array.from({ length: 400 }, (_, i) => {
+    const message = priya("msg-" + String(i), DAY_ONE + i);
+    return outsideRow({
+      ...message,
+      place: { ...message.place, thread: "shared" },
+    });
+  });
+  const skeleton = rowSkeletonOf("chat", messages);
+  function spanOf(fromOrdinal: number, to: number) {
+    return {
+      fromOrdinal,
+      rowIds: skeleton.slice(fromOrdinal, to).map((entry) => entry.rowId),
+      messages: messages.slice(fromOrdinal, to),
+    };
+  }
+  function openThread(through: number, unavailable: number[]) {
+    const spans = [spanOf(0, through), spanOf(380, 400)];
+    const window: TranscriptWindow = {
+      ...windowOf({
+        rowCount: 400,
+        spans,
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      outsideView: "focused",
+      unavailableRowOrdinals: unavailable,
+      unavailableRowIds: unavailable.map((at) => skeleton[at].rowId),
+    };
+    const { rendered } = drawRun(
+      spans.flatMap((s) => s.messages),
+      IDLE,
+      [],
+      asListed,
+    );
+    const rows = transcriptListRows({
+      window,
+      rendered,
+      projected: rendered,
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const input = { rows, skeleton, focused: true, turnEvents: new Map() };
+    const closed = foldOutsideActivity({ ...input, opened: new Set() });
+    const target = closed.targets.get("msg-0");
+    assert(target);
+    const opened = foldOutsideActivity({
+      ...input,
+      opened: new Set([target.line, target.conversation]),
+    });
+    const plan = (first: number, end: number) =>
+      planTranscriptHydration(
+        window,
+        activityOrdinalRange(opened.rows, first, end),
+        [],
+      );
+    return { rows: opened.rows, plan };
+  }
+
+  it("fetches the visible gap at either edge and inside it after the preview scrolls away", () => {
+    const { rows, plan } = openThread(160, []);
+    expect(plan(140, 180)).toEqual({ fromOrdinal: 160, toOrdinal: 178 });
+    expect(plan(200, 220)).toEqual({ fromOrdinal: 198, toOrdinal: 218 });
+    expect(plan(370, 390)).toEqual({ fromOrdinal: 368, toOrdinal: 380 });
+    expect(rows[162]).toMatchObject({
+      kind: "placeholder",
+      key: "msg-160",
+      ordinal: 160,
+    });
+    expect(rows[381]).toMatchObject({
+      kind: "placeholder",
+      key: "msg-379",
+      ordinal: 379,
+    });
+    const loaded = openThread(380, []);
+    expect(loaded.rows.map((row) => row.key)).toEqual(
+      rows.map((row) => row.key),
+    );
+    expect(loaded.plan(140, 390)).toBeNull();
+  });
+
+  it("keeps the failed seat and requests the next missing message without retrying an unavailable row", () => {
+    const { rows, plan } = openThread(160, [160]);
+    expect(rows[162]).toMatchObject({
+      kind: "placeholder",
+      key: "msg-160",
+      unavailable: true,
+    });
+    expect(plan(162, 163)).toBeNull();
+    expect(plan(162, 164)).toEqual({ fromOrdinal: 161, toOrdinal: 162 });
   });
 });

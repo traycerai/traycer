@@ -100,11 +100,12 @@ function placeNoun(provider: string): string {
 function lineName(
   places: ReadonlyMap<string, Conversation>,
   providers: readonly string[],
-  postsOnly: boolean,
   posted: number,
+  complete: boolean,
 ): string {
   const first = places.values().next().value;
   if (!first) return "Activity";
+  if (!complete && places.size > 1) return "Activity";
   if (providers.length > 3) return `${formatCount(providers.length)} services`;
   if (providers.length > 1) {
     const names = providers.map((provider) => connectorProviderLabel(provider));
@@ -113,7 +114,7 @@ function lineName(
   }
   if (places.size > 1)
     return `${formatCount(places.size)} ${placeNoun(first.provider)}`;
-  if (!postsOnly || posted === 0) return first.name;
+  if (!complete || posted === 0) return first.name;
   return posted === 1
     ? `Sent to ${first.name}`
     : `Sent ${formatCount(posted)} messages to ${first.name}`;
@@ -315,7 +316,7 @@ function activityCounts(
     if (resolved) counts.push(`${formatCount(resolved)} resolved`);
     if (active) counts.push(`${formatCount(active)} in progress`);
     if (failed) counts.push(`${formatCount(failed)} not sent`);
-  }
+  } else if (failed) counts.push("Not sent");
   return { counts, count, answered, unanswered, active, failed };
 }
 
@@ -339,7 +340,7 @@ export function activityLine(
     id,
     day,
     providers,
-    name: lineName(places, providers, postsOnly && complete, posted),
+    name: lineName(places, providers, postsOnly ? posted : 0, complete),
     ...totals,
     replySearchAfter:
       totals.answered === totals.count ? null : replySearchAfter,

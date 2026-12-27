@@ -2003,6 +2003,7 @@ function userBubbleFrameClass(
       ? [
           "outline-none",
           pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+          "@max-xs/thread:max-w-full",
           USER_BUBBLE_QUOTE,
         ]
       : "max-w-full",

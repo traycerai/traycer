@@ -881,6 +881,8 @@ export interface OutsideActivityTileRef {
   readonly ownerUserId: string | undefined;
   readonly courier: boolean;
   readonly lineId: string;
+  /** A member of the selected line survives a change of its preceding boundary. */
+  readonly memberKey?: string;
   readonly day: number;
   readonly place: string | null;
   readonly filter: OutsideActivityFilter;

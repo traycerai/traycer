@@ -6,6 +6,7 @@ import type {
   ChatReadPeer,
 } from "@/hooks/chats/use-chat-locate-row";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import { activityTargetKey } from "./outside-fold-open";
 
 export interface UnreadSource extends Omit<ChatLocateRowArgs, "target"> {
   readonly stream: number;
@@ -65,7 +66,10 @@ export function loadedUnreadKey(
   rows: readonly TranscriptListRow[],
   closedOver: ReadonlyMap<string, string> | undefined,
 ): string | null {
-  const closed = blockId === null ? undefined : closedOver?.get(blockId);
+  const closed =
+    blockId === null
+      ? undefined
+      : closedOver?.get(activityTargetKey(rowId, blockId));
   if (closed !== undefined) return closed;
   const row = rows.find(
     (candidate) =>
