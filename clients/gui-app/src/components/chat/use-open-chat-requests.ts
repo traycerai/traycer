@@ -70,8 +70,8 @@ export function useRequestJump(): (blockId: string) => TakeBackJump {
   return (blockId) => jump({ kind: "block", blockId });
 }
 
-/** Takes a jump back while its row is still on the way in. False once the
- *  transcript has gone there. */
+/** Takes a jump back. False when the transcript is already on its way there,
+ *  or arrived: it then moves no further. */
 export type TakeBackJump = () => boolean;
 
 /**

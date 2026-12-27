@@ -3258,11 +3258,11 @@ function resolveBackgroundClickTarget(
   };
 }
 
-/** A scroll request's glide (`ChatMessageScrollRequest`): none, or a reply
- *  quote's. */
+/** What a parked jump gives its scroll request (`ChatMessageScrollRequest`):
+ *  its id, and a reply quote's glide. */
 type QuoteGlide = Pick<
   Extract<ChatMessageScrollRequest, { readonly kind: "message" }>,
-  "glide"
+  "glide" | "jumpId"
 >;
 const NO_GLIDE: QuoteGlide = {};
 
@@ -4703,10 +4703,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       heldTranscriptJumpIdRef.current = transcriptJump.requestId;
       return;
     }
-    const glide = quoteGlideOf(
-      transcriptJump,
-      heldTranscriptJumpIdRef.current === transcriptJump.requestId,
-    );
+    const glide = {
+      ...quoteGlideOf(
+        transcriptJump,
+        heldTranscriptJumpIdRef.current === transcriptJump.requestId,
+      ),
+      jumpId: transcriptJump.requestId,
+    };
     const { blockId: landingBlockId, rowId: landingRowId } = landing;
     // A target that names a CARD scrolls to that card rather than to its
     // owning row.

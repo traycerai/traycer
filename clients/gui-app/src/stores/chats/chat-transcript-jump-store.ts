@@ -121,6 +121,9 @@ interface ChatTranscriptJumpStore {
   readonly requestsByChatId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
+  /** The last jump taken back after its tile had taken it: the transcript
+   *  goes no further towards it. */
+  readonly stoppedJumpId: number | null;
   /** Returns the request's id, for {@link dropJump}. */
   readonly requestJump: (
     hostId: string,
@@ -156,7 +159,8 @@ interface ChatTranscriptJumpStore {
     chatId: string,
     requestId: number,
   ) => void;
-  /** Takes back a jump that still waits for its row. False once it landed. */
+  /** Takes back a jump. False when its tile has already taken it, which then
+   *  stops where it is (`stoppedJumpId`). */
   readonly dropJump: (
     hostId: string,
     chatId: string,
@@ -207,6 +211,7 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
     };
     return {
       requestsByChatId: {},
+      stoppedJumpId: null,
       requestJump: (hostId, chatId, target) =>
         park(hostId, chatId, { target, tileInstanceId: null }),
       requestTileJump: (hostId, chatId, tileInstanceId, target) =>
@@ -245,7 +250,10 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
       dropJump: (hostId, chatId, requestId) => {
         const key = chatTranscriptJumpKey(hostId, chatId);
         const parked = get().requestsByChatId[key];
-        if (parked?.requestId !== requestId) return false;
+        if (parked?.requestId !== requestId) {
+          set({ stoppedJumpId: requestId });
+          return false;
+        }
         set((state) => ({
           requestsByChatId: {
             ...state.requestsByChatId,

@@ -469,6 +469,72 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
   });
 
+  it("stops a taken jump before the transcript request, then lets a later jump land", async () => {
+    const messages = longChat();
+    const { focused, session } = await openDense({
+      ...allLoaded(messages),
+      scrollHeight: 40_000,
+    });
+    const target = ordinalIn(focused, "message-person");
+    locate = () => ({
+      found: true,
+      ordinal: target,
+      epoch: FOCUSED_EPOCH,
+      rowId: "message-person",
+      blockId: null,
+    });
+    await serveRanges(session, focused);
+    expect(mountedRow("message-person")).toBeNull();
+    const before = scrollTop();
+    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
+    let requestId: number | null = null;
+    let takeBackResult: boolean | null = null;
+    const unsubscribe = useChatTranscriptJumpStore.subscribe(
+      (state, previous) => {
+        const id = requestId;
+        if (
+          id === null ||
+          previous.requestsByChatId[key]?.requestId !== id ||
+          state.requestsByChatId[key] !== undefined
+        )
+          return;
+        queueMicrotask(() => {
+          act(() => {
+            takeBackResult = useChatTranscriptJumpStore
+              .getState()
+              .dropJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, id);
+          });
+        });
+      },
+    );
+
+    act(() => {
+      requestId = useChatTranscriptJumpStore
+        .getState()
+        .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
+          kind: "message",
+          messageId: "message-person",
+        });
+    });
+    await settleLegendList();
+    await waitFor(() => expect(takeBackResult).toBe(false));
+    unsubscribe();
+    await settleLegendList();
+
+    expect(scrollTop()).toBe(before);
+    expect(highlighted()).toBe(0);
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
+
+    jumpTo({ kind: "message", messageId: "message-person" });
+    await settleLegendList();
+
+    expectLandedOn("message-person");
+    expect(highlighted()).toBe(1);
+  });
+
   it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {
     const messages = around(silentTurn());
     const { session } = await openDense(allLoaded(messages));

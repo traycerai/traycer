@@ -1129,6 +1129,9 @@ export type ChatMessageScrollRequest =
        * chat it was asked for in: the other view drops it.
        */
       readonly glide?: BotChatView;
+      /** The parked transcript jump this lands, which can still be stopped
+       *  (`stoppedJumpId`). */
+      readonly jumpId?: number;
     }
   | {
       readonly kind: "end";
@@ -1353,6 +1356,25 @@ function quoteGlideOutsideItsView(
     request.kind === "message" &&
     request.glide !== undefined &&
     request.glide !== view
+  );
+}
+
+/** The parked transcript jump a request lands, or `null`. */
+function jumpIdOf(request: ChatMessageScrollRequest): number | null {
+  return request.kind === "message" ? (request.jumpId ?? null) : null;
+}
+
+/** Whether a request does not land in this view of the chat: it is for the
+ *  other view, or its jump was taken back on the way here. */
+function isRequestRefused(
+  request: ChatMessageScrollRequest,
+  view: BotChatView,
+): boolean {
+  if (quoteGlideOutsideItsView(request, view)) return true;
+  const jumpId = jumpIdOf(request);
+  return (
+    jumpId !== null &&
+    jumpId === useChatTranscriptJumpStore.getState().stoppedJumpId
   );
 }
 
@@ -5643,6 +5665,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     return false;
   }, [settleScrollRequest]);
+
+  // A jump taken back once this list has its request ends as a press in the
+  // transcript ends one: the landing, and the centring of its card after it.
+  const landingJumpIdRef = useRef<number | null>(null);
+  useEffect(
+    () =>
+      useChatTranscriptJumpStore.subscribe(({ stoppedJumpId }) => {
+        if (stoppedJumpId === null) return;
+        if (stoppedJumpId !== landingJumpIdRef.current) return;
+        landingJumpIdRef.current = null;
+        anchorUserScrollGenerationRef.current += 1;
+        blockReveal.clearReveal();
+        cancelUnissuedScrollRequest();
+      }),
+    [blockReveal, cancelUnissuedScrollRequest],
+  );
 
   // Reader input freezes an in-flight native smooth-scroll
   // and re-syncs ownership against the actual physical position. Transcript
@@ -10433,7 +10471,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollRequestRef.current = null;
       return;
     }
-    if (quoteGlideOutsideItsView(request, botChatView(courierSkin))) {
+    if (isRequestRefused(request, botChatView(courierSkin))) {
       // A reply quote's jump belongs to the view it was pressed in. The
       // chat's other view, mounted by a switch while it was on its
       // way, keeps its own place and retires it: it was never this list's
@@ -10503,6 +10541,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // an already-in-view target rings immediately (re-armed on real landing).
     releaseForExplicitNavigation();
     pendingScrollRequestLandingRef.current = landing;
+    landingJumpIdRef.current = jumpIdOf(request);
     setScrolledActiveUserMessageIdIfChanged(messageId);
     if (ringsAtIssue(request, landing.glide && motionEnabledRef.current)) {
       const drawn = drawnChatBlock(renderedMessagesRef.current, landing);

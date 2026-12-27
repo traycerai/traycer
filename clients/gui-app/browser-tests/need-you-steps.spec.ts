@@ -85,6 +85,79 @@ async function next(page: Page): Promise<void> {
     .toBe(true);
 }
 
+type AutomaticJumpInput = "pointerdown" | "keydown" | "blur" | "none";
+
+const automaticJumpInputs = [
+  ["a press on the message box", "pointerdown"],
+  ["a key", "keydown"],
+  ["leaving the window", "blur"],
+] as const;
+
+async function automaticRequestJumpScroll(
+  page: Page,
+  input: AutomaticJumpInput,
+): Promise<{ readonly first: number; readonly final: number }> {
+  await openWindow(page, 5, "held");
+  await next(page);
+  await answerQuestion(page, 1);
+  const firstScroll = page.evaluate(
+    (kind) =>
+      new Promise<number>((resolve) => {
+        const scroller = document.querySelector<HTMLElement>(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        if (scroller === null) throw new Error("chat scroller is missing");
+        const onScroll = (): void => {
+          if (
+            document
+              .querySelector("[data-current-request]")
+              ?.getAttribute("data-block-id") !== "block-question-2"
+          )
+            return;
+          const top = scroller.scrollTop;
+          scroller.removeEventListener("scroll", onScroll);
+          if (kind === "pointerdown") {
+            const overlay = document.querySelector(
+              "[data-chat-lower-surfaces-overlay]",
+            );
+            if (overlay === null)
+              throw new Error("chat lower surfaces are missing");
+            overlay.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                composed: true,
+              }),
+            );
+          } else if (kind === "keydown") {
+            document.body.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "a",
+                bubbles: true,
+                composed: true,
+              }),
+            );
+          } else if (kind === "blur") {
+            window.dispatchEvent(new Event("blur"));
+          }
+          resolve(top);
+        };
+        scroller.addEventListener("scroll", onScroll);
+      }),
+    input,
+  );
+  await page.evaluate(() => window.__needYou.settleSent());
+  const first = await firstScroll;
+  const highlight = page.locator(
+    `${PANE} [data-navigation-highlighted="true"]`,
+  );
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toHaveCount(0);
+  const final = await page
+    .getByTestId("chat-messages-scroll")
+    .evaluate((scroller) => scroller.scrollTop);
+  return { first, final };
+}
+
 async function wheelConversation(page: Page, deltaY: number): Promise<void> {
   const pane = await page.locator(PANE).boundingBox();
   if (pane === null) throw new Error("chat pane has no box");
@@ -598,6 +671,29 @@ test.describe("open request stepping on desktop", () => {
     await checkReplyStreaming(page, true);
   });
 
+  for (const [title, input] of automaticJumpInputs) {
+    test(`${title} stops the chat where the automatic jump has it`, async ({
+      page,
+    }) => {
+      const { first, final } = await automaticRequestJumpScroll(page, input);
+      expect(final).toBe(first);
+      await expect(page.locator(CURRENT)).toHaveAttribute(
+        "data-block-id",
+        "block-question-2",
+      );
+      await expect(
+        page.locator(CHIP).locator("[data-segment-words]"),
+      ).toHaveText("1 of 4");
+    });
+  }
+
+  test("the chat finishes the automatic jump without input", async ({
+    page,
+  }) => {
+    const { first, final } = await automaticRequestJumpScroll(page, "none");
+    expect(final).not.toBe(first);
+  });
+
   test("holds the current request during wheel input at the strict bottom", async ({
     page,
   }) => {
@@ -718,6 +814,22 @@ test.describe("open request stepping on a phone", () => {
     isMobile: true,
     hasTouch: true,
   });
+
+  for (const [title, input] of automaticJumpInputs) {
+    test(`${title} stops the chat where the automatic jump has it`, async ({
+      page,
+    }) => {
+      const { first, final } = await automaticRequestJumpScroll(page, input);
+      expect(final).toBe(first);
+      await expect(page.locator(CURRENT)).toHaveAttribute(
+        "data-block-id",
+        "block-question-2",
+      );
+      await expect(
+        page.locator(CHIP).locator("[data-segment-words]"),
+      ).toHaveText("1 of 4");
+    });
+  }
 
   test("steps to the worker, keeps phone arrow hit targets clear of the message box, and a chat tap resets", async ({
     page,

@@ -123,6 +123,7 @@ import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { deriveActivityGroupRenderId } from "@/components/chat/chat-collapsible-key";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
@@ -4378,6 +4379,62 @@ describe("ChatMessages scroll policy", () => {
       expect(block?.dataset.navigationHighlighted).toBe("true");
     });
 
+    it("keeps a taken-back block jump from centring its card", async () => {
+      const messages = blockJumpRows();
+      const target = messages[3];
+      const hostId = "scroll-req-cancel-block-host";
+      const chatId = "scroll-req-cancel-block-chat";
+      const jumpId = useChatTranscriptJumpStore
+        .getState()
+        .requestJump(hostId, chatId, {
+          kind: "block",
+          blockId: "jump-block",
+        });
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .consumeJump(hostId, chatId, jumpId);
+      });
+      const view = renderChatMessages({
+        messages,
+        hostId,
+        taskId: chatId,
+        scrollStateKey: "scroll-req-cancel-block-jump",
+        onScrollRequestSettled: (requestId, outcome) => {
+          if (requestId !== 56 || outcome !== "landed") return;
+          expect(
+            useChatTranscriptJumpStore
+              .getState()
+              .dropJump(hostId, chatId, jumpId),
+          ).toBe(false);
+        },
+      });
+      await settleLegendList();
+      const block = document.querySelector<HTMLElement>(
+        '[data-block-id="jump-block"]',
+      );
+      if (block === null) throw new Error("Expected a mounted block");
+      const scrollIntoView = vi.spyOn(block, "scrollIntoView");
+
+      view.rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: target.id,
+          blockId: "jump-block",
+          requestId: 56,
+          jumpId,
+        },
+      });
+      await waitFor(() =>
+        expect(useChatTranscriptJumpStore.getState().stoppedJumpId).toBe(
+          jumpId,
+        ),
+      );
+      await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
+
+      expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
     // New coverage: onScrollRequestSettled outcome reporting for `kind:
     // "message"` requests (landed/exhausted/cancelled), pending-row retention
     // until the row's key is rendered, and hidden->visible re-issue.
@@ -4903,6 +4960,77 @@ describe("ChatMessages scroll policy", () => {
         `[data-message-id="${lateTarget.id}"]`,
       );
       expect(targetRow?.dataset.navigationHighlighted).toBe("true");
+    });
+
+    it("cancels a taken-back jump while its row is waiting to arrive", async () => {
+      const full = makeCompletedTranscript(8);
+      const initial = full.slice(0, 6);
+      const lateTarget = full[7];
+      expect(lateTarget).toBeTruthy();
+      const hostId = "scroll-req-cancel-jump-host";
+      const chatId = "scroll-req-cancel-jump-chat";
+      const instanceId = "scroll-req-cancel-jump-pending-row";
+      saveChatTabState({
+        identity: {
+          ...makeTestIdentity(instanceId, "epic-1", chatId),
+          hostId,
+        },
+        mode: "free-scrolling",
+        anchorMessageId: initial[0].id,
+        anchorRowKey: initial[0].id,
+        anchorIndex: 0,
+        offset: 0,
+      });
+      const jumpId = useChatTranscriptJumpStore
+        .getState()
+        .requestJump(hostId, chatId, {
+          kind: "message",
+          messageId: lateTarget.id,
+        });
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .consumeJump(hostId, chatId, jumpId);
+      });
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        messages: initial,
+        hostId,
+        taskId: chatId,
+        scrollStateKey: instanceId,
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+      expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+      const before = getScrollNode().scrollTop;
+      const request: ChatMessageScrollRequest = {
+        kind: "message",
+        messageId: lateTarget.id,
+        blockId: null,
+        requestId: 55,
+        jumpId,
+      };
+      rerenderWith({ scrollRequest: request });
+
+      await waitForNavigationSettle();
+      await waitForNavigationSettle();
+      expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+      act(() => {
+        expect(
+          useChatTranscriptJumpStore
+            .getState()
+            .dropJump(hostId, chatId, jumpId),
+        ).toBe(false);
+      });
+      rerenderWith({ messages: full, scrollRequest: request });
+      await waitForNavigationSettle();
+
+      expect(onScrollRequestSettled.mock.calls).toEqual([[55, "cancelled"]]);
+      expect(getScrollNode().scrollTop).toBe(before);
+      expect(
+        document.querySelector("[data-navigation-highlighted='true']"),
+      ).toBeNull();
     });
 
     it("re-issues a pending request on hidden->visible instead of replaying the saved position", async () => {

@@ -38,8 +38,9 @@ export interface OpenRequestPlace {
   /** The person has moved the conversation themselves since landing here, or
    *  since they sent their answer. */
   readonly scrolled: boolean;
-  /** Goes back to the settled request the chat came from by itself, unless it
-   *  has already arrived here. */
+  /** For a request the chat went on to by itself, until the person does
+   *  something: stops the chat where it is, and goes back to the settled
+   *  request it came from unless this one is already in view. */
   readonly takeBack: (() => void) | null;
 }
 

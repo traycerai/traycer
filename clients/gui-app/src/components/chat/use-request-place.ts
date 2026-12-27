@@ -51,16 +51,17 @@ const CARD_DRAWN_WAIT_MS = 2_000;
 /**
  * Takes the chat to an open request, which becomes the current one. Our own is
  * scrolled to in the transcript; a child's card opens above the message box
- * (`ChildRequestSlot`), since it has no place here.
+ * (`ChildRequestSlot`), since it has no place here, and leaves no jump to take
+ * back.
  */
 function useGoToRequest(): (
   entries: ReadonlyArray<OpenRequestEntry>,
   at: number,
-) => TakeBackJump {
+) => TakeBackJump | null {
   const slot = useContext(OpenRequestsShownContext);
   const jumpToBlock = useRequestJump();
   return (entries, at) => {
-    if (slot === null) return () => false;
+    if (slot === null) return null;
     const entry = entries[at];
     slot.store.setState(({ place }) => ({
       place: {
@@ -74,9 +75,7 @@ function useGoToRequest(): (
         takeBack: null,
       },
     }));
-    return entry.child === null
-      ? jumpToBlock(entry.request.blockId)
-      : () => false;
+    return entry.child === null ? jumpToBlock(entry.request.blockId) : null;
   };
 }
 
@@ -321,15 +320,21 @@ export function useRequestPlaceUpkeep(
       answer: null,
       takeBack: null,
     };
-    const takeBackJump = goTo(entries, next);
-    updatePlace(slot, () => ({
-      takeBack: () => {
-        if (takeBackJump())
-          updatePlace(slot, ({ landing }) => ({ ...from, landing }));
-      },
-    }));
-    // The answered card took its pressed button with it, and focus.
     const pane = paneOf(mark.current);
+    const takeBackJump = goTo(entries, next);
+    if (takeBackJump !== null) {
+      const takeBack = (): void => {
+        const there =
+          !takeBackJump() &&
+          pane !== null &&
+          isRequestInView(pane, entries[next]);
+        updatePlace(slot, ({ landing }) =>
+          there ? { takeBack: null } : { ...from, landing },
+        );
+      };
+      updatePlace(slot, () => ({ takeBack }));
+    }
+    // The answered card took its pressed button with it, and focus.
     const lost = document.activeElement === document.body;
     if (byKeyboard.current && lost && pane !== null)
       focusCurrentCard(slot, pane);

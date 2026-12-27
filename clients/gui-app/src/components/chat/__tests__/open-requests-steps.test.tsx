@@ -1102,7 +1102,7 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("1 needs you");
   });
 
-  it("keeps the next request current when its parked jump was already taken", () => {
+  it("keeps an in-view next request current after its jump was already taken", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
     press("Answer currency");
@@ -1118,6 +1118,16 @@ describe("stepping through open requests", () => {
         .getState()
         .consumeJump("host-a", REQUEST_IDS.chatId, jump.requestId);
     });
+    placeCurrentCardInView(REGION.blockId);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    expect(
+      document
+        .querySelector("[data-current-request]")
+        ?.getAttribute("data-block-id"),
+    ).toBe(REGION.blockId);
+    expect(words()).toBe("1 of 2");
+    block(REGION.blockId).getBoundingClientRect = () => rect(-400, -200);
     fireEvent.keyDown(window, { key: "ArrowDown" });
 
     expect(
@@ -1131,6 +1141,35 @@ describe("stepping through open requests", () => {
         chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
       ],
     ).toBeUndefined();
+  });
+
+  it("returns to the count when a taken next jump is out of view on input", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Answer currency");
+    wait(1_200);
+    const jump =
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ];
+    if (jump === undefined) throw new Error("the next jump was not parked");
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .consumeJump("host-a", REQUEST_IDS.chatId, jump.requestId);
+    });
+    block(REGION.blockId).getBoundingClientRect = () => rect(-400, -200);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    expect(document.querySelector("[data-current-request]")).toBeNull();
+    expect(words()).toBe("2 need you");
+
+    press("Next request");
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+    expect(words()).toBe("1 of 2");
   });
 
   it("keeps stepping when an old scroll check sees the answered card move out of view", () => {
@@ -1240,7 +1279,7 @@ describe("stepping through open requests", () => {
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
   });
 
-  it("keeps a worker's answered card for 1200 ms, then steps to the next request", () => {
+  it("keeps a worker's answered card for 1200 ms, then steps to the next request, which a key leaves current", () => {
     warmTreeWithWorkers();
     seedRows([
       requestRow({
@@ -1282,6 +1321,15 @@ describe("stepping through open requests", () => {
     wait(1_199);
     expect(screen.getByTestId("child-request-slot")).toBeDefined();
     wait(1);
+    expect(
+      document
+        .querySelector("[data-current-request]")
+        ?.closest<HTMLElement>("[data-block-id]")
+        ?.getAttribute("data-block-id"),
+    ).toBe("block-worker-b-permission");
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
     expect(
       document
         .querySelector("[data-current-request]")
