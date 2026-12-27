@@ -50,6 +50,12 @@ const hoisted = vi.hoisted(() => ({
   openedChats: [] as string[],
   /** Whether the card's computer has `chat.triggerProposal`. */
   settles: true,
+  /** The task's own record of the thread; null for a teammate's, not held. */
+  thread: {} as { readonly userId?: string; readonly threadOf?: string } | null,
+  /** The threads only the cloud's list names, by id: the bot of each. */
+  listedThreads: {} as Record<string, string>,
+  /** The computers the app knows, by id: the name of each. */
+  computers: {} as Record<string, string>,
 }));
 export const state = hoisted;
 
@@ -76,6 +82,28 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
       state.computer?.(request),
   }),
 }));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId !== null && Object.hasOwn(state.computers, hostId)
+      ? { label: state.computers[hostId] }
+      : null,
+}));
+vi.mock(
+  "@/lib/bots-in-tasks/unlabelled-cloud-chat",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/bots-in-tasks/unlabelled-cloud-chat")
+    >()),
+    useListedCloudChat: (read: {
+      ownerUserId: string | null;
+      chatId: string;
+    }) =>
+      read.ownerUserId === BOT.botOwnerKey &&
+      Object.hasOwn(state.listedThreads, read.chatId)
+        ? { threadOf: state.listedThreads[read.chatId] }
+        : null,
+  }),
+);
 vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useMaybeEpicStore: (
@@ -90,11 +118,17 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
           [BOT.botChatId]: chatProjection(BOT.botChatId, {
             title: "The bot",
             userId: BOT.botOwnerKey,
+            hostId: "bot-host",
           }),
-          [THREAD.botChatId]: chatProjection(THREAD.botChatId, {
-            title: "The thread",
-            threadOf: BOT.botChatId,
-          }),
+          ...(state.thread === null
+            ? {}
+            : {
+                [THREAD.botChatId]: chatProjection(THREAD.botChatId, {
+                  title: "The thread",
+                  threadOf: BOT.botChatId,
+                  ...state.thread,
+                }),
+              }),
         },
       },
     }),
@@ -310,6 +344,9 @@ beforeEach(() => {
   state.openedChats = [];
   readsRight = false;
   state.settles = true;
+  state.thread = {};
+  state.listedThreads = {};
+  state.computers = {};
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

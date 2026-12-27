@@ -567,7 +567,7 @@ describe("WebhookCardLive, without the list", () => {
     server.holds["webhooks.list"] = hold().held;
     mount({ stamp: stamp({ receiverChatId: WORKER_ID }) });
 
-    expect(screen.getByText("goes to")).toBeTruthy();
+    expect(screen.getByText("Requests go to")).toBeTruthy();
     await user.click(await findButton("Alert watcher"));
 
     expect(state.openedChats).toEqual([WORKER_ID]);
@@ -582,19 +582,65 @@ describe("WebhookCardLive, without the list", () => {
     expect(state.openedChats).toEqual([BOT.botChatId]);
   });
 
-  it("names no receiver on a card in the thread that gets the requests", () => {
+  it("names no receiver on a card in the thread that gets the requests", async () => {
     mount({
       chat: THREAD,
       stamp: stamp({ receiverChatId: THREAD.botChatId }),
     });
+    await findButton("Allow");
 
-    expect(screen.queryByText("goes to")).toBeNull();
+    expect(screen.queryByText("Requests go to")).toBeNull();
+  });
+
+  const listedFor = () =>
+    calls.flatMap((call) =>
+      "op" in call && call.op === "webhooks.list" ? [call.bot] : [],
+    );
+
+  it("reads the bot's webhooks for a card in its thread", async () => {
+    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
+    await card("Webhook added", "Alerts");
+
+    expect(listedFor()).toEqual([BOT]);
+  });
+
+  it("finds the bot of a teammate's thread in the cloud's list", async () => {
+    state.thread = null;
+    state.listedThreads = { [THREAD.botChatId]: BOT.botChatId };
+    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
+    await card("Webhook added", "Alerts");
+
+    expect(listedFor()).toEqual([BOT]);
+  });
+
+  it("leaves out a record of the thread's id that is another person's", async () => {
+    state.thread = { userId: "user-2", threadOf: "their-bot" };
+    state.listedThreads = { [THREAD.botChatId]: BOT.botChatId };
+    mount({ chat: THREAD, stamp: ADDED, webhooks: [ALERTS] });
+    await card("Webhook added", "Alerts");
+
+    expect(listedFor()).toEqual([BOT]);
+  });
+
+  it("names the bot's computer, not its thread's, for requests that wait", async () => {
+    state.computers = { "host-1": "Thread Mac", "bot-host": "Bot Mac" };
+    mount({
+      chat: THREAD,
+      stamp: ADDED,
+      webhooks: [
+        { ...ALERTS, waiting: { count: 3, since: new Date().toISOString() } },
+      ],
+    });
+
+    expect(
+      await screen.findByText(/^3 requests waiting since .* for Bot Mac$/),
+    ).toBeTruthy();
   });
 
   it("names no receiver when the requests go to the bot", () => {
     mount({ stamp: stamp({ receiverChatId: BOT.botChatId }) });
 
-    expect(screen.queryByText("goes to")).toBeNull();
+    expect(screen.queryByText("Requests go to")).toBeNull();
     expect(screen.queryByText("The bot")).toBeNull();
   });
 });

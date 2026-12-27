@@ -35,7 +35,6 @@ import {
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 import { webhookStatus } from "@/components/task-bots/bot-triggers/webhook/webhook-status";
 import { WebhookStatusLine } from "@/components/task-bots/bot-triggers/webhook/webhook-status-line";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -52,7 +51,11 @@ import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
 } from "./use-webhook-card-answer";
-import { useWebhookCardBot } from "./use-webhook-card-bot";
+import {
+  ownersChatRow,
+  useWebhookBotHostId,
+  useWebhookCardBot,
+} from "./use-webhook-card-bot";
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
@@ -159,9 +162,13 @@ function BotWebhookCard(
       (props.stamp.state === "waiting" || props.stamp.state === "failed"),
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
-  const computer = useComputerName(hostId);
+  const botHostId = useWebhookBotHostId(bot);
+  // The bot's own chat is on the computer that draws its cards.
+  const computer = useComputerName(
+    bot.botChatId === chatId ? hostId : botHostId,
+  );
   const receiver = useReceiverLink(
-    bot.taskId,
+    bot,
     chatId,
     view.body.kind === "removed"
       ? chatId
@@ -611,14 +618,16 @@ function useKeptFocus(kind: WebhookCardBody["kind"]): {
 }
 
 /** The bot's computer by name, or null while the app does not know it. */
-function useComputerName(hostId: string): string | null {
+function useComputerName(hostId: string | null): string | null {
   const host = useHostDirectoryEntry(hostId);
-  return host === null ? null : computerNameFromLabel(host.label, hostId);
+  return host === null || hostId === null
+    ? null
+    : computerNameFromLabel(host.label, hostId);
 }
 
 /** The chat that gets the requests; nothing for the one the card is in. */
 function useReceiverLink(
-  taskId: string,
+  bot: ConnectorBotKey,
   cardChatId: string,
   chatId: string,
 ): ReactNode {
@@ -626,7 +635,7 @@ function useReceiverLink(
     (state) =>
       chatId === cardChatId
         ? null
-        : (chatRow(state.chats.byId, chatId)?.title ?? null),
+        : (ownersChatRow(state.chats, bot.botOwnerKey, chatId)?.title ?? null),
     null,
   );
   if (name === null) return null;
@@ -635,7 +644,7 @@ function useReceiverLink(
       type="button"
       // Its line is thinner than a finger, and nothing beside it is pressed.
       className="relative min-w-0 rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5"
-      onClick={() => openTaskChat(taskId, chatId, null)}
+      onClick={() => openTaskChat(bot.taskId, chatId, null)}
     >
       <span className="block truncate underline underline-offset-3">
         {name}

@@ -844,7 +844,7 @@ function WebhookMessageDisplayView(props: {
         data-courier-bubble-group=""
       >
         {session === null ? null : (
-          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+          <WebhookRequestArrival chat={session.bot} receivedAt={shownSentAt} />
         )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
