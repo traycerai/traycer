@@ -168,11 +168,11 @@ export async function changeChatRole(
 
 /** Resolves with the end, `null` when the person signed out before it. */
 async function follow(press: Press): Promise<End | null> {
+  const connection = askingOn(press);
   for (let mayAskAnew = true; ; mayAskAnew = false) {
     putOnItsWay(press, null);
-    const foreseen = await foresee(press);
-    if ("cause" in foreseen) return foreseen;
-    const { connection, request } = foreseen;
+    const request = await foresee(press, connection);
+    if ("cause" in request) return request;
     const unlike = whyUnlike(press, chatNow(press));
     if (unlike !== null) return ownEnd(unlike);
     const { end, wasResent } = await settle(press, request, connection);
@@ -184,14 +184,11 @@ async function follow(press: Press): Promise<End | null> {
   }
 }
 
-interface Foreseen {
-  readonly request: ChangeChatRoleRequest;
-  /** What the computer said is good on this connection alone. */
-  readonly connection: AbortSignal;
-}
-
-/** What can be sent for the press, or why nothing can. */
-async function foresee(press: Press): Promise<Foreseen | End> {
+/** What can be sent for the press on `connection`, or why nothing can. */
+async function foresee(
+  press: Press,
+  connection: AbortSignal,
+): Promise<ChangeChatRoleRequest | End> {
   const { chatId, epicId, place } = press;
   const unlike = whyUnlike(press, chatNow(press));
   if (unlike !== null) return ownEnd(unlike);
@@ -201,17 +198,14 @@ async function foresee(press: Press): Promise<Foreseen | End> {
     chatIds: [chatId],
     place,
   };
-  const connection = askingOn(press);
-  const answer =
-    connection === null ? null : await ask(press, asked, connection);
-  if (connection === null || answer === null) return unsent(press);
+  const answer = await ask(press, asked, connection);
+  if (answer === null) return unsent(press);
   const { mark, stopped } = answer;
   const [chat] = answer.chats;
   if (chat.status !== "can-change")
     return heardEnd(chat.status === "refused" ? chat : null);
   if (mark === null) return heardEnd(stopped ?? causeOf("changed-since-asked"));
-  const request = { ...asked, requestId: crypto.randomUUID(), mark };
-  return { request, connection };
+  return { ...asked, requestId: crypto.randomUUID(), mark };
 }
 
 /** Why `chat` is not as the person pressed it, `null` while it is. */
@@ -254,8 +248,11 @@ async function whyUnlikeThere(press: Press): Promise<string | null> {
   return "changed-since-asked";
 }
 
-/** The connection on which the computer said that it can do it, if any. */
-function askingOn(press: Press): AbortSignal | null {
+/**
+ * The connection on which the computer said that it can do it, for the whole
+ * press: the answer goes with the window. Aborted when there is none.
+ */
+function askingOn(press: Press): AbortSignal {
   const { chatKind, epicId, hostId, over, personId, place, queryClient } =
     press;
   const supported = readSupportedChanges(queryClient, personId, epicId, hostId);
@@ -265,7 +262,7 @@ function askingOn(press: Press): AbortSignal | null {
       ({ from, to }) => from === chatKind && to === place.kind,
     ) === true
     ? AbortSignal.any([over, connection])
-    : null;
+    : AbortSignal.abort();
 }
 
 /** The answer to "What would happen?", `null` for none that can be used. */
@@ -310,7 +307,7 @@ async function settle(
       const [result] = roleChangeResultsFor([chatId], answer, "change");
       const end = endOf(result, answer.stopped);
       if (end !== null) return { end, wasResent };
-      await readListsAgain(press, over);
+      void readListsAgain(press, over);
     }
     await pause(over);
   }
