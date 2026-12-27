@@ -2213,7 +2213,7 @@ function PostedMessage(props: {
       <ConnectorPostMark blockId={props.blockId} post={post} />
     </div>
   );
-  return useOutsideFoldBox() === null ? (
+  return !useOutsideConversation() ? (
     <ConnectorPostDisclosure post={post} findUnitId={props.findUnitId}>
       {body}
     </ConnectorPostDisclosure>

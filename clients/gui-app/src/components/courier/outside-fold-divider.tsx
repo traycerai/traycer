@@ -459,7 +459,7 @@ function ActivityCards({
     </button>
   ) : null;
   return (
-    <div data-find-skip="" className="@container min-w-0 text-ui-sm">
+    <div data-testid="outside-activity-cards" data-find-skip="" className="@container min-w-0 text-ui-sm">
       {cards.length === 1 ? (
         <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-foreground/3 px-2 pt-3 pb-2.5">
           <div className="px-1.5 pb-1.5">
