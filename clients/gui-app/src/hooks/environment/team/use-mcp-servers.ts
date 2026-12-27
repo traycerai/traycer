@@ -509,6 +509,7 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
  * item is written or removed.
  */
 export function useFencedMcpServerSetEnabled() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
@@ -537,6 +538,7 @@ export function useFencedMcpServerSetEnabled() {
               { environmentId, serverId, enabled },
               fence.stamp,
             );
+            if (answer.outcome === "saved") handOver(environmentId);
             noteServerSwitched(queries, environmentId, answer, knownWhenSent);
             return answer;
           } catch (error) {
@@ -549,6 +551,7 @@ export function useFencedMcpServerSetEnabled() {
 
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
@@ -581,11 +584,13 @@ export function useFencedMcpServerRemove() {
                 );
               }
               try {
-                return await deleteConfigurationMcpServer(
+                const answer = await deleteConfigurationMcpServer(
                   cloud,
                   { environmentId, serverId },
                   fence.stamp,
                 );
+                if (answer.outcome === "saved") handOver(environmentId);
+                return answer;
               } catch (error) {
                 throw environmentCloudHostError(
                   "environment.configuration.mcpServers.delete",

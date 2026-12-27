@@ -10,9 +10,11 @@ export function NumberedPlace(props: {
   if (number === null)
     return <span className="min-w-0 truncate">{children}</span>;
   return (
-    <span className="flex min-w-0">
-      <span className="min-w-0 truncate">{children}</span>
-      <span className="shrink-0 whitespace-pre">{` ${number}`}</span>
+    <span className="min-w-0 truncate">
+      <span className="inline-flex max-w-full align-bottom">
+        <span className="min-w-0 truncate">{children}</span>
+        <span className="shrink-0 whitespace-pre">{` ${number}`}</span>
+      </span>
     </span>
   );
 }

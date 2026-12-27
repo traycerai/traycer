@@ -163,6 +163,7 @@ describe("the bot Linear's menu names", () => {
 
       await waitForOffer(() =>
         expect(menuOf(connectorNamed("Linear"))).toEqual([
+          "New bot",
           "Tools",
           shown,
           "Disconnect for Acme",
@@ -185,6 +186,7 @@ describe("the bot Linear's menu names", () => {
     await mountConnected("team", unnamed);
 
     expect(menuOf(connectorNamed("Linear"))).toEqual([
+      "New bot",
       "Tools",
       "Disconnect for Acme",
     ]);
@@ -369,7 +371,11 @@ describe("what ends a connection is called", () => {
   it("Disconnect for Linear in a Personal", async () => {
     await mountConnected("personal", { kind: "none", canChange: true });
 
-    expect(menuOf(connectorNamed("Linear"))).toEqual(["Tools", "Disconnect"]);
+    expect(menuOf(connectorNamed("Linear"))).toEqual([
+      "New bot",
+      "Tools",
+      "Disconnect",
+    ]);
   });
 
   it("Disconnect for another service in a team", async () => {
@@ -381,7 +387,9 @@ describe("what ends a connection is called", () => {
     });
 
     await waitForOffer(() =>
-      expect(offeredBy(connectorNamed("Discord"))).toEqual(["Disconnect"]),
+      expect(offeredBy(connectorNamed("Discord"))).toEqual([
+        "Disconnect for Acme",
+      ]),
     );
   });
 });

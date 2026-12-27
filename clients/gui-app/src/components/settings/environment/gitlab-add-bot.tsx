@@ -4,15 +4,21 @@ import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/conne
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useGitlabBotAddMutation } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
-import { botsStopping, type ConnectorListing } from "./connector-list-model";
+import {
+  connectorBots,
+  listedBots,
+  takesBots,
+  type ConnectorListing,
+} from "./connector-list-model";
 import type { ConnectorListPage } from "./connector-settled-row";
 import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
- * Adds the first bot to a connected GitLab, and opens the bot's Channels,
+ * Adds a bot to a connected GitLab, and opens the bot's Channels,
  * where the rest of the adding shows.
  */
 export function GitlabAddBot(props: {
@@ -32,12 +38,16 @@ export function GitlabAddBot(props: {
   const { edit } = useUsageBotLinks();
   const adding = slot.holder !== null;
   const open = picker.openFor === catalogueId;
-  const bots = botsStopping(service, page.usage);
+  const bots = listedBots(connectorBots(service, page.usage));
   // Reading again must not take the picker from the person.
-  const first = adding || (bots === null ? open : bots.length === 0);
-  const shown = page.canEdit && standing === "connected" && first;
-  const pickable = usePickableBots(environmentId, shown);
+  const shown =
+    page.canEdit &&
+    standing === "connected" &&
+    takesBots(service) &&
+    (bots !== null || open || adding);
+  const pickable = usePickableBots(environmentId, open);
   if (!shown) return null;
+  const taken = new Set(bots?.bots.map(usageBotKey));
   const pick = (bot: PickableBot, button: HTMLElement | null): void => {
     const release = slot.take("add");
     if (release === null) return;
@@ -55,14 +65,26 @@ export function GitlabAddBot(props: {
   return (
     <AddToBotPicker
       title={COPY.addBotTo(name)}
-      bots={pickable}
+      bots={
+        pickable.kind === "ready"
+          ? {
+              kind: "ready",
+              bots: pickable.bots.filter((bot) => !taken.has(usageBotKey(bot))),
+            }
+          : pickable
+      }
       taken={null}
       open={open}
       onOpenChange={(next) => picker.onOpenFor(next ? catalogueId : null)}
       onPick={pick}
       onNewBot={null}
     >
-      <Button type="button" disabled={props.held || adding}>
+      <Button
+        data-connector-add=""
+        type="button"
+        variant="outline"
+        disabled={props.held || adding}
+      >
         {COPY.addBot}
         {adding ? <MutedAgentSpinner /> : null}
       </Button>

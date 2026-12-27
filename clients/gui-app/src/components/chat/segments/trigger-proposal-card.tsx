@@ -16,7 +16,7 @@ import {
   triggerProposalText,
   type TriggerCardText,
 } from "./proposal-card-text";
-import { REQUEST_END_TARGET } from "./request-look";
+import { REQUEST_END_TARGET, REQUEST_TARGET } from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
 import { TriggerRow } from "./trigger-row";
 import { proposedRowWords, type ProposedRowWords } from "./trigger-row-words";
@@ -183,7 +183,7 @@ export function TriggerFrame(props: {
       aria-label={props.label}
       data-testid="trigger-proposal"
       data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+      className="@container flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
     >
       {props.children}
     </div>
@@ -298,7 +298,7 @@ export function DeclineProposal(props: {
       type="button"
       size="sm"
       variant="ghost"
-      className={props.focused ? REQUEST_END_TARGET : undefined}
+      className={props.focused ? REQUEST_END_TARGET : REQUEST_TARGET}
       disabled={!props.canPress}
       onClick={props.decline}
     >
