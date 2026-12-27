@@ -341,7 +341,7 @@ interface Sending {
   readonly request: ChangeChatRoleRequest;
   /** It goes out first on this connection or not at all. */
   readonly connection: AbortSignal;
-  /** Whether something changed since the asking is no end yet. */
+  /** Whether it can be asked anew when something changed since the asking. */
   readonly mayAskAgain: boolean;
 }
 
@@ -357,7 +357,7 @@ async function settle(
   const { ends, epicId, over } = press;
   const allShown = new AbortController();
   const show = (wereRead: boolean): void => {
-    showEnds(press, wereRead, sending?.mayAskAgain === true);
+    showEnds(press, wereRead);
     if (waitingOf(press).length === 0) allShown.abort();
   };
   const stopFollowing = getOpenEpicRegistry()
@@ -375,15 +375,16 @@ async function settle(
         }
         const answer = await send(press, request, wasSent ? over : connection);
         if (answer === "not-sent" && !wasSent) return "not-sent";
-        wasSent = true;
         if (typeof answer !== "string") {
           take(press, request.kind, answer);
           isNews = true;
         }
-        if (mayAskAgain && [...ends.values()].every(isOutdated)) {
+        // A repeat can come after a later choice, which has to stand.
+        if (!wasSent && mayAskAgain && [...ends.values()].every(isOutdated)) {
           await readListsAgain(press);
           return "outdated";
         }
+        wasSent = true;
       }
       if (isNews) await readListsAgain(press);
       show(true);
@@ -468,15 +469,14 @@ function isOutdated(end: End | null): boolean {
 }
 
 /** Lets go each row whose end the list shows, or that says why it has none. */
-function showEnds(press: Press, wereRead: boolean, mayAskAgain: boolean): void {
+function showEnds(press: Press, wereRead: boolean): void {
   const { ends, epicId, over, personId } = press;
   if (over.aborted) return;
   const waiting = waitingOf(press);
   const left = waiting.filter((id) => {
     const end = ends.get(id) ?? null;
     if (end === null) return true;
-    if (end.cause === null) return !isShown(press, id, end, wereRead);
-    return !wereRead || (mayAskAgain && isOutdated(end) && !isSettled(press));
+    return end.cause === null ? !isShown(press, id, end, wereRead) : !wereRead;
   });
   if (left.length === waiting.length) return;
   const askedAbout = connectedChat(press);
@@ -676,7 +676,7 @@ function refuse(press: Press, reasonFor: (chatId: string) => string): void {
       cause: causeOf(reasonFor(id)),
       knownAt: Date.now(),
     });
-  showEnds(press, true, false);
+  showEnds(press, true);
 }
 
 /** The computer is off, or could not be asked. */
