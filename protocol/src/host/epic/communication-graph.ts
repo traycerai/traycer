@@ -766,18 +766,21 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   `(capturedAt, eventId)`, as a page of the whole feed does
  *   (`host.communicationGraph.readPage`, "Two orders"). A message uploaded late
  *   is where it was sent, and not where it arrived.
- * - Go by `next`, never by the number of events. It is the position the page
- *   covered up to: send it back as `before` for the next older page. Null alone
- *   means that there is nothing older. A page can be short, or empty, and still
- *   have a `next`, and nothing says what was left out.
+ * - Go by `next`, never by the number of events. A read picks messages once,
+ *   and its page holds what of them can still be given. That may be fewer than
+ *   asked for, down to none. A `next` that is not null means that older messages
+ *   may exist: send it back as `before` to go on. Null alone means that there is
+ *   nothing older.
+ * - `next` is a place to go on from, and not a message to look up. It can name
+ *   one withheld from the caller, or one gone since.
  * - Paging back by `next` gives, once each, every message the feed held when
  *   the first page was read and the caller may still read. One uploaded later
  *   may fall in a stretch already read; only the live feed, read without a gap
  *   from the first page's `resumeCursor`, brings it. The same message can come
  *   from both, so go by `eventId`. One that becomes readable only after a page
  *   has passed it is not given to a caller who goes on from there.
- * - Of the messages a read judged, the newest one the caller may read is in the
- *   page whatever its size. Two or more never exceed `maxBytes`.
+ * - The newest picked message that can still be given is in the page whatever
+ *   its size. Two or more never exceed `maxBytes`.
  * - Every page returns `resumeCursor`, a position in the live feed's order and
  *   never one to page from. It is of the snapshot in which the page's messages
  *   were picked, not of the moment the answer is sent. Opening
@@ -913,8 +916,7 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * environment's feed for the task, for a member of the environment. Only the
  * pool serves it, and its `resumeCursor` opens
  * `environment.communicationGraph.subscribe`. Messages the member may not read
- * are left out, as they are on that stream, so a page can be empty and still
- * have a `next`.
+ * are left out, as they are on that stream.
  */
 export const environmentCommunicationGraphPairPageRequestSchemaV10 = lazySchema(
   () =>
