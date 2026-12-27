@@ -119,6 +119,68 @@ async function saveAndReread(
 }
 
 describe("the channel list", () => {
+  it("pauses and resumes the whole service through the real row menu", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: {
+        state: "connected",
+        installKey: "slack-install",
+        name: "Triage Bot",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      },
+      places: placesPage({ paused: null, canEdit: true }),
+    });
+    server.state.placePauseGate = gate.promise;
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await sectionLoaded();
+
+    await user.click(screen.getByRole("button", { name: "More for Slack" }));
+    await user.click(screen.getByRole("menuitem", { name: "Pause in Slack" }));
+    await waitFor(() => expect(opsOf(server, "places.pause")).toHaveLength(1));
+    expect(opsOf(server, "places.pause")[0]?.write).toMatchObject({
+      ...BOT,
+      provider: "slack",
+      paused: true,
+    });
+
+    await user.click(screen.getByRole("button", { name: "More for Slack" }));
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Pause in Slack" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(opsOf(server, "places.pause")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    gate.resolve();
+
+    await screen.findByRole("button", { name: "Resume" });
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(opsOf(server, "places.pause")).toHaveLength(1);
+  });
+
+  it("shows Paused without Resume to someone who cannot change levels", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      slackApp: {
+        state: "connected",
+        installKey: "slack-install",
+        name: "Triage Bot",
+        openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
+      },
+      places: placesPage({
+        paused: { at: "2026-12-20T10:00:00.000Z", byName: "Ana" },
+        canEdit: false,
+      }),
+    });
+    mount(server, { ...EDITABLE, canEdit: false });
+    await sectionLoaded();
+
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
   it("draws the services the bot is in as rows in one order, and the rest as tiles to add", async () => {
     const server = createServer({
       channels: [
@@ -746,7 +808,11 @@ describe.each([
     ]);
     expect(section.queryByRole("switch")).toBeNull();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    expect(opsOf(server, "places.list")).toEqual([]);
+    expect(opsOf(server, "places.list").map(({ query }) => query.view)).toEqual(
+      ["set"],
+    );
+    expect(opsOf(server, "places.pause")).toEqual([]);
+    expect(opsOf(server, "places.update")).toEqual([]);
   });
 
   it("opens their own link into the bot's Telegram", async () => {
