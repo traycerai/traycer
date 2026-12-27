@@ -6,6 +6,8 @@ import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { openInSidePane } from "@/lib/bots-in-tasks/open-task-pane";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   tileIntent,
@@ -17,6 +19,7 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasState,
   OutsideActivityFilter,
+  OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
 import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
 import { conversationId } from "./outside-fold-open";
@@ -83,15 +86,40 @@ export function useVisibleActivityLine(
   });
 }
 
-function besideChat(
+function activityPlacement(
   canvas: EpicCanvasState,
+  tabId: string,
   instanceId: string,
-): ExplicitTilePlacement | null {
-  const pane = collectPanes(canvas.root).find((p) =>
-    p.tabInstanceIds.includes(instanceId),
-  );
-  return pane && !pane.fixed
-    ? { kind: "split", paneId: pane.id, edge: "right" }
+  node: OutsideActivityTileRef,
+): ExplicitTilePlacement | "side" | null {
+  const panes = collectPanes(canvas.root);
+  const chat = panes.find((p) => p.tabInstanceIds.includes(instanceId));
+  if (!isMobileViewport()) {
+    // The person may have moved a list out of the task's usual side pane.
+    const sibling = panes.find(
+      (pane) =>
+        !pane.fixed &&
+        pane.tabInstanceIds.some((id) => {
+          const tile = canvas.tilesByInstanceId[id];
+          return (
+            tile?.type === "outside-activity" &&
+            tile.epicId === node.epicId &&
+            tile.chatId === node.chatId &&
+            tile.hostId === node.hostId &&
+            tile.ownerUserId === node.ownerUserId
+          );
+        }),
+    );
+    if (sibling) return { kind: "tab", paneId: sibling.id, index: null };
+    // A worker can itself be in the side pane. Leave its chat visible.
+    if (
+      chat?.role !== "threads" &&
+      useEpicCanvasStore.getState().resolveTabIdForEpic(node.epicId) === tabId
+    )
+      return "side";
+  }
+  return chat && !chat.fixed
+    ? { kind: "split", paneId: chat.id, edge: "right" }
     : null;
 }
 
@@ -164,10 +192,15 @@ function useOpenActivityTarget(): (
       place: place?.place ?? null,
       filter,
     });
+    const target = activityPlacement(canvas, tabId, instanceId, node);
+    if (target === "side") {
+      openInSidePane(epicId, node);
+      return;
+    }
     const { placement } = openTileReportingPlacement(
       {
         ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
-        placement: besideChat(canvas, instanceId),
+        placement: target,
       },
       "user",
     );

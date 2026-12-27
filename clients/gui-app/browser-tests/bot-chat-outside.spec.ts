@@ -511,3 +511,33 @@ for (const colorScheme of ["dark", "light"] as const) {
     });
   }
 }
+
+for (const width of [1350, 1440]) {
+  test(`a place and Show all share the column beside the chat at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(fixture("bot-chat-outside") + "?view=lists");
+    const chat = page.getByTestId("source-chat");
+    const columns = page.locator("[data-split-child]");
+    const cards = chat.getByTestId("outside-activity-cards");
+    await chat.getByTestId("outside-fold").getByRole("button").click();
+    const support = cards.getByRole("button", { name: /#support/ });
+    await support.click();
+    await expect(columns).toHaveCount(2);
+    const half = (await boxOf(chat)).width;
+    await cards.getByRole("button", { name: "Show all 46" }).click();
+    const all = page.getByRole("button", { name: "Close all" });
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+    await expect(columns).toHaveCount(2);
+    expect((await boxOf(chat)).width).toBe(half);
+    await support.click();
+    const place = page.getByRole("button", { name: /Close .*support/ });
+    await expect(place).toHaveAttribute("aria-pressed", "true");
+    await place.click();
+    await expect(all).toBeVisible();
+    await all.click();
+    await expect(columns).toHaveCount(1);
+    expect((await boxOf(chat)).width).toBe(width);
+  });
+}

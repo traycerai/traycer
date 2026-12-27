@@ -26,6 +26,11 @@ import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-op
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  SplitContainer,
+  type SplitPaneComponentProps,
+} from "@/components/epic-canvas/canvas/split-container";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -794,6 +799,19 @@ function allowTranscript(): ChatMessage[] {
 }
 
 function transcript(): ChatMessage[] {
+  if (VIEW === "lists")
+    return Array.from({ length: 46 }, (_, i) => {
+      const row = outside(i, said(WRITER, "Is the build green?"));
+      const name = i === 45 ? "#support" : `#team-${String(i % 5)}`;
+      if (!row.externalMessage) throw new Error("Missing outside message");
+      return {
+        ...row,
+        externalMessage: {
+          ...row.externalMessage,
+          place: { ...place(`vendor-${String(i)}`), id: name, name },
+        },
+      };
+    });
   if (VIEW === "hears") return hearsTranscript();
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
@@ -1164,6 +1182,61 @@ const SCOPE = {
   imageWaitsFor: null,
 };
 
+if (VIEW === "lists") {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(VIEW_TAB_ID, EPIC_ID, "Reviewer");
+  store.openTileInTab(VIEW_TAB_ID, {
+    id: CHAT_ID,
+    instanceId: INSTANCE_ID,
+    type: "chat",
+    name: "Reviewer",
+    hostId: HOST_ID,
+  });
+}
+
+function ActivityPane({ pane }: SplitPaneComponentProps): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (pane.activeTabId === INSTANCE_ID)
+    return (
+      <div className="flex h-full flex-col" data-testid="source-chat">
+        <Conversation />
+      </div>
+    );
+  return pane.tabInstanceIds.map((id) => {
+    const tile = canvas?.tilesByInstanceId[id];
+    if (tile?.type !== "outside-activity") return null;
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-pressed={pane.activeTabId === id}
+        onClick={() =>
+          useEpicCanvasStore.getState().closeCanvasTab(VIEW_TAB_ID, pane.id, id)
+        }
+      >
+        Close {tile.place === null ? "all" : tile.name}
+      </button>
+    );
+  });
+}
+
+function ActivityColumns(): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (!canvas) return null;
+  return (
+    <SplitContainer
+      root={canvas.root}
+      sizesByGroupId={canvas.sizesByGroupId}
+      PaneComponent={ActivityPane}
+      onResizeGroup={() => undefined}
+    />
+  );
+}
+
 function Conversation(): ReactNode {
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
@@ -1190,7 +1263,7 @@ function Conversation(): ReactNode {
             taskTitle="Reviewer"
             taskId={CHAT_ID}
             epicId={EPIC_ID}
-            hostId={null}
+            hostId={VIEW === "lists" ? HOST_ID : null}
             payerHostId={null}
             messages={MESSAGES}
             transcriptWindow={null}
@@ -1306,8 +1379,9 @@ export function BotChatOutsideFixture(): ReactNode {
       },
     }),
   );
-  const content =
-    VIEW === "activity" ? <ActivityTab refused={refused} /> : <Conversation />;
+  let content: ReactNode = <Conversation />;
+  if (VIEW === "activity") content = <ActivityTab refused={refused} />;
+  if (VIEW === "lists") content = <ActivityColumns />;
   return (
     <FixtureProviders
       queryClient={queryClient}

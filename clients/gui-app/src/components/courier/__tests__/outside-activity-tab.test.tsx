@@ -18,7 +18,10 @@ import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-scre
 import { createLegacyChatSessionHarness } from "@/stores/chats/__tests__/chat-session-test-support";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { CHAT_A } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import {
+  CHAT_A,
+  SPEC_A,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import {
   DEFAULT_TILE_PLACEMENT_SETTINGS,
@@ -37,6 +40,9 @@ const navigateNested = vi.fn<NavigateNestedFocus>((_epicId, _tabId, prepare) =>
 
 vi.mock("@/hooks/epic/use-epic-nested-focus-navigation", () => ({
   useEpicNestedFocusNavigation: () => navigateNested,
+}));
+vi.mock("@/lib/nested-focus-navigation-ref", () => ({
+  readNestedFocusNavigation: () => navigateNested,
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   isMobileViewport: () => mobileViewport(),
@@ -165,6 +171,41 @@ describe("useOpenActivityTab", () => {
       courier: true,
     });
     expect(navigateNested).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens another line alongside the list even after its tab moves", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, TAB_NAME);
+    store.openTileInTab(tabId, CHAT_TILE);
+    const { result } = renderHook(() => useOpenActivityTab(), {
+      wrapper: wrapper(tabId),
+    });
+    const panes = () =>
+      collectPanes(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+      );
+    store.openSidePaneTileInTab(tabId, SPEC_A);
+    act(() => result.current(LINE, "all"));
+    const [chat, list] = panes();
+    expect(list.tabInstanceIds).toHaveLength(2);
+    const moved = store.splitPaneEmptyInTab(tabId, chat.id, "horizontal");
+    if (!moved || !list.activeTabId)
+      throw new Error("Missing list or destination");
+    store.moveTabOnTabStrip(tabId, {
+      sourcePaneId: list.id,
+      tabId: list.activeTabId,
+      targetPaneId: moved,
+      targetIndex: 0,
+    });
+    act(() => result.current({ ...LINE, id: "later-line" }, "all"));
+    expect(panes()).toHaveLength(3);
+    const destination = panes().find((pane) => pane.id === moved);
+    expect(destination?.tabInstanceIds).toHaveLength(2);
+    expect(destination?.activeTabId).not.toBe(list.activeTabId);
+    act(() => result.current(LINE, "all"));
+    expect(panes().find((pane) => pane.id === moved)?.activeTabId).toBe(
+      list.activeTabId,
+    );
   });
 
   it("uses a single-tile canvas for the phone activity screen", () => {
