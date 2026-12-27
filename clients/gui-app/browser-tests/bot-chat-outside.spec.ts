@@ -189,12 +189,11 @@ for (const form of FORMS) {
 
     for (const { view, long, press, ready } of PICTURES) {
       const name = `${view}${long ? "-long" : ""}-${String(form.width)}`;
+      const search = `?view=${view}${long ? "&long=1" : ""}`;
       test(`${view}${long ? " with long names" : ""} stays in its column`, async ({
         page,
       }, testInfo) => {
-        await page.goto(
-          `${fixture("bot-chat-outside")}?view=${view}${long ? "&long=1" : ""}`,
-        );
+        await page.goto(`${fixture("bot-chat-outside")}${search}`);
         if (press !== null) {
           const button = page.getByRole("button", { name: press });
           await expect(button).toBeEnabled();
@@ -219,11 +218,27 @@ for (const form of FORMS) {
         await picture(page, testInfo, name);
         expect(await runsPast(page)).toEqual([]);
 
+        if (view === "rows") {
+          await cards.getByText("A message was not sent").click();
+          await expect(
+            page.getByText("Two tests failed: the login and the export one."),
+          ).toBeVisible();
+          expect(await runsPast(page)).toEqual([]);
+        }
+
+        if (view === "notes") {
+          await dividers.first().click();
+          await cards.getByRole("button", { name: /PagerDuty/ }).click();
+          await expect(page.getByTestId("external-event")).toBeVisible();
+          expect(await runsPast(page)).toEqual([]);
+        }
+
         if (view === "github") {
           await cards.getByRole("button", { name: /dan-kim/ }).click();
           await expect(
             page.getByText("Why does checkout crash?"),
           ).toBeVisible();
+          expect(await runsPast(page)).toEqual([]);
           const numbers = await conversationNumbers(page);
           expect(numbers).toHaveLength(GITHUB_NUMBERS);
           expect(numbers.filter(({ inSight }) => !inSight)).toEqual([]);
@@ -277,6 +292,7 @@ for (const form of FORMS) {
           await expect(
             page.getByRole("button", { name: "Open in PagerDuty" }),
           ).toHaveCount(1);
+          expect(await runsPast(page)).toEqual([]);
         }
         if (view === "incidents-resolved") {
           await expect(dividers).toHaveCount(4);
@@ -378,6 +394,7 @@ async function expectGitlabNumbers(
   await comments.nth(1).click();
   await comments.first().click();
 
+  expect(await runsPast(page)).toEqual([]);
   // Each incoming comment keeps its issue number even on a long project.
   const fold = view === "m-mention-fold";
   if (!fold && !long) {
