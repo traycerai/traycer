@@ -46,13 +46,13 @@ export function HistoryRow(props: {
     <span className="flex min-w-0 flex-wrap gap-x-1">
       <TruncatedTextWithTooltip
         text={name}
-        className="block min-w-0 truncate"
+        className="block min-w-0 wrap-anywhere @3xs/skills:truncate"
       />
-      {/* Whole, on a line of its own where the two do not fit one. */}
+      {/* Keep the count together when the column has room. */}
       {others === null ? null : (
         <>
           {" "}
-          <span className="whitespace-nowrap">{others}</span>
+          <span className="@3xs/skills:whitespace-nowrap">{others}</span>
         </>
       )}
     </span>
@@ -64,7 +64,7 @@ export function HistoryRow(props: {
       rowIndex={props.rowIndex}
       onOpen={onOpen}
       ticked={false}
-      className="min-h-10 grid-cols-[minmax(0,1fr)_auto] gap-y-0.5"
+      className="min-h-10 grid-cols-[minmax(0,1fr)] gap-y-0.5 @3xs/skills:grid-cols-[minmax(0,1fr)_auto]"
     >
       <span
         role="cell"
@@ -114,7 +114,7 @@ export function HistoryRow(props: {
       </span>
       <span
         role="cell"
-        className="text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
+        className="text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @3xs/skills:@max-xl/skills:col-start-2 @3xs/skills:@max-xl/skills:row-start-1"
       >
         <RowAge at={entry.at} />
       </span>

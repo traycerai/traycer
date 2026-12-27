@@ -1118,9 +1118,14 @@ describe("GitHub repository proposal card", () => {
         if (card === null) {
           throw new Error("Expected a settled bot request card.");
         }
-        const toggle = within(card).getByRole("button");
-        expect(toggle.textContent).toContain(verdict);
-        expect(toggle.textContent).toContain("Add billing to acme");
+        expect(card.textContent).toContain("Add billing to acme");
+        if (dismissed) {
+          expect(within(card).getByRole("button").textContent).toContain(
+            verdict,
+          );
+        } else {
+          expect(within(card).queryByRole("button")).toBeNull();
+        }
       },
     );
 

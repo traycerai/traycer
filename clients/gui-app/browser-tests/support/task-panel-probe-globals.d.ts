@@ -3,6 +3,7 @@
  * once for every spec that drives that page.
  */
 export interface TaskPanelProbe {
+  readonly addThreadWorker: () => void;
   readonly showPanel: (panelId: string) => void;
   readonly reverseRail: () => void;
   readonly closeCount: () => number;

@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
+import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserSettingsSection } from "@/components/settings/browser-settings-section";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
@@ -46,11 +47,19 @@ const sites = vi.hoisted((): { current: SavedLoginSitesAnswer | null } => ({
 }));
 const queryState = vi.hoisted(() => ({ isLoading: false, isError: false }));
 const refetch = vi.hoisted(() => vi.fn());
+const readSites = vi.hoisted(() => vi.fn());
 const hostDirectory = vi.hoisted(
   (): {
+    selectedHostId: string;
+    owners: Record<string, HostOwnerPrincipal | undefined>;
     localHostId: string | null;
     labels: Record<string, string | undefined>;
-  } => ({ localHostId: null, labels: {} }),
+  } => ({
+    selectedHostId: "host-1",
+    owners: {},
+    localHostId: null,
+    labels: {},
+  }),
 );
 const hostBinding = vi.hoisted((): { current: object | null } => ({
   current: null,
@@ -77,12 +86,15 @@ vi.mock("@/lib/browser-view/use-browser-save-logins", () => ({
 
 vi.mock("@/hooks/browser/use-browser-saved-login-sites-query", () => ({
   BROWSER_SAVED_LOGIN_SITES_METHOD: "browser.savedLoginSites",
-  useBrowserSavedLoginSitesQuery: () => ({
-    data: sites.current,
-    isLoading: queryState.isLoading,
-    isError: queryState.isError,
-    refetch,
-  }),
+  useBrowserSavedLoginSitesQuery: ({ enabled }: { enabled: boolean }) => {
+    if (enabled) readSites(hostDirectory.selectedHostId);
+    return {
+      data: sites.current,
+      isLoading: queryState.isLoading,
+      isError: queryState.isError,
+      refetch,
+    };
+  },
 }));
 
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
@@ -93,12 +105,15 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string | null) => {
     if (hostId === null) return null;
     const label = hostDirectory.labels[hostId];
-    return label === undefined ? null : { label };
+    const owner = hostDirectory.owners[hostId];
+    return label === undefined && owner === undefined
+      ? null
+      : { label: label ?? hostId, owner };
   },
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => "host-1",
+  useAddressableHostId: () => hostDirectory.selectedHostId,
 }));
 
 function controller(
@@ -136,11 +151,11 @@ function renderSection(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      {browserSettingsSection()}
-    </QueryClientProvider>,
-  );
+  return render(browserSettingsSection(), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
 }
 
 function toggle(): HTMLElement {
@@ -170,6 +185,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     sites.current = null;
     queryState.isLoading = false;
     queryState.isError = false;
+    readSites.mockClear();
+    hostDirectory.selectedHostId = "host-1";
+    hostDirectory.owners = {};
     hostDirectory.localHostId = null;
     hostDirectory.labels = {};
     hostBinding.current = {};
@@ -300,7 +318,54 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(within(manager).getByText("2 sites")).not.toBeNull();
   });
 
-  it("keeps remove-all available when the collection is sealed", async () => {
+  it("keeps the desktop controls but skips the saved sites on a team computer", () => {
+    hostDirectory.owners["host-1"] = {
+      kind: "team",
+      id: "studio",
+      name: "Studio",
+    };
+    renderSection(controller({}), { kind: "sealed" });
+
+    expect(readSites).not.toHaveBeenCalled();
+    expect(screen.queryByText("Saved website sessions")).toBeNull();
+    expect(screen.queryByText("Locked")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove all…" })).toBeNull();
+    expect(toggle()).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Choose source…" }),
+    ).not.toBeNull();
+  });
+
+  it("follows the selected computer as ownership becomes known and the selection changes", () => {
+    hostDirectory.labels["host-1"] = "Studio";
+    hostDirectory.owners.personal = { kind: "user", id: "alex" };
+    const view = renderSection(controller({}), { kind: "sealed" });
+    expect(readSites).toHaveBeenCalledWith("host-1");
+    expect(screen.getByText("Locked")).not.toBeNull();
+
+    readSites.mockClear();
+    hostDirectory.owners["host-1"] = {
+      kind: "team",
+      id: "studio",
+      name: "Studio",
+    };
+    view.rerender(browserSettingsSection());
+    expect(screen.queryByText("Saved website sessions")).toBeNull();
+    expect(readSites).not.toHaveBeenCalled();
+
+    hostDirectory.selectedHostId = "personal";
+    view.rerender(browserSettingsSection());
+    expect(readSites).toHaveBeenCalledWith("personal");
+    expect(screen.getByRole("button", { name: "Remove all…" })).not.toBeNull();
+
+    hostDirectory.selectedHostId = "host-1";
+    view.rerender(browserSettingsSection());
+    expect(screen.queryByRole("button", { name: "Remove all…" })).toBeNull();
+    expect(readSites).not.toHaveBeenCalledWith("host-1");
+  });
+
+  it("keeps remove-all available when a personal computer's collection is sealed", async () => {
+    hostDirectory.owners["host-1"] = { kind: "user", id: "alex" };
     renderSection(controller({}), { kind: "sealed" });
 
     expect(screen.getByText("Locked")).not.toBeNull();
@@ -314,6 +379,46 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       expect(browserView.forgetLogins).toHaveBeenCalledTimes(1);
       expect(refetch).toHaveBeenCalledTimes(1);
     });
+    expect(
+      screen.queryByText("Not removed on every computer. Try again."),
+    ).toBeNull();
+  });
+
+  it("shows an unsent Remove all while locked and clears the warning on a successful retry", async () => {
+    browserView.forgetLogins.mockRejectedValueOnce(
+      new Error("Connection lost during confirmation"),
+    );
+    renderSection(controller({}), { kind: "sealed" });
+    const remove = screen.getByRole("button", { name: "Remove all…" });
+    fireEvent.click(remove);
+    const warning = await screen.findByText(
+      "Not removed on every computer. Try again.",
+    );
+    expect(refetch).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1));
+    expect(warning.isConnected).toBe(false);
+  });
+
+  it("keeps rows after a failed Remove all and stays quiet on native cancellation", async () => {
+    browserView.forgetLogins
+      .mockRejectedValueOnce(new Error("One send failed"))
+      .mockResolvedValueOnce(false);
+    renderSection(controller({}), {
+      kind: "sites",
+      sites: [savedSite("example.com", null)],
+    });
+    const manager = within(openManager());
+    const remove = manager.getByRole("button", { name: "Remove all…" });
+    fireEvent.click(remove);
+    const message = "Not removed on every computer. Try again.";
+    expect(await manager.findByText(message)).not.toBeNull();
+    expect(manager.getByText("example.com")).not.toBeNull();
+    fireEvent.click(remove);
+    await waitFor(() => expect(manager.queryByText(message)).toBeNull());
+    expect(manager.queryByText("All website sessions removed.")).toBeNull();
+    expect(manager.getByText("example.com")).not.toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
   });
 
   it("keeps remote-host attribution in both previews and manager rows", () => {
@@ -483,6 +588,12 @@ describe("<BrowserSettingsSection /> website sessions", () => {
         within(manager).getByText("No saved website sessions"),
       ).not.toBeNull();
     });
+    expect(
+      within(manager).getByText("All website sessions removed."),
+    ).not.toBeNull();
+    expect(
+      within(manager).queryByText("Not removed on every computer. Try again."),
+    ).toBeNull();
     expect(
       within(manager).getByRole("button", { name: "Choose source…" }),
     ).not.toBeNull();

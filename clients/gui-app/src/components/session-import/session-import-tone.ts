@@ -1,12 +1,11 @@
 /**
- * The wizard is one component on two surfaces: the onboarding act, where it
- * fills a mini-app window on the tour's stage, and a Settings dialog.
+ * The wizard is one component on two surfaces: the setup's import step, where
+ * it fills a panel over the building, and a Settings dialog.
  *
- * Both grounds are the user's own theme - the tour's window renders the real
- * app the same way the diorama beside it does - so there is one colour bundle
- * rather than one per surface. The surface is still carried, because COPY
- * differs by it: "they're in your task list" is a lie during the
- * tour, where the task list is several acts away.
+ * Both take their colours from the theme around them, so there is one colour
+ * bundle rather than one per surface. The surface is still carried, because
+ * COPY differs by it: "they're in your task list" is a lie during the setup,
+ * where no task list is in sight.
  *
  * The colours deliberately avoid `bg-muted` fills: on a raised surface
  * `--muted` collapses into the surface in every preset theme's dark variant

@@ -71,6 +71,7 @@ import {
 } from "@/lib/host";
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import { createAppQueryClient } from "@/lib/query-client";
+import { sampledMinuteNow } from "@/lib/relative-time";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -471,8 +472,8 @@ type AcceptedWork =
       /** `null` for a clock, whose minute can end during any step. */
       readonly step: string | null;
       readonly component: string;
-      /** The hook that wakes it. */
-      readonly reader: string;
+      /** Identify a shared clock by its snapshot, independent of caller order. */
+      readonly reader: string | typeof sampledMinuteNow;
     }
   | {
       readonly step: string;
@@ -516,7 +517,7 @@ const ACCEPTED: readonly AcceptedWork[] = [
     reader: "useOpenChatDraftKeys",
   },
   // The row can show an age. One short line a minute.
-  { step: null, component: "TaskBotRowLine", reader: "useSampledNow" },
+  { step: null, component: "TaskBotRowLine", reader: sampledMinuteNow },
   // The list of computers carries a clock. Once a minute.
   ...[
     "ChatHostPicker",
@@ -587,7 +588,7 @@ const ACCEPTED: readonly AcceptedWork[] = [
       reader: "useRegisteredHostsPollLiveness",
     }),
   ),
-  { step: null, component: "ThreadMarks", reader: "useSampledNow" },
+  { step: null, component: "ThreadMarks", reader: sampledMinuteNow },
 ];
 
 /**
@@ -607,7 +608,10 @@ function isAccepted(render: ScreenRender, entry: AcceptedWork): boolean {
       render.newProps.every((prop) => entry.allowedProps.includes(prop))
     );
   }
-  const known = (cause: RenderCause) => cause.hooks.includes(entry.reader);
+  const known = (cause: RenderCause) =>
+    typeof entry.reader === "string"
+      ? cause.hooks.includes(entry.reader)
+      : cause.getSnapshot === entry.reader;
   return (
     render.causes.some(known) &&
     render.causes.every((cause) => known(cause) || isQueryResult(cause))

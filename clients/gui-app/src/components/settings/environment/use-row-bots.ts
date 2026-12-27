@@ -6,7 +6,7 @@ import {
   type ConnectorBots,
   type ConnectorListing,
 } from "./connector-list-model";
-import { hasBotsInJira } from "./connector-selection";
+import { jiraBotsOf } from "./connector-selection";
 
 /**
  * The bots a row counts and lists. Atlassian's takes in the ones that are in
@@ -18,9 +18,27 @@ export function useRowBots(
   currentEnvironmentId: string | null,
 ): ConnectorBots {
   const shared = connectorBots(service, usage);
-  const environmentId = hasBotsInJira(service) ? currentEnvironmentId : null;
-  const { data, isError } = useJiraAppBotsQuery(environmentId);
+  const count = jiraBotsOf(service)?.count ?? 0;
+  const environmentId = count > 0 ? currentEnvironmentId : null;
+  const { data, isError, isFetched } = useJiraAppBotsQuery(environmentId);
   if (environmentId === null) return shared;
+  // Without a shared install only Jira apps count. Keep the summary after a
+  // failed read and show recovered names even if shared usage is still loading.
+  if (
+    service?.events?.status === "disconnected" &&
+    service.events.installs.length === 0
+  ) {
+    if (data !== undefined) return withJiraBots(null, environmentId, data);
+    if (!isFetched) return null;
+    return {
+      environmentId,
+      installKey: null,
+      connectedBy: null,
+      connected: false,
+      bots: [],
+      more: count,
+    };
+  }
   // Half a count is a wrong one.
   if (usage === "loading") return null;
   if (shared === "unread") return "unread";

@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
+import { HoldLaunchCover } from "@/lib/launch/launch-cover";
 import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
 import {
   draftSurfaceProvider,
@@ -55,5 +56,11 @@ export function DraftPage(props: { readonly draftId: string }): ReactNode {
  */
 function PagePendingScreen(props: { readonly loaded: boolean }): ReactNode {
   const { visible } = useTabSurfaceActivity();
-  return props.loaded || !visible ? null : <DelayedRoutePendingScreen />;
+  if (props.loaded || !visible) return null;
+  return (
+    <>
+      <HoldLaunchCover />
+      <DelayedRoutePendingScreen />
+    </>
+  );
 }

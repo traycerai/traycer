@@ -81,6 +81,12 @@ export type BotWebhookOpening =
   | { readonly kind: "add" }
   | { readonly kind: "edit" | "requests"; readonly bindingId: string };
 
+export interface ChannelOpening {
+  readonly provider: ConnectorProviderId;
+  /** A bot can be in several Discord servers. */
+  readonly installKey: string | null;
+}
+
 /** The bot whose settings are open, and the task it is in. */
 export interface BotSettingsTarget {
   readonly taskId: string;
@@ -91,6 +97,7 @@ export interface BotSettingsTarget {
   readonly triggersOn: TriggersOpening | null;
   /** The service whose "Listening in" opens with Channels, until it has. */
   readonly listening?: ConnectorProviderId;
+  readonly removeFrom?: ChannelOpening;
   /** The list of teams to add the bot with opens with Channels, until it has. */
   readonly pickTeams?: true;
   /** The service that Channels starts adding the bot to, until it has. */
@@ -337,6 +344,7 @@ export function openBotTriggers(
 /** Opens the bot over the Settings page `opener` is on, without its task. */
 export function openBotOverSettings(request: {
   readonly bot: ConnectorUsageBot;
+  readonly removeFrom?: ChannelOpening;
   readonly initialTab: "channels" | "triggers";
   readonly triggersOn: TriggersOpening | null;
   readonly opener: HTMLElement | null;
@@ -352,6 +360,7 @@ export function openBotOverSettings(request: {
     holderId: crypto.randomUUID(),
     view: "settings",
     initialTab,
+    ...(request.removeFrom ? { removeFrom: request.removeFrom } : {}),
     triggersOn,
     opener,
     releaseAnchor,
@@ -375,6 +384,15 @@ export function openBotListening(
     opener,
     releaseAnchor: null,
   });
+}
+
+/** Only the original opening can ask, even if the row mounts again. */
+export function takeChannelOpening(opening: ChannelOpening): boolean {
+  const { target } = useBotSettingsDialogStore.getState();
+  if (target?.removeFrom !== opening) return false;
+  const { removeFrom: _taken, ...rest } = target;
+  useBotSettingsDialogStore.setState({ target: rest });
+  return true;
 }
 
 /** Coming back to Channels later does not open the panel again. */
@@ -466,6 +484,7 @@ export interface BotViewRequest {
   readonly initialTab?: "profile" | "channels" | "triggers";
   readonly triggersOn?: TriggersOpening | null;
   readonly listening?: ConnectorProviderId;
+  readonly removeFrom?: ChannelOpening;
   readonly pickTeams?: true;
   readonly adding?: ConnectorProviderId;
   readonly webhook?: BotWebhookOpening;
@@ -526,6 +545,7 @@ export function openBotView(request: BotViewRequest): void {
       ...(request.listening === undefined
         ? {}
         : { listening: request.listening }),
+      ...(request.removeFrom ? { removeFrom: request.removeFrom } : {}),
       ...(request.pickTeams === undefined ? {} : { pickTeams: true }),
       ...(request.adding === undefined ? {} : { adding: request.adding }),
       opener,

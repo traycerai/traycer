@@ -1,3 +1,10 @@
+import {
+  chatPictureScope,
+  rememberSentPictures,
+  withSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -340,7 +347,7 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
     }
   });
 
-  it("drops every local copy of a withdrawn message in the SAME deferred-seat update, before the tail hydrates", () => {
+  it("drops every local copy of a withdrawn message in the SAME deferred-seat update, before the tail hydrates", async () => {
     // D215's own immediate-seat rule ("the OUTCOME is seated immediately")
     // extends to the delivery view: `withoutWithdrawnOpeningCopies` runs in
     // the exact `set()` that seats a held aux's `messageDelivery`, not only
@@ -389,6 +396,18 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
         },
         worktreeIntent: null,
       };
+      const scope = { hostId: "host-a", epicId: EPIC_ID, chatId: CHAT_ID };
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+      const hash = await sha256Hex(bytes);
+      rememberSentPictures(
+        scope,
+        sent,
+        {
+          type: "imageAttachment",
+          attrs: { id: "one", b64content: bytesToBase64(bytes) },
+        },
+        undefined,
+      );
       callbacks.onWindowedSnapshot(deferredWindowedSnapshot(withdrawal));
 
       // Still deferred (not hydrated): proves this assertion reads the
@@ -404,6 +423,13 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
           (message) => message.messageId === sent.messageId,
         ),
       ).toBe(false);
+      const source = withSentPictures({
+        scopeKey: chatPictureScope(scope),
+        fetch: () => Promise.reject(new Error("missing")),
+      });
+      await expect(
+        source.fetch(hash, new AbortController().signal),
+      ).rejects.toThrow("missing");
     } finally {
       harness.handle.dispose();
     }

@@ -14,8 +14,8 @@ import type { TaskBotSummary } from "./task-bots-model";
 export interface TaskRailBots {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly rowCount: number;
-  /** The last confirmed total during a refresh of this list. */
-  readonly lastCount: number | null;
+  /** A carried list keeps its count, without answering a search on the new host. */
+  readonly lastCount: number | "carried" | null;
   readonly frontBotId: string | null;
   readonly sessionHostId: string;
 }
@@ -67,7 +67,10 @@ export function useBotListPresentation(input: {
   );
   const last = use(TaskRailBotsContext)?.lastCount;
   if (chatPending) return { count: null, pending: true, failed: false };
-  const count = last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount);
+  const count =
+    last === "carried"
+      ? rowCount
+      : (last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount));
   if (opening !== null) return { count, pending: false, failed: false };
   return botListState(
     count,

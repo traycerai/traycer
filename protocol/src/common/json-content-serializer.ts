@@ -178,6 +178,7 @@ interface RenderableMark {
   close: string;
   // A link's destination, so the run's escaping can write its `](href)`.
   href: string | null;
+  title: string | null;
 }
 
 function markDelimiters(mark: {
@@ -202,7 +203,11 @@ function markDelimiters(mark: {
     }
     case "link": {
       const href = mark.attrs?.href;
-      if (typeof href === "string" && href.length > 0) {
+      const title = mark.attrs?.title;
+      if (
+        typeof href === "string" &&
+        (href.length > 0 || (typeof title === "string" && title.length > 0))
+      ) {
         return { open: "[", close: `](${href})` };
       }
       return null;
@@ -228,6 +233,10 @@ function renderableMarks(
         key: `${mark.type}:${JSON.stringify(mark.attrs ?? {})}`,
         type: mark.type,
         ...delimiters,
+        title:
+          mark.type === "link" && typeof mark.attrs?.title === "string"
+            ? mark.attrs.title
+            : null,
         href:
           mark.type === "link" && typeof mark.attrs?.href === "string"
             ? mark.attrs.href
@@ -248,7 +257,7 @@ interface TextRunEscaping {
   // contain nothing a cell escape touches, so this is a no-op for them.
   delimiter: (delimiter: string) => string;
   // A link's closing `](href)`, passed through `delimiter` by the caller.
-  linkClose: (href: string) => string;
+  linkClose: (href: string, title: string | null) => string;
   // Whether a code span's backticks are sized to its text. A fixed single
   // backtick closes early on a backtick in the text, and CommonMark strips a
   // space from each end of a span that has one at both.
@@ -462,6 +471,23 @@ function escapesArtifactChar(
   return rule !== undefined && rule(text, i, inLink, inTableCell);
 }
 
+// A reference title can span lines. Inline, the next line could start a
+// block or end the table. Inside a link its label lexer runs before the image.
+function withTitle(
+  destination: string,
+  title: unknown,
+  insideLink: boolean,
+): string {
+  if (typeof title !== "string" || !title) return destination;
+  const escapes = insideLink ? /[\[\]`"\\]/g : /["\\]/g;
+  return (
+    (destination || "<>") +
+    ' "' +
+    title.replace(/\r\n?|\n/g, " ").replace(escapes, "\\$&") +
+    '"'
+  );
+}
+
 const artifactTextEscaping: TextRunEscaping = {
   text: (text, marks) =>
     marks.some((mark) => mark.type === "code" || mark.type === "autolink")
@@ -474,7 +500,8 @@ const artifactTextEscaping: TextRunEscaping = {
   delimiter: (delimiter) => delimiter,
   // Written like an image's destination: a bare `](a)b)` or `](a b)` would
   // end the destination early or not be a link at all.
-  linkClose: (href) => `](${markdownDestination(href)})`,
+  linkClose: (href, title) =>
+    `](${withTitle(markdownDestination(href) || "<>", title, false)})`,
   sizeCodeSpans: true,
 };
 
@@ -499,7 +526,8 @@ const artifactTableCellEscaping: TextRunEscaping = {
   // more makes it odd, and the splitter takes exactly that one off again.
   delimiter: (delimiter) =>
     delimiter.startsWith("](") ? delimiter : escapeTableCellText(delimiter),
-  linkClose: (href) => `](${markdownDestination(href).replace(/\|/g, "\\|")})`,
+  linkClose: (href, title) =>
+    artifactTextEscaping.linkClose(href, title).replace(/\|/g, "\\|"),
   sizeCodeSpans: true,
 };
 
@@ -816,7 +844,7 @@ function delimitedFor(
   escaping: TextRunEscaping,
 ): RenderableMark {
   if (mark.type === "link" && mark.href !== null) {
-    return { ...mark, close: escaping.linkClose(mark.href) };
+    return { ...mark, close: escaping.linkClose(mark.href, mark.title) };
   }
   if (mark.type !== "code" || !escaping.sizeCodeSpans) return mark;
   const runs = new Set<number>();
@@ -2081,7 +2109,11 @@ function serializeChildren(
       flushTextRun();
       const rendered = serializeNode(child, ctx);
       const escapesItsOwnText =
-        child.type !== undefined && TABLE_CELL_CONTAINER_TYPES.has(child.type);
+        (child.type !== undefined &&
+          TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
+        (child.type === "image" &&
+          (typeof child.attrs?.href === "string" ||
+            typeof child.attrs?.title === "string"));
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2112,6 +2144,7 @@ function asAutolink(node: JsonContent): JsonContent {
     (mark) =>
       mark.type === "link" &&
       mark.attrs?.href === text &&
+      !mark.attrs?.title &&
       AUTOLINK_URI.test(text),
   );
   if (link === undefined) return node;
@@ -2126,14 +2159,44 @@ function asAutolink(node: JsonContent): JsonContent {
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
-  if (src.length === 0) return "";
-  if (!ctx.escapeText) {
+  const href = node.attrs?.href;
+  const title = node.attrs?.title;
+  if (typeof href !== "string" && typeof title !== "string") {
+    if (src.length === 0) return "";
+    if (ctx.escapeText) return artifactImageMarkdown(alt, src);
     const destination = /[\s()<>]/.test(src)
       ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
       : src;
     return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
   }
-  return artifactImageMarkdown(alt, src);
+
+  const linked = typeof href === "string";
+  const label = linked ? linkedImageLabel(alt) : alt;
+  const destination = markdownDestination(src);
+  const prefix = artifactImageMarkdown(label, src).slice(
+    0,
+    -destination.length - 1,
+  );
+  const inner = linked ? destination.replace(/[\[\]`]/g, "\\$&") : destination;
+  let image = `${prefix}${withTitle(inner, title, linked)})`;
+  if (linked) {
+    const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
+    image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
+  }
+  return ctx.inTableCell ? image.replace(/\|/g, "\\|") : image;
+}
+
+function linkedImageLabel(alt: string): string {
+  // The outer link reader removes a layer of bracket escapes. Its image
+  // reader accepts flat pairs but no unmatched or further nested brackets.
+  let label = alt.replace(/\\+/g, (run, at: number) =>
+    /[\[\]]/.test(alt.charAt(at + run.length)) ? "" : run,
+  );
+  if (!/^(?:[^\[\]]|\[[^\[\]]*\])*$/.test(label)) {
+    label = label.replaceAll("[", "(").replaceAll("]", ")");
+  }
+  if (label.endsWith("\\")) label += " ";
+  return label;
 }
 
 /**
@@ -2471,7 +2534,8 @@ function markdownSerializer(
         !marks.some(
           (mark) =>
             mark.type === "autolink" ||
-            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)),
+            (mark.href && /[\r\n\u2028\u2029]/.test(mark.href)) ||
+            (mark.title && /[\r\n\u2028\u2029]/.test(mark.title)),
         )
       ) {
         textParagraph(only.text, marks);

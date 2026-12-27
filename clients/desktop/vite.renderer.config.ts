@@ -11,6 +11,7 @@ import {
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { launchCover } from "../gui-app/vite/launch-cover";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
 import { unicodeLicense } from "../gui-app/vite/unicode-license";
@@ -27,6 +28,16 @@ const rendererEnvPrefix = [
   "VITE_TRAYCER_OSS_REPO",
   "VITE_TRAYCER_SIGN_IN_URL",
 ];
+
+/** Draws the launch cover in the theme's colours (`gui-app/src/lib/launch/launch-ground.ts`). */
+const readLaunchGround = `
+const saved = localStorage.getItem("traycer-launch-ground");
+if (saved !== null) {
+  const [ground, ink] = JSON.parse(saved);
+  const { style } = document.getElementById("launch-cover");
+  style.setProperty("--launch-ground", ground);
+  style.setProperty("--launch-ink", ink);
+}`;
 
 /**
  * The file of `start`, every file it imports, directly or not, and their
@@ -132,6 +143,12 @@ export default defineConfig((): UserConfig => {
           ];
         },
       },
+      launchCover({
+        // `BrowserWindow`'s own colours, until a run has saved the theme's.
+        ground: "#0b0b0d",
+        ink: "#e5e5e5",
+        script: readLaunchGround,
+      }),
       {
         name: "traycer-preload-renderer-app",
         transformIndexHtml: {
@@ -297,16 +314,6 @@ export default defineConfig((): UserConfig => {
       // Tailwind adds every file it scans to the watcher, and half of gui-app's
       // are tests, which the app never loads.
       watch: noWatch ? null : { ignored: ["**/__tests__/**"] },
-      // Stand-in soundtrack stems served from outside every repository
-      // (`gui-app/src/lib/soundtrack/dev-manifest.ts`). Same origin, because the
-      // renderer's CSP admits no other plain-http origin and a plain file server
-      // sends no CORS headers. The dev server only: a build has no proxy.
-      proxy: {
-        "/__soundtrack-dev": {
-          target: "http://localhost:8765",
-          rewrite: (path) => path.replace(/^\/__soundtrack-dev/, ""),
-        },
-      },
     },
   };
 });

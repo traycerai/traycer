@@ -633,7 +633,15 @@ describe("a bot whose sandbox was removed", () => {
     ]);
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);
-    expect(buttonNames(triggers)).toEqual(["Retry"]);
+    // The known trigger stays, and can't be removed until the list is read.
+    const remove = within(triggers).getByRole("button", {
+      name: /^Remove GitHub \(acme-org\), /,
+    });
+    expect(remove.hasAttribute("disabled")).toBe(true);
+    expect(buttonNames(triggers)).toEqual([
+      "Retry",
+      remove.getAttribute("aria-label"),
+    ]);
   });
 
   it("drops an unfinished new trigger, and a removal after that still goes out", async () => {

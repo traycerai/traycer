@@ -13,6 +13,11 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
 import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
+import {
+  chatDeleteTitle,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
 import { useCallback, useState, type Ref } from "react";
@@ -451,6 +456,10 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
   );
 }
 
+function switcherDeleteTitle(kind: ChatTitleKind | null, name: string) {
+  return kind === null ? `Delete "${name}"?` : chatDeleteTitle(kind, name);
+}
+
 function SwitcherRowActionsBody(
   props: SwitcherRowActionsProps &
     SwitcherRowMenu & {
@@ -533,6 +542,8 @@ function SwitcherRowActionsBody(
             nodeIds: [nodeId],
             nestedAgentsKnown: selectNestedAgentsKnown(state),
           })),
+      chatKind:
+        confirmOpen && kind === "chat" ? chatTitleKindIn(state, nodeId) : null,
       confirmedArtifacts:
         confirmOpen && isArtifact && laneDeleteSession === null
           ? state.artifacts
@@ -773,7 +784,7 @@ function SwitcherRowActionsBody(
           open={confirmOpen}
           returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}
-          title={`Delete "${name}"?`}
+          title={switcherDeleteTitle(deleteDisclosure.chatKind, name)}
           description={deleteDisclosure.description}
           cascadeSummary={deleteDisclosure.cascadeSummary}
           cascadeNestedUnder={deleteDisclosure.cascadeNestedUnder}
