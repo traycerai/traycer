@@ -237,8 +237,9 @@ async function answerQuestion(page: Page, question: number): Promise<void> {
   const block = page.locator(
     `[data-block-id="block-question-${String(question)}"]`,
   );
-  await block.locator("button[aria-label]").first().click();
-  await block.getByRole("button", { name: "Send answer" }).click();
+  const choice = block.locator("button[aria-label]").first();
+  await choice.click();
+  await expect(choice).toHaveAttribute("aria-busy", "true");
 }
 
 interface DenialProbe {
@@ -519,6 +520,68 @@ test.describe("open request stepping on desktop", () => {
     ).toHaveAttribute("data-current-request", "");
   });
 
+  test("a number answers the current question when a later question is also in view", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await openWindow(page, 5, "held");
+    await next(page);
+
+    const firstChoice = page
+      .locator('[data-block-id="block-question-1"] button[aria-label]')
+      .first();
+    await firstChoice.click();
+    await expect(firstChoice).toHaveAttribute("aria-busy", "true");
+    await page.evaluate(() => window.__needYou.settleSent());
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-question-2",
+      { timeout: 2_500 },
+    );
+
+    await page.waitForFunction(
+      () => {
+        const pane = document.querySelector("[data-chat-pane]");
+        if (pane === null) return false;
+        return ["2", "3"].every((question) => {
+          const card = document.querySelector(
+            `[data-block-id="block-question-${question}"]`,
+          );
+          if (card === null) return false;
+          const bounds = card.getBoundingClientRect();
+          const paneBounds = pane.getBoundingClientRect();
+          return (
+            bounds.top >= paneBounds.top && bounds.bottom <= paneBounds.bottom
+          );
+        });
+      },
+      undefined,
+      { polling: "raf" },
+    );
+    expect(
+      await page.evaluate(
+        () =>
+          document.activeElement === document.body ||
+          document.activeElement === document.documentElement,
+      ),
+    ).toBe(true);
+
+    await page.keyboard.press("1");
+    const secondChoice = page
+      .locator('[data-block-id="block-question-2"] button[aria-label]')
+      .first();
+    await expect(secondChoice).toHaveAttribute("aria-busy", "true");
+    await page.evaluate(() => window.__needYou.settleSent());
+    await expect(page.locator(CURRENT)).toHaveAttribute(
+      "data-block-id",
+      "block-question-3",
+      { timeout: 2_500 },
+    );
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "1 of 3",
+    );
+  });
+
   test("does not go on while the person types after an answer", async ({
     page,
   }) => {
@@ -577,13 +640,13 @@ test.describe("open request stepping on desktop", () => {
       await observeCurrent(page);
 
       const firstQuestion = page.locator('[data-block-id="block-question-1"]');
-      await firstQuestion
-        .locator("button[aria-label]")
-        .first()
-        .evaluate((button) => (button as HTMLElement).click());
-      const send = firstQuestion.getByRole("button", { name: "Send answer" });
-      await expect(send).toBeVisible();
-      await send.evaluate((button) => (button as HTMLElement).click());
+      const choice = firstQuestion.locator("button[aria-label]").first();
+      await choice.evaluate((button) =>
+        button.dispatchEvent(
+          new MouseEvent("click", { bubbles: true, composed: true }),
+        ),
+      );
+      await expect(choice).toHaveAttribute("aria-busy", "true");
       await expect(message).toBeFocused();
 
       await page.locator(LINE_CHIP).tap();
