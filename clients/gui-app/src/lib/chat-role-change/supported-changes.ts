@@ -48,7 +48,6 @@ export type SupportedChanges = Extract<
 const OFFERED_CHANGES = [
   { from: "agent", to: "bot" },
   { from: "agent", to: "agent" },
-  { from: "bot", to: "agent" },
 ] as const;
 
 export type OfferedPlace = (typeof OFFERED_CHANGES)[number]["to"];

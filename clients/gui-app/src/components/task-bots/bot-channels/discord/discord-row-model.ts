@@ -22,9 +22,11 @@ type DiscordNameTaken = Extract<
 
 /** One bot in one server, or on its way there. */
 export interface BotInDiscord {
+  readonly canEdit: boolean;
   readonly id: string;
   /** Null until somebody has picked the server on Discord's page. */
   readonly server: Pick<DiscordServer, "serverId" | "name"> | null;
+  readonly installKey: string | null;
   /** The bot's name in that server. */
   readonly name: string;
   readonly state:
@@ -80,6 +82,8 @@ export function botInServer(
 ): BotInDiscord {
   return {
     id: bot.id,
+    canEdit: bot.canEdit,
+    installKey: server.install.installKey,
     server,
     name: bot.name,
     state: stateIn(server, bot),
@@ -89,6 +93,8 @@ export function botInServer(
 export function waitingBot(wait: DiscordWaitingBot): BotInDiscord {
   return {
     id: wait.id,
+    canEdit: wait.canEdit,
+    installKey: null,
     server: null,
     name: wait.title,
     state: { kind: "waiting", for: wait.for },

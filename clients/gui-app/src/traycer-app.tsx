@@ -388,9 +388,9 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the onboarding tour
+                    {/* Above the shell split on purpose: the setup
                               renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the tour's Import button
+                              mount inside the app shell left the setup's Import button
                               with no run handle to call. This is the lowest node both
                               shells share that still has the host stream. */}
                     <SessionImportRunController />

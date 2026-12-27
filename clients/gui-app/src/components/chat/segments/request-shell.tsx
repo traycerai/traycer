@@ -18,16 +18,11 @@ import {
   useCardFind,
   useOpenedByFind,
 } from "@/stores/chats/chat-find-force-store-context";
+import { ServiceCardFrame } from "./service-card";
 import { cn } from "@/lib/utils";
 
-/**
- * Every request an agent raised is drawn in one bubble, whichever path draws
- * it (a chat's transcript, a bot's conversation, the bar's child cards): open
- * while it waits on the person, and once settled the same bubble closed to one
- * faded row that opens to the card the person saw, frozen. A settled request
- * keeps its bubble so it never reads as a work row.
- */
-
+/** Connected services keep their identity and actions visible. Other settled
+ * requests collapse to a verdict that opens the original request. */
 export type RequestKindLabel =
   | "Permission"
   | "Question"
@@ -50,6 +45,8 @@ interface ProposalRequest {
   readonly verdict: string | null;
   /** A longer verdict belongs below the summary so it can wrap. */
   readonly verdictNotice?: ReactNode;
+  /** Extra setup steps, such as a return code or an account picker. */
+  readonly setup?: ReactNode;
   /** On the closed row, to where the verdict took effect. */
   readonly link?: ReactNode;
   readonly body: ReactNode;
@@ -66,6 +63,16 @@ const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
 
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
+const MUTED_VERDICTS = new Set([
+  "Dismissed",
+  "Removed",
+  "Replaced",
+  "Disconnected",
+  "Paused",
+  "Discarded",
+  "Closed",
+]);
+
 export function ProposalRequestShell({
   blockId,
   request,
@@ -78,14 +85,20 @@ export function ProposalRequestShell({
   const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
-  const muted =
-    verdict === "Dismissed" ||
-    verdict === "Removed" ||
-    verdict === "Replaced" ||
-    verdict === "Disconnected" ||
-    verdict === "Paused" ||
-    verdict === "Discarded" ||
-    verdict === "Closed";
+  const muted = verdict !== null && MUTED_VERDICTS.has(verdict);
+  if ((kind === "Connector" || kind === "Telegram") && !muted) {
+    return (
+      <ServiceCardFrame
+        label={PROPOSAL_LABEL[kind]}
+        needsAnswer={!readOnly && verdict === null}
+        settled={verdict !== null}
+        actions={request.link ?? footer}
+        details={request.setup ?? verdictNotice ?? null}
+      >
+        {body}
+      </ServiceCardFrame>
+    );
+  }
   return (
     <RequestShell
       find={find}

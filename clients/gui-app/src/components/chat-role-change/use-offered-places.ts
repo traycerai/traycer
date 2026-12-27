@@ -13,9 +13,9 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-function isOwnBotOrWorker(chat: ChatProjection): boolean {
+function isOwnWorker(chat: ChatProjection): boolean {
   return (
-    chat.chatKind !== "thread" &&
+    chat.chatKind === "agent" &&
     chat.threadOf === undefined &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&
@@ -43,10 +43,8 @@ export function useOfferedPlaces({
   const mayEdit = isEditableRole(useEpicPermissionRole());
   const isAssistants = useIsAssistantTask(epicId);
   const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  const { chatKind } = chat;
   if (
-    chatKind === undefined ||
-    !isOwnBotOrWorker(chat) ||
+    !isOwnWorker(chat) ||
     powers !== "full" ||
     !mayEdit ||
     isAssistants ||
@@ -55,6 +53,6 @@ export function useOfferedPlaces({
   )
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, chatKind);
+  const offered = offeredPlaces(supported, "agent");
   return offered.length === 0 ? null : offered;
 }

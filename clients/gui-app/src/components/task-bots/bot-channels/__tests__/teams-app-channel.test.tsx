@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
@@ -730,6 +731,39 @@ describe("adding a bot with less access", () => {
 
     await connectTeams();
     expect(screen.queryByText("Couldn't connect.")).toBeNull();
+  });
+
+  it("opens the Teams question from Connectors", async () => {
+    await removeFromConnectors("teams", null);
+    const gate = Promise.withResolvers<void>();
+    const connection = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.connectionRead = connection.promise;
+    const server = teamsServer(CONNECTED, { teamsAppGetGate: gate.promise });
+    const { queryClient } = open(server);
+    await waitFor(() => expect(opsOf(server, "teams-app.get")).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    await waitForTeams(() =>
+      expect(
+        cloud.sent.some(({ url }) => url.endsWith("/teams/connection")),
+      ).toBe(true),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      connection.resolve(answered({ teams: { state: "unavailable" } }));
+      await connection.promise;
+    });
+    const question = await screen.findByRole("dialog", {
+      name: /^Remove @.* from Teams/u,
+    });
+    expect(question.textContent).toContain(
+      "It stops answering in Engineering and Marketing. Its app stays there until an admin deletes it.",
+    );
+    expect(opsOf(server, "teams-app.disconnect")).toEqual([]);
   });
 
   it("waits for an earlier write in flight before sending the bot in", async () => {

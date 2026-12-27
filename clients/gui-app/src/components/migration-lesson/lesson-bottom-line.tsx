@@ -4,9 +4,41 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useOpenLink } from "@/lib/links/open-link";
 
 const LEARN_MORE_URL = "https://docs.traycer.ai/panels/agents";
+
+// The window zooms into place. Its animation ends on the dialog, and the
+// transform changes the footer’s position without resizing it.
+function keepMigrationButtonsClear(footer: HTMLDivElement | null) {
+  if (footer === null) return;
+  const dialog = footer.closest('[data-slot="dialog-content"]');
+  let release = keepNoticesAbove(footer);
+  function placed(event: Event): void {
+    if (event.target !== dialog) return;
+    release?.();
+    release = keepNoticesAbove(footer);
+  }
+  dialog?.addEventListener("animationend", placed);
+  return () => {
+    dialog?.removeEventListener("animationend", placed);
+    release?.();
+  };
+}
+
+export function MigrationFooter(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <DialogFooter
+      ref={keepMigrationButtonsClear}
+      className="flex-row flex-wrap items-center justify-end"
+    >
+      {props.children}
+    </DialogFooter>
+  );
+}
 
 /** The bottom line of the lesson: its box, "Learn more" and the button. */
 export function LessonBottomLine(props: {
@@ -23,7 +55,7 @@ export function LessonBottomLine(props: {
   const openLink = useOpenLink();
   const boxId = useId();
   return (
-    <DialogFooter className="flex-row flex-wrap items-center justify-end">
+    <MigrationFooter>
       <div className="mr-auto flex flex-wrap items-center gap-x-4 gap-y-1 max-sm:basis-full">
         <Label htmlFor={boxId} variant="option">
           <Checkbox
@@ -68,6 +100,6 @@ export function LessonBottomLine(props: {
         ) : null}
         {props.buttonLabel}
       </Button>
-    </DialogFooter>
+    </MigrationFooter>
   );
 }

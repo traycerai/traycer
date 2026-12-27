@@ -4,52 +4,40 @@ import {
   useId,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
-import { useShallow } from "zustand/react/shallow";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { Sentence } from "@/components/chat-role-change/role-change-heading";
-import { RoleChangeQuestions } from "@/components/chat-role-change/role-change-questions";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  changeChatRole,
-  takeRoleChangeQuestions,
-} from "@/lib/chat-role-change/change-chat-role";
+import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
 import { canTryAgain, causeWords } from "@/lib/chat-role-change/refusal-words";
 import {
   noticeAfter,
   noticeOf,
-  tasksBeingChanged,
   type RoleChangeNotice,
 } from "@/lib/chat-role-change/role-change-notice";
 import {
   useRoleChangeStore,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import { useIsRoleChangeWindowOpen } from "@/lib/chat-role-change/role-change-windows";
 import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
-import {
-  EpicSessionContext,
-  getOpenEpicRegistry,
-} from "@/lib/registries/epic-session-registry";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const SHOWN_FOR_MS = 10_000;
 const TICK_MS = 200;
 
 /**
- * Says how a change of a chat went, and asks what it needs an answer to,
- * wherever the person has gone since. A window that shows the changes of a task
- * does both itself.
+ * Says how a change of a chat went, wherever the person has gone since. A window
+ * that shows the changes of a task says it itself.
  */
 export function RoleChangeNotices(): ReactNode {
   const personId = useCloudChatViewerId();
@@ -59,9 +47,6 @@ export function RoleChangeNotices(): ReactNode {
 function NoticesOf(props: { readonly personId: string }): ReactNode {
   const { personId } = props;
   const [shown, setShown] = useState<RoleChangeNotice | null>(null);
-  const tasks = useRoleChangeStore(
-    useShallow((state) => tasksBeingChanged(state, personId)),
-  );
   useEffect(
     () =>
       useRoleChangeStore.subscribe((now, before) => {
@@ -70,46 +55,16 @@ function NoticesOf(props: { readonly personId: string }): ReactNode {
       }),
     [personId],
   );
-  return (
-    <>
-      {tasks.map((epicId) => (
-        <QuestionsOfTask key={epicId} epicId={epicId} />
-      ))}
-      {shown === null ? null : (
-        <EpicSessionContext value={shown.handle}>
-          <Notice
-            key={`${shown.end.kind}:${String(shown.order)}:${shown.chat.id}`}
-            notice={shown}
-            onOver={() => {
-              setShown((notice) => (notice === shown ? null : notice));
-            }}
-          />
-        </EpicSessionContext>
-      )}
-    </>
-  );
-}
-
-function QuestionsOfTask(props: { readonly epicId: string }): ReactNode {
-  const { epicId } = props;
-  const registry = getOpenEpicRegistry();
-  const handle = useSyncExternalStore(
-    (listener) => registry.subscribe(listener),
-    () => registry.peek(epicId),
-  );
-  return handle === null ? null : (
-    <EpicSessionContext value={handle}>
-      <OwnQuestions epicId={epicId} />
+  return shown === null ? null : (
+    <EpicSessionContext value={shown.handle}>
+      <Notice
+        key={`${shown.end.kind}:${String(shown.order)}:${shown.chat.id}`}
+        notice={shown}
+        onOver={() => {
+          setShown((notice) => (notice === shown ? null : notice));
+        }}
+      />
     </EpicSessionContext>
-  );
-}
-
-/** Keeps a question of a window that closes, and then asks it. */
-function OwnQuestions(props: { readonly epicId: string }): ReactNode {
-  const { epicId } = props;
-  useEffect(() => takeRoleChangeQuestions(epicId), [epicId]);
-  return useIsRoleChangeWindowOpen(epicId) ? null : (
-    <RoleChangeQuestions epicId={epicId} />
   );
 }
 
@@ -140,7 +95,7 @@ function Refused(
       <AskWhatCanChange epicId={epicId} hostIds={[refusal.hostId]} />
       <Shown
         notice={notice}
-        cause={causeWords(refusal, { computer, chat })}
+        cause={causeWords(refusal, { computer })}
         tryAgain={tryAgain}
         onOver={onOver}
       />

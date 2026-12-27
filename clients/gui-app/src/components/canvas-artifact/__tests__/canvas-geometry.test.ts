@@ -379,10 +379,13 @@ describe("the pin of a Text", () => {
       .mockReturnValue(120);
     const note: CanvasNote = { type: "title", text: "Launch" };
     const spot = (placed: CanvasNote, shownWidth: number) =>
-      notePinSpot({
-        note: placed,
-        frame: { x: 10, y: 20, w: shownWidth, h: 64 },
-      });
+      notePinSpot(
+        {
+          note: placed,
+          frame: { x: 10, y: 20, w: shownWidth, h: 64 },
+        },
+        undefined,
+      );
 
     expect(spot(note, 320)).toEqual({ x: 134, y: 24 });
     // Another pin, and a resize under way: the words end where the box does.

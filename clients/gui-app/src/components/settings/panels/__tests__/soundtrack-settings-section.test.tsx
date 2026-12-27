@@ -12,6 +12,7 @@ import {
   openedFakePorts,
   resetFakePorts,
 } from "@/lib/soundtrack/__tests__/fake-ports";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
 
@@ -29,7 +30,7 @@ function files(layer: string, count: number): string[] {
   );
 }
 
-const DEV_MANIFEST = {
+const TEAM_MANIFEST = {
   version: 1,
   tracks: [AQUILO_1],
   views: { home: ["aquilo-1"], task: [], bot: [], settings: [] },
@@ -50,18 +51,13 @@ const DEV_MANIFEST = {
 beforeEach(() => {
   resetFakePorts();
   useSettingsStore.setState(useSettingsStore.getInitialState(), true);
-  vi.stubEnv("MODE", "development");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => Promise.resolve(Response.json(DEV_MANIFEST))),
-  );
+  vi.stubGlobal("runnerHost", sourceBridge(TEAM_MANIFEST));
 });
 
 afterEach(() => {
   cleanup();
   setMobileApp(false);
   useSoundtrackStore.getState().disable();
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
@@ -143,7 +139,7 @@ describe("the soundtrack settings rows", () => {
         screen
           .getAllByRole("switch")
           .map((el) => el.getAttribute("aria-label")),
-      ).toEqual(["Music", "Playback controls"]);
+      ).toEqual(["Music", "Playback controls", "Set pieces"]);
       expect(controls()?.getAttribute("aria-checked")).toBe("false");
       expect(useSettingsStore.getState().soundtrackPlaybackControls).toBe(
         false,
@@ -236,12 +232,12 @@ describe("the soundtrack settings rows", () => {
     expect(openedFakePorts).toHaveLength(1);
   });
 
-  it("draws neither row in a build with nothing to play", () => {
-    vi.unstubAllEnvs();
-    render(<SoundtrackSettingsSection />);
+  it("draws no section in a build with nothing to play, with Music on", () => {
+    vi.stubGlobal("runnerHost", undefined);
+    useSettingsStore.setState({ soundtrackEnabled: true });
+    const { container } = render(<SoundtrackSettingsSection />);
 
-    expect(screen.queryByRole("slider")).toBeNull();
-    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(container.childElementCount).toBe(0);
   });
 
   it("draws neither row in the installed app, with something to play", () => {
@@ -253,37 +249,7 @@ describe("the soundtrack settings rows", () => {
   });
 
   describe("the Set pieces switch", () => {
-    let hadHost = false;
-    let originalHost: unknown;
-
-    function installStagingBridge(): void {
-      Reflect.set(globalThis, "runnerHost", {
-        soundtrackSourceAvailable: true,
-        readSoundtrackSet: () =>
-          Promise.resolve({ kind: "unavailable" as const }),
-      });
-    }
-
-    beforeEach(() => {
-      hadHost = Reflect.has(globalThis, "runnerHost");
-      originalHost = Reflect.get(globalThis, "runnerHost");
-      Reflect.deleteProperty(globalThis, "runnerHost");
-    });
-
-    afterEach(() => {
-      Reflect.deleteProperty(globalThis, "runnerHost");
-      if (hadHost) Reflect.set(globalThis, "runnerHost", originalHost);
-    });
-
-    it("is absent without the staging bridge, with Music on", () => {
-      useSettingsStore.setState({ soundtrackEnabled: true });
-      render(<SoundtrackSettingsSection />);
-
-      expect(screen.queryByRole("switch", { name: "Set pieces" })).toBeNull();
-    });
-
-    it("is drawn, checked by default, once the staging bridge is present", () => {
-      installStagingBridge();
+    it("is drawn, checked by default, with the source bridge", () => {
       useSettingsStore.setState({ soundtrackEnabled: true });
       render(<SoundtrackSettingsSection />);
 
@@ -291,15 +257,13 @@ describe("the soundtrack settings rows", () => {
       expect(row.getAttribute("aria-checked")).toBe("true");
     });
 
-    it("is drawn with the staging bridge even while Music is off", () => {
-      installStagingBridge();
+    it("is drawn with the source bridge even while Music is off", () => {
       render(<SoundtrackSettingsSection />);
 
       expect(screen.getByRole("switch", { name: "Set pieces" })).not.toBeNull();
     });
 
     it("turns the window's choice off from a click, and back on from the next", async () => {
-      installStagingBridge();
       useSettingsStore.setState({ soundtrackEnabled: true });
       render(<SoundtrackSettingsSection />);
       const row = screen.getByRole("switch", { name: "Set pieces" });

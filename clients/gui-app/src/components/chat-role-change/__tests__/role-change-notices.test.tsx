@@ -107,10 +107,6 @@ const worker = roleChangeChat("notice-worker", {
   parentKind: "chat",
 });
 const movingWorkerTask = [mover, secondMover, parent, secondBot] as const;
-const movingWorkerChanges: SupportedChanges["changes"] = [
-  { from: "agent", to: "bot" },
-  { from: "agent", to: "agent" },
-];
 
 function asMovedWorkerList(
   chat: ChatRecordSummaryV116,
@@ -123,14 +119,14 @@ function asMovedWorkerList(
   ];
 }
 
-async function openNoticesWithChanges(
-  chats: ReadonlyArray<ChatRecordSummaryV116>,
-  changes: SupportedChanges["changes"],
-) {
+async function openNotices(chats: ReadonlyArray<ChatRecordSummaryV116>) {
   const rig = await makeRoleChangeRig(chats);
   const supported: SupportedChanges = {
     kind: "supported",
-    changes,
+    changes: [
+      { from: "agent", to: "bot" },
+      { from: "agent", to: "agent" },
+    ],
     undo: false,
   };
   rig.queryClient.setQueryData(
@@ -165,12 +161,6 @@ async function openNoticesWithChanges(
   return rig;
 }
 
-function openNotices(
-  chats: ReadonlyArray<ChatRecordSummaryV116>,
-): Promise<RoleChangeRig> {
-  return openNoticesWithChanges(chats, movingWorkerChanges);
-}
-
 function startAsWorker(
   rig: RoleChangeRig,
   chat: ChatRecordSummaryV116,
@@ -188,7 +178,7 @@ async function startAndWaitForChange(
   chat: ChatRecordSummaryV116,
 ): Promise<{ readonly changing: Promise<void> }> {
   const expectedCount = changeRequestCount(rig, chat.chatId) + 1;
-  rig.host.respondNext(previewChange(rig.epicId, [chat.chatId], undefined));
+  rig.host.respondNext(previewChange(rig.epicId, [chat.chatId]));
   const changing = startAsWorker(rig, chat);
   await waitFor(() =>
     expect(changeRequestCount(rig, chat.chatId)).toBe(expectedCount),
@@ -263,7 +253,7 @@ describe("role change notices", () => {
 
   it("shows when a worker becomes a bot", async () => {
     const rig = await openNotices([worker, parent]);
-    rig.host.respondNext(previewChange(rig.epicId, [worker.chatId], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, [worker.chatId]));
     const changing = rig.startChange({
       epicId: rig.epicId,
       hostId: ROLE_CHANGE_HOST_ID,
@@ -300,7 +290,7 @@ describe("role change notices", () => {
     await changing;
 
     await expectNotice("Couldn't change notice-mover: it is busy.");
-    rig.host.respondNext(previewChange(rig.epicId, [mover.chatId], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, [mover.chatId]));
     rig.host.respondNext(
       changedAnswer([mover.chatId], { statuses: undefined }),
     );
@@ -429,58 +419,6 @@ describe("role change notices", () => {
     );
 
     rig.host.setListChats(asMovedWorkerList(mover));
-    rig.host.respondNext(
-      changedAnswer([mover.chatId], { statuses: undefined }),
-    );
-    await changing;
-    await expectNotice("notice-mover works for notice-parent now");
-  });
-
-  it("keeps a pending question once as the lesson closes, then sends its answer", async () => {
-    globalThis.__roleChangeNoticeSaveMode = "hold";
-    const rig = await openNoticesWithChanges(
-      [asBot(mover), parent],
-      [{ from: "bot", to: "agent" }],
-    );
-    const changing = rig.startChange({
-      epicId: rig.epicId,
-      hostId: ROLE_CHANGE_HOST_ID,
-      chats: [{ id: mover.chatId, kind: "bot" }],
-      place: { kind: "agent", botChatId: parent.chatId },
-    });
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(globalThis.__roleChangeNoticeSaveAnswer).not.toBeNull();
-
-    rig.host.respondNext(
-      previewChange(rig.epicId, [mover.chatId], {
-        workers: 1,
-        threadsToBots: 0,
-        archivedThreadsToBots: 0,
-      }),
-    );
-    await screen.findByRole("heading", {
-      name: `Make “${mover.title}” a worker?`,
-      hidden: true,
-    });
-    expect(
-      screen.getAllByRole("button", { name: "Make worker", hidden: true }),
-    ).toHaveLength(1);
-
-    answerLessonSave(true);
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "What changed in this task" }),
-      ).toBeNull(),
-    );
-    expect(
-      screen.getAllByRole("button", { name: "Make worker", hidden: true }),
-    ).toHaveLength(1);
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make worker", hidden: true }),
-    );
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([asWorkerOf(asBot(mover), parent.chatId), parent]);
     rig.host.respondNext(
       changedAnswer([mover.chatId], { statuses: undefined }),
     );
@@ -661,7 +599,7 @@ describe("role change notices", () => {
     await first.changing;
     await expectNotice("Couldn't change notice-mover: it is busy.");
 
-    rig.host.respondNext(previewChange(rig.epicId, [mover.chatId], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, [mover.chatId]));
     const second = startAsWorker(rig, mover);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
     rig.host.setListChats(asMovedWorkerList(mover));

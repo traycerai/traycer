@@ -37,20 +37,6 @@ function idsOf(key: string): readonly string[] {
   return ids.parse(JSON.parse(key));
 }
 
-/** The person's tasks in which a change has no end yet. */
-export function tasksBeingChanged(
-  { changes }: Pick<Changes, "changes">,
-  personId: string,
-): readonly string[] {
-  const tasks = new Set<string>();
-  for (const [key, change] of changes) {
-    const [ofPerson, epicId] = idsOf(key);
-    if (change.kind === "on-its-way" && ofPerson === personId)
-      tasks.add(epicId);
-  }
-  return [...tasks];
-}
-
 /** What there is to say of the change that ended between two states. */
 export function noticeOf(
   now: Changes,
