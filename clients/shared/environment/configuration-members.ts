@@ -26,8 +26,6 @@ import {
 } from "./environment-cloud";
 import { authnMemberRoleSchema } from "./authn-environment-schemas";
 
-const MEMBERS_PAGE_SIZE = 100;
-
 const teamMembersSchema = z.object({
   members: z.array(
     z.object({
@@ -182,16 +180,11 @@ export async function readConfigurationMembers(
       if (a.userId === b.userId) return 0;
       return a.userId < b.userId ? -1 : 1;
     });
-  const remaining = rows.filter(
-    (row) => cursor === null || row.userId > cursor,
-  );
-  const members = remaining.slice(0, MEMBERS_PAGE_SIZE);
+  // Authn returns the whole team. Finish in this read even when a cached
+  // page supplies a cursor, so following the list never fetches it again.
   return {
-    members,
-    nextCursor:
-      remaining.length > members.length
-        ? (members.at(-1)?.userId ?? null)
-        : null,
+    members: cursor === null ? rows : rows.filter((row) => row.userId > cursor),
+    nextCursor: null,
     legacyRoleNoticeSeenAt:
       isAdmin && page.viewer.legacyRoleNoticeSeenAt !== null
         ? Date.parse(page.viewer.legacyRoleNoticeSeenAt)

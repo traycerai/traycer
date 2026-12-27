@@ -95,15 +95,14 @@ const TEAM_ENVIRONMENTS: EnvironmentListResponseV11 = {
   ],
 };
 
-const PAGE_SIZE = 100;
-/** u-admin and these fill the first page; a member written later is on the second. */
+/** Together with the admin, these fill the old first page. */
 const FILLERS = Array.from(
-  { length: PAGE_SIZE - 1 },
+  { length: 99 },
   (_, index) => `u-filler-${String(index).padStart(3, "0")}`,
 );
 
 describe("useEnvironmentMembersList", () => {
-  it("refreshes its pages through each real members write", async () => {
+  it("refreshes the full list once after each members write", async () => {
     let revision = 0;
     const harness = mountTeamPage(poolSource("admin"), {
       "environment.list": () => TEAM_ENVIRONMENTS,
@@ -151,9 +150,10 @@ describe("useEnvironmentMembersList", () => {
       ]);
     });
 
-    const expectRefreshedPage = async (
+    const expectRefreshedList = async (
       write: () => Promise<unknown>,
       nextRevision: number,
+      targetReads: 0 | 1,
     ): Promise<void> => {
       const readsBefore = harness.paramsOf("environment.members").length;
       await act(async () => {
@@ -168,34 +168,38 @@ describe("useEnvironmentMembersList", () => {
       });
       expect(
         result.current.list.members.map(({ userId }) => userId),
-      ).toHaveLength(PAGE_SIZE + 1);
-      expect(harness.paramsOf("environment.members").length).toBeGreaterThan(
-        readsBefore,
+      ).toHaveLength(FILLERS.length + 2);
+      // A role change or removal also reads the target afresh before writing.
+      expect(harness.paramsOf("environment.members")).toHaveLength(
+        readsBefore + targetReads + 1,
       );
       expect(hostIdsOf(harness, "environment.members")).toEqual([]);
     };
 
-    await expectRefreshedPage(
+    await expectRefreshedList(
       () =>
         result.current.writes.invite({
           email: "new@acme.test",
           role: "editor",
         }),
       1,
+      0,
     );
     expect(harness.paramsOf("environment.members.invite")).toHaveLength(1);
     expect(hostIdsOf(harness, "environment.members.invite")).toEqual([]);
 
-    await expectRefreshedPage(
+    await expectRefreshedList(
       () => result.current.writes.setRole({ userId: "u-admin", role: "admin" }),
       2,
+      1,
     );
     expect(harness.paramsOf("environment.members.setRole")).toHaveLength(1);
     expect(hostIdsOf(harness, "environment.members.setRole")).toEqual([]);
 
-    await expectRefreshedPage(
+    await expectRefreshedList(
       () => result.current.writes.remove({ userId: "u-admin" }),
       3,
+      1,
     );
     expect(harness.paramsOf("environment.members.remove")).toHaveLength(1);
     expect(hostIdsOf(harness, "environment.members.remove")).toEqual([]);

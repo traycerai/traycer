@@ -52,6 +52,44 @@ it("maps a member's identity and redacts a blank email", async () => {
   ]);
 });
 
+it("finishes a cached cursor with every later seat in order, including invitations", async () => {
+  const seats = Array.from({ length: 203 }, (_, index) => ({
+    id: `seat-${String(index).padStart(3, "0")}`,
+    email: "",
+    user: null,
+    effectiveRole: "viewer",
+    linkedPlan: false,
+    inviteState: "pending",
+    invitedAddress: `invite-${index}@example.test`,
+  }));
+  const cloud: EnvironmentCloud = {
+    authnBaseUrl: "https://authn.example/",
+    bearer: { kind: "cloud", getBearerToken: () => "test-token" },
+    onOriginSignIn: () => true,
+    transport: async () => ({
+      status: 200,
+      text: JSON.stringify({
+        members: seats.toReversed(),
+        viewer: {
+          effectiveRole: "admin",
+          legacyRoleNoticeSeenAt: null,
+          legacyMembers: [],
+        },
+      }),
+    }),
+  };
+  const answer = await readConfigurationMembers(
+    cloud,
+    "team-a",
+    "seat-099",
+    null,
+  );
+  expect(answer.members.map((member) => member.userId)).toEqual(
+    seats.slice(100).map((seat) => seat.id),
+  );
+  expect(answer.nextCursor).toBeNull();
+});
+
 function previewCloud(preview: object): {
   readonly cloud: EnvironmentCloud;
   readonly asked: { readonly path: string; readonly body: unknown }[];
