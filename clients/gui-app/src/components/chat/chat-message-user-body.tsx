@@ -69,6 +69,7 @@ import { REFUSING_DROP_ZONE_PROPS } from "@/components/chat/composer/composer-dr
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
+import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { Button } from "@/components/ui/button";
 import {
@@ -2636,6 +2637,10 @@ function InlineUserMessageEditor(props: {
     mentionRoots: resolvedMentionRoots,
     currentEpicId: editing.currentEpicId,
     currentChatId: editing.currentChatId,
+    agentSkills: useChatAgentSkillsScope(
+      editing.currentEpicId,
+      editing.currentChatId,
+    ),
     isActive: focused,
     // An edited message is re-sent to THIS chat; there is no fork to offer.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
