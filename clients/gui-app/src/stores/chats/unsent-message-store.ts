@@ -200,9 +200,14 @@ export function readUnsentMessage(messageId: string): UnsentMessage | null {
 export function unsentOfferCurrent(message: UnsentMessage): boolean {
   const { messageId } = message;
   const { messages, unsavedIds } = useUnsentMessageStore.getState();
-  if (messages[messageId] !== message) return false;
+  if (!Object.hasOwn(messages, messageId)) return false;
+  const current = messages[messageId];
+  // A sibling's write rebuilds the entire projection. The serialized row
+  // is its version, even if the projection now holds a different object.
+  const record = JSON.stringify(message);
+  if (current !== message && JSON.stringify(current) !== record) return false;
   if (unsavedIds.has(messageId)) return true;
-  if (storedOffer(messageId) === JSON.stringify(message)) return true;
+  if (storedOffer(messageId) === record) return true;
   void useUnsentMessageStore.persist.rehydrate();
   return false;
 }
@@ -217,12 +222,24 @@ function storedOffer(messageId: string): string | null {
     : localStorage.getItem(key);
 }
 
+/** Closing a tile can leave an Edit awaiting the account grant. Only a
+ * durable source can take custody in place of handing back the draft. */
+export function hasSavedEdit(messageId: string): boolean {
+  const message = readUnsentMessage(messageId);
+  return (
+    message?.editing === true &&
+    !useUnsentMessageStore.getState().unsavedIds.has(messageId) &&
+    unsentOfferCurrent(message)
+  );
+}
+
 /** Keep the text until the draft receipt is committed. A crash between the
  * two stores must leave an offer that can only finish the same transfer. */
 export function beginUnsentEdit(message: UnsentMessage): UnsentMessage | null {
   const state = useUnsentMessageStore.getState();
   const { messageId } = message;
-  if (message.editing && !state.unsavedIds.has(messageId)) return message;
+  if (message.editing && !state.unsavedIds.has(messageId))
+    return unsentOfferCurrent(message) ? message : null;
   const editing = {
     ...message,
     editing: true as const,

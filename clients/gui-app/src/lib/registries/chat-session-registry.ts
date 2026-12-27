@@ -1137,7 +1137,7 @@ function useRememberChatReader(
 // handle. Repeated refusals and admissions cannot spend that snapshot again.
 const retriedBaseline = new WeakMap<ChatSessionStoreHandle, number>();
 
-function computerReturnPossible(
+export function computerReturnPossible(
   handle: ChatSessionStoreHandle,
   state: ChatSessionState,
 ): boolean {

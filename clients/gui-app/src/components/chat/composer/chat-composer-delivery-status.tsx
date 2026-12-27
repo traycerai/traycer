@@ -40,11 +40,14 @@ export function ChatReconnectClock(props: {
       clearTimeout(prolonged);
     };
   }, [active]);
-  return (
-    <ReconnectNotice value={active && uncertain ? KEPT_COPY : notice}>
-      {props.children}
-    </ReconnectNotice>
-  );
+  let message = active && uncertain ? KEPT_COPY : notice;
+  if (active && stages.sendingPausedForAccess) {
+    message =
+      notice === KEPT_COPY
+        ? "Still reconnecting. Sending is paused."
+        : "Reconnecting. Sending is paused.";
+  }
+  return <ReconnectNotice value={message}>{props.children}</ReconnectNotice>;
 }
 
 export function ChatComposerDeliveryStatus(): ReactNode {

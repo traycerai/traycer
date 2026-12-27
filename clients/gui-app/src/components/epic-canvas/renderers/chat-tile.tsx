@@ -398,6 +398,7 @@ import {
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
+  computerReturnPossible,
   useComputerReturnPossible,
 } from "@/lib/registries/chat-session-registry";
 import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
@@ -6312,7 +6313,7 @@ function useChatTileSessionViewModel(
     useShallow((s) => ({
       connectionStatus: s.connectionStatus,
       connectionEpoch: s.connectionEpoch,
-      computerSnapshotHeld: s.isComputerSnapshotHeld(),
+      awaitingComputerAccess: s.isAwaitingComputerAccess(),
       fatalClose: s.fatalClose,
       snapshotLoaded: s.snapshotLoaded,
       // Written only while `snapshotLoaded` is false and cleared by the
@@ -8257,6 +8258,13 @@ function useChatTileSessionViewModel(
     handle.userId === profile.userId &&
     props.liveMoveInPlace !== true &&
     props.readOnlyNotice === null;
+  const mayReturn = useComputerReturnPossible(handle);
+  const sendingPausedForAccess =
+    !isCopy &&
+    mayReturn &&
+    state.connectionStatus !== "open" &&
+    (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
+      (state.fatalClose === null && state.awaitingComputerAccess));
   const captureConnection = canHoldHere && waitingForChatConnection(state);
   const stopDisabled =
     turnStopBusy || !canAct || connectionAccessVerdict.kind === "pending";
@@ -8299,7 +8307,11 @@ function useChatTileSessionViewModel(
       liveState: ChatSessionState,
       userId: string,
     ): boolean | Promise<boolean> => {
-      if (liveState.isComputerSnapshotHeld()) return false;
+      if (
+        liveState.isAwaitingComputerAccess() &&
+        liveState.connectionStatus !== "open"
+      )
+        return false;
       if (evictedSend?.maySubmit(input, userId) === false) return false;
       if (
         evictedSend !== null &&
@@ -8487,8 +8499,16 @@ function useChatTileSessionViewModel(
   // grant arrives before React renders the refusal.
   useLayoutEffect(() => {
     if (handBackParked === null || servedByPool) return;
-    return handle.store.subscribe((live) => {
+    return handle.store.subscribe((live, previous) => {
       if (handle.userId !== useAuthStore.getState().profile?.userId) return;
+      // A first owner close can be the computer restarting. Keep the
+      // queue through that read, but hand it back on a final refusal.
+      if (
+        live.fatalClose?.code === "TEAM_MEMBER_REMOVED" &&
+        (live.fatalClose === previous.fatalClose ||
+          computerReturnPossible(handle, live))
+      )
+        return;
       if (reconnectChatClosed(live)) returnWaiting?.(CHAT_CLOSED);
       if (evictedSendAccessDisposition(live) === "refuse")
         handBackEvictedSends();
@@ -8497,16 +8517,18 @@ function useChatTileSessionViewModel(
     handBackParked,
     handBackEvictedSends,
     returnWaiting,
-    handle.store,
-    handle.userId,
+    handle,
     servedByPool,
   ]);
   // A host snapshot, not the at-rest hint, decides whether locally captured messages go.
   const releaseReady =
     evictedSend?.ready === true && !evictedSend.served && canAct;
-  const sameViewer = handle.userId === profile?.userId;
+  const mayResumeQueue =
+    !servedByPool &&
+    handle.userId === profile?.userId &&
+    !sendingPausedForAccess;
   useEffect(() => {
-    if (evictedSend === null || servedByPool || !sameViewer) return;
+    if (evictedSend === null || !mayResumeQueue) return;
     if (firstWaiting?.session !== undefined) {
       const live = handle.store.getState();
       const decision = reconnectRelease({
@@ -8584,11 +8606,10 @@ function useChatTileSessionViewModel(
     accessVerdict,
     connectionAccessVerdict,
     releaseReady,
-    sameViewer,
+    mayResumeQueue,
     submitLiveMessage,
     supplyChatFiles,
     takeWritePress,
-    servedByPool,
     handle.store,
     sessionLoaded,
     state.connectionStatus,
@@ -9126,8 +9147,7 @@ function useChatTileSessionViewModel(
       sandboxSendRefusal: sandboxSend.refusal,
       onStartSandbox: props.onStartSandbox,
       parksEvictedSend:
-        !state.computerSnapshotHeld &&
-        (captureConnection || evictedSend?.parks),
+        !sendingPausedForAccess && (captureConnection || evictedSend?.parks),
     }),
     [
       isCopy,
@@ -9144,7 +9164,7 @@ function useChatTileSessionViewModel(
       props.restingSandbox,
       sandboxSend.refusal,
       props.onStartSandbox,
-      state.computerSnapshotHeld,
+      sendingPausedForAccess,
       captureConnection,
       evictedSend?.parks,
     ],
@@ -9301,12 +9321,12 @@ function useChatTileSessionViewModel(
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
-  const mayReturn = useComputerReturnPossible(handle);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
       unconfirmedSendActionIds: unconfirmedIds,
       onCheckDelivery: chatActions.checkSendDelivery,
+      sendingPausedForAccess,
       // A published copy's stream is not down, it never existed: the copy is
       // frozen `closed`, and nothing will ever reconnect it.
       streamReconnecting:
@@ -9323,6 +9343,7 @@ function useChatTileSessionViewModel(
       state.connectionStatus,
       state.fatalClose,
       mayReturn,
+      sendingPausedForAccess,
       state.pendingActions,
       state.snapshotLoaded,
       unconfirmedIds,

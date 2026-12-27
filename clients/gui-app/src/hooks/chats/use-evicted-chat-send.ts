@@ -669,8 +669,9 @@ export function useEvictedChatSend(input: {
     [chatId, epicId, replaceParked, retireEndedOrigins, returnWaiting],
   );
 
-  // The host has the chat's records again and still refuses to open it.
-  const refused = ready && hostRefuses;
+  // Only hydrated sends use the dropped-chat refusal. A reconnecting
+  // session distinguishes a computer restart from a final refusal.
+  const refused = ready && hostRefuses && parked[0]?.session === undefined;
   useEffect(() => {
     if (refused) handBackParked();
   }, [refused, handBackParked]);

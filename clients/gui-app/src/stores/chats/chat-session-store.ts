@@ -2930,6 +2930,8 @@ export interface ChatSessionState {
   retryKeepingTranscript: () => boolean | void;
   /** Wait for the computer to grant writes again after a terminal close. */
   retryAfterComputerReturn: () => boolean | void;
+  /** Includes the dial, before the replacement socket opens. */
+  isAwaitingComputerAccess: () => boolean;
   /** A replacement socket opened but has not proved access with its own snapshot. */
   isComputerSnapshotHeld: () => boolean;
   retryHistoryBackfill: () => void;
@@ -19609,6 +19611,7 @@ function buildChatSessionStore(
         retryStream(undefined, notificationAttempt?.mayNotify === false, false),
       retryKeepingTranscript: () =>
         retryStream(undefined, notificationAttempt?.mayNotify === false, true),
+      isAwaitingComputerAccess: () => returningComputer,
       isComputerSnapshotHeld: () =>
         returningComputer && heldOpenEpoch === connectionEpoch,
       retryAfterComputerReturn: () => {

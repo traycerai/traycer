@@ -18095,6 +18095,17 @@ describe("<ChatTile />", () => {
     },
   );
 
+  function pasteComputerDraft(words: string) {
+    fireEvent.paste(screen.getByTestId("composer-editor"), {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/plain"],
+        getData: (type: string) => (type === "text/plain" ? words : ""),
+      },
+    });
+  }
+
   async function openChatBeforeComputerLoss(pool: boolean) {
     poolChatRoutingTestState.enabled = pool;
     poolChatRoutingTestState.directoryEnabled = pool;
@@ -18133,14 +18144,7 @@ describe("<ChatTile />", () => {
       await settleLegendList();
     };
     await content("Computer copy", true);
-    fireEvent.paste(screen.getByTestId("composer-editor"), {
-      clipboardData: {
-        files: [],
-        items: [],
-        types: ["text/plain"],
-        getData: (type: string) => (type === "text/plain" ? "kept words" : ""),
-      },
-    });
+    pasteComputerDraft("kept words");
     return { authority, content, view };
   }
 
@@ -18331,13 +18335,14 @@ describe("<ChatTile />", () => {
     );
   });
 
-  async function checkPausedComputerDraft() {
+  function checkPausedComputerDraft() {
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "kept words",
     );
     expect(screen.queryByText("Read-only viewer.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
-    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
     expect(
       screen
         .getByRole("button", { name: "Send" })
@@ -18348,10 +18353,83 @@ describe("<ChatTile />", () => {
       "kept words",
     );
     expect(chatHarness.sent).toHaveLength(0);
-    await advanceLegendListTime(1_000);
-    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
-    await advanceLegendListTime(2_000);
+    return line;
   }
+
+  it("keeps a waiting row when an ordinary reconnect becomes a returning computer access check", async () => {
+    const auth = poolComposerActionsTestState.auth;
+    const provider = auth.getRequestContextProvider();
+    const current = vi
+      .spyOn(auth, "getRequestContextProvider")
+      .mockImplementation(() => ({
+        ...provider,
+        current: () => ({ identity: { userId: "owner-1" } }),
+      }));
+    onTestFinished(() => current.mockRestore());
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    const { content } = await openChatBeforeComputerLoss(true);
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await advanceLegendListTime(0);
+    pasteComputerDraft("next message");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await advanceLegendListTime(3_001);
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expect(line.textContent).toContain(
+      "Your messages go out when the connection is back.",
+    );
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    act(() => {
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    expect(chatHarness.sent).toHaveLength(0);
+    await content("Computer back", true);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    const sends = () =>
+      chatHarness.sent.filter((frame) => frame.kind === "send");
+    const texts = () =>
+      sends().map((frame) =>
+        extractPlainTextFromComposerJSONContent(frame.content),
+      );
+    expect(texts()).toEqual(["kept words"]);
+    act(() => {
+      chatHarness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId: sends()[0].clientActionId,
+        action: "send",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+    await settleLegendList();
+    expect(texts()).toEqual(["kept words", "next message"]);
+  });
 
   it("reopens the returning computer's own closed stream without a cloud copy", async () => {
     const { authority, content } = await openChatBeforeComputerLoss(false);
@@ -18370,8 +18448,12 @@ describe("<ChatTile />", () => {
     expect(chatHarness.streamCreations()).toBe(1);
     stop();
     expect(report).not.toHaveBeenCalled();
-    await checkPausedComputerDraft();
-    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    const paused = checkPausedComputerDraft();
+    await advanceLegendListTime(30_000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(paused);
+    expect(paused.textContent).toContain(
+      "Still reconnecting. Sending is paused.",
+    );
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(send);
@@ -18520,8 +18602,12 @@ describe("<ChatTile />", () => {
       chatHarness.callbacks().onConnectionStatus("open", null, null, null),
     );
     await advanceLegendListTime(0);
-    await checkPausedComputerDraft();
-    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    const paused = checkPausedComputerDraft();
+    await advanceLegendListTime(30_000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(paused);
+    expect(paused.textContent).toContain(
+      "Still reconnecting. Sending is paused.",
+    );
     act(() =>
       closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
     );

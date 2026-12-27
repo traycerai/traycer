@@ -1,5 +1,5 @@
 import { UNSENT_EDIT_PREFIX } from "@traycer-clients/shared/landing-send-operations";
-import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
+import { hasSavedEdit } from "@/stores/chats/unsent-message-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatDraftRestoreClaim,
@@ -211,36 +211,39 @@ export function editReconnectDraft(
       reason: null,
     };
     let committed = false;
-    return session
-      .getState()
-      .recoverUnsentMessage(row.messageId, {
-        kind: "edit",
-        waiting: { message, current: stillWaiting },
-        prepareRestore: () =>
-          !stillWaiting()
-            ? null
-            : async (claim, current) => {
-                const status = await restoreBrowserComposerDraft(
-                  address,
-                  (content) =>
-                    waitingContent([send.input.restore], content, null),
-                  claim,
-                  {
-                    current: () => stillWaiting() && current(),
-                    unsent: message,
-                    onCommitted: () => {
-                      committed = true;
+    return (
+      session
+        .getState()
+        .recoverUnsentMessage(row.messageId, {
+          kind: "edit",
+          waiting: { message, current: stillWaiting },
+          prepareRestore: () =>
+            !stillWaiting()
+              ? null
+              : async (claim, current) => {
+                  await restoreBrowserComposerDraft(
+                    address,
+                    (content) =>
+                      waitingContent([send.input.restore], content, null),
+                    claim,
+                    {
+                      current: () => stillWaiting() && current(),
+                      unsent: message,
+                      onCommitted: () => {
+                        committed = true;
+                      },
                     },
-                  },
-                );
-                return committed || status !== "refused";
-              },
-      })
-      .catch(() => false)
-      .then(
-        (ok) =>
-          ok || committed || readUnsentMessage(row.messageId)?.editing === true,
-      );
+                  );
+                  return committed;
+                },
+        })
+        // A receipt survives a lost publication or a failed row deletion.
+        // A provisional marker alone cannot release the next waiting send.
+        .then(
+          () => committed,
+          () => committed,
+        )
+    );
   }
   return restoreWaiting({
     owner: sender.userId,
@@ -295,7 +298,7 @@ export function returnReconnectDrafts(
   // A pending browser Edit already has a durable recovery source. A
   // second handback on close would prepend it twice after journal replay.
   const returning = sends.filter((send) => {
-    if (!readUnsentMessage(send.row.messageId)?.editing) return true;
+    if (!hasSavedEdit(send.row.messageId)) return true;
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
   });

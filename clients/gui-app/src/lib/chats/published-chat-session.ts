@@ -508,6 +508,7 @@ export function publishedChatSessionState(
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
     retryAfterComputerReturn: () => undefined,
+    isAwaitingComputerAccess: () => false,
     isComputerSnapshotHeld: () => false,
     retryHistoryBackfill: () => undefined,
     wake: () => undefined,

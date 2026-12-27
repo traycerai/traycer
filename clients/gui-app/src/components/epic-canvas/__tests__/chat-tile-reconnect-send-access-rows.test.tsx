@@ -1,5 +1,18 @@
 import "./chat-tile-evicted-send-stubs";
 import {
+  installFakeWebLocks,
+  nextFakeWebLocksClient,
+} from "@/lib/persist/test-support/fake-web-locks";
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
+import {
+  useUnsentMessageStore,
+  readUnsentMessage,
+} from "@/stores/chats/unsent-message-store";
+import {
   afterEach,
   beforeAll,
   beforeEach,
@@ -77,6 +90,7 @@ function warningTitles(): string[] {
 }
 
 async function parkTwoMessages(): Promise<void> {
+  await useUnsentMessageStore.persist.rehydrate();
   await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
   act(() => {
     streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
@@ -168,6 +182,15 @@ describe("fresh access and chat state while sends wait for reconnect", () => {
   });
 });
 
+function removeOtherRow() {
+  const key = recordMapStorageKey(
+    persistKey(STORE_KEYS.unsentMessages),
+    "other",
+  );
+  localStorage.setItem(key, "null");
+  window.dispatchEvent(new StorageEvent("storage", { key, newValue: "null" }));
+}
+
 it.each(["pending image", "journal full"] as const)(
   "keeps the first row waiting in order when Edit fails with %s",
   async (fault) => {
@@ -219,6 +242,7 @@ it.each(["pending image", "journal full"] as const)(
           value.includes(":restore:") &&
           value.includes('"changes"')
         ) {
+          removeOtherRow();
           refused = true;
           throw new DOMException("full", "QuotaExceededError");
         }
@@ -244,6 +268,11 @@ it.each(["pending image", "journal full"] as const)(
       ).not.toBeNull();
       expect(waitingRows()).toHaveLength(2);
       expect(screen.queryByText("Send again")).toBeNull();
+      expect(
+        Object.values(useUnsentMessageStore.getState().messages).some(
+          (message) => message.editing,
+        ),
+      ).toBe(false);
     } finally {
       storage.mockRestore();
     }
@@ -297,3 +326,74 @@ it("does not send a waiting message after its journal append commits but publica
   await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(1));
   expect(textInContent(sendFramesOf(streams[0])[0].content)).toBe(SECOND_TEXT);
 });
+
+it.each(["grant", "close", "lost marker"] as const)(
+  "keeps one copy of the first waiting message across a sibling refresh and %s",
+  async (outcome) => {
+    await parkTwoMessages();
+    const locks = installFakeWebLocks();
+    const hold = Promise.withResolvers<void>();
+    const busy = Promise.withResolvers<void>();
+    const other = navigator.locks.request(
+      "traycer-account-retirement",
+      async () => {
+        busy.resolve();
+        await hold.promise;
+      },
+    );
+    await busy.promise;
+    nextFakeWebLocksClient();
+    try {
+      await act(() => {
+        fireEvent.click(
+          within(messageRowFor(FIRST_TEXT)).getByRole("button", {
+            name: "Edit",
+          }),
+        );
+        return Promise.resolve();
+      });
+      const marker = Object.values(
+        useUnsentMessageStore.getState().messages,
+      ).find((m) => m.editing && textInContent(m.content) === FIRST_TEXT);
+      if (!marker)
+        throw new Error("Expected the first message to be held for Edit");
+      const name = persistKey(STORE_KEYS.unsentMessages);
+      act(removeOtherRow);
+      expect(readUnsentMessage(marker.messageId)).toEqual(marker);
+      expect(waitingRows()).toHaveLength(2);
+      if (outcome === "lost marker")
+        localStorage.removeItem(recordMapStorageKey(name, marker.messageId));
+      if (outcome !== "grant")
+        act(() => {
+          window.dispatchEvent(new Event("pagehide"));
+        });
+      await act(async () => {
+        hold.resolve();
+        await other;
+      });
+      const draft = draftParagraphText(
+        readComposerDraftSnapshot(CHAT_ADDRESS).content,
+      );
+      if (outcome === "grant") {
+        expect(draft).toBe(FIRST_TEXT);
+        expect(waitingRows()).toHaveLength(1);
+        expect(screen.getByText(SECOND_TEXT)).toBeTruthy();
+        expect(readUnsentMessage(marker.messageId)).toBeNull();
+      } else if (outcome === "close") {
+        expect(draft).toBe(SECOND_TEXT);
+        expect(readUnsentMessage(marker.messageId)).toEqual(marker);
+        expect(
+          localStorage.getItem(recordMapStorageKey(name, marker.messageId)),
+        ).toBe(JSON.stringify(marker));
+      } else {
+        expect(draft).toBe(FIRST_TEXT + "\n\n" + SECOND_TEXT);
+        expect(readUnsentMessage(marker.messageId)).toBeNull();
+      }
+      expect(sendFramesOf(streams[0])).toEqual([]);
+    } finally {
+      hold.resolve();
+      await other;
+      locks.restore();
+    }
+  },
+);
