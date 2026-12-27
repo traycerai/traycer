@@ -3,6 +3,7 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
@@ -729,6 +730,7 @@ export function connectorListings(input: {
         serviceStanding(service, need),
         service,
       );
+      if (standing === "absent" && !connectorOffered(id)) return [];
       return [
         {
           key: id,

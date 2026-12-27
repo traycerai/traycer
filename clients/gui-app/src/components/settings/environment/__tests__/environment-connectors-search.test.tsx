@@ -85,6 +85,75 @@ function serviceWithWorkspace(
   };
 }
 
+describe("a service that takes only the apps on its own list", () => {
+  const closed = ["vercel", "figma", "intercom", "circleci", "dropbox"];
+  const page = async (connected: boolean) => {
+    const vercel = serverDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "vercel",
+      catalogueEntryById("vercel").url,
+      { key: "vercel", revision: 1, toolToggles: {}, offFor: [] },
+    );
+    const harness = mountEnvPage({
+      servers: () => (connected ? [vercel] : []),
+      hostServers: [],
+      revision: () => "1",
+      mcpServers: () => ({
+        servers: connected ? [connectedOAuthAuthnServer(vercel)] : [],
+      }),
+      services: () => ({
+        connectors: [...closed, "square", "posthog"].map((catalogueId) => {
+          const tools =
+            connected && catalogueId === "vercel"
+              ? { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID }
+              : { status: "disconnected", serverId: null };
+          return {
+            catalogueId,
+            tools,
+            events: null,
+            actionSnapshot: {
+              tools:
+                tools.serverId === null
+                  ? null
+                  : {
+                      serverId: tools.serverId,
+                      updatedAt: "2026-12-12T08:30:00.000Z",
+                    },
+              install: null,
+            },
+          };
+        }),
+      }),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => connectorNamed("PostHog"));
+    await settled(harness);
+  };
+
+  it("is neither offered nor found", async () => {
+    await page(false);
+
+    const { rows, tiles } = listedConnectors();
+    expect(rows).toEqual([]);
+    expect(tiles).toContain("PostHog");
+    expect(tiles).toContain("Square");
+    for (const id of closed)
+      expect(tiles).not.toContain(catalogueEntryById(id).name);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+      { target: { value: "vercel" } },
+    );
+    expect(connectorsNamed("Vercel")).toEqual([]);
+  });
+
+  it("keeps its row where it is connected", async () => {
+    await page(true);
+
+    expect(listedConnectors().rows).toEqual(["Vercel"]);
+    expect(isTile(connectorNamed("Vercel"))).toBe(false);
+  });
+});
+
 describe("searching Connectors by a workspace name", () => {
   it.each([
     {
