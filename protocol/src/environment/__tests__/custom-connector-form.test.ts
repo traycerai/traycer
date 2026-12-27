@@ -698,6 +698,25 @@ describe("what is in the box", () => {
     expect(lineTexts(form)).toEqual(["Paste one command only"]);
   });
 
+  it.each([
+    ['cmd /c "exit 1"', ""],
+    ["cmd /c npx -y acme-mcp", "Acme"],
+    ["cmd.exe /d /c npx -y acme-mcp", "Acme"],
+    ['CMD /C "npx -y acme-mcp"', ""],
+    ["powershell -NoProfile -File C:/tools/acme.ps1", "Acme"],
+    ['powershell.exe -File "C:\\My Files\\acme.ps1"', ""],
+    ["pwsh -Command acme-mcp", "Acme"],
+    ['"C:\\Program Files\\Acme\\acme.exe" --stdio', ""],
+  ])("takes a Windows command: %s", (line, name) => {
+    for (const form of [pasted(line), typed(openAddForm(SERVICES), line)]) {
+      expect(form.target).toEqual({ kind: "command" });
+      expect(form.name).toBe(name);
+      // Pasted backslashes are shown in single quotes: the same words.
+      expect(commandWords(form.box)).toEqual(commandWords(line));
+      expect(submit(typeName(form, "Acme")).step).toBe("save");
+    }
+  });
+
   it("allows an operator inside quotes", () => {
     expect(submit(pasted('npx -y acme-mcp --filter "a|b"')).step).toBe("save");
   });

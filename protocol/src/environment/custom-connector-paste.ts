@@ -80,6 +80,7 @@ const PROVIDER_PREFIX =
 const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
 const LAUNCHER =
   /^(?:npx|uvx|bunx|pnpx|node|python3?|docker|podman|deno|uv|pnpm|yarn|npm|bun|go|cargo|dotnet|java|pipx|sh|bash|zsh)$/;
+const WINDOWS_SHELL = /^(?:cmd|powershell|pwsh)(?:\.exe)?$/i;
 const SITE_ENDING =
   "com|net|org|io|ai|dev|app|co|so|sh|xyz|cloud|tech|me|us|uk|de|in|eu|ca|fr|jp|au|nl|run|tools|info|biz|gg|to|ly|example|internal|local|corp|lan";
 const SITE = new RegExp(
@@ -731,7 +732,8 @@ export function isCommandLine(line: string): boolean {
   const words = withoutAssignments(commandWords(line.trim()));
   const [program = ""] = words;
   return (
-    (LAUNCHER.test(program) && words.length > 1) ||
+    ((LAUNCHER.test(program) || WINDOWS_SHELL.test(program)) &&
+      words.length > 1) ||
     /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(program)
   );
 }
@@ -757,6 +759,13 @@ const PLAIN_OPTION =
 /** The package, image, file or program that a command runs. */
 function packageWord(words: readonly string[]): string {
   const [program = "", ...rest] = words;
+  if (WINDOWS_SHELL.test(program)) {
+    // `cmd /c npx acme-mcp` and `powershell -File acme.ps1` run what follows.
+    const runOption = rest.findIndex((word) =>
+      /^(?:\/[ck]|-(?:c|command|f|file))$/i.test(word),
+    );
+    return runOption < 0 ? "" : packageWord(rest.slice(runOption + 1));
+  }
   if (!LAUNCHER.test(program)) return program;
   const container = /^(?:docker|podman)$/.test(program);
   return (
@@ -791,7 +800,7 @@ function commandName(words: readonly string[]): string {
     .split(/[/\\]/)
     .filter((part) => part !== "");
   let name = (parts.pop() ?? "").replace(
-    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|jar|git|tgz)$/,
+    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|bat|ps1|jar|git|tgz)$/,
     "",
   );
   if (/^(?:mcp|server|mcp-server|index|main|cli)$/.test(name))
