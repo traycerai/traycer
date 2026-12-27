@@ -319,11 +319,15 @@ export function useEvictedChatSend(input: {
   // Set by a refusal, cleared once the host holds the chat again: a chat the
   // host refused a message for is asked about before the next one.
   const [askFirst, setAskFirst] = useState(false);
+  const hydration = useRef<object | null>(null);
 
   const replaceParked = useCallback((next: readonly ParkedEvictedSend[]) => {
     parkedRef.current = next;
     setParked(next);
-    if (next.length === 0) setReady(false);
+    if (next.length === 0) {
+      hydration.current = null;
+      setReady(false);
+    }
   }, []);
 
   const releaseIfIdle = useCallback(() => {
@@ -507,17 +511,13 @@ export function useEvictedChatSend(input: {
       const prior = parkedRef.current.at(0);
       if (prior !== undefined && (prior.session ?? null) !== session)
         return false;
-      if (
-        session !== null &&
-        useSignOutConfirmStore.getState().status === "pending"
-      )
-        return false;
-      if (
-        session !== null &&
-        !owner.claim({ userId: sender.userId, epicId, chatId })
-      ) {
-        maySubmit(message, sender.userId);
-        return false;
+      if (session !== null) {
+        if (useSignOutConfirmStore.getState().status === "pending")
+          return false;
+        if (!owner.claim({ userId: sender.userId, epicId, chatId })) {
+          maySubmit(message, sender.userId);
+          return false;
+        }
       }
       const accepted = takeSubmittedDraft(message, session);
       if (accepted === null) {
@@ -537,18 +537,20 @@ export function useEvictedChatSend(input: {
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
       replaceParked([...waiting, send]);
-      // The request belongs to this batch's first send. A refusal can hand
-      // the batch back while the request is still outstanding.
       if (waiting.length > 0) return true;
-      if (session !== null) {
+      if (session !== null && !askFirst) {
         awaitOwner(message, sender.userId);
         return true;
       }
+      // A refused retry requires hydration as well as the ordering turn.
+      // The request still belongs to this batch if its first row is removed.
+      const request = {};
+      hydration.current = request;
       hydrate(
         { epicId, chatId },
         {
           onSuccess: () => {
-            if (parkedRef.current[0] !== send || !send.onOriginSignIn()) return;
+            if (hydration.current !== request || !send.onOriginSignIn()) return;
             // What the host refused before it had the chat again.
             if (!reopenRefusedChat({ epicId, chatId, hostId })) {
               handBackParked();
@@ -562,15 +564,18 @@ export function useEvictedChatSend(input: {
               });
             }
             setAskFirst(false);
-            setReady(true);
+            if (session === null) setReady(true);
+            else awaitOwner(message, sender.userId);
           },
           onError: (error) => {
             const sends = parkedRef.current;
-            if (sends[0] !== send) return;
+            if (hydration.current !== request) return;
             if (!send.onOriginSignIn()) {
               retireEndedOrigins();
               return;
             }
+            if (session !== null)
+              return returnWaiting(EVICTED_SEND_FAILED_MESSAGE);
             replaceParked([]);
             toastFromHostError(error, EVICTED_SEND_FAILED_MESSAGE);
             for (const failed of sends)
@@ -583,6 +588,8 @@ export function useEvictedChatSend(input: {
     },
     [
       auth,
+      askFirst,
+      returnWaiting,
       chatId,
       epicId,
       handBackParked,

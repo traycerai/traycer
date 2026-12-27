@@ -1,4 +1,5 @@
 import "./chat-tile-evicted-send-stubs";
+import { expectTypedOrder } from "./chat-tile-reconnect-delivery-support";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -91,6 +92,11 @@ describe("sending while a chat stream reconnects", () => {
     await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
     expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
 
+    await settleLegendList();
+    expectTypedOrder();
+    expect(screen.getAllByText("Sends after the message above.")).toHaveLength(
+      2,
+    );
     const first = sendFramesOf(stream)[0];
     act(() => {
       stream.callbacks.onActionAck({

@@ -7879,6 +7879,7 @@ function useChatTileSessionViewModel(
               parkedIdentity: {
                 clientActionId: parked.row.clientActionId,
                 messageId: parked.row.messageId,
+                timestamp: parked.row.timestamp,
                 defer: (write) => props.evictedSend?.defer(parked, write),
               },
             }),
@@ -8415,8 +8416,8 @@ function useChatTileSessionViewModel(
       if (
         reconnectingQueue ||
         evictedSend.awaitingAck ||
-        (!evictedSend.parks &&
-          (waitingForEarlier || waitingForChatConnection(liveState)))
+        waitingForEarlier ||
+        (!evictedSend.parks && waitingForChatConnection(liveState))
       ) {
         if (
           !canHoldHere ||

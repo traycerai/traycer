@@ -21,6 +21,8 @@ import {
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   asSnapshotMessage,
+  expectTypedOrder,
+  rowFor,
   installDeliveryFixture,
 } from "./chat-tile-reconnect-delivery-support";
 import {
@@ -29,6 +31,8 @@ import {
   FIRST_TEXT,
   SECOND_TEXT,
   TEAM_CREATOR_CHAT_SOURCE,
+  answerHydrate,
+  hydrates,
   clickSend,
   mountOnItsHost,
   openStream,
@@ -79,19 +83,6 @@ function otherWindow() {
   other.callbacks().onConnectionStatus("reconnecting", null, null, null);
   nextFakeWebLocksClient();
   return { other, open };
-}
-
-function rowFor(text: string): HTMLElement {
-  const row = screen.getByText(text).closest<HTMLElement>("[data-row-key]");
-  if (!row) throw new Error("missing message row");
-  return row;
-}
-
-function expectTypedOrder() {
-  // LegendList reuses absolutely positioned cells in a different DOM order.
-  const top = (text: string) =>
-    Number.parseFloat(rowFor(text).parentElement?.style.top ?? "");
-  expect(top(FIRST_TEXT)).toBeLessThan(top(SECOND_TEXT));
 }
 
 it.each(
@@ -205,7 +196,12 @@ it.each(
   },
 );
 
-it.each(["reconnected", "fresh tile", "refused retry"] as const)(
+it.each([
+  "reconnected",
+  "fresh tile",
+  "refused retry",
+  "evicted retry",
+] as const)(
   "holds Enter behind an earlier unresolved message (%s)",
   async (mode) => {
     if (mode === "fresh tile") {
@@ -238,16 +234,9 @@ it.each(["reconnected", "fresh tile", "refused retry"] as const)(
       sendFramesOf(stream).filter(
         (frame) => textInContent(frame.content) === SECOND_TEXT,
       );
-    putInComposer(SECOND_TEXT);
-    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
-    await settleLegendList();
-    expect(later()).toEqual([]);
-    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
-    expectTypedOrder();
-    const earlier = rowFor(FIRST_TEXT);
-    if (mode === "refused retry") {
+    const refuseRetry = async (code: "CHAT_EVICTED_UNREACHABLE" | null) => {
       fireEvent.click(
-        within(earlier).getByRole("button", { name: "Send again" }),
+        within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Send again" }),
       );
       await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
       act(() =>
@@ -259,19 +248,36 @@ it.each(["reconnected", "fresh tile", "refused retry"] as const)(
           action: "send",
           status: "rejected",
           reason: "The chat refused this message.",
-          code: null,
+          code,
           backgroundStopTaskIds: [],
           token: null,
         }),
       );
       await settleLegendList();
+    };
+    if (mode === "evicted retry") await refuseRetry("CHAT_EVICTED_UNREACHABLE");
+    putInComposer(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    if (mode === "evicted retry") {
+      await waitFor(() => expect(hydrates).toHaveLength(1));
+      await answerHydrate(0);
+    }
+    await settleLegendList();
+    expect(later()).toEqual([]);
+    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+    expectTypedOrder();
+    if (mode === "refused retry") {
+      await refuseRetry(null);
       expect(later()).toEqual([]);
       expectTypedOrder();
     }
     const current = rowFor(FIRST_TEXT);
     fireEvent.click(
       within(current).getByRole("button", {
-        name: mode === "refused retry" ? "Delete unsent message" : "Remove",
+        name:
+          mode === "refused retry" || mode === "evicted retry"
+            ? "Delete unsent message"
+            : "Remove",
       }),
     );
     await waitFor(() => expect(later()).toHaveLength(1));

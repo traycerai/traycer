@@ -19786,7 +19786,7 @@ function buildChatSessionStore(
         const putBackStaging = staging.consume(clientActionId);
         const sent = dispatchMessage({
           ...input,
-          originalSentAt: Date.now(),
+          originalSentAt: input.parkedIdentity?.timestamp ?? Date.now(),
           restoreStaging: putBackStaging,
           clientActionId,
           messageId,
@@ -23589,6 +23589,7 @@ export interface SendChatSessionMessageInput {
   readonly submittedAt?: number | undefined;
   /** A waiting row already has an identity, before its first wire dispatch. */
   readonly parkedIdentity?: SentChatMessageAction & {
+    readonly timestamp: number;
     readonly defer: (write: WaitingChatWrite) => void;
   };
   readonly desktopAttempt?: DesktopDraftAttempt | undefined;
