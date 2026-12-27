@@ -74,6 +74,7 @@ import { settlement } from "@/stores/chats/__tests__/request-test-support";
 import { createFixtureSessionHostClient } from "./chat-tree-fixture-session";
 import {
   askedQuestions,
+  botRow,
   commandRequest,
   transcriptOf,
 } from "./need-you-window-seed";
@@ -91,6 +92,9 @@ import "@/index.css";
  * fakes, and every word is invented. `?open=1|5|23` is how many requests are
  * open: with more than one, some are permissions of the bot's workers. An
  * answer or a decision settles its request, as the host does.
+ *
+ * `window.__needYou` is what happens without the person: `reply` brings in
+ * another message of the bot's, and `settleElsewhere` is a teammate answering.
  */
 
 const PARAMS = new URLSearchParams(window.location.search);
@@ -180,10 +184,13 @@ function chatTitle(chatId: string): string {
   return WORKERS.find((worker) => worker.id === chatId)?.name ?? BOT_NAME;
 }
 
+const callbacksByChat = new Map<string, ChatStreamCallbacks>();
+const replies: Chat["messages"] = [];
+
 function sendSnapshot(chatId: string, callbacks: ChatStreamCallbacks): void {
   const bot = chatId === BOT_ID;
   const messages: Chat["messages"] = bot
-    ? transcriptOf(ASKED, OWNER_ID, PAGE_OPENED_AT)
+    ? [...transcriptOf(ASKED, OWNER_ID, PAGE_OPENED_AT), ...replies]
     : [];
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
@@ -249,7 +256,10 @@ function sendSnapshot(chatId: string, callbacks: ChatStreamCallbacks): void {
       portForwards: [],
     },
   });
-  // The whole-chat snapshot carries no open requests: each opens on its own.
+}
+
+/** The whole-chat snapshot carries no open requests: each opens on its own. */
+function openRequests(chatId: string, callbacks: ChatStreamCallbacks): void {
   for (const request of requestsByChat.get(chatId) ?? []) {
     callbacks.onRequestFrame({
       kind: "requestOpened",
@@ -261,12 +271,36 @@ function sendSnapshot(chatId: string, callbacks: ChatStreamCallbacks): void {
   }
 }
 
-/** The host's answer to a settled request: the ack, then the request gone. */
-function settle(input: {
+/** The host's answer to this window: the ack, then the request settled. */
+function accept(input: {
   readonly chatId: string;
   readonly callbacks: ChatStreamCallbacks;
   readonly action: "requestAnswer" | "requestDecide";
   readonly clientActionId: string;
+  readonly requestId: string;
+  readonly settled: ChatRequestSettlement;
+}): void {
+  const { chatId, callbacks, requestId, settled } = input;
+  callbacks.onActionAck({
+    kind: "actionAck",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId,
+    clientActionId: input.clientActionId,
+    action: input.action,
+    status: "accepted",
+    reason: null,
+    code: null,
+    backgroundStopTaskIds: [],
+    token: null,
+  });
+  settle({ chatId, callbacks, requestId, settled });
+}
+
+/** Settles a request for every window: it changes, then is gone. */
+function settle(input: {
+  readonly chatId: string;
+  readonly callbacks: ChatStreamCallbacks;
   readonly requestId: string;
   readonly settled: ChatRequestSettlement;
 }): void {
@@ -279,17 +313,6 @@ function settle(input: {
     open.filter((entry) => entry !== request),
   );
   const ids = { hasBinaryPayload: false, epicId: EPIC_ID, chatId } as const;
-  callbacks.onActionAck({
-    kind: "actionAck",
-    ...ids,
-    clientActionId: input.clientActionId,
-    action: input.action,
-    status: "accepted",
-    reason: null,
-    code: null,
-    backgroundStopTaskIds: [],
-    token: null,
-  });
   callbacks.onRequestFrame({
     kind: "requestChanged",
     ...ids,
@@ -298,15 +321,43 @@ function settle(input: {
   callbacks.onRequestFrame({ kind: "requestClosed", ...ids, requestId });
 }
 
+Reflect.set(window, "__needYou", {
+  reply: (text: string): void => {
+    const callbacks = callbacksByChat.get(BOT_ID);
+    if (callbacks === undefined) throw new Error("the bot's chat is not open");
+    replies.push(
+      botRow(`reply-${String(replies.length)}`, Date.now(), text, null),
+    );
+    sendSnapshot(BOT_ID, callbacks);
+  },
+  settleElsewhere: (requestId: string): void => {
+    for (const [chatId, requests] of requestsByChat) {
+      const callbacks = callbacksByChat.get(chatId);
+      const open = requests.some((request) => request.id === requestId);
+      if (!open || callbacks === undefined) continue;
+      settle({
+        chatId,
+        callbacks,
+        requestId,
+        settled: settlement({ at: Date.now(), byName: "Sam" }),
+      });
+    }
+  },
+});
+
 const HOST_ANSWERS_MS = 250;
 
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
-  setTimeout(() => sendSnapshot(chatId, callbacks), 0);
+  callbacksByChat.set(chatId, callbacks);
+  setTimeout(() => {
+    sendSnapshot(chatId, callbacks);
+    openRequests(chatId, callbacks);
+  }, 0);
   return {
     sendAction: (frame) => {
       if (frame.kind === "requestAnswer") {
         setTimeout(() => {
-          settle({
+          accept({
             chatId,
             callbacks,
             action: frame.kind,
@@ -322,7 +373,7 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
       }
       if (frame.kind === "requestDecide") {
         setTimeout(() => {
-          settle({
+          accept({
             chatId,
             callbacks,
             action: frame.kind,

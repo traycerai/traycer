@@ -180,7 +180,8 @@ function personRow(id: string, text: string, at: number, userId: string): Row {
   });
 }
 
-function botRow(
+/** A message of the bot's, with the question it asked under it, if any. */
+export function botRow(
   id: string,
   at: number,
   text: string,
