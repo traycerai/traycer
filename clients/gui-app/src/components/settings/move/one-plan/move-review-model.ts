@@ -312,34 +312,71 @@ interface MoveReviewBase {
   readonly confirmLabel: string;
 }
 
+function isSkill(row: MoveRow): boolean {
+  return row.settingKind === "skill";
+}
+
+/**
+ * What the computer loses. Both sides can have a skill of their own by one
+ * name: that name stands once, under what the computer gets ({@link gainNames}).
+ */
+function lossesIn(
+  plan: OnePlanMovePlan,
+  category: "replaced" | "depart",
+): readonly MoveRow[] {
+  const got = new Set(
+    rowsIn(plan, "gain")
+      .filter(isSkill)
+      .map((row) => row.label),
+  );
+  return rowsIn(plan, category).filter(
+    (row) => !isSkill(row) || !got.has(row.label),
+  );
+}
+
+function gainNames(
+  plan: OnePlanMovePlan,
+  sourceLabel: string,
+): readonly MoveReviewName[] {
+  const had = new Set(
+    [...rowsIn(plan, "replaced"), ...rowsIn(plan, "depart")]
+      .filter(isSkill)
+      .map((row) => row.label),
+  );
+  return rowsIn(plan, "gain").map((row) => ({
+    name:
+      isSkill(row) && had.has(row.label)
+        ? `${row.label} · instead of ${sourceLabel}'s`
+        : row.label,
+    detail: null,
+  }));
+}
+
 function namesSection(
   kind: "lost_skills" | "gain" | "same",
   title: string,
-  rows: readonly MoveRow[],
+  names: readonly MoveReviewName[],
 ): MoveReviewSection {
-  return {
-    kind,
-    title: `${title} · ${String(rows.length)}`,
-    names: plainNames(rows),
-  };
+  return { kind, title: `${title} · ${String(names.length)}`, names };
 }
 
-function buildLocalMoveReview(
-  plan: OnePlanMovePlan,
-  hostName: string,
-  base: MoveReviewBase,
-  sections: MoveReviewSection[],
-): MoveReview {
+function buildLocalMoveReview(input: {
+  readonly plan: OnePlanMovePlan;
+  readonly hostName: string;
+  readonly gains: readonly MoveReviewName[];
+  readonly base: MoveReviewBase;
+  readonly sections: MoveReviewSection[];
+}): MoveReview {
+  const { plan, hostName, gains, base, sections } = input;
   if (plan.direction === "team_to_local") {
     sections.push({
       kind: "depart",
       heading: CLEARED_ON_DEPARTURE,
-      groups: groupsOf(rowsIn(plan, "depart"), OWN_ORDER),
+      groups: groupsOf(lossesIn(plan, "depart"), OWN_ORDER),
       note: plan.summary.offlineWipePending
         ? clearedWhenOnline(hostName)
         : null,
     });
-    const gains = rowsIn(plan, "gain");
     if (gains.length > 0)
       sections.push(namesSection("gain", "From Personal", gains));
     return { ...base, subtitle: null, sections };
@@ -400,9 +437,11 @@ function remoteAccessChanged(plan: OnePlanMovePlan, remote: MoveRow): boolean {
 export function buildMoveReview(input: {
   readonly plan: OnePlanMovePlan;
   readonly hostName: string;
+  /** Whose settings and skills the computer uses now: a team's name, or "Personal", also while it is Local. */
+  readonly sourceLabel: string;
   readonly destination: MoveReviewDestination;
 }): MoveReview {
-  const { plan, hostName, destination } = input;
+  const { plan, hostName, sourceLabel, destination } = input;
   const dn = destinationLabel(destination);
   const sections: MoveReviewSection[] = [];
   const remote = rowsIn(plan, "remote_access").at(0);
@@ -419,14 +458,14 @@ export function buildMoveReview(input: {
     confirmLabel: `Move to ${dn}`,
   };
 
+  const gains = gainNames(plan, sourceLabel);
   if (destination.kind === "local") {
-    return buildLocalMoveReview(plan, hostName, base, sections);
+    return buildLocalMoveReview({ plan, hostName, gains, base, sections });
   }
 
-  const isSkill = (row: MoveRow) => row.settingKind === "skill";
-  const lostSkills = rowsIn(plan, "replaced").filter(isSkill);
-  const replaced = rowsIn(plan, "replaced").filter((row) => !isSkill(row));
-  const gains = rowsIn(plan, "gain");
+  const losses = lossesIn(plan, "replaced");
+  const lostSkills = losses.filter(isSkill);
+  const replaced = losses.filter((row) => !isSkill(row));
   const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
   const stayCount = shownCount(stays);
   const moves = listedMoves(plan);
@@ -449,7 +488,11 @@ export function buildMoveReview(input: {
     });
   if (lostSkills.length > 0)
     sections.push(
-      namesSection("lost_skills", `Skills not in ${dn}`, lostSkills),
+      namesSection(
+        "lost_skills",
+        `Skills not in ${dn}`,
+        plainNames(lostSkills),
+      ),
     );
   if (gains.length > 0)
     sections.push(namesSection("gain", `From ${dn}`, gains));
@@ -468,7 +511,7 @@ export function buildMoveReview(input: {
       note: null,
     });
   if (same.length > 0)
-    sections.push(namesSection("same", "Already the same", same));
+    sections.push(namesSection("same", "Already the same", plainNames(same)));
   return {
     ...base,
     subtitle: cloudReviewSubtitle({

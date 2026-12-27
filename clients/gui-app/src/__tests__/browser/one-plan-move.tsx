@@ -89,6 +89,7 @@ function manyConnectorsReview(): MoveReview {
     });
   return buildMoveReview({
     hostName: HOST_NAME,
+    sourceLabel: "Personal",
     destination: { kind: "personal" },
     plan: {
       planId: "11111111-1111-4111-8111-111111111111",

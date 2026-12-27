@@ -27,6 +27,7 @@ import {
 import type {
   MoveCloudEnvironmentSnapshot,
   MoveDirection,
+  MoveSkills,
   MoveStoredTeamSource,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
@@ -90,6 +91,8 @@ const boundary = vi.hoisted(
     registeredHosts: HostListItem[];
     scope: HostScope | null;
     openedHostTargets: HostPageTarget[];
+    /** What the store reads as in use before and after, for the plan it answers. */
+    moveSkills: MoveSkills;
   } => ({
     client: null,
     auth: null,
@@ -97,6 +100,7 @@ const boundary = vi.hoisted(
     registeredHosts: [],
     scope: null,
     openedHostTargets: [],
+    moveSkills: { before: [], after: [] },
   }),
 );
 
@@ -282,6 +286,7 @@ function handleRoutesMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: ctx.online,
+    skills: boundary.moveSkills,
   });
   return jsonEnvironmentAnswer(built.response);
 }
@@ -526,6 +531,7 @@ beforeEach(() => {
   });
   useSettingsEnvironmentPickStore.setState({ pick: null });
   boundary.openedHostTargets = [];
+  boundary.moveSkills = { before: [], after: [] };
 });
 
 afterEach(() => {
@@ -891,6 +897,69 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       false,
     );
   });
+
+  it.each([
+    { from: "team" as const, sourceName: "Alpha" },
+    { from: "local" as const, sourceName: "Personal" },
+  ])(
+    "says whose skill of a shared name is replaced, moving from $from",
+    async ({ from, sourceName }) => {
+      const fromTeam = from === "team";
+      boundary.moveSkills = {
+        before: [{ key: "store:old", name: "triage-bugs" }],
+        after: [{ key: "store:new", name: "triage-bugs" }],
+      };
+      mountRoutesDialog({
+        snapshot: makeEffectiveSnapshot({
+          hostId: TEST_HOST_ID,
+          hostOs: "macos",
+          bindingKind: from,
+          environmentId: fromTeam ? TEST_TEAM_A_ENV_ID : null,
+          teamId: fromTeam ? TEST_TEAM_A_ID : null,
+          detectedPathVersions: {},
+          declarative: {},
+        }),
+        destSnapshot: fromTeam
+          ? null
+          : makeCloudSnapshot({
+              kind: "team",
+              environmentId: TEST_TEAM_A_ENV_ID,
+              label: "Alpha",
+              teamId: TEST_TEAM_A_ID,
+            }),
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(1),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+        ],
+        registeredOwner: fromTeam
+          ? { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" }
+          : undefined,
+        online: true,
+        handshook: true,
+        activeTurns: 0,
+      });
+
+      openFor({
+        hostId: TEST_HOST_ID,
+        from,
+        to: fromTeam
+          ? { kind: "local" }
+          : { kind: "team", teamId: TEST_TEAM_A_ID },
+      });
+
+      const gain = await screen.findByTestId("one-plan-move-section-gain");
+      expect(
+        await within(gain).findByText(
+          `triage-bugs · instead of ${sourceName}'s`,
+        ),
+      ).toBeTruthy();
+    },
+  );
 
   it("waits for the Personal source before accepting a team move with a Local snapshot", async () => {
     let releaseDirectory = (): void => undefined;

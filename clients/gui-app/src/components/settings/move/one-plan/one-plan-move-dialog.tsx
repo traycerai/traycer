@@ -803,12 +803,13 @@ function usePlannedRouteEnvironments(
 ) {
   const envList = useEnvironmentListQuery(true);
   const environments = envList.data?.environments ?? [];
-  const currentEnvironmentId =
+  const currentEnvironment =
     environments.find((env) =>
       from === "personal"
         ? env.kind === "personal"
         : env.kind === "team" && env.ownerId === currentTeamId,
-    )?.environmentId ?? null;
+    ) ?? null;
+  const currentEnvironmentId = currentEnvironment?.environmentId ?? null;
   const targetTeamEnv =
     destination.kind === "team"
       ? (environments.find(
@@ -851,6 +852,9 @@ function usePlannedRouteEnvironments(
     confirmationSource,
     currentEnvironmentId,
     targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
+    // A Local computer uses its owner's Personal skills.
+    sourceLabel:
+      from === "team" ? (currentEnvironment?.label ?? "the team") : "Personal",
     reviewDestination,
   };
 }
@@ -917,6 +921,7 @@ function PlannedRouteSession(props: {
     currentEnvironmentId,
     targetTeamEnvId,
     reviewDestination,
+    sourceLabel,
   } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
 
   const planQuery = useOnePlanMovePlanQuery({
@@ -1053,6 +1058,7 @@ function PlannedRouteSession(props: {
       review: buildMoveReview({
         plan: planQuery.data.plan,
         hostName,
+        sourceLabel,
         destination: reviewDestination,
       }),
     };
@@ -1062,6 +1068,7 @@ function PlannedRouteSession(props: {
     planQuery.fetchStatus,
     planQuery.isSuccess,
     reviewDestination,
+    sourceLabel,
   ]);
 
   const dn = destinationLabel(reviewDestination);

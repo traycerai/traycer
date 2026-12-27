@@ -347,6 +347,7 @@ function handleE2eMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: true,
+    skills: { before: [], after: [] },
   });
   ctx.plansServed.push({
     planId: built.response.planId,
