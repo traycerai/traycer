@@ -1,5 +1,11 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   FailedLine,
   LoadingLine,
@@ -158,21 +164,28 @@ export function PickManyList(props: PickManyListProps) {
 function useMenuKeptOnLeave(): readonly [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(false);
   const leavingRef = useRef(false);
-  useEffect(() => {
+  // The menu adds its own listener in an effect of its own, so it runs between
+  // these two: a layout effect is before it, and a parent's effect after it.
+  // Capturing alone doesn't put one first, as Chromium runs a window's
+  // listeners in the order they were added.
+  useLayoutEffect(() => {
     if (!open) return;
-    // The menu's own listener runs between these two: the first captures, and
-    // the second is added after it.
     const leaving = (event: FocusEvent): void => {
       // A control inside that loses the focus passes here too.
       leavingRef.current = event.eventPhase === Event.AT_TARGET;
     };
+    window.addEventListener("blur", leaving, { capture: true });
+    return () => {
+      window.removeEventListener("blur", leaving, { capture: true });
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     const left = (): void => {
       leavingRef.current = false;
     };
-    window.addEventListener("blur", leaving, { capture: true });
     window.addEventListener("blur", left);
     return () => {
-      window.removeEventListener("blur", leaving, { capture: true });
       window.removeEventListener("blur", left);
       leavingRef.current = false;
     };
