@@ -1698,7 +1698,7 @@ describe("findAddressTile", () => {
       "owner-a",
     );
 
-    expect(found.foreign).toBe(true);
+    expect(found.foreign).toBe(false);
     expect(found.hit?.instanceId).toBe("identified");
   });
 

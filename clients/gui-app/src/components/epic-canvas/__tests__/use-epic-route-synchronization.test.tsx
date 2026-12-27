@@ -5789,44 +5789,33 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     },
   );
 
-  it("stamps an open tab from a record without replacing it or clearing it on a null update", async () => {
-    const publicId = "claimed-chat-id";
-    holdProjectionOn(OLD_TAB.hostId);
-    holdCloudRowOwnedBy(OLD_TAB.hostId);
-    await withMovedBotPane((pane) => {
-      expect(pane.read().tiles[OLD_TAB.instanceId]).toMatchObject(OLD_TAB);
-      pane.announce(() =>
-        holdChatRefs([
-          {
-            hostId: OLD_TAB.hostId,
-            ownerEpoch: 1,
-            deltaSeq: null,
-            publicId,
-          },
-        ]),
-      );
-      expect(Object.values(pane.read().tiles)).toContainEqual({
+  it.each([undefined, "tab-public-id"])(
+    "keeps the open tab's original public ID %s when its record changes",
+    async (publicId) => {
+      const saved = {
         ...OLD_TAB,
-        publicId,
-      });
-      expect(pane.read().activeTabId).toBe(OLD_TAB.instanceId);
-
-      pane.announce(() =>
-        holdChatRefs([
-          {
-            hostId: OLD_TAB.hostId,
-            ownerEpoch: 2,
-            deltaSeq: null,
-            publicId: null,
-          },
-        ]),
-      );
-      expect(Object.values(pane.read().tiles)).toContainEqual({
-        ...OLD_TAB,
-        publicId,
-      });
-    }, OLD_TAB);
-  });
+        ...(publicId === undefined ? {} : { publicId }),
+      };
+      holdProjectionOn(OLD_TAB.hostId);
+      holdCloudRowOwnedBy(OLD_TAB.hostId);
+      await withMovedBotPane((pane) => {
+        for (const [index, rowId] of ["claimed-chat-id", null].entries()) {
+          pane.announce(() =>
+            holdChatRefs([
+              {
+                hostId: OLD_TAB.hostId,
+                ownerEpoch: index + 1,
+                deltaSeq: null,
+                publicId: rowId,
+              },
+            ]),
+          );
+          expect(pane.read().tiles[OLD_TAB.instanceId]).toEqual(saved);
+          expect(pane.read().activeTabId).toBe(OLD_TAB.instanceId);
+        }
+      }, saved);
+    },
+  );
 
   it.each([null, "claimed-chat-id"])(
     "refetches the list on a live transfer and follows its answer, with public ID %s",

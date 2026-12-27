@@ -1,3 +1,4 @@
+import { publicIdsEqual } from "@/stores/epics/canvas/types";
 import { useMemo } from "react";
 import type {
   QueryClient,
@@ -243,7 +244,8 @@ function ownerIfSameAddress(
     agent.identity.chatId === address.chatId &&
     agent.identity.ownerUserId === expected.ownerUserId &&
     agent.ownerHostId === address.hostId &&
-    (expected.publicId === null || agent.publicId === expected.publicId);
+    (expected.publicId === null ||
+      publicIdsEqual(agent.publicId, expected.publicId));
   return sameAddress ? expected.ownerUserId : null;
 }
 

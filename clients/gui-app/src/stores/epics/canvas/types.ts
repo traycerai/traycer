@@ -115,11 +115,11 @@ export type TerminalTitleSource = "default" | "manual";
  * `instanceId` is the per-tab identity (a fresh uuid minted when the tab
  * is opened), decoupled from the content `id`. Tab identity - active /
  * preview selection, React keys, DnD, close / move - keys on
- * `instanceId`. Opening an existing chat compares `publicId ?? id`. Other
- * artifacts use the content `id`. Multiple tabs can show the same content.
+ * `instanceId`. Existing chat tabs match by public ID or backing address.
+ * Other artifacts use the content `id`. Multiple tabs can show the same content.
  */
 export interface EpicArtifactRef {
-  /** A chat's stated identity. Older saved refs fall back to the storage id. */
+  /** The chat identity stated when the tile was built. */
   readonly publicId?: string | null | undefined;
   /** The published row selected at open time, when the tile can read from the pool. */
   readonly ownerUserId?: string;
@@ -943,41 +943,13 @@ export function sameChat(left: ChatIdentity, right: ChatIdentity): boolean {
   );
 }
 
-// An owner tag supplied to reuse an older tile does not identify its chat.
-const inferredChatOwners = new WeakSet<ChatIdentity>();
-
-export function noteInferredChatOwner(tile: ChatIdentity): void {
-  inferredChatOwners.add(tile);
-}
-
-export function canFillChatPublicId(tile: ChatIdentity): boolean {
-  return (
-    typeof tile.ownerUserId === "string" &&
-    hasChatComputer(chatOrigin(tile)) &&
-    (tile.ownerHostId === undefined || hasChatComputer(tile.hostId)) &&
-    !inferredChatOwners.has(tile)
-  );
-}
-
-/** A match can supply an ID only across a fully stated backing address. */
-export function fillMatchedChatPublicId<T extends ChatIdentity>(
-  held: T,
-  incoming: ChatIdentity,
-): T {
-  const hostId = chatOrigin(held);
-  if (
-    typeof held.publicId === "string" ||
-    typeof incoming.publicId !== "string" ||
-    !canFillChatPublicId(held) ||
-    (held.ownerHostId !== undefined &&
-      incoming.ownerHostId !== undefined &&
-      !hasChatComputer(incoming.hostId)) ||
-    held.ownerUserId !== incoming.ownerUserId ||
-    hostId !== chatOrigin(incoming) ||
-    chatStorageId(held) !== chatStorageId(incoming)
-  )
-    return held;
-  return { ...held, publicId: incoming.publicId };
+/** Public IDs name one chat regardless of their letter case. */
+export function publicIdsEqual(
+  left: string | null,
+  right: string | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  return left.toLowerCase() === right.toLowerCase();
 }
 
 export function hasConflictingChatPublicIds(
@@ -987,7 +959,7 @@ export function hasConflictingChatPublicIds(
   return (
     typeof left === "string" &&
     typeof right === "string" &&
-    left.toLowerCase() !== right.toLowerCase()
+    !publicIdsEqual(left, right)
   );
 }
 

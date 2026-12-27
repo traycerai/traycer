@@ -32,7 +32,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   sameChat,
-  fillMatchedChatPublicId,
   hasConflictingChatPublicIds,
   type EpicArtifactRef,
   type EpicCanvasState,
@@ -847,19 +846,15 @@ function buildRelocatedCanvasPlan(
       const tile = tilesByInstanceId[id];
       return (
         tile.type === "chat" &&
-        tile.ownerUserId === replacement.ownerUserId &&
+        ((typeof tile.publicId === "string" &&
+          typeof replacement.publicId === "string") ||
+          tile.ownerUserId === replacement.ownerUserId) &&
         sameChat(tile, replacement)
       );
     });
     if (survivorId !== undefined) {
       // Another pane or slot already holds the live tab for this bot; drop the
       // stale duplicate so no instanceId ever appears in two panes.
-      const survivor = tilesByInstanceId[survivorId];
-      if (survivor.type === "chat")
-        tilesByInstanceId[survivorId] = fillMatchedChatPublicId(
-          survivor,
-          replacement,
-        );
       droppedDuplicateIds.add(oldInstanceId);
       duplicateSurvivorByDroppedId.set(oldInstanceId, survivorId);
       continue;

@@ -529,7 +529,7 @@ describe("replaceMovedChatTabsInEpic", () => {
   );
 
   it.each(["source", "destination"])(
-    "reuses and identifies the saved destination when only the %s states the ID",
+    "keeps the saved destination and its original identity when only the %s states the ID",
     (identified) => {
       const publicId = "claimed-bot";
       const source = {
@@ -563,7 +563,7 @@ describe("replaceMovedChatTabsInEpic", () => {
       const saved = Object.values(
         useEpicCanvasStore.getState().canvasByTabId,
       ).flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}));
-      expect(saved).toEqual([{ ...destination, publicId }]);
+      expect(saved).toEqual([destination]);
     },
   );
 

@@ -27,7 +27,6 @@ import {
   isChatTabTileRef,
   isPublishedChatTileRef,
   sameChat,
-  fillMatchedChatPublicId,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 
@@ -217,7 +216,7 @@ function openTabOfChatInView(
         ownerHostId &&
       sameChat(ref, { ...input, ownerHostId })
     ) {
-      return fillMatchedChatPublicId(ref, input);
+      return ref;
     }
   }
   return null;

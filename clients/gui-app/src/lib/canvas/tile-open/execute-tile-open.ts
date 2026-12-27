@@ -25,7 +25,6 @@ import {
   type NestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
 import {
-  fillChatTilePublicId,
   trackOpenedCanvasTile,
   useEpicCanvasStore,
   type CanvasTiles,
@@ -43,8 +42,6 @@ import { markTileOpenRequested } from "./tile-open-provenance";
 import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
-  fillMatchedChatPublicId,
-  isChatTabTileRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { TileOpenPlan } from "./intent";
@@ -137,7 +134,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
-    fillFocusedChatPublicId(args, tabId, existingInstanceId);
+
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -246,25 +243,6 @@ function permitExistingFocus(
       instanceId,
     })
   );
-}
-
-/** Record the exact identity on the instance admitted for focus. */
-function fillFocusedChatPublicId(
-  args: Pick<ExecuteTileOpenArgs, "node" | "addressAuthority">,
-  tabId: string,
-  instanceId: string,
-): void {
-  const state = useEpicCanvasStore.getState();
-  const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-  if (
-    tile === undefined ||
-    !isChatTabTileRef(tile) ||
-    !isChatTabTileRef(args.node)
-  )
-    return;
-  const filled = fillMatchedChatPublicId(tile, args.node);
-  if (filled !== tile && typeof filled.publicId === "string")
-    fillChatTilePublicId(tabId, tile, filled.publicId);
 }
 
 /** Receives the placement a canvas reducer reported for one open. */
@@ -422,7 +400,7 @@ function applyTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
-      fillFocusedChatPublicId(args, tabId, plan.instanceId);
+
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

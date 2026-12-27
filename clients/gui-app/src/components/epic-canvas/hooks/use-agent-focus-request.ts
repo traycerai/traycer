@@ -85,7 +85,11 @@ import {
   useEpicCanvasStore,
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
-import { sameChat, type EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  publicIdsEqual,
+  sameChat,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 
@@ -1057,7 +1061,7 @@ function answersFocusRequest(
   return (
     agent.publicId !== null &&
     agent.identity.taskId === epicId &&
-    agent.publicId.toLowerCase() === publicId.toLowerCase()
+    publicIdsEqual(agent.publicId, publicId)
   );
 }
 

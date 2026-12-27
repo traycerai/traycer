@@ -3,7 +3,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
-  fillMatchedChatPublicId,
   sameChat,
   type EpicCanvasTileRef,
   type PublishedChatTileRef,
@@ -75,7 +74,7 @@ function replaceCopiesOf(
         continue;
       }
       store.replacePublishedChatTileInTab(tabId, pane.id, instanceId, {
-        ...(node.type === "chat" ? fillMatchedChatPublicId(node, tile) : node),
+        ...node,
         instanceId: uuidv4(),
       });
       const after = useEpicCanvasStore.getState().canvasByTabId[tabId];

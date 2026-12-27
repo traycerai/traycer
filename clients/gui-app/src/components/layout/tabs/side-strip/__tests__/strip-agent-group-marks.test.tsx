@@ -293,7 +293,7 @@ describe("an open task's nested agent row", () => {
     },
   );
 
-  it("fills and focuses the saved tab of an agent clicked in an inactive task", async () => {
+  it("focuses the unchanged saved tab when its agent is clicked in an inactive task", async () => {
     poolOwnerState.mockReturnValue("ready");
     const chatId = "bot-a";
     const hostId = "host-a";
@@ -361,7 +361,7 @@ describe("an open task's nested agent row", () => {
       const tiles = Object.values(
         state.canvasByTabId[tabId]?.tilesByInstanceId ?? {},
       ).filter((tile) => tile?.type === "chat");
-      expect(tiles).toEqual([{ ...saved, publicId }]);
+      expect(tiles).toEqual([saved]);
       expect(state.activeTabId).toBe(tabId);
     });
   });

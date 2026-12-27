@@ -868,6 +868,52 @@ describe("a route that names an agent by its public id", () => {
       ).toMatchObject({ id: CHAT_ID, publicId: null });
     });
 
+    it.each([null, PUBLIC_ID.toUpperCase()])(
+      "lands a checked link on a proven view when the second view states %s",
+      async (publicId) => {
+        seedTabsHoldingTheChat(OWNER_KEY, null);
+        const store = useEpicCanvasStore.getState();
+        const firstPaneId = store.canvasByTabId[TAB_ID]?.activePaneId;
+        if (firstPaneId === null || firstPaneId === undefined)
+          throw new Error("expected the first pane");
+        const secondPaneId = store.splitPaneEmptyRightInTab(
+          TAB_ID,
+          firstPaneId,
+        );
+        if (secondPaneId === null) throw new Error("expected the second pane");
+        const second = store.openTileInPane(
+          TAB_ID,
+          secondPaneId,
+          { ...chatTile("second-view"), publicId },
+          { mode: "permanent", index: null },
+        );
+        if (second.kind !== "created")
+          throw new Error("expected a second view");
+        mountTileSurface(second.instanceId, OWNER_KEY);
+        store.setActiveTileTab(TAB_ID, firstPaneId, "inst-bystander");
+        answerNow(agentAnswer(EPIC_ID));
+
+        mountWith(INTENT, listTheChat);
+
+        const expectedPane = publicId === null ? firstPaneId : secondPaneId;
+        const expectedInstance =
+          publicId === null ? "inst-in-the-tab" : second.instanceId;
+        await waitFor(() => {
+          const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+          expect(canvas?.activePaneId).toBe(expectedPane);
+          expect(
+            collectPanes(canvas?.root ?? null).find(
+              (pane) => pane.id === expectedPane,
+            )?.activeTabId,
+          ).toBe(expectedInstance);
+        });
+        expect(instancesIn(TAB_ID).sort()).toEqual(
+          ["inst-bystander", "inst-in-the-tab", second.instanceId].sort(),
+        );
+        expect(expectationOfTheChat()).toBeNull();
+      },
+    );
+
     it("does not publish reuse when a layout effect replaces the listed owner before publication", async () => {
       seedTabsHoldingTheChat(OWNER_KEY, PUBLIC_ID);
       answerNow(agentAnswer(EPIC_ID));

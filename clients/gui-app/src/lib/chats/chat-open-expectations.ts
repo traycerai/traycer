@@ -1,4 +1,4 @@
-import { sameChat } from "@/stores/epics/canvas/types";
+import { hasConflictingChatPublicIds } from "@/stores/epics/canvas/types";
 import { createContext, useMemo, useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatTitleOwner } from "@/lib/epic-selectors";
@@ -440,23 +440,12 @@ function chatTilesOnHeaders(
   return byKey;
 }
 
-function otherStatedChat(
-  tile: AddressTile,
-  expected: ChatOpenExpectation,
-): boolean {
-  return (
-    typeof tile.publicId === "string" &&
-    expected.publicId !== null &&
-    !sameChat(tile, { chatId: tile.chatId, publicId: expected.publicId })
-  );
-}
-
 function surfaceMatches(
   tile: AddressTile,
   expected: ChatOpenExpectation,
 ): boolean {
   return (
-    !otherStatedChat(tile, expected) &&
+    !hasConflictingChatPublicIds(tile.publicId, expected.publicId) &&
     (tile.ownerUserId === undefined ||
       tile.ownerUserId === expected.ownerUserId) &&
     readChatTileSurfaceOwner(tile) === expected.ownerUserId
@@ -485,7 +474,7 @@ export function conflictingChatOpenNotice(
   const held = readChatOpenExpectation(address);
   const differentOwner = tiles.some((tile) => {
     if (
-      otherStatedChat(tile, expected) ||
+      hasConflictingChatPublicIds(tile.publicId, expected.publicId) ||
       (tile.ownerUserId !== undefined &&
         tile.ownerUserId !== expected.ownerUserId)
     )
@@ -966,16 +955,7 @@ export function openAgreesWithHeldExpectation(
 ): boolean {
   if (held === null) return true;
   if (held.ownerUserId !== opened.ownerUserId) return false;
-  return (
-    held.publicId === null ||
-    opened.publicId === null ||
-    publicIdsEqual(held.publicId, opened.publicId)
-  );
-}
-
-/** Public ids name one agent whatever their letter case; storage ids do not. */
-export function publicIdsEqual(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
+  return !hasConflictingChatPublicIds(held.publicId, opened.publicId);
 }
 
 export function subscribeChatOpenExpectations(

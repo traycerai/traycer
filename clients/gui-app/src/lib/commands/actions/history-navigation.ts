@@ -1,7 +1,4 @@
-import {
-  fillMatchedChatPublicId,
-  isChatTabTileRef,
-} from "@/stores/epics/canvas/types";
+import {} from "@/stores/epics/canvas/types";
 import type { RouterHistory } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
@@ -15,7 +12,6 @@ import {
   resolveNestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
 import {
-  fillChatTilePublicId,
   useEpicCanvasStore,
   type ClosedTilePayload,
 } from "@/stores/epics/canvas/store";
@@ -557,12 +553,6 @@ function showRestoredTile(
   if (node !== closedNode && canvas !== undefined) {
     const openTab = findPaneTabForRef(canvas, node);
     if (openTab !== null) {
-      const saved = openTab.ref;
-      if (isChatTabTileRef(saved) && isChatTabTileRef(node)) {
-        const filled = fillMatchedChatPublicId(saved, node);
-        if (filled !== saved && typeof filled.publicId === "string")
-          fillChatTilePublicId(tabId, saved, filled.publicId);
-      }
       state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
       return;
     }

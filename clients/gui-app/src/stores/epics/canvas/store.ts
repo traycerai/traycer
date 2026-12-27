@@ -203,9 +203,7 @@ import {
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
-  sameChat,
-  canFillChatPublicId,
-  noteInferredChatOwner,
+  hasConflictingChatPublicIds,
   type ChatTabTileRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
@@ -5007,9 +5005,7 @@ function tagChatTile(
     tile.id !== address.chatId ||
     tile.hostId !== address.hostId ||
     state.tabsById[tabId]?.epicId !== address.epicId ||
-    (typeof tile.publicId === "string" &&
-      typeof publicId === "string" &&
-      !sameChat(tile, { chatId: address.chatId, publicId }))
+    hasConflictingChatPublicIds(tile.publicId, publicId)
   ) {
     return false;
   }
@@ -5020,49 +5016,17 @@ function tagChatTile(
         if (held?.type !== "chat" || held.ownerUserId !== undefined) {
           return canvas;
         }
-        // The owner tag lets the old tab keep its reader. It does not prove
-        // which chat the ownerless address named before this write.
-        const tagged = { ...held, ownerUserId, chatMark: undefined };
-        noteInferredChatOwner(tagged);
         return {
           ...canvas,
           tilesByInstanceId: {
             ...canvas.tilesByInstanceId,
-            [instanceId]: tagged,
+            // A mark learnt before the owner was known could be another chat’s.
+            [instanceId]: { ...held, ownerUserId, chatMark: undefined },
           },
         };
       }),
     undefined,
     authorize,
-  );
-}
-
-/** Add the stated chat identity without replacing its canvas instance. */
-export function fillChatTilePublicId(
-  tabId: string,
-  tile: ChatTabTileRef,
-  publicId: string,
-): void {
-  setGuardedCanvasState(
-    (state) =>
-      updateTabCanvas(state, tabId, (canvas) => {
-        const held = canvas.tilesByInstanceId[tile.instanceId];
-        if (
-          held !== tile ||
-          typeof held.publicId === "string" ||
-          !canFillChatPublicId(held)
-        )
-          return canvas;
-        return {
-          ...canvas,
-          tilesByInstanceId: {
-            ...canvas.tilesByInstanceId,
-            [tile.instanceId]: { ...held, publicId },
-          },
-        };
-      }),
-    undefined,
-    undefined,
   );
 }
 
