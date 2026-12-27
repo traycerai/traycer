@@ -498,6 +498,7 @@ function compare(
     seed,
   );
   expect(indexed, `seed=${seed} focused=${focused}`).toEqual(hydrated);
+  return indexed;
 }
 
 it.each([10000, 10500, 11000, 11500, 24000])(
@@ -533,6 +534,100 @@ it.each([10000, 10500, 11000, 11500, 24000])(
         true,
         seed,
       );
+    }
+  },
+);
+
+type Attempt =
+  | "queued"
+  | "unknown"
+  | "refused"
+  | "posted"
+  | "checking"
+  | "failed"
+  | "dismissed"
+  | "confirmed";
+
+function deliveryBlock(status: Attempt): ContentBlock {
+  const at = midnight + 4100;
+  switch (status) {
+    case "checking":
+      return post("real", at, "ask", { status, cause: null, dismissed: false });
+    case "failed":
+    case "dismissed":
+      return post("real", at, "ask", {
+        status: "failed",
+        cause: "no_answer",
+        dismissed: status === "dismissed",
+      });
+    case "confirmed":
+      return posted("real", at, "ask");
+    default:
+      return {
+        ...reply("real", at, null),
+        reading: "must_read",
+        externalReply: { sendId: "real", status },
+      };
+  }
+}
+
+const attempts: readonly Attempt[][] = [
+  ["queued", "refused"],
+  ["queued", "unknown", "posted"],
+  ["checking", "failed", "dismissed"],
+  ["checking", "confirmed"],
+];
+it.each([false, true])(
+  "updates draft visibility and confirmed counts (later turn: %s)",
+  (later) => {
+    for (const sequence of attempts) {
+      const store = new RowFoldStore("chat");
+      const draft = words("words", midnight + 1000, null);
+      const started = event("turn.started", "draft", "ask", midnight + 500);
+      const events = later
+        ? [
+            started,
+            event("turn.completed", "draft", null, midnight + 2000),
+            event("turn.started", "answer", "ask", midnight + 4000),
+            event("turn.completed", "answer", null, midnight + 5000),
+          ]
+        : [started, event("turn.completed", "draft", null, midnight + 5000)];
+      const ask = outsideRow(priya("ask", midnight - 10000));
+      const hook = renderHook(
+        (input: RenderedMessagesInput) => useRenderedMessages(input, DISPLAY),
+        { initialProps: renderedInput([], { events: [], activeTurn: null }) },
+      );
+      for (const [i, status] of sequence.entries()) {
+        const answer = deliveryBlock(status);
+        const row = later
+          ? turn("answer", midnight + 4000, [answer])
+          : turn("draft", midnight + 500, [draft, answer]);
+        const initial = later
+          ? [ask, turn("draft", midnight + 500, [draft])]
+          : [ask];
+        store.apply({
+          upserts: i === 0 ? [...initial, row] : [row],
+          events: i === 0 ? events : [],
+          activeTurnId: null,
+          removes: [],
+        });
+        const input = store.projectionInput();
+        const skeleton = buildRowSkeleton(
+          input,
+          transcriptPreviewProjection,
+          null,
+        );
+        expect(store.skeletonSorted(), status).toEqual(skeleton);
+        hook.rerender(
+          renderedInput(input.messages, { events, activeTurn: null }),
+        );
+        const focused = compare(skeleton, hook.result.current, true, i);
+        expect(focused.lines[0].answered, status).toBe(
+          status === "confirmed" || status === "posted" ? 1 : 0,
+        );
+        compare(skeleton, hook.result.current, false, i);
+      }
+      hook.unmount();
     }
   },
 );

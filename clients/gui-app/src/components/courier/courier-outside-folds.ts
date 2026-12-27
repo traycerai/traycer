@@ -174,6 +174,8 @@ type VisibleRow = {
   readonly row: TranscriptListRow;
 };
 type Action = OutsidePart | VisibleRow;
+type ExternalCopy = { readonly target: string; readonly confirmed: boolean };
+
 type Decision = (
   | VisibleRow
   | {
@@ -184,7 +186,7 @@ type Decision = (
       readonly pieces?: readonly Loaded[];
     }
 ) & {
-  readonly posted?: readonly string[];
+  readonly copies?: readonly ExternalCopy[];
   readonly personReplies?: readonly string[];
 };
 
@@ -427,7 +429,7 @@ function assistant(
   fact: OutsideRow | undefined,
   input: Inputs,
 ): Decision {
-  let posted: string[] | undefined;
+  let copies: ExternalCopy[] | undefined;
   let personReplies: string[] | undefined;
   const model = row.model;
   const segments = assistantTurnPartSegments(model.segments, row.part);
@@ -444,9 +446,12 @@ function assistant(
     if (
       answers &&
       (segment.kind === "text" || segment.kind === "tool") &&
-      segment.externalReply?.status === "posted"
+      segment.externalReply !== undefined
     )
-      (posted ??= []).push(answers);
+      (copies ??= []).push({
+        target: answers,
+        confirmed: segment.externalReply.status === "posted",
+      });
     at = outsidePartTime(courierItemTime(segment, at), segment);
     const post = postAt(segment, fact, at, answers);
     return {
@@ -457,13 +462,13 @@ function assistant(
       kind: disposition(segment, outsideOnly),
     };
   });
-  if (fact?.kind === "end") return { row, kind: "end", posted, personReplies };
+  if (fact?.kind === "end") return { row, kind: "end", copies, personReplies };
   if (!parts.some((p) => p.kind === "fold")) {
     const end =
       parts.some((p) => p.kind === "end") ||
       model.stopped ||
       model.manualRungAnchorId;
-    return { row, kind: end ? "end" : "quiet", posted, personReplies };
+    return { row, kind: end ? "end" : "quiet", copies, personReplies };
   }
   const pieces: Loaded[] = [];
   const actions: Action[] = [];
@@ -487,7 +492,7 @@ function assistant(
     kind: "activity",
     pieces,
     actions,
-    posted,
+    copies,
     personReplies,
     proseFor: proseTarget(fact),
   };
@@ -695,11 +700,12 @@ function drawPreview(
 
 // Match unpostedOutsideTexts even when the delivery and the original
 // prose are on opposite sides of the loaded window.
-function postedTargets(decisions: readonly Decision[]): ReadonlySet<string> {
+function supersededDrafts(decisions: readonly Decision[]): ReadonlySet<string> {
   const answers = new Set<string>();
   const requests = new Set<string>();
   for (const decision of decisions) {
-    if (decision.posted) for (const id of decision.posted) answers.add(id);
+    if (decision.copies)
+      for (const copy of decision.copies) answers.add(copy.target);
     if (decision.kind !== "activity") continue;
     for (const action of decision.actions) {
       if ("kind" in action) continue;
@@ -728,14 +734,15 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     day: 0,
     uncertain: false,
   };
-  let posted: ReadonlySet<string> | undefined;
+  let superseded: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
-    if (decision.posted)
-      for (const id of decision.posted) walk.index.posted.add(id);
+    decision.copies?.forEach((copy) => {
+      if (copy.confirmed) walk.index.posted.add(copy.target);
+    });
     if (decision.kind === "activity") {
       if (input.focused && decision.proseFor) {
-        posted ??= postedTargets(decisions);
-        if (posted.has(decision.proseFor)) continue;
+        superseded ??= supersededDrafts(decisions);
+        if (superseded.has(decision.proseFor)) continue;
       }
       if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
       for (const action of decision.actions) applyAction(walk, action);
@@ -951,8 +958,8 @@ function patchable(old: Decision, next: Decision): boolean {
     old.kind === next.kind &&
     !old.personReplies &&
     !next.personReplies &&
-    !old.posted &&
-    !next.posted
+    !old.copies &&
+    !next.copies
   );
 }
 
