@@ -99,13 +99,13 @@ export type ChatServingSubscribeClientFrame = z.infer<
  * and takes its writer lease; the witness turns `live` for this host once all
  * of it is done.
  *
- * `operationId` names one move. Mint a new id for every move, and send an id
- * again only when no answer came: the host then resumes that move. An id whose
- * move has landed starts no other, and is answered with where the chat is now.
+ * `operationId` names one move and is sent once: mint a new id for every
+ * request. When no answer came, look where the chat is and, if it should still
+ * move, send a new request under a new id.
  *
- * A restarted host can miss that, when it never installed the chat under the
- * id, or has installed a later move of the chat since. It then takes the id
- * for a new move, which installs like any other.
+ * The app's sign-in layer may repeat a request right after renewing a
+ * credential; while the move is still the chat's latest, that repeat is
+ * answered as the same move.
  */
 export const chatContinueHereRequestSchema = lazySchema(() =>
   z.object({
