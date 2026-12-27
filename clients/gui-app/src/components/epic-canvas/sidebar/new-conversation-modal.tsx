@@ -2200,7 +2200,6 @@ function ComputerNewConversationModalBody(
       layout="inline"
       workspaceSeed={draftWorkspace}
       seedIntent={latestWorkspaceSeed?.intent ?? null}
-      seedIntentOverride={null}
       hostScope={workspaceHostScope}
     />
   );

@@ -2807,7 +2807,6 @@ function FixtureInterviewCard(): ReactElement | null {
       isBusy={false}
       onSubmit={null}
       onSkip={null}
-      onFork={null}
       navigationHighlighted={false}
     />
   );

@@ -1,15 +1,12 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  FORK_ON_SOURCE_HOST,
-  useChatMessageActions,
-} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { useChatMessageActions } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatMessageActionsInput } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
-import type { NewStagedSandboxTarget } from "@/components/composer/use-sandbox-staging";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
@@ -31,22 +28,6 @@ const SETTINGS: ChatRunSettings = {
   serviceTier: null,
   agentMode: "regular",
   profileId: null,
-};
-
-const NEW_SANDBOX: NewStagedSandboxTarget = {
-  kind: "new",
-  configuration: { kind: "personal" },
-  shape: {
-    os: "linux",
-    cpus: 2,
-    memoryMb: 4096,
-    diskMb: 20_480,
-    region: "us-east",
-    idleMinutes: 30,
-    destroyAfterRestingMinutes: 10_080,
-  },
-  name: "",
-  wakeString: "Suspend keeps memory",
 };
 
 // Every member present and typed: a partial stub behind a cast would hide a
@@ -130,55 +111,67 @@ function inputFor(
   };
 }
 
-describe("forkAtAssistantMessage's staged sandbox", () => {
-  it("lands the fork dialog on the new sandbox a host chip's New row described", () => {
+describe("an assistant message's fork action", () => {
+  it("opens a plain fork at a completed message using its persisted id", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();
     const { result } = renderHook(() =>
       useChatMessageActions(inputFor(setForkTarget)),
     );
+    const actions = result.current.messageActionsFor({
+      ...makeMessageAt(1, "assistant", 1),
+      completedAt: 2,
+      persistentMessageId: "persisted-message-1",
+    });
+    if (actions?.type !== "assistant" || actions.fork === null) {
+      throw new Error("expected a fork action");
+    }
+    const { fork } = actions;
 
     act(() => {
-      result.current.forkAtAssistantMessage(null, "plain", null, {
-        initialHostId: null,
-        onlyHostIds: null,
-        stagedSandbox: NEW_SANDBOX,
-        carriesComposerDraft: false,
-      });
+      fork.onFork();
     });
 
     expect(setForkTarget).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceChatId: "chat-1",
+        assistantMessageId: "persisted-message-1",
         initialHostId: null,
         onlyHostIds: null,
-        stagedSandbox: NEW_SANDBOX,
-      }),
-    );
-  });
-
-  it("stages no sandbox for a per-message fork", () => {
-    const setForkTarget =
-      vi.fn<(target: ChatForkDialogTarget | null) => void>();
-    const { result } = renderHook(() =>
-      useChatMessageActions(inputFor(setForkTarget)),
-    );
-
-    act(() => {
-      result.current.forkAtAssistantMessage(
-        "message-1",
-        "plain",
-        null,
-        FORK_ON_SOURCE_HOST,
-      );
-    });
-
-    expect(setForkTarget).toHaveBeenCalledWith(
-      expect.objectContaining({
         stagedSandbox: null,
         carriesComposerDraft: false,
       }),
     );
+  });
+
+  it("offers no fork while the turn runs, though its question is answered", () => {
+    const { result } = renderHook(() =>
+      useChatMessageActions(inputFor(vi.fn())),
+    );
+
+    const actions = result.current.messageActionsFor({
+      ...makeMessageAt(1, "assistant", 1),
+      persistentMessageId: "message-1",
+      runState: "running",
+      segments: [
+        {
+          id: "interview-1",
+          kind: "interview",
+          status: "completed",
+          toolName: null,
+          questions: [],
+          answers: [],
+          draftAnswers: [],
+          outcome: "answered",
+          settlement: null,
+          error: null,
+          delivery: null,
+          forkedWithoutAnswer: false,
+        },
+      ],
+    });
+
+    expect(actions).toMatchObject({ type: "assistant", fork: null });
   });
 });
 
