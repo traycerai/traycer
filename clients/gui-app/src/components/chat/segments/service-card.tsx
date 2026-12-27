@@ -26,7 +26,7 @@ export function ServiceCardFrame(props: {
           data-request-card=""
           data-settled={props.settled ? "" : undefined}
           className={cn(
-            "group/connector flex w-full min-w-0 scroll-mb-12 flex-wrap items-center gap-x-3 gap-y-3 rounded-sm border border-input bg-foreground/5 py-3.5 text-ui-sm",
+            "group/connector flex w-full min-w-0 scroll-mb-12 flex-wrap items-center gap-x-3 gap-y-3 rounded-4xl border border-input bg-foreground/5 py-3.5 text-ui-sm",
             REQUEST_INSET,
           )}
         >
@@ -67,7 +67,7 @@ export function ConnectorIdentity(props: {
       <ConnectorMarkBox
         id={props.catalogueId}
         className={cn(
-          "size-11 rounded-sm font-semibold @max-3xs:size-8",
+          "size-11 rounded-2xl font-semibold @max-3xs:size-8",
           props.catalogueId === "slack" && "bg-white outline outline-border",
         )}
         fallback={props.name.trim().slice(0, 1).toUpperCase()}

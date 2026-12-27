@@ -183,13 +183,9 @@ async function expectPromptActionsOrder(
   const connect = frame.getByRole("button", { name: "Connect", exact: true });
   const notNowBox = await boxOf(dismiss);
   const connectBox = await boxOf(connect);
-  const radius = await dismiss.evaluate(
-    (button) => getComputedStyle(button).borderRadius,
-  );
-  await expect(connect).toHaveCSS("border-radius", radius);
-  await expect(frame.locator("[data-request-card]")).toHaveCSS(
+  await expect(connect).toHaveCSS(
     "border-radius",
-    radius,
+    await dismiss.evaluate((button) => getComputedStyle(button).borderRadius),
   );
 
   const mark = await boxOf(frame.locator("img:visible").first());
