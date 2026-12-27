@@ -233,7 +233,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
         // Every narrow bar has it, also one of two rows: a space that depends on
         // the rows would have to be measured, and change the canvas a second
         // time after each change of the tile.
-        className="flex items-center gap-2 py-1.5 @max-[24rem]:flex-wrap @max-[24rem]:gap-1 @max-[24rem]:py-1"
+        className="flex items-end gap-2 py-1.5 @max-[24rem]:flex-wrap @max-[24rem]:items-center @max-[24rem]:gap-1 @max-[24rem]:py-1"
       >
         <ButtonGroup>
           <Button
@@ -275,40 +275,44 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
             onFocusLost={focusTrack}
           />
         )}
-        <CommGraphTransportTrackArea
-          transport={transport}
-          bar={bar}
-          isLogEmpty={commGraphIsLogEmpty(held)}
-          trackRef={trackRef}
-          onSeekToFraction={seekToFraction}
-          onDragStart={startDrag}
-          onDragEnd={endDrag}
-        />
-        {bar.newer === "end" || isEmpty ? null : (
-          <CommGraphEndMark
-            label="Later messages"
-            testId="comm-graph-transport-later"
-            icon={<ChevronLastIcon />}
-            onPress={transport.followLive}
-            onFocusLost={focusTrack}
-          />
-        )}
-
-        {/*
-        NOTHING HELD: no reading to hold room for. And with nothing captured
-        there is no Live badge either: "Live" next to an empty track reads as a
-        feed that is stuck, when the truth is that there has been nothing to
-        feed. The track itself says so.
-      */}
-        {isEmpty ? null : (
-          <CommGraphTimeAndLive
+        {/* The track, and what goes below it where the two do not fit side by side. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2 gap-y-1 @max-[24rem]:contents">
+          <CommGraphTransportTrackArea
             transport={transport}
-            timeRef={timeRef}
-            timeWidth={widths.time}
-            labelRef={labelRef}
-            labelWidth={widths.label}
+            bar={bar}
+            isLogEmpty={commGraphIsLogEmpty(held)}
+            trackRef={trackRef}
+            onSeekToFraction={seekToFraction}
+            onDragStart={startDrag}
+            onDragEnd={endDrag}
           />
-        )}
+          {/*
+            NOTHING HELD: no reading to hold room for. And with nothing captured
+            there is no Live badge either: "Live" next to an empty track reads as
+            a feed that is stuck, when the truth is that there has been nothing to
+            feed. The track itself says so.
+          */}
+          {isEmpty ? null : (
+            <div className="flex items-center gap-2 @max-[24rem]:contents">
+              {bar.newer === "end" ? null : (
+                <CommGraphEndMark
+                  label="Later messages"
+                  testId="comm-graph-transport-later"
+                  icon={<ChevronLastIcon />}
+                  onPress={transport.followLive}
+                  onFocusLost={focusTrack}
+                />
+              )}
+              <CommGraphTimeAndLive
+                transport={transport}
+                timeRef={timeRef}
+                timeWidth={widths.time}
+                labelRef={labelRef}
+                labelWidth={widths.label}
+              />
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -392,13 +396,14 @@ function CommGraphEndMark(props: {
 
 /**
  * A BAR TOO NARROW FOR A TRACK TO DRAG ON GIVES IT A ROW OF ITS OWN, above the
- * controls. Everything beside the track takes 18.1rem of the bar at most,
- * measured in Chrome, so from 24rem on it keeps about 6rem. The bar's width
- * alone decides, in rem as larger text takes more of it, and never which
- * controls are there: the track must not jump under a pointer.
+ * controls. Under 24rem it always does, whichever controls are there. From there
+ * on what stands beside the track depends on the language and the font, 18.1rem
+ * in English in the app's own and 23.8rem in French in a monospaced one, measured
+ * in Chrome: the controls after it wrap below it where they would leave it less
+ * than 6rem.
  */
 const TRACK_BOX =
-  "relative h-6 min-w-0 flex-1 rounded-sm bg-muted/40 @max-[24rem]:order-first @max-[24rem]:basis-full";
+  "relative h-6 min-w-24 flex-1 rounded-sm bg-muted/40 @max-[24rem]:order-first @max-[24rem]:min-w-0 @max-[24rem]:basis-full";
 
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;

@@ -794,7 +794,9 @@ async function headingBox(
  */
 async function walkTurns(page: Page, setup: Setup): Promise<string[]> {
   const beside = { width: 800, height: 500 };
-  const height = 195;
+  // The panel's low form, but for 15px text: there its other one, high enough to
+  // keep it whether the bar has one row or two.
+  const height = setup.text === 15 ? 225 : 195;
   await load(page, setup, "long-pair", "replay");
   await openRequest(page);
   await resize(page, beside);

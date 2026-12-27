@@ -71,6 +71,16 @@ async function resizeBar(page: Page, width: number): Promise<void> {
   }, width);
 }
 
+/** Whether the track lies above all of the controls. */
+async function hasOwnRow(page: Page): Promise<boolean> {
+  const slider = await boxOf(track(page));
+  const buttons = await bar(page).locator("button:visible").all();
+  const tops = await Promise.all(
+    buttons.map(async (button) => (await boxOf(button)).y),
+  );
+  return slider.y + slider.height <= Math.min(...tops);
+}
+
 async function heightOf(page: Page): Promise<number> {
   return (await boxOf(bar(page))).height;
 }
@@ -267,13 +277,14 @@ test.describe("communication graph transport bar over part of a log", () => {
   });
 
   // Both limits go by the bar's content width, 16px under its own: the marks
-  // hide under 18rem, a bar of 304px, and the track takes a row of its own
-  // under 24rem, a bar of 400px.
+  // hide under 18rem, a bar of 304px, and the track always takes a row of its
+  // own under 24rem, a bar of 400px. A little above that it has 6rem beside the
+  // controls, in English and the app's font.
   for (const { width, marked, ownRow } of [
     { width: 303, marked: false, ownRow: true },
     { width: 305, marked: true, ownRow: true },
     { width: 399, marked: true, ownRow: true },
-    { width: 401, marked: true, ownRow: false },
+    { width: 410, marked: true, ownRow: false },
   ]) {
     test(`a bar ${String(width)}px wide ${marked ? "shows" : "hides"} both end marks, with the track ${ownRow ? "above" : "beside"} the controls`, async ({
       page,
@@ -281,9 +292,7 @@ test.describe("communication graph transport bar over part of a log", () => {
       await openBar(page, `?width=${String(width)}`);
       await expect(earlier(page)).toBeVisible({ visible: marked });
       await expect(later(page)).toBeVisible({ visible: marked });
-      const play = await boxOf(page.getByTestId("comm-graph-transport-play"));
-      const slider = await boxOf(track(page));
-      expect(slider.y + slider.height <= play.y).toBe(ownRow);
+      expect(await hasOwnRow(page)).toBe(ownRow);
 
       await track(page).focus();
       await page.keyboard.press("Home");
@@ -630,45 +639,104 @@ test.describe("a font that arrives while the track is held", () => {
     });
   }
 
-  test("keeps the track of a narrow bar, whose rows the font would change, until the release", async ({
+  // The time takes a row of its own at the first widths, the track at the others.
+  for (const from of [180, 400]) {
+    test(`keeps the track of a bar from ${String(from)}px, whose rows the font would change, until the release`, async ({
+      page,
+    }) => {
+      const heights = () =>
+        bar(page).evaluate(async (element, least) => {
+          const found: number[] = [];
+          for (let width = least; width <= least + 30; width += 1) {
+            element.parentElement?.style.setProperty("width", `${width}px`);
+            await new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            );
+            found.push(element.getBoundingClientRect().height);
+          }
+          return found;
+        }, from);
+      const letFontIn = await openBeforeFont(page, {
+        query: "?font=16",
+        fallback: "system-ui",
+      });
+      const fallback = await heights();
+      await letFontIn();
+      const loaded = await heights();
+      // A width at which the two fonts give the bar different rows.
+      const at = fallback.findIndex(
+        (height, index) => height !== loaded[index],
+      );
+      expect(at, "a width whose rows the font changes").toBeGreaterThanOrEqual(
+        0,
+      );
+      const query = `?font=16&width=${String(from + at)}`;
+      const before = { query, fallback: "system-ui" };
+      await openBar(page, query);
+      const loadedTrack = await boxOf(track(page));
+      const letFontInAgain = await openBeforeFont(page, before);
+      const fallbackTrack = await boxOf(track(page));
+      expect(fallbackTrack).not.toEqual(loadedTrack);
+      await letFontInAgain();
+      const point = {
+        x: fallbackTrack.x + fallbackTrack.width * 0.6,
+        y: fallbackTrack.y + fallbackTrack.height / 2,
+      };
+
+      await expectHeldThroughFont(page, before, point, loadedTrack);
+    });
+  }
+});
+
+test.describe("a bar whose controls would leave the track under 6rem beside them", () => {
+  test.use({ locale: "fr-CA", viewport: { width: 1000, height: 600 } });
+
+  for (const { width, font } of [
+    { width: 401, font: 16 },
+    { width: 410, font: 16 },
+    { width: 410, font: 20 },
+    { width: 500, font: 20 },
+  ]) {
+    test(`${String(width)}px wide, with ${String(font)}px text in a wide font, has the room to press a message`, async ({
+      page,
+    }) => {
+      await openBar(
+        page,
+        `?width=${String(width)}&font=${String(font)}&family=mono`,
+      );
+      await expect(earlier(page)).toBeVisible();
+      await expect(later(page)).toBeVisible();
+      expect((await boxOf(track(page))).width).toBeGreaterThanOrEqual(6 * font);
+      expect(await hasOwnRow(page)).toBe(true);
+
+      for (const id of [16, 12, 19]) await pressOn(page, id);
+
+      expect(barFaults(await readBarTexts(page))).toEqual([]);
+    });
+  }
+
+  test("keeps its rows under a held pointer, while the pages land that make both end marks go", async ({
     page,
   }) => {
-    const heightsFrom180 = () =>
-      bar(page).evaluate(async (element) => {
-        const heights: number[] = [];
-        for (let width = 180; width <= 210; width += 1) {
-          element.parentElement?.style.setProperty("width", `${width}px`);
-          await new Promise((done) =>
-            requestAnimationFrame(() => requestAnimationFrame(done)),
-          );
-          heights.push(element.getBoundingClientRect().height);
-        }
-        return heights;
-      });
-    const letFontIn = await openBeforeFont(page, {
-      query: "?font=16",
-      fallback: "system-ui",
-    });
-    const fallback = await heightsFrom180();
-    await letFontIn();
-    const loaded = await heightsFrom180();
-    // A width at which the two fonts give the bar different rows.
-    const at = fallback.findIndex((height, index) => height !== loaded[index]);
-    expect(at, "a width whose rows the font changes").toBeGreaterThanOrEqual(0);
-    const query = `?font=16&width=${String(180 + at)}`;
-    const before = { query, fallback: "system-ui" };
-    await openBar(page, query);
-    const loadedTrack = await boxOf(track(page));
-    const letFontInAgain = await openBeforeFont(page, before);
-    const fallbackTrack = await boxOf(track(page));
-    expect(fallbackTrack).not.toEqual(loadedTrack);
-    await letFontInAgain();
-    const point = {
-      x: fallbackTrack.x + fallbackTrack.width * 0.6,
-      y: fallbackTrack.y + fallbackTrack.height / 2,
-    };
+    await openBar(page, "?width=420");
+    expect(await hasOwnRow(page)).toBe(true);
+    const point = await pointOn(page, 16);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(asked(page)).toHaveText("message 16");
+    const boxes = await boxesBesideTrack(page);
 
-    await expectHeldThroughFont(page, before, point, loadedTrack);
+    await feed(page, "Older page lands");
+    await feed(page, "Newer page lands");
+    await frames(page);
+
+    expect(await boxesBesideTrack(page)).toEqual(boxes);
+    await page.mouse.move(point.x, point.y + 1);
+    await expect(asked(page)).toHaveText("message 16");
+
+    await page.mouse.up();
+    await expect(marks(page)).toHaveCount(30);
+    expect(await hasOwnRow(page)).toBe(false);
   });
 });
 
@@ -732,7 +800,8 @@ test.describe("a text size set in another window while the track is held", () =>
   for (const { locale, width, family } of [
     { locale: "en-US", width: 800, family: "" },
     { locale: "en-US", width: 300, family: "" },
-    // The track has a row of its own with 20px text, and none with 16px text.
+    // With 20px text the track has the whole of its row, and with 16px text what
+    // the controls before it leave.
     { locale: "fr-CA", width: 410, family: "&family=mono" },
   ]) {
     test.describe(() => {
@@ -751,6 +820,7 @@ test.describe("a text size set in another window while the track is held", () =>
           const before = await trackLayout(page);
           await openBar(page, query(to));
           const after = await trackLayout(page);
+          expect(after.track.width).toBeGreaterThanOrEqual(6 * to);
           const x = xBetween(before, after);
           await page.mouse.click(x, (await centreOf(track(page))).y);
           await expect(asked(page)).not.toHaveText("live");
