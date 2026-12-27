@@ -44,9 +44,12 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
     <div
       data-testid="outside-fold"
       data-find-skip=""
-      className="@container/activity relative isolate flex items-center gap-2"
+      className="@container/activity relative isolate flex items-center gap-2 max-sm:mr-[48px] max-sm:gap-0"
     >
-      <span aria-hidden className="h-px min-w-1 flex-1 bg-border/60" />
+      <span
+        aria-hidden
+        className="h-px min-w-1 flex-1 bg-border/60 max-sm:hidden"
+      />
       <button
         type="button"
         aria-expanded={open}
@@ -57,7 +60,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
         {line.providers.slice(0, 3).map((provider) => (
           <ExternalProviderMark key={provider} provider={provider} />
         ))}
-        <span className="flex max-h-10 min-w-0 flex-wrap items-center justify-center gap-x-1 overflow-hidden leading-5 @min-[42rem]/activity:flex-nowrap">
+        <span className="flex max-h-10 min-w-0 flex-wrap items-center gap-x-3 overflow-hidden leading-5 @min-[42rem]/activity:flex-nowrap">
           <span className="max-w-36 min-w-0 truncate font-medium text-foreground @min-[42rem]/activity:max-w-none">
             {line.name}
           </span>
@@ -65,29 +68,36 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
             const status =
               count.endsWith("not sent") || count.endsWith("in progress");
             return (
-              <Fragment key={count}>
-                <span aria-hidden>·</span>
+              <span
+                key={count}
+                className={cn(
+                  "relative inline-flex items-center gap-1 whitespace-nowrap",
+                  status &&
+                    (count.endsWith("not sent")
+                      ? "text-destructive"
+                      : "text-info-foreground"),
+                )}
+              >
                 <span
-                  className={cn(
-                    "inline-flex items-center gap-1 whitespace-nowrap",
-                    status &&
-                      (count.endsWith("not sent")
-                        ? "text-destructive"
-                        : "text-info-foreground"),
-                  )}
+                  aria-hidden
+                  className="absolute -left-3 w-3 text-center text-muted-foreground"
                 >
-                  {status ? (
-                    <span className="size-1.5 rounded-full bg-current" />
-                  ) : null}
-                  {count}
+                  ·
                 </span>
-              </Fragment>
+                {status ? (
+                  <span className="size-1.5 rounded-full bg-current" />
+                ) : null}
+                {count}
+              </span>
             );
           })}
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
       </button>
-      <span aria-hidden className="h-px min-w-1 flex-1 bg-border/60" />
+      <span
+        aria-hidden
+        className="h-px min-w-1 flex-1 bg-border/60 max-sm:hidden"
+      />
     </div>
   );
 }
