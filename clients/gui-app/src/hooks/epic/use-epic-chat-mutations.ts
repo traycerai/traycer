@@ -4,7 +4,6 @@ import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-sett
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
   QueryClient,
-  useMutation,
   useQueryClient,
   type UseMutationOptions,
   type UseMutationResult,
@@ -119,7 +118,13 @@ import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 
@@ -1378,13 +1383,16 @@ export function useEpicArchiveChats(): UseMutationResult<
   ArchiveChatsMutationInput
 > {
   const archiveChat = useEpicArchiveChatMutation("aggregate");
-  return useMutation<
+  const press = useWritePress();
+  return usePressCapturedMutation<
     ArchiveChatsMutationResult,
     Error,
-    ArchiveChatsMutationInput
-  >({
+    ArchiveChatsMutationInput,
+    WritePress
+  >(press, {
     mutationKey: epicMutationKeys.archiveChats(),
-    mutationFn: async ({ chats, epicId, notices }) => {
+    retry: false,
+    mutationFn: async ({ chats, epicId, notices }, write) => {
       // A stand-in host can turn every row into a separate cloud write.
       // Drain each group before starting another. A pressure refusal can
       // arrive as a generic RPC error, so stop on any rejected write.
@@ -1394,8 +1402,10 @@ export function useEpicArchiveChats(): UseMutationResult<
           results.length,
           results.length + ARCHIVE_CONCURRENCY,
         );
-        const settled = await Promise.allSettled(
-          group.map(({ chatId, hostId }) =>
+        const pending: Promise<SetChatArchivedResponse>[] = [];
+        for (const { chatId, hostId } of group) {
+          if (writePressEnded(write)) break;
+          pending.push(
             archiveChat.mutateAsync({
               epicId,
               chatId,
@@ -1403,15 +1413,17 @@ export function useEpicArchiveChats(): UseMutationResult<
               archived: true,
               notices,
             }),
-          ),
-        );
-        results.push(...settled);
-        if (settled.some((entry) => entry.status === "rejected")) {
-          while (results.length < chats.length)
-            results.push({ status: "skipped" });
-          break;
+          );
         }
+        const settled = await Promise.allSettled(pending);
+        results.push(...settled);
+        if (
+          pending.length < group.length ||
+          settled.some((entry) => entry.status === "rejected")
+        )
+          break;
       }
+      while (results.length < chats.length) results.push({ status: "skipped" });
       return results;
     },
     onSuccess: (results, variables) => {

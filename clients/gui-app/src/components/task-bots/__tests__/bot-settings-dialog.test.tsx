@@ -98,6 +98,12 @@ const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
   () => ({ value: null }),
 );
 
+const session = vi.hoisted(() => ({
+  generation: 0,
+  chosenSignIn: () => session.generation,
+  signInCurrent: (generation: number) => generation === session.generation,
+}));
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: () => {
@@ -107,7 +113,12 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   useHostBinding: () =>
     spineRef.value === null
       ? null
-      : { hostClient: spineRef.value, hostId: null, directory: null },
+      : {
+          hostClient: spineRef.value,
+          hostId: null,
+          directory: null,
+          auth: session,
+        },
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -506,6 +517,7 @@ function UsageAwareBotSettingsMount(props: {
 let viewerBefore: AuthContextMetadata | null = null;
 
 beforeEach(() => {
+  session.generation = 0;
   closeBotSettings();
   // The bot's owner is the one looking.
   viewerBefore = useAuthStore.getState().contextMetadata;
@@ -974,6 +986,24 @@ describe("a bot's Archive bot", () => {
       expect(mounted.archives).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
     });
   });
+
+  it.each([
+    { held: WORKER_ID, sent: [WORKER_ID] },
+    { held: THREAD_ID, sent: [WORKER_ID, THREAD_ID] },
+  ])(
+    "starts no further archive phase when the sign-in ends during $held",
+    async ({ held, sent }) => {
+      const mounted = mountScenario(scenarioOf(ownFamily, {}));
+      const release = mounted.holdArchive(held);
+      const confirm = await openArchiveConfirm();
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+      await mounted.whenArchiveRequested(held);
+      session.generation++;
+      release();
+      await mounted.writesSettled();
+      expect(mounted.archives).toEqual(sent);
+    },
+  );
 
   it("keeps the bot and thread when a worker refuses and leaves queued workers alone", async () => {
     const more = Array.from({ length: 5 }, (_, index) =>

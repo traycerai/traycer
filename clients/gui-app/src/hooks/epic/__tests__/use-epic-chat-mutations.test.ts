@@ -18,6 +18,14 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+
+const archiveAuth = vi.hoisted(
+  (): { current: RealSignInBinding["auth"] | null } => ({ current: null }),
+);
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -124,6 +132,7 @@ const {
     clearPendingChatCreation: vi.fn(),
     namedHostClients,
     hostBinding: () => ({
+      auth: archiveAuth.current,
       hostClient: {
         createRequesterForHostId: (hostId: string) =>
           namedHostClients.get(hostId),
@@ -2018,6 +2027,40 @@ describe("useEpicArchiveChats", () => {
     expect(started).toEqual(selection.chats.map((chat) => chat.chatId));
     expect(active).toBe(0);
     expect(peak).toBe(4);
+  });
+
+  it("keeps the first four successes but sends no later archives on a new sign-in", async () => {
+    const session = await createRealSignInBinding();
+    archiveAuth.current = session.auth;
+    const held = Promise.withResolvers<SetChatArchivedResponse>();
+    try {
+      archiveChatMutateAsync.mockReturnValue(held.promise);
+      const { result } = renderHook(() => useEpicArchiveChats(), {
+        wrapper: makeWrapper(),
+      });
+      const pending = result.current.mutateAsync(archiveSelection(6));
+      await waitFor(() =>
+        expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4),
+      );
+      await act(async () => {
+        await session.switchTo("user-b");
+        held.resolve({ updated: true, outcome: "applied" });
+        const outcomes = await pending;
+        expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4);
+        expect(outcomes.map((entry) => entry.status)).toEqual([
+          "fulfilled",
+          "fulfilled",
+          "fulfilled",
+          "fulfilled",
+          "skipped",
+          "skipped",
+        ]);
+      });
+    } finally {
+      archiveAuth.current = null;
+      session.dispose();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("drains the active archives on backend pressure and reports the unsent rows", async () => {
