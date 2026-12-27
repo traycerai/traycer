@@ -1,0 +1,35 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { waitForAppFonts } from "@/lib/wait-for-app-fonts";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("ends the wait as soon as the font arrives", async () => {
+  const arrival = Promise.withResolvers<FontFace[]>();
+  const ended = vi.fn();
+  void waitForAppFonts({ load: () => arrival.promise }, 1000).then(ended);
+
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ended).not.toHaveBeenCalled();
+
+  arrival.resolve([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ended).toHaveBeenCalledOnce();
+});
+
+it("ends the wait at the limit when the font never arrives", async () => {
+  const arrival = Promise.withResolvers<FontFace[]>();
+  const ended = vi.fn();
+  void waitForAppFonts({ load: () => arrival.promise }, 1000).then(ended);
+
+  await vi.advanceTimersByTimeAsync(999);
+  expect(ended).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ended).toHaveBeenCalledOnce();
+});
