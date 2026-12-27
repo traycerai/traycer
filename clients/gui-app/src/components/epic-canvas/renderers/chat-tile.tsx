@@ -8354,6 +8354,7 @@ function useChatTileSessionViewModel(
   const earlierPending = Object.values(state.pendingActions).some(
     (action) =>
       action.action === "send" &&
+      action.wireContent !== null &&
       (reconnectingQueue ||
         action.resent === true ||
         unconfirmedIds.has(action.clientActionId)) &&
