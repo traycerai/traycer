@@ -82,7 +82,11 @@ import {
   canvasDraftKey,
   readWindowCanvasRecords,
 } from "@/stores/composer/composer-canvas-persistence";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
 import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 
@@ -8311,6 +8315,42 @@ describe("a new agent's message its chat's host refuses because the chat is clos
 });
 
 describe("a fork waiting on its sandbox", () => {
+  it.each(["clone", "message fork"] as const)(
+    "keeps draft ownership when a staged sandbox completes a %s",
+    async (kind) => {
+      const source = { epicId: "epic-1", chatId: "source-chat" };
+      writeTransferDraft(source, "a draft for the sandbox");
+      const request =
+        kind === "clone"
+          ? {
+              ...FORK_REQUEST,
+              carriesComposerDraft: true,
+              forkSource: {
+                boundary: "latest" as const,
+                sourceChatId: source.chatId,
+                sourceOwnerUserId: "user-1",
+              },
+            }
+          : FORK_REQUEST;
+      seed({ ...SEEDED, send: { request } });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      await waitForCreateChats(1);
+      await waitFor(() => expect(readStagedSandbox(SURFACE)).toBeNull());
+      const chatId = createChatCalls()[0]?.input.chatId;
+      if (!chatId) throw new Error("expected a created chat");
+      const copy = readComposerDraftSnapshot({ epicId: source.epicId, chatId });
+      const draft = readComposerDraftSnapshot(source);
+      expect(JSON.stringify(draft.content)).toContain(
+        "a draft for the sandbox",
+      );
+      if (kind === "clone") {
+        expect(copy.content).toEqual(draft.content);
+        expect(copy.browserAnnotations).toEqual(draft.browserAnnotations);
+      } else expect(copy.draftId).toBeNull();
+    },
+  );
+
   it("does not reopen a model picker when a pending fork's sandbox lacks its agent", async () => {
     seed({ ...SEEDED, send: { request: FORK_REQUEST } });
     answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);

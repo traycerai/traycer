@@ -66,7 +66,7 @@ describe("a Connect whose sign-in, access or page goes away mid-start", () => {
     { row: "Slack", button: "Connect", provider: "slack" },
     {
       row: "GitHub",
-      button: "Add account",
+      button: "Use another account",
       provider: "github",
     },
   ])("$row's $button", ({ row, button, provider }) => {

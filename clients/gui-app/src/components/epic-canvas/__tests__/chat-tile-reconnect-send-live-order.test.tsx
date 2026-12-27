@@ -28,6 +28,36 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 installDeliveryFixture();
 
 describe("same-tile send ordering while the first result is unconfirmed", () => {
+  it("sends only the parked press when a second draft is in the box on return", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    putInComposer(FIRST_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await screen.findByText("Sends when reconnected");
+    putInComposer(SECOND_TEXT);
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+    const [first] = sendFramesOf(stream);
+    expect(textInContent(first.content)).toBe(FIRST_TEXT);
+    acceptMessage(stream, first);
+    await settleLegendList();
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      SECOND_TEXT,
+    );
+  });
+
   it.each(["accepted", "rejected"] as const)(
     "keeps a live second send behind the first through a %s action ack",
     async (status) => {

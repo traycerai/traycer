@@ -1,3 +1,4 @@
+import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
 import {
   activityPictures,
@@ -3517,6 +3518,8 @@ export interface ChatSessionStoreOptions {
    * absent, every refusal is final.
    */
   readonly taskRefusesAccess?: () => boolean;
+  /** A settled deletion of this exact session's row. */
+  readonly chatDeleted?: (ownerUserId: string) => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -4368,6 +4371,31 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+// A question can have scrolled out of the transcript before its answer
+// is refused. Restore its unsent status even when no card is mounted.
+function restoreRefusedAnswer(
+  pending: PendingChatAction | null,
+  state: ChatSessionState,
+  frame: ChatActionAckFrame,
+): void {
+  if (pending?.action !== "requestAnswer" || !pending.requestId) return;
+  const { requestId } = pending;
+  if (
+    state.settledRequests.has(requestId) ||
+    !state.pendingRequests.some(
+      (request) => request.id === requestId && request.settlement === null,
+    )
+  )
+    return;
+  updateRequestDraft(requestId, (draft) =>
+    draft.sent !== null &&
+    draft.address?.epicId === frame.epicId &&
+    draft.address.chatId === frame.chatId
+      ? { ...draft, sent: null }
+      : draft,
+  );
 }
 
 function stopCancelLostRace(
@@ -9120,9 +9148,9 @@ function buildChatSessionStore(
       const { mayReplay, status } = computerSnapshotAccess(proof, extra, get());
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
-          state.activeTurn,
-          state.liveAssistantMessage,
-          frame.snapshot.activeTurn,
+          state,
+          extra?.transcriptWindow,
+          frame.snapshot,
         );
         const messages = messagesForTurnStateChange(
           frame.snapshot.chat.messages,
@@ -13465,8 +13493,15 @@ function buildChatSessionStore(
       // seated here cannot replay covered writes, and unrelated deferred writes
       // never spill into another published turn.
       drainBufferedDeltasBeforeSeat(response.messages);
-      const before = get().transcriptWindow;
-      const activeTurnId = get().activeTurn?.turnId ?? null;
+      const state = get();
+      const before = state.transcriptWindow;
+      // The first tail may arrive entirely by range. While it loads, the
+      // published active turn still belongs to the previous stream.
+      const activeTurnId =
+        deferredWindowedSnapshotAux !== null &&
+        isFocusedReconnect(state, before, deferredWindowedSnapshotAux)
+          ? writingTurnId()
+          : (state.activeTurn?.turnId ?? null);
       const servedInterviewProgress = interviewProgressForServe(
         before,
         response.messages,
@@ -14598,16 +14633,7 @@ function buildChatSessionStore(
       previous: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
     ): TranscriptWindow => {
-      const snapshotWindow = seatWindowedSnapshot(
-        previous,
-        snapshot,
-        // The STORE's active turn, not the frame's: the held-copy
-        // preference is about the client's current delta-rewrite state,
-        // and a completion snapshot whose frame already settled the turn
-        // must still not displace a fresher held copy while the store is
-        // mid-handoff.
-        get().activeTurn?.turnId ?? null,
-      );
+      const snapshotWindow = seatWindowedSnapshot(previous, snapshot);
       if (snapshotWindow === previous) return previous;
       const outsideView = outsideViewOf(snapshot);
       return snapshotWindow.outsideView === outsideView
@@ -14725,8 +14751,8 @@ function buildChatSessionStore(
     const seatWindowedSnapshot = (
       before: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
-      activeTurnId: string | null,
     ): TranscriptWindow => {
+      const state = get();
       const {
         transcriptEpoch: epoch,
         rowCount,
@@ -14747,7 +14773,9 @@ function buildChatSessionStore(
           tail,
           interviewAuthority: evidence?.authority,
         },
-        activeTurnId,
+        isFocusedReconnect(state, before, snapshot)
+          ? (snapshot.activeTurn?.turnId ?? null)
+          : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
       );
       if (evidence === undefined) {
@@ -17891,6 +17919,7 @@ function buildChatSessionStore(
           frame.status === "rejected"
             ? pendingActionForId(get().pendingActions, frame.clientActionId)
             : null;
+        restoreRefusedAnswer(rejectedPending, get(), frame);
         const rejectionStagingKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: options.hostId,
@@ -19452,7 +19481,17 @@ function buildChatSessionStore(
         options.taskRefusesAccess?.() === false;
       // The set-aside card says why too (`closeExplainsItself`), and a chat
       // whose refusal isn't settled still shows that it is opening.
+      const knownDeletion = (reason: StreamCloseReason): boolean => {
+        if (
+          reason.kind !== "fatalError" ||
+          reason.details.code !== "CHAT_NOT_VISIBLE"
+        )
+          return false;
+        const owner = get().access?.ownerUserId ?? get().chat?.userId;
+        return !!owner && options.chatDeleted?.(owner) === true;
+      };
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        knownDeletion(reason) ||
         refusalUnsettled(reason) ||
         fatalCloseHasOwnSurface(reason) ||
         closeExplainsItself(reason);
@@ -26480,12 +26519,39 @@ function findAssistantMessageIndex(
   return -1;
 }
 
+/**
+ * A replacement stream can have missed the last writes to the old turn.
+ * Only its own active turn has live authority over a reduced Focused copy.
+ * The same prompt can have several attempts, so let the window match each
+ * assistant by message ID instead of remapping every row to the new turn.
+ */
+function isFocusedReconnect(
+  state: ChatSessionState,
+  window: TranscriptWindow | undefined,
+  snapshot: Pick<
+    OpenChatSnapshot,
+    "activeTurn" | "turnInProgress" | "runStatus"
+  >,
+): boolean {
+  return (
+    state.activeTurn !== null &&
+    window !== undefined &&
+    window.focused !== null &&
+    state.transcriptBaselineEpoch !== NO_TRANSCRIPT_BASELINE &&
+    state.transcriptBaselineEpoch !== state.connectionEpoch &&
+    (snapshot.activeTurn !== null ||
+      turnSettledFromStatus(snapshot.turnInProgress, snapshot.runStatus))
+  );
+}
+
 function snapshotPreviousTurnId(
-  activeTurn: ChatActiveTurn | null,
-  liveAssistant: LiveAssistantMessage | null,
-  snapshotActiveTurn: ChatActiveTurn | null,
+  state: ChatSessionState,
+  window: TranscriptWindow | undefined,
+  snapshot: OpenChatSnapshot,
 ): string | null {
-  const nextTurnId = snapshotActiveTurn?.turnId ?? null;
+  if (isFocusedReconnect(state, window, snapshot)) return null;
+  const { activeTurn, liveAssistantMessage: liveAssistant } = state;
+  const nextTurnId = snapshot.activeTurn?.turnId ?? null;
   if (activeTurn !== null && activeTurn.turnId !== nextTurnId) {
     return activeTurn.turnId;
   }

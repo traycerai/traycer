@@ -15,6 +15,7 @@ import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
 import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import {
   composerHonorsPin,
+  stageHonorsPin,
   readComposerHostIdSnapshot,
   startPageStagedAhead,
 } from "@/lib/composer/composer-host-snapshot";
@@ -158,11 +159,15 @@ export function useComposerSurfaceHostPin(): NewBotHostPin {
  */
 export function useComposerSurfacePick(): SurfaceHostPin {
   const surfaceKey = useComposerSurfaceHostKey();
-  // The rule reads the stage when it is asked; this renders its changes.
-  useStagedSandbox(surfaceKey);
+  const stage = useStagedSandbox(surfaceKey);
   const honors = useCallback<SurfacePinRule>(
+    (pinnedHostId, fleet) => stageHonorsPin(stage, pinnedHostId, fleet),
+    [stage],
+  );
+  // A press can arrive between the store write and the next render.
+  const readHonors = useCallback<SurfacePinRule>(
     (pinnedHostId, fleet) => composerHonorsPin(surfaceKey, pinnedHostId, fleet),
     [surfaceKey],
   );
-  return useSurfaceHostPinByRule(surfaceKey, honors);
+  return useSurfaceHostPinByRule(surfaceKey, honors, readHonors);
 }

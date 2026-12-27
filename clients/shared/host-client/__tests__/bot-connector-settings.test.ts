@@ -160,7 +160,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers",
     });
   });
 

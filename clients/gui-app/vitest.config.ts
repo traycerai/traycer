@@ -204,6 +204,9 @@ export default defineConfig({
     ...compiledAsShipped([
       /[/\\]use-registered-host-environment-statuses\.ts$/,
       REACT_COMPILER_REGRESSION_FILES,
+      /[/\\](?:use-identity-generation|use-cloud-provider-api-key-query|use-account-profile-set-enabled|use-pool-drafts|use-draft-place-peer)\.ts$/,
+      /[/\\](?:team-viewing-host-picker|use-surface-host-pin|use-composer-surface-host-pin|use-new-bot-host-pin)\.tsx?$/,
+      /[/\\](?:move-progress-dialog|use-overview-inventory|host-overview-settings-card|use-environment-host-read-query)\.tsx?$/,
       /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list|sweep-host-list|use-requester-host-id)\.(?:ts|tsx)$/,
     ]),
     react(),

@@ -32,6 +32,8 @@ export interface TeamsUsage {
   readonly bots: readonly ConnectorUsageBot[];
   /** Bots that `bots` doesn't name. Null where the server doesn't count them. */
   readonly more: number | null;
+  /** Of `more`, those this person can see. They were too many to name. */
+  readonly unnamed: number;
 }
 
 /** Null where they can't be read, or none can have an app of its own. */
@@ -41,13 +43,15 @@ export function teamsUsage(usage: ConnectorUsageResponse): TeamsUsage | null {
     ({ installKey }) => installKey === TEAMS_OWN_APPS_USAGE_KEY,
   );
   if (!own?.complete || rows.some(({ complete }) => !complete)) return null;
+  const unnamed = usage.unnamedBots?.teams ?? 0;
   return {
     bots: [
       ...new Map(
         rows.flatMap(({ bots }) => bots.map((bot) => [usageBotKey(bot), bot])),
       ).values(),
     ],
-    more: own.more ?? null,
+    more: own.more === undefined ? null : own.more + unnamed,
+    unnamed,
   };
 }
 
@@ -149,6 +153,15 @@ export function connectorUsageBots(
     }
   }
   return [...bots.values()];
+}
+
+/** How many bots work with a service beyond {@link connectorUsageBots}. */
+export function connectorUnnamedBots(
+  service: EnvironmentConnectorSummary,
+  usage: ConnectorUsageResponse,
+): number {
+  const provider = connectorCatalogueProvider(service.catalogueId);
+  return (provider && usage.unnamedBots?.[provider]) ?? 0;
 }
 
 /** The bots that have a webhook, or null where that couldn't be read. */

@@ -169,6 +169,7 @@ describe("lane status through the store", () => {
       "ROOM_UNINITIALIZED",
       "This task cannot be opened because its collaboration room was never initialized.",
     ],
+    ["UNAUTHORIZED", "This computer couldn't verify your sign-in. Try again."],
     ["ENTITLEMENT_REQUIRED", "Host refusal detail"],
   ] as const)(
     "retains the task error presentation for %s",
