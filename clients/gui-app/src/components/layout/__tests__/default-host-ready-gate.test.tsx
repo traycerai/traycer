@@ -52,6 +52,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
@@ -546,6 +547,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useSelectionAuthorityStore.getState().reset();
   useAuthStore.getState().setSignedOut();
   useSignOutConfirmStore.setState({ open: false, status: "idle" });
@@ -690,6 +692,21 @@ describe("<HostReadyGate />", () => {
         within(cover).getByTestId("local-host-removed-reinstall"),
       ).toBeTruthy();
       expect(within(cover).getByTestId("local-host-removed-quit")).toBeTruthy();
+    });
+
+    it("holds the card until the What's new tour is left", () => {
+      const gate = renderEarlyOpened({ kind: "loading-host" });
+      act(() => {
+        useWhatsNewStore.setState({ phase: "launch", drawn: true });
+      });
+      gate.setReadiness({ kind: "removed-host" }, PRESENTATION, false);
+      const card = "host-ready-gate-cover-removed-host";
+      expect(screen.queryByTestId(card)).toBeNull();
+
+      act(() => {
+        useWhatsNewStore.setState({ phase: "closed", drawn: false });
+      });
+      expect(screen.getByTestId(card)).toBeTruthy();
     });
 
     it("keeps the editor, its text and its focus through a failed Retry, and drops the cover on ready", () => {

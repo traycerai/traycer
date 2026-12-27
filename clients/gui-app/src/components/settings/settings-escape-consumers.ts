@@ -39,5 +39,19 @@ export function consumeSettingsEscape(): boolean {
   for (let at = consumers.length - 1; at >= 0; at -= 1) {
     if (consumers[at]()) return true;
   }
-  return false;
+  // Radix cancels the key before the browser can clear a search field.
+  // Make the same edit and let the field's normal input handler see it.
+  const field = document.activeElement;
+  if (
+    !(field instanceof HTMLInputElement) ||
+    (field.type !== "search" &&
+      !(field.type === "text" && field.inputMode === "search")) ||
+    field.readOnly ||
+    field.disabled ||
+    field.value === ""
+  )
+    return false;
+  field.setRangeText("", 0, field.value.length);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
 }

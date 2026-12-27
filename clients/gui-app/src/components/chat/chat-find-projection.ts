@@ -34,10 +34,7 @@ import {
   pastEventFindUnitId,
   pastEventsOf,
 } from "@/components/chat/segments/past-events";
-import {
-  proposalFindText,
-  proposalFindUnitId,
-} from "@/components/chat/segments/proposal-card-text";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import {
   approvalSubject,
   listeningAsk,
@@ -130,6 +127,13 @@ import { drawnPlaceLine } from "@/components/courier/courier-places";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import {
+  courierFailure,
+  courierFailuresOf,
+  failedRow,
+  rowsFoldedIntoFailure,
+  type CourierFailure,
+} from "@/components/courier/courier-failures";
 import { rowsNamedOn } from "@/components/courier/courier-transcript-projection";
 import {
   questionBodyFindUnitId,
@@ -144,7 +148,7 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
-import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
+import type { ReadProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import {
   webhookRequestFindText,
   webhookRequestParts,
@@ -207,8 +211,8 @@ export interface ChatFindUnitReading {
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
   readonly courierNames: CourierNames;
-  /** The words a webhook's card draws, where its bot's list holds it. */
-  readonly webhookWords: ReadWebhookCardWords;
+  /** The words the proposal card draws, including edits to a trigger or webhook. */
+  readonly proposalText: ReadProposalFindText;
 }
 
 /**
@@ -281,7 +285,11 @@ export function buildChatFindRows(
       : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
-      recordIds: [message, ...rowsNamedOn(message)].flatMap(
+      recordIds: [
+        message,
+        ...rowsNamedOn(message),
+        ...rowsFoldedIntoFailure(message),
+      ].flatMap(
         (row) => row.turnMessageIds ?? [row.persistentMessageId ?? row.id],
       ),
       units,
@@ -525,18 +533,24 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true, rendering.webhookWords)
+            ? rendering.proposalText(item.segment)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
           return foldingCardUnits(card, rendering, []);
         }
-        if (item.segment.kind === "error" && settled === null) {
-          const unitId = chatFindSegmentUnitId(item.segment.id);
-          const text = conversationErrorText(item.segment);
-          const card = { cardId: unitId, texts: [{ unitId, text }] };
+        if (item.segment.kind === "error") {
+          const failures = courierFailuresOf(item.segment) ?? [
+            courierFailure(failedRow(message), item.segment),
+          ];
+          const card = {
+            cardId: chatFindSegmentUnitId(item.segment.id),
+            texts: failures.map(failureFindText),
+          };
           return foldingCardUnits(card, rendering, []);
         }
+        // Its failure holds its words.
+        if (item.segment.id === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -608,6 +622,27 @@ function chatFindUnitsForMessage(
         ...threadChipUnits(message.id, rendering),
       ]
     : personMessageSearchUnits(message, rendering);
+}
+
+/**
+ * One failed turn of a bot's conversation: what the provider said, under its
+ * reason, or what routing says of the turn it could not save.
+ */
+function failureFindText({ error, settled }: CourierFailure): {
+  readonly unitId: string;
+  readonly text: string;
+} {
+  if (settled !== null) {
+    const { title, message } = settled.notice;
+    return {
+      unitId: chatFindSegmentUnitId(settled.id),
+      text: [title, message ?? ""].join("\n"),
+    };
+  }
+  return {
+    unitId: chatFindSegmentUnitId(error.id),
+    text: conversationErrorText(error),
+  };
 }
 
 /** The names on a quiet line of a bot's conversation. */
@@ -809,7 +844,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false, reading.webhookWords);
+    const proposal = reading.proposalText(segment);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, listening, requestId, secret, settlement } = segment.request;

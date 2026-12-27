@@ -1,3 +1,4 @@
+import { registerRemoteMcpLogin } from "./remote-mcp-login";
 import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
@@ -1207,6 +1208,12 @@ export function registerBrowserViewIpc(
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
   });
+  registerRemoteMcpLogin(
+    bridge,
+    browserSessionsDirectory,
+    transportDepsFor,
+    () => jarPlanePrincipal()?.userId ?? null,
+  );
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
@@ -1691,7 +1698,7 @@ export function registerBrowserViewIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewGuestViewportResult,
     (event, payload) => {
-      manager.viewport.reportPresentation(
+      return manager.viewport.reportPresentation(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestViewportResult.parse(payload),
       );

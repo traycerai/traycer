@@ -1,7 +1,11 @@
-import { screen, waitFor, within } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { setupConnectorUser } from "@/__tests__/connector-user";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, expect } from "vitest";
 import {
+  BOT_ID,
+  EPIC_ID,
   OWNER_ID,
   dialogState,
   deferred,
@@ -16,6 +20,11 @@ import {
   webhookServer,
   type WebhookOp,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  closeBotSettings,
+  openBotWebhook,
+  type BotWebhookOpening,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 
 /** The dialog's hooks, and a press store of its own for every test. */
@@ -29,7 +38,22 @@ export function setupWebhookRowHooks(): void {
 /** The bot's settings on Triggers, with these webhooks. */
 export function open(server: Server): UserEvent {
   openDialogAtTab(server, OWNER_ID, false, "triggers");
-  return userEvent.setup();
+  return setupConnectorUser();
+}
+
+/** The bot's settings opened at one webhook, or at adding one. */
+export function openAt(server: Server, opening: BotWebhookOpening): void {
+  openDialogAtTab(server, OWNER_ID, false, "profile");
+  act(() => {
+    closeBotSettings();
+  });
+  act(() => {
+    openBotWebhook(
+      { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: BOT_ID },
+      opening,
+      null,
+    );
+  });
 }
 
 export function serverWith(
@@ -121,4 +145,26 @@ export function everythingHeld(): string {
         : "",
     ),
   ]);
+}
+
+/** The settings on Triggers, with one choice of Alerts' ⋯ already made. */
+export async function openFromMenu(
+  webhook: ConnectorWebhook,
+  item: "Key" | "Replace address" | "Remove",
+): Promise<{ readonly server: Server; readonly user: UserEvent }> {
+  const server = serverWith([webhook]);
+  const user = open(server);
+  await user.click(
+    await screen.findByRole("button", { name: "More for Alerts" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: item }));
+  return { server, user };
+}
+
+export function keyWindow(): HTMLElement {
+  return screen.getByTestId("webhook-key-dialog");
+}
+
+export function question(): HTMLElement {
+  return screen.getByTestId("confirm-destructive-dialog");
 }

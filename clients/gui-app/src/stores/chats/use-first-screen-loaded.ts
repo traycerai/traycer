@@ -1,3 +1,4 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { screenFor, wasTranscriptShown } from "./drawn-screen";
 import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -27,9 +28,15 @@ const FIRST_SCREEN_WAIT_MS = 2_000;
  * What a store holds of the view that is to be drawn from it: the rows it opens
  * on, or some of them (`current`), its rows from before its stream ended
  * (`behind`), or none it can be told by yet (`unknown`). `held` rows are drawn
- * as they are, because no stream can bring others.
+ * as they are, because no stream can bring others. A `shared` window serving
+ * both views can be settled in one while missing the other opening.
  */
-export type HeldRowsStanding = "current" | "behind" | "unknown" | "held";
+export type HeldRowsStanding =
+  | "current"
+  | "behind"
+  | "unknown"
+  | "held"
+  | "shared";
 
 /** The view to be drawn from a store. */
 export interface FirstScreenView {
@@ -39,6 +46,7 @@ export interface FirstScreenView {
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
   readonly firstPresentation?: boolean;
+  readonly borrowsFullIndex?: boolean;
 }
 
 interface FirstScreen {
@@ -67,12 +75,18 @@ interface OldestHeld {
   readonly ordinal: number;
 }
 
+/** What tells whether a view's first screen is held. */
+type HeldTranscript = Pick<
+  ChatSessionState,
+  "snapshotLoaded" | "transcriptWindow"
+>;
+
 /**
  * Whether `state` holds the first screen of a view as it is, with nothing left
  * to load.
  */
 export function holdsFirstScreen(
-  state: ChatSessionState,
+  state: HeldTranscript,
   index: TranscriptIndex,
   opening: ViewOpening,
 ): boolean {
@@ -103,6 +117,7 @@ export function useFirstScreenLoaded(
   view: FirstScreenView,
 ): boolean {
   const { standing, opening, firstPresentation } = view;
+  const visible = useTileBodyVisibleWhile(view.borrowsFullIndex === true);
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -114,7 +129,10 @@ export function useFirstScreenLoaded(
       ? oldestHeld
       : null;
   const waits =
-    standing !== "held" && (standing === "unknown" || settled?.store !== store);
+    standing !== "held" &&
+    (standing === "unknown" ||
+      settled?.store !== store ||
+      standing === "shared");
   const screen = useStoreWithEqualityFn(
     store,
     (state) => {
@@ -123,12 +141,24 @@ export function useFirstScreenLoaded(
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
-      if (state.connectionStatus === "open") {
-        // The timeout may fall back to a complete previous picture, never
-        // to an empty slot. Old hosts do not report Focused read progress.
-        if (standing === "behind") return notHereYet(screen.loaded);
-        if (!screen.loaded) return { ...screen, chatLoaded: false };
-      }
+      // A hidden tile can still land a jump on a complete page. Defer only
+      // the read for replies missing from its borrowed full window.
+      if (
+        view.borrowsFullIndex &&
+        !visible &&
+        !state.transcriptWindow.focused &&
+        !screen.loaded
+      )
+        return notHereYet(false);
+      if (standing === "behind" && state.connectionStatus === "open")
+        return notHereYet(screen.loaded);
+      // A lost connection may end the wait for an initial page. It cannot
+      // make a partial page a replacement for a readable one.
+      if (
+        !screen.loaded &&
+        (view.replaces || state.connectionStatus === "open")
+      )
+        return { ...screen, chatLoaded: false };
       return screen;
     },
     sameFirstScreen,
@@ -306,8 +336,8 @@ function openingReadStart(
 }
 
 function firstScreenOf(
-  state: ChatSessionState,
-  { index, opening }: FirstScreenView,
+  state: HeldTranscript,
+  { index, opening, replaces, borrowsFullIndex }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -317,6 +347,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
+    filterFullIndex: replaces || borrowsFullIndex === true,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });
@@ -357,7 +388,7 @@ function firstScreenOf(
  * the chat than one screen without them.
  */
 function detailedScreenOf(
-  state: ChatSessionState,
+  state: HeldTranscript,
   opening: ViewOpening,
   { from, last }: { readonly from: number; readonly last: number },
 ): FirstScreen {

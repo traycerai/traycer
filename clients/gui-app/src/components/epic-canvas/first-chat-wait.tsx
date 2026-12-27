@@ -1,18 +1,16 @@
-import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
-import {
-  useTaskLaunch,
-  LaunchContext,
-} from "@/components/host/launch-position";
-import {
-  CarriedMark,
-  HostBootSurface,
-} from "@/components/host/host-boot-surface";
 import type { ComponentPropsWithRef } from "react";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
 import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { DelayedPending } from "@/components/loading/route-pending-screen";
+import { cn } from "@/lib/utils";
+import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
+import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isTakenBack } from "@/stores/epics/open-epic/task-reload";
 import {
   type StripPosition,
   ScopeContext,
@@ -28,7 +26,8 @@ import {
 } from "./first-chat-pending";
 
 // Only the first canvas of this shell can cover its panes. The shell can
-// survive a failed load, a reconnection and switches to other tasks.
+// survive a failed load, a reconnection and switches to other tasks. A task
+// whose computer took back what it showed ahead of its answer waits as at first.
 export function FirstChatScope(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -37,7 +36,9 @@ export function FirstChatScope(props: {
 }) {
   const { epicId, tabId, enabled } = props;
   const visible = usePaneVisible();
-  const [selections] = useState(() => new Map<string, string | null>());
+  const [selections, setSelections] = useState(
+    () => new Map<string, string | null>(),
+  );
   const [strips] = useState(() => new Map<string, StripPosition>());
   const [initial, setInitial] = useState(true);
   const scope = useMemo(
@@ -53,6 +54,15 @@ export function FirstChatScope(props: {
   );
   const [cancelled, cancel] = useState(!enabled);
   const [seen, setSeen] = useState(visible);
+  const takenBack = useMaybeEpicStore(isTakenBack, false);
+  const [wasTakenBack, setWasTakenBack] = useState(takenBack);
+  if (takenBack !== wasTakenBack) setWasTakenBack(takenBack);
+  if (takenBack && !wasTakenBack) {
+    setInitial(true);
+    setSelections(new Map());
+    cancel(!enabled);
+    setSeen(visible);
+  }
   if (visible && !seen) setSeen(true);
   if (!cancelled && (!enabled || (seen && !visible))) cancel(true);
   return (
@@ -131,45 +141,88 @@ export function FirstChatPane(props: {
       className="absolute inset-0 z-10 bg-canvas"
       data-testid="first-chat-cover"
     >
-      <ChatWaitLine chat={original} engaged={props.engaged} />
+      <ChatWaitLine />
     </div>
   );
 }
 
-export function ChatWaitLine(props: {
-  readonly chat: string | null;
-  readonly engaged: boolean;
+// A hidden tile cannot finish measuring until it is selected. Only count
+// time on screen, and never delay a wait that was already being shown.
+export function ChatPreparation({
+  delay,
+  copy,
+}: {
+  readonly delay: boolean;
+  readonly copy: boolean;
 }) {
-  const scope = use(ScopeContext);
-  const active = useEpicSurfaceActive();
-  const visible = usePaneVisible();
-  const point = useTaskLaunch(
-    scope,
-    props.chat,
-    active && visible && props.engaged,
+  const visible = useTileBodyVisible();
+  const headline = (
+    <WaitHeadline>
+      {copy ? "Loading a copy of this chat…" : "Loading conversation…"}
+    </WaitHeadline>
   );
-  if (point)
-    return <CarriedMark point={point} status="Loading conversation…" />;
+  return (
+    <div
+      className={cn(
+        "absolute inset-0 grid place-items-center",
+        delay && "pointer-events-none",
+      )}
+      data-testid="chat-tile-preparing"
+      role="status"
+    >
+      {!delay && headline}
+      {delay && visible ? <DelayedPending>{headline}</DelayedPending> : null}
+    </div>
+  );
+}
+
+// The parent owns the live region. The dots are decorative and keep the
+// shared clock's phase along with the words when a new pane takes over.
+export function WaitHeadline({
+  children,
+  spinnerId,
+  shimmer = true,
+}: {
+  readonly children: string;
+  readonly spinnerId?: string;
+  readonly shimmer?: boolean;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={spinnerId}
+        variant={undefined}
+        tone="muted"
+      />
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {shimmer ? (
+          <WorkingShimmerText className={undefined}>
+            {children}
+          </WorkingShimmerText>
+        ) : (
+          children
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function ChatWaitLine() {
   return (
     <div
       role="status"
-      className="grid h-full w-full place-items-center bg-canvas text-ui-sm text-muted-foreground"
+      className="grid h-full w-full place-items-center bg-canvas"
     >
-      Loading conversation…
+      <WaitHeadline>Loading conversation…</WaitHeadline>
     </div>
   );
 }
 
 export function TaskWait() {
-  const scope = use(ScopeContext);
-  const launch = use(LaunchContext);
-  const point = useTaskLaunch(scope, null, true);
-  if (point) return <CarriedMark point={point} status="Loading task…" />;
-  if (launch !== null)
-    return (
-      <div role="status" className="text-ui-sm text-muted-foreground">
-        Loading task…
-      </div>
-    );
-  return <HostBootSurface testId="task-launch-mark" />;
+  return (
+    <div role="status">
+      <WaitHeadline>Loading task…</WaitHeadline>
+    </div>
+  );
 }

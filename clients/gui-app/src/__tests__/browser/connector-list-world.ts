@@ -52,6 +52,12 @@ const SAVED_AT = "2026-12-12T08:30:00.000Z";
 export const EVERY_INCIDENT =
   "All services · Incident triggered · High and low urgency";
 
+const PAGERDUTY_SERVICE_OPTIONS = [
+  { key: "service:PCHECK", label: "checkout-api" },
+  { key: "service:PPAY", label: "payments" },
+  { key: "service:PSEARCH", label: "search" },
+];
+
 /** The services whose events the server receives, by the name their install carries. */
 const EVENTS: Readonly<
   Record<string, ConnectorUsageResponse["installs"][number]["provider"]>
@@ -174,6 +180,11 @@ export class ConnectorListWorld {
   /** Removed custom servers, by place: the others keep their ids. */
   private readonly removed = new Set<number>();
   private readonly bots = new Map<string, number>();
+  private nextBindingCreate: "fail" | "lose-answer" | null = null;
+  private pagerDutyOptions: {
+    readonly first: readonly { readonly key: string; readonly label: string }[];
+    readonly later: readonly { readonly key: string; readonly label: string }[];
+  } = { first: PAGERDUTY_SERVICE_OPTIONS, later: [] };
   private readonly answers = new Map<string, AttemptAnswer>();
   private onCode: (() => void) | null = null;
   /** Each attempt's provider, and what its status read answers once it ended. */
@@ -239,6 +250,37 @@ export class ConnectorListWorld {
 
   setBots(id: string, count: number): void {
     this.bots.set(id, count);
+  }
+
+  createdTrigger() {
+    return this.added?.binding.triggers[0];
+  }
+
+  private addedLine(): string {
+    const services = this.createdTrigger()?.parameters.serviceIds;
+    if (!Array.isArray(services)) return EVERY_INCIDENT;
+    const { first, later } = this.pagerDutyOptions;
+    const service = [...first, ...later].find(
+      ({ key }) => key === `service:${String(services[0])}`,
+    );
+    return service === undefined
+      ? EVERY_INCIDENT
+      : EVERY_INCIDENT.replace("All services", service.label);
+  }
+
+  failNextBindingCreate(): void {
+    this.nextBindingCreate = "fail";
+  }
+
+  loseNextBindingCreateAnswer(): void {
+    this.nextBindingCreate = "lose-answer";
+  }
+
+  setPagerDutyServicePages(
+    first: readonly { readonly key: string; readonly label: string }[],
+    later: readonly { readonly key: string; readonly label: string }[],
+  ): void {
+    this.pagerDutyOptions = { first, later };
   }
 
   connect(id: string, account: string | null, bots: number): void {
@@ -358,6 +400,8 @@ export class ConnectorListWorld {
   answerBots(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "bindings.create")
+      this.requests.push("bots bindings.create");
     if (`bots ${request.op}` !== this.holding)
       return Promise.resolve(this.respondToBots(request));
     return new Promise((resolve) => {
@@ -377,6 +421,48 @@ export class ConnectorListWorld {
     return binding === undefined
       ? { kind: "not_found" }
       : { kind: "ok", answer: { op: request.op, binding } };
+  }
+
+  private createBinding(
+    request: Extract<BotConnectorSettingsRequest, { op: "bindings.create" }>,
+  ): BotConnectorSettingsResult {
+    const outcome = this.nextBindingCreate;
+    this.nextBindingCreate = null;
+    if (outcome === "fail") return { kind: "unavailable" };
+    const { binding } = request;
+    const bot = this.bots.get(binding.provider) ?? 0;
+    this.added = {
+      bot,
+      binding: { ...binding, paused: false, origin: "manual" },
+    };
+    this.setBots(binding.provider, bot + 1);
+    if (outcome === "lose-answer") return { kind: "unavailable" };
+    return {
+      kind: "ok",
+      answer: { op: request.op, binding: this.added.binding },
+    };
+  }
+
+  private serviceOptions(
+    request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
+  ): BotConnectorSettingsResult {
+    if (request.query.scopeKind !== "service") return { kind: "not_found" };
+    const later = request.query.cursor !== undefined;
+    return {
+      kind: "ok",
+      answer: {
+        op: request.op,
+        page: {
+          options: [
+            ...(later
+              ? this.pagerDutyOptions.later
+              : this.pagerDutyOptions.first),
+          ],
+          nextCursor:
+            !later && this.pagerDutyOptions.later.length > 0 ? "next" : null,
+        },
+      },
+    };
   }
 
   respondToBots(
@@ -414,19 +500,8 @@ export class ConnectorListWorld {
       }
       case "bindings.state":
         return this.changeBindingState(request);
-      case "bindings.create": {
-        const { binding } = request;
-        const bot = this.bots.get(binding.provider) ?? 0;
-        this.added = {
-          bot,
-          binding: { ...binding, paused: false, origin: "manual" },
-        };
-        this.setBots(binding.provider, bot + 1);
-        return {
-          kind: "ok",
-          answer: { op: request.op, binding: this.added.binding },
-        };
-      }
+      case "bindings.create":
+        return this.createBinding(request);
       case "bindings.remove":
         this.added = null;
         this.setBots("pagerduty", (this.bots.get("pagerduty") ?? 1) - 1);
@@ -465,6 +540,8 @@ export class ConnectorListWorld {
             })),
           },
         };
+      case "options.list":
+        return this.serviceOptions(request);
       default:
         return { kind: "not_found" };
     }
@@ -508,7 +585,7 @@ export class ConnectorListWorld {
         ...(bot === this.added?.bot && {
           lastEvent: null,
           triggers: [
-            { bindingId: this.added.binding.id, line: EVERY_INCIDENT },
+            { bindingId: this.added.binding.id, line: this.addedLine() },
           ],
         }),
       })),
@@ -565,6 +642,10 @@ export class ConnectorListWorld {
   release(): void {
     this.holding = null;
     for (const answer of this.held.splice(0)) answer();
+  }
+
+  heldCount(): number {
+    return this.held.length;
   }
 
   private holding: string | null = null;

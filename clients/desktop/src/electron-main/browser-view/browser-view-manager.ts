@@ -5,7 +5,7 @@ import {
 } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
   compareNativePicture,
-  type NativePictureCheck,
+  type NativeTouchProof,
 } from "./manager/native-picture";
 import { observeEmbedResize, resizeTarget } from "./manager/resized-embeds";
 import { config } from "../../config";
@@ -491,6 +491,7 @@ export class BrowserViewManager {
     this.pagePrompts = new BrowserViewPagePrompts(options.send);
     this.passkeyPickers = new BrowserViewPasskeyPickers(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
+      attachPhoneFit: (entry) => this.viewport.attachPhoneFit(entry),
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
@@ -726,6 +727,8 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.observePersonInput(entry, trigger);
       },
+      observeGuestTouch: (entry, type) =>
+        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
@@ -1362,7 +1365,7 @@ export class BrowserViewManager {
 
   async checkNativePicture(
     input: BrowserViewNativeTabCapability,
-    proof: NativePictureCheck["proof"],
+    proof: NativeTouchProof,
     signal: AbortSignal,
   ): Promise<(() => boolean) | null> {
     const entry = this.findExactNativeEntry(input);
@@ -1375,11 +1378,9 @@ export class BrowserViewManager {
     const reset = debug?.inputResetCount();
     const childRevision = entry.pictureChildRevision;
     const target =
-      proof.kind === "touch" && proof.resizeRevision !== undefined
+      proof.resizeRevision !== undefined
         ? resizeTarget(entry, proof.resizeRevision, proof.x, proof.y)
         : null;
-    const documentToken = proof.kind === "typing" ? proof.documentToken : null;
-    const targetToken = proof.kind === "typing" ? proof.targetToken : null;
     const current = (): boolean => {
       if (
         this.findExactNativeEntry(input) !== entry ||
@@ -1396,13 +1397,7 @@ export class BrowserViewManager {
         debug?.inputResetCount() !== reset
       )
         return false;
-      if (targetToken === null) return true;
-      const field = debug?.fieldReports.now();
-      return (
-        field?.mode === "mirrored" &&
-        field.documentToken === documentToken &&
-        field.targetToken === targetToken
-      );
+      return true;
     };
     if (!current()) return null;
     this.comparingPictures.add(entry);

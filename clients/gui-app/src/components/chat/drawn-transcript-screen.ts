@@ -1,3 +1,4 @@
+import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   liveBackingLookup,
@@ -69,6 +70,29 @@ function isPerson(row: ChatMessage) {
   return row.role === "user" && row.agentSenderInfo === null;
 }
 
+// A skill change following a steer can move into the next piece of the
+// same turn. That piece shares the turn's start. Find the surviving
+// steer, or the last row of the run if the steer itself has left.
+function tailBoundary(screen: DrawnScreen, rendered: readonly ChatMessage[]) {
+  const end = rendered.findLastIndex((row) => row.id === screen.tailId);
+  if (end >= 0 || !screen.tailId) return end;
+  const prior = rowBeforeRowBetweenTurns(screen.tailId);
+  if (!prior) return end;
+  const steer = rendered.findLastIndex((row) => row.id === prior);
+  return steer < 0 && screen.atEnd
+    ? rendered.findLastIndex((row) => screen.runIds.has(row.id))
+    : steer;
+}
+
+// Standalone skill lines have no persistent message id either. They
+// need a known position after the saved run to join its tail.
+function isNewSend(row: ChatMessage, recent: boolean) {
+  return (
+    rowBeforeRowBetweenTurns(row.id) === null &&
+    (recent || row.persistentMessageId === null)
+  );
+}
+
 // Acknowledgement may rename the temporary assistant after a pending
 // send. Walk back from the newest row and insert each steer before its
 // surviving neighbour, even when the former last key no longer exists.
@@ -78,7 +102,7 @@ function tailChanges(
   window: TranscriptWindow,
   unavailable: ReadonlySet<string>,
 ) {
-  const end = rendered.findLastIndex((row) => row.id === screen.tailId);
+  const end = tailBoundary(screen, rendered);
   const first = rendered.findIndex((row) => screen.runIds.has(row.id));
   const live = liveBackingLookup(window, rendered);
   const appended: ChatMessage[] = [];
@@ -97,9 +121,7 @@ function tailChanges(
       const batch = before.get(next) ?? [];
       batch.push(row);
       before.set(next, batch);
-    } else if (
-      end >= 0 ? i > end : recent || row.persistentMessageId === null
-    ) {
+    } else if (end >= 0 ? i > end : isNewSend(row, recent)) {
       appended.push(row);
     } else continue;
     budget--;

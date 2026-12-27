@@ -42,7 +42,7 @@ import {
 } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "../connector-bots";
@@ -210,6 +210,7 @@ function waiting(
 function usedBy(
   bots: readonly ConnectorUsageBot[],
   connectedBy: string | null,
+  more: number,
 ): ConnectorBots {
   return {
     environmentId: "env-a",
@@ -217,7 +218,7 @@ function usedBy(
     connected: true,
     connectedBy,
     bots,
-    more: 0,
+    more,
   };
 }
 
@@ -236,17 +237,15 @@ function Row(props: RowProps): ReactNode {
     <section aria-label={catalogueId}>
       <ConnectorBotsButton
         usedBy={props.usedBy}
-        whenNone={
-          <AddToFirstBotButton
-            usedBy={props.usedBy}
-            catalogueId={catalogueId}
-            canEdit={canEdit}
-            adding={null}
-            held={false}
-          />
-        }
         expanded={open}
         onToggle={() => setOpen(!open)}
+      />
+      <AddConnectorBotButton
+        usedBy={props.usedBy}
+        catalogueId={catalogueId}
+        canEdit={canEdit}
+        adding={null}
+        held={false}
       />
       {listed === null ? null : (
         <ConnectorBotList
@@ -337,6 +336,7 @@ describe("what a bot listens to on a connector", () => {
           { ...BOT, botChatId: "chat-old", title: "Old bot" },
         ],
         null,
+        0,
       ),
       catalogueId: "sentry",
       canEdit: false,
@@ -361,6 +361,7 @@ describe("what last reached a bot", () => {
         usedBy: usedBy(
           [{ ...BOT, lastEvent: { ...LAST_EVENT, chatId: "thread-1" } }],
           null,
+          0,
         ),
         catalogueId,
         canEdit: false,
@@ -380,7 +381,7 @@ describe("what last reached a bot", () => {
 
   it("says when, with nothing to press, where the chat can't be opened", async () => {
     await openList(NO_READS, {
-      usedBy: usedBy([{ ...BOT, lastEvent: LAST_EVENT }], null),
+      usedBy: usedBy([{ ...BOT, lastEvent: LAST_EVENT }], null, 0),
       catalogueId: "sentry",
       canEdit: false,
     });
@@ -392,7 +393,7 @@ describe("what last reached a bot", () => {
 
 describe("what is open in Sentry before a bot's first issue", () => {
   const sentryRow = (bots: readonly ConnectorUsageBot[]): RowProps => ({
-    usedBy: usedBy(bots, null),
+    usedBy: usedBy(bots, null, 0),
     catalogueId: "sentry",
     canEdit: false,
   });
@@ -526,7 +527,7 @@ describe("what is open in Sentry before a bot's first issue", () => {
         open: { p1: 30 },
       },
       {
-        usedBy: usedBy([waiting(BOT, ["t1"])], null),
+        usedBy: usedBy([waiting(BOT, ["t1"])], null, 0),
         catalogueId: "linear",
         canEdit: false,
       },
@@ -900,11 +901,11 @@ describe("what is open in Sentry before a bot's first issue", () => {
 
 describe("adding a connector no bot uses to one", () => {
   const unused: RowProps = {
-    usedBy: usedBy([], null),
+    usedBy: usedBy([], null, 0),
     catalogueId: "sentry",
     canEdit: true,
   };
-  const addButton = () => screen.getByRole("button", { name: "Add to a bot" });
+  const addButton = () => screen.getByRole("button", { name: "Add a bot" });
 
   /** The ask a link makes once the environment's connectors are read. */
   const askFor = (catalogueId: string) =>
@@ -1022,7 +1023,7 @@ describe("adding a connector no bot uses to one", () => {
       </>,
     );
     const [first, second] = screen.getAllByRole("button", {
-      name: "Add to a bot",
+      name: "Add a bot",
     });
     const spinner = (button: HTMLElement) =>
       within(button).queryByTestId("add-to-bot-opening");
@@ -1045,7 +1046,7 @@ describe("adding a connector no bot uses to one", () => {
       await pickFrom(picked);
 
       expectHeld(picked);
-      expect(picked.textContent).toContain("Add to a bot");
+      expect(picked.textContent).toContain("Add a bot");
       expect(spinner(picked)).not.toBeNull();
       expectHeld(other);
       expect(spinner(other)).toBeNull();
@@ -1069,7 +1070,8 @@ describe("adding a connector no bot uses to one", () => {
       <Row {...unused} catalogueId={catalogueId} canEdit={canEdit} />,
     );
 
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "0 bots" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("waits for a fresh read rather than act on an earlier empty one", async () => {
@@ -1156,6 +1158,36 @@ describe("adding a connector no bot uses to one", () => {
     ).toBeTruthy();
     expect(screen.queryByText("Couldn't load bots.")).toBeNull();
   });
+
+  it.each([
+    { catalogueId: "sentry", name: "Sentry" },
+    { catalogueId: "pagerduty", name: "PagerDuty" },
+  ])(
+    "opens $name's connector-link picker with positive usage and offers another bot",
+    async ({ catalogueId, name }) => {
+      const inUse = usedBy([BOT], null, 1);
+      await draw(
+        NO_READS,
+        <Row usedBy={inUse} catalogueId={catalogueId} canEdit />,
+      );
+
+      expect(screen.getByRole("button", { name: "2 bots" })).toBeTruthy();
+      askFor(catalogueId);
+      const picker = await screen.findByRole(
+        catalogueId === "pagerduty" ? "dialog" : "menu",
+        {
+          name: `Add ${name} to a bot`,
+        },
+      );
+
+      expect(
+        await within(picker).findByRole(
+          catalogueId === "pagerduty" ? "option" : "menuitem",
+          { name: /Release bot/u },
+        ),
+      ).toBeTruthy();
+    },
+  );
 });
 
 describe("who connected a connector", () => {
@@ -1172,7 +1204,11 @@ describe("who connected a connector", () => {
   async function drawConnectedBy(who: string, members: readonly object[]) {
     const { harness } = await draw(
       NO_READS,
-      <Row usedBy={usedBy([BOT], who)} catalogueId="sentry" canEdit={false} />,
+      <Row
+        usedBy={usedBy([BOT], who, 0)}
+        catalogueId="sentry"
+        canEdit={false}
+      />,
     );
     harness.cloudResponses.set(
       "GET /api/v3/environments/env-a/members",
@@ -1265,7 +1301,7 @@ describe("bots this person may not see", () => {
 
   it.each([
     { mine: "none", bots: [], offered: [] },
-    { mine: "one", bots: [BOT], offered: ["1 bot"] },
+    { mine: "one", bots: [BOT], offered: ["1 bot", "Add a bot"] },
   ])(
     "with $mine of this person's, the row offers only those",
     async ({ bots, offered }) => {

@@ -11,11 +11,17 @@ import type { ReturnView } from "@/components/settings/environment/connector-ret
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import type { ChannelRowMenu } from "../channel-row";
 import { BotListeningPanel } from "../listening/bot-listening-panel";
 import { useBotListening } from "../listening/use-bot-listening";
-import { ServiceRow, ServiceRowActions } from "../service-row";
+import {
+  ServiceRow,
+  ServiceRowActions,
+  type ServiceRowAction,
+} from "../service-row";
+import { useServiceNameEditor } from "../service-name-dialog";
 import { useCodeEntry } from "../use-slack-row";
 import {
   DISCORD_NAME_LIMIT,
@@ -42,7 +48,7 @@ export interface DiscordRow {
   /** A press is on its way, so no other may start. */
   readonly busy: boolean;
   readonly press: (press: DiscordPress) => void;
-  /** Adds the bot under another name than its own. */
+  /** Gives the bot another name in the server than its own. */
   readonly addAs: (name: string) => void;
   /** Resolves once it is over: whether what was to end has ended. */
   readonly leave: () => Promise<boolean>;
@@ -78,7 +84,10 @@ export function DiscordChannel(
     installKey: hears?.installKey ?? null,
     mentionsOnly: hears?.mentionsOnly === true,
     first: hears?.first === true,
-    connected: hears !== null,
+    connected:
+      hears !== null ||
+      (shown.row.state.menu && shown.row.state.status.tone === "waiting"),
+    pauseOnly: hears === null,
     teams: null,
     disabled,
     locked: shown.locked,
@@ -86,7 +95,12 @@ export function DiscordChannel(
   });
   return (
     <>
-      <DiscordServiceRow {...shown} menu={listening.menu} />
+      <DiscordServiceRow
+        {...shown}
+        bot={bot}
+        menu={listening.menu}
+        pause={listening.pause}
+      />
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
       )}
@@ -96,12 +110,21 @@ export function DiscordChannel(
 
 function DiscordServiceRow(
   props: DiscordRowProps & {
+    readonly bot: ConnectorBotKey;
     /** Opens what the bot listens to there. */
     readonly menu: ChannelRowMenu | null;
+    readonly pause: ServicePause | null;
   },
 ): ReactNode {
   const { row } = props;
   const { state } = row;
+  const editor = useServiceNameEditor({
+    bot: props.bot,
+    provider: "discord",
+    installKey: state.menu ? (row.hears?.installKey ?? null) : null,
+    disabled: props.locked || row.busy,
+    onConnect: () => row.press("add"),
+  });
   const phone = useBotEditorSheet();
   const code = useCodeEntry(state.attempt);
   const buttons = <DiscordRowButtons {...props} onEnterCode={code.open} />;
@@ -111,13 +134,16 @@ function DiscordServiceRow(
     <ServiceRow
       provider="discord"
       status={
-        phone &&
+        editor.pending ??
+        (phone &&
         state.status.tone === "plain" &&
         state.button?.press === "open" &&
         row.server !== null
           ? { ...state.status, text: row.server }
-          : state.status
+          : state.status)
       }
+      connection={row.server}
+      pause={props.pause}
       menu={props.menu}
       below={
         <DiscordRowBelow
@@ -132,7 +158,8 @@ function DiscordServiceRow(
         {code.view === null ? (
           <>
             {beside ? buttons : null}
-            <DiscordRowEnd {...props} />
+            <DiscordRowEnd {...props} rename={editor.actions} />
+            {editor.dialog}
           </>
         ) : null}
       </div>
@@ -196,7 +223,7 @@ function DiscordRowBelow(
   },
 ): ReactNode {
   const { row } = props;
-  const { button, suggestedName } = row.state;
+  const { button, note, suggestedName } = row.state;
   if (props.code !== null)
     return (
       <ReturnCodeEntry
@@ -212,6 +239,7 @@ function DiscordRowBelow(
       <NameInDiscord
         key={suggestedName}
         suggested={suggestedName}
+        action={row.state.renames ? "Rename" : "Add"}
         locked={props.locked || row.busy}
         onAdd={row.addAs}
       />
@@ -222,14 +250,22 @@ function DiscordRowBelow(
     ) : (
       props.buttons
     );
-  return shown === null ? null : (
-    <div className="flex flex-wrap gap-2 empty:hidden">{shown}</div>
+  return (
+    <>
+      {note === null ? null : (
+        <p className="text-ui-xs text-muted-foreground">{note}</p>
+      )}
+      {shown === null ? null : (
+        <div className="flex flex-wrap gap-2 empty:hidden">{shown}</div>
+      )}
+    </>
   );
 }
 
 /** Another name for a bot whose own a server already has. */
 function NameInDiscord(props: {
   readonly suggested: string;
+  readonly action: "Add" | "Rename";
   readonly locked: boolean;
   readonly onAdd: (name: string) => void;
 }): ReactNode {
@@ -258,7 +294,7 @@ function NameInDiscord(props: {
           onChange={(event) => setName(event.target.value)}
         />
         <Button type="submit" disabled={props.locked || typed === ""}>
-          Add
+          {props.action}
         </Button>
       </div>
     </form>
@@ -266,7 +302,11 @@ function NameInDiscord(props: {
 }
 
 /** The row's "⋯" and ✕. */
-function DiscordRowEnd(props: DiscordRowProps): ReactNode {
+function DiscordRowEnd(
+  props: DiscordRowProps & {
+    readonly rename: readonly ServiceRowAction[];
+  },
+): ReactNode {
   const { botName, removeLocked, row } = props;
   const { menu, leaves } = row.state;
   const phone = useBotEditorSheet();
@@ -295,6 +335,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
               disabled: props.locked || row.busy,
               onSelect: () => row.anotherServer(menuButton()),
             },
+            ...props.rename,
             {
               icon: null,
               label: "Remove from Discord",

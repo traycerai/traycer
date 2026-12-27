@@ -72,10 +72,15 @@ async function openFixture(page: Page, theme: Theme): Promise<void> {
 }
 
 async function showScene(page: Page, scene: ProposalScene): Promise<void> {
+  // Each scene remounts the card. The outgoing card can already have the
+  // expected buttons while React is still committing the next scene.
+  const previous = await cardContainer(page).elementHandle();
   await page.evaluate(
     (target) => window.__connectorProposalCard?.show(target),
     scene,
   );
+  await page.waitForFunction((card) => !card.isConnected, previous);
+  await previous.dispose();
 }
 
 function cardContainer(page: Page): Locator {
@@ -164,7 +169,7 @@ async function expectCardLayout(
   }
 }
 
-/** Asserts "Not now" precedes Connect, aligned to the card's right end. */
+/** Asserts "Not now" precedes Connect, each filling its row. */
 async function expectPromptActionsOrder(
   page: Page,
   scene: ProposalScene,
@@ -181,23 +186,18 @@ async function expectPromptActionsOrder(
     frame.getByRole("button", { name: "Connect", exact: true }),
   );
 
-  expect(
-    notNowBox.x + notNowBox.width,
-    `${scene} Not now before Connect`,
-  ).toBeLessThanOrEqual(connectBox.x + 0.5);
-  expect(
-    Math.abs(
-      notNowBox.y +
-        notNowBox.height / 2 -
-        (connectBox.y + connectBox.height / 2),
-    ),
-    `${scene} actions share row`,
-  ).toBeLessThanOrEqual(1);
+  // The frame is capped at 400 px even in a wide desktop column.
+  expect(notNowBox.y + notNowBox.height).toBeLessThanOrEqual(connectBox.y);
+  expect(notNowBox.x).toBeCloseTo(connectBox.x, 0);
+  expect(notNowBox.width).toBeCloseTo(connectBox.width, 0);
   const rightInset =
     cardBox.x + cardBox.width - (connectBox.x + connectBox.width);
   expect(rightInset, `${scene} right end`).toBeGreaterThanOrEqual(14);
   expect(rightInset, `${scene} right end`).toBeLessThanOrEqual(18);
-  expect(notNowBox.x - cardBox.x, `${scene} right-aligned`).toBeGreaterThan(40);
+  expect(notNowBox.x - cardBox.x, `${scene} left end`).toBeCloseTo(
+    rightInset,
+    0,
+  );
 }
 
 async function saveShot(
@@ -282,7 +282,12 @@ for (const theme of THEMES) {
         });
         await expect(connect).toBeEnabled();
         await connect.click();
-        await expect(frame.getByText("Waiting for Sentry")).toBeVisible();
+        await expect(
+          frame.getByText("Finish connecting in your browser"),
+        ).toBeVisible();
+        await expect(
+          frame.getByRole("button", { name: "Open the page again" }),
+        ).toBeVisible();
         await expectCardLayout(page, viewport.width, "chat-waiting");
         await saveShot(page, "chat-waiting", viewport.width, theme);
 
@@ -354,7 +359,7 @@ for (const theme of THEMES) {
 
           await otherConnect.click();
           await expect(
-            frame.getByText(`Waiting for ${other.name}`),
+            frame.getByText("Finish connecting in your browser"),
           ).toBeVisible();
           await expectCardLayout(page, viewport.width, other.waiting);
           await saveShot(page, other.waiting, viewport.width, theme);

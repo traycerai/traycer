@@ -11,6 +11,13 @@ import {
 import { restoreFocusedSurfaceFocus } from "@/lib/focus/surface-focus-restore";
 import { sameBrowserGuest } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
+/** A click on an already focused control can leave its previous ring in
+ * place. Record how it was activated before focus moves into the dialog. */
+export interface OverlayActivation {
+  readonly opener: HTMLElement;
+  readonly focusVisible: boolean;
+}
+
 type Focusable = HTMLElement | SVGElement;
 
 /**
@@ -113,8 +120,12 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
   contentRef: RefCallback<T>,
   onCloseAutoFocus: ((event: Event) => void) | undefined,
   onFocusReturnComplete: (() => void) | undefined,
-  opener: Element | null,
+  activation: Element | OverlayActivation | null,
 ): OverlayFocusReturn<T> {
+  const { opener, focusVisible } =
+    activation === null || activation instanceof Element
+      ? { opener: activation, focusVisible: undefined }
+      : activation;
   const mountedContentRef = useRef<T | null>(null);
   const returnTargetsRef = useRef<ReturnTargets | null>(null);
   const ref = useCallback(
@@ -133,7 +144,10 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
           named: opener !== null && active === opener,
           completions: hold === null ? [] : [hold],
           interrupted: pendingPrimaryFocusTarget(),
-          showedFocusRing: active?.matches(":focus-visible") ?? false,
+          showedFocusRing:
+            active === opener && focusVisible !== undefined
+              ? focusVisible
+              : (active?.matches(":focus-visible") ?? false),
         };
         returnTargetsRef.current = record;
       }
@@ -149,7 +163,7 @@ export function useOverlayFocusReturnWithCompletion<T extends Element>(
         else contentRef(null);
       };
     },
-    [contentRef, opener],
+    [contentRef, opener, focusVisible],
   );
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {

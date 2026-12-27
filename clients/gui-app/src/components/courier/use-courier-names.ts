@@ -23,7 +23,8 @@ import {
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { readCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 /** The chip of a thread started from a message: its title and its newest words. */
@@ -53,11 +54,14 @@ export interface CourierNames {
  */
 export function useCourierNames(): () => CourierNames {
   const openTask = useMaybeOpenEpicHandle();
-  const indexSession = useArtifactIndexSession();
+  // The session the lines draw their titles from, so a search matches what
+  // they show.
+  const indexSession = useArtifactIndexDisplaySession();
   const scope = useCourierChatScope();
   const botName = useReplyQuoteBot()?.botName ?? null;
   return useCallback(() => {
-    const task = openTask === null ? null : openTask.store.getState();
+    const task =
+      openTask === null ? null : taskAsDrawn(openTask.store.getState());
     const ofChat = (chatId: string): string => courierPeerNameIn(task, chatId);
     const threadsFrom: CourierNames["threadsFrom"] = (anchorId) =>
       task === null || scope === null

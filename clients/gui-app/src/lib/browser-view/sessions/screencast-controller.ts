@@ -1471,10 +1471,6 @@ export function createScreencastController(options: {
     x: number,
     y: number,
   ) => ScreencastPointerInput["resize"];
-  readonly freezeTyping?: (
-    armEpoch: number,
-  ) => { segment: number; negotiationId: number } | null;
-  readonly clearTyping?: () => void;
   readonly clearPictures?: () => void;
   readonly freezeStart?: (
     touchId: number,
@@ -1685,8 +1681,6 @@ export function createScreencastController(options: {
   let wordRefusedAt: string | null = null;
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
-  // A refusal rewinds the mirror, but does not confirm the later physical keys.
-  let highestPhysicalEdit = 0;
   // Unanswered on this stream, in the order sent.
   let lettersAhead: LetterAhead[] = [];
   let preserveFieldOnLoss = false;
@@ -3646,11 +3640,10 @@ export function createScreencastController(options: {
       if (captureMode === "jpeg" && sequence === null) {
         return null;
       }
-      const { typing: _typing, ...resumed } = input.frame;
       input = {
         ...input,
         frame: {
-          ...resumed,
+          ...input.frame,
           castSequence: captureMode === "video" ? undefined : sequence,
         },
       };
@@ -3782,7 +3775,6 @@ export function createScreencastController(options: {
     sendUnheld({ kind: "key", identity, frame: { ...key.char, editSeq } });
     sendWireInput(read, inputChannel(read));
     lastSentEditSeq = editSeq;
-    highestPhysicalEdit = Math.max(highestPhysicalEdit, editSeq);
     lettersAhead.push({ key, editSeq, release: null });
   };
 
@@ -4527,20 +4519,6 @@ export function createScreencastController(options: {
     return held;
   };
 
-  const clearConfirmedTyping = (frame: TextField, moved: boolean): void => {
-    if (
-      !moved &&
-      frame.refusedSeq === null &&
-      frame.appliedSeq >= lastSentEditSeq &&
-      frame.appliedSeq >= highestPhysicalEdit &&
-      pendingKey === null &&
-      fieldMirror.unacknowledged().length === 0
-    ) {
-      highestPhysicalEdit = 0;
-      options.clearTyping?.();
-    }
-  };
-
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
     const outstanding = focusWindow;
@@ -4566,7 +4544,6 @@ export function createScreencastController(options: {
       carried.carry,
     );
     if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
-    clearConfirmedTyping(frame, moved);
     lost =
       resumeFieldActions(
         resumingField && !changed,
@@ -8275,34 +8252,6 @@ export function createScreencastController(options: {
     return true;
   };
 
-  const stampPhysicalKey = (
-    event: ReactKeyboardEvent<ScreencastTextControl>,
-    stamp: TypedStamp,
-  ): Pick<ScreencastKeyboardInput, "castSequence" | "typing"> => {
-    const frozen =
-      activeArmEpoch !== null &&
-      captureMode === "video" &&
-      textField?.targetToken &&
-      textField.mode === "mirrored" &&
-      (event.key.length === 1 || event.key === "Enter") &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !textHeld()
-        ? options.freezeTyping?.(activeArmEpoch)
-        : null;
-    return frozen && textField?.targetToken
-      ? {
-          ...stamp,
-          typing: {
-            ...frozen,
-            documentToken: textField.documentToken,
-            targetToken: textField.targetToken,
-          },
-        }
-      : stamp;
-  };
-
   /**
    * A multiline field's Enter also types its line break in this field, so the
    * keyboard knows a new line starts. With Alt, Ctrl or Cmd it types nothing
@@ -8338,8 +8287,7 @@ export function createScreencastController(options: {
     if (activeArmEpoch === null) armForGesture();
     if (refuseUntargetedKey(event)) return true;
     const stamp = typedStamp();
-    const pressStamp = stampPhysicalKey(event, stamp);
-    const { identity, down } = prepareKeyDown(event, pressStamp);
+    const { identity, down } = prepareKeyDown(event, stamp);
     flushPendingKey();
     if (isText) {
       // iOS can report a printable key before starting an IME composition.
@@ -8350,7 +8298,7 @@ export function createScreencastController(options: {
         char: {
           kind: "keyboard",
           type: "char",
-          ...pressStamp,
+          ...stamp,
           code: down.frame.code,
           key,
           modifiers: inputModifiers(event),
@@ -8884,7 +8832,6 @@ export function createScreencastController(options: {
         fieldMirror.expectNewSubscription(lastSentEditSeq);
         mirrorReadyToSend = false;
         lastSentEditSeq = 0;
-        highestPhysicalEdit = 0;
         lettersAhead = [];
       }
       // Both document revisions belong to one subscription, even when
@@ -9010,7 +8957,6 @@ export function createScreencastController(options: {
       if (redials && wasStreamOpen)
         fieldMirror.expectNewSubscription(lastSentEditSeq);
       lastSentEditSeq = 0;
-      highestPhysicalEdit = 0;
       lettersAhead = [];
       // Typing under way on the stream that was lost is retired with its arm.
       // Input made while no stream was open goes once one opens, as if made

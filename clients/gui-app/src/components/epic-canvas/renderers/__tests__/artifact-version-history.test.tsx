@@ -194,7 +194,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       };
     }
     if (args.method === "epic.listCollaborators") {
-      return { data: { collaborators: state.collaborators }, error: null };
+      return {
+        data: {
+          collaborators: state.collaborators,
+          collaboratorsAvailable: true,
+        },
+        error: null,
+      };
     }
     const observationId = args.params.observationId;
     const blobFailed =
@@ -1688,6 +1694,38 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       expect(
         screen.getByTestId("artifact-version-history-maximize"),
       ).toBeTruthy();
+    });
+
+    it("shows the unchanged body notice without assuming a metadata change", () => {
+      state.historyEntries = [
+        {
+          ...observation("observation-b", "Originating chat"),
+          contentHash: HASH_B,
+          parentContentHash: HASH_A,
+          localSeq: 2,
+          capturedAt: 1_700_000_002_000,
+        },
+        {
+          ...observation("observation-a", "Originating chat"),
+          contentHash: HASH_A,
+          parentContentHash: null,
+          localSeq: 1,
+          capturedAt: 1_700_000_001_000,
+        },
+      ];
+      state.blobByObservationId.set("observation-b", {
+        contentHash: HASH_B,
+        markdown: "same body",
+      });
+      state.blobByObservationId.set("observation-a", {
+        contentHash: HASH_A,
+        markdown: "same body",
+      });
+      openHistory();
+
+      const notice = screen.getByText("The body matches the compared version.");
+      expect(notice).toBeTruthy();
+      expect(notice.textContent).not.toContain("metadata");
     });
   });
 });

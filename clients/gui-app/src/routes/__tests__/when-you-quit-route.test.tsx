@@ -142,6 +142,7 @@ import type { DesktopMenuCommandPayload } from "@/lib/windows/types";
 import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -282,6 +283,7 @@ beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   __resetTabNavigationHydrationForTesting();
   useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+  useWhatsNewStore.setState({ phase: "closed" });
 });
 
 afterEach(() => {

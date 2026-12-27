@@ -21,6 +21,7 @@ import {
 import {
   onPressedSignIn,
   useCloudSavePress,
+  useHandOverAwaitingBoth,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
@@ -177,15 +178,19 @@ export function useConnectorServiceWrite<
 }
 
 export function useDirectConnectorDisconnect() {
+  const handOver = useHandOverAwaitingBoth();
   return useConnectorServiceWrite<ConnectorServiceDisconnect, string | null>({
     failedLine: DISCONNECT_FAILED,
     moves: { queryKey: BOT_CONNECTOR_SETTINGS },
-    send: (cloud, action) =>
-      disconnectConfigurationConnectorService(
+    send: async (cloud, action) => {
+      const url = await disconnectConfigurationConnectorService(
         cloud,
         action.environmentId,
         action.catalogueId,
         action.actionSnapshot,
-      ),
+      );
+      await handOver(action.environmentId);
+      return url;
+    },
   });
 }

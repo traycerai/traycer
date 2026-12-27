@@ -1,3 +1,4 @@
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import {
   connectorCatalogueName,
@@ -11,13 +12,21 @@ import type {
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import {
   ALL_SCOPE,
+  shownLabel,
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  placeId,
+  placeLabel,
+} from "@/hooks/bot-triggers/shared-trigger-places";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
-import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
-import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
-import { rowProvider } from "./trigger-row-words";
+import {
+  proposedEventLabel,
+  resumesTrigger,
+  type ProposalView,
+} from "./trigger-proposal-policy";
+import { eventKindWords, rowProvider } from "./trigger-row-words";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -66,69 +75,121 @@ const EVERY_PLACE: Readonly<
   jira: "All projects",
 };
 
+function everyPlace(provider: ConnectorProviderId | null): string {
+  return provider === null || provider === "webhook"
+    ? unnamedPlace("", ALL_SCOPE)
+    : EVERY_PLACE[provider];
+}
+
 function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  provider: ConnectorProviderId | null,
 ): string {
-  if (proposal.scopeKey === ALL_SCOPE) {
-    const provider = connectorCatalogueProvider(proposal.catalogueId);
-    return provider === null || provider === "webhook"
-      ? unnamedPlace("", ALL_SCOPE)
-      : EVERY_PLACE[provider];
-  }
+  if (proposal.scopeKey === ALL_SCOPE) return everyPlace(provider);
+  const id = placeId(proposal.scopeKey);
+  if (provider === "pagerduty" && id !== null)
+    return placeLabel(
+      "service",
+      id,
+      "state" in proposal ? undefined : proposal.scopeLabel,
+    );
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
-/**
- * What a proposed trigger's card and its settled row name besides its event,
- * the filters as the bot's trigger list says them.
- */
-export function triggerProposalText(
-  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
-): {
+export interface TriggerCardText {
   readonly name: string;
   readonly scope: string;
-  readonly filters: ReadonlyArray<string>;
-} {
+  /** Each event is followed by its own filters. */
+  readonly chips: readonly string[];
+  /** Live event labels are searchable when Find can read the same saved rule. */
+  readonly findEvent: boolean;
+}
+
+export function editedTriggerText(
+  proposal: TriggerProposalStamp,
+  view: ProposalView,
+  descriptors: ConnectorTriggerDescriptors | undefined,
+): TriggerCardText | null {
+  if (view.action !== "manage" || !view.edited) return null;
+  const { provider, scopeKey, scopeName, triggers } = view.binding;
+  const definitions = descriptors?.providers.find(
+    (service) => service.provider === provider,
+  )?.bindingSchema.triggers;
+  const known = scopeKey === proposal.scopeKey ? proposal.scopeLabel : "";
+  const label = shownLabel(scopeName ?? "", shownLabel(known, ""));
+  const id = scopeKey.slice(scopeKey.indexOf(":") + 1);
+  const unnamed =
+    label === "" || label === scopeKey || (label === id && MACHINE_ID.test(id));
+  const place = unnamed ? unnamedPlace("", scopeKey) : label;
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: placeText(proposal),
-    filters: proposedFilterWords(
-      connectorCatalogueProvider(proposal.catalogueId),
-      { kind: proposal.eventKind, parameters: proposal.filters },
-    ),
+    scope: scopeKey === ALL_SCOPE ? everyPlace(provider) : place,
+    findEvent: true,
+    chips: triggers.flatMap((trigger) => {
+      const event = definitions?.find(({ kind }) => kind === trigger.kind);
+      // Linear saves ids and types alongside the chosen names. A card
+      // can receive the binding before the service describes those fields.
+      const { kind, parameters } = trigger;
+      const filters =
+        provider === "linear" && Object.hasOwn(parameters, "statusNames")
+          ? Object.fromEntries(
+              Object.entries(parameters).filter(
+                ([key]) => key !== "stateIds" && key !== "stateTypes",
+              ),
+            )
+          : parameters;
+      return [
+        shownLabel(event?.label ?? "", eventKindWords(kind)),
+        ...proposedFilterWords(provider, { kind, parameters: filters }),
+      ];
+    }),
   };
 }
 
-/**
- * Whether find reads the event on a trigger's card. A card the person can act
- * on shows it in the provider's words, which only a signed-in read gives.
- */
-export function isEventFound(
+export function triggerProposalText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
-): boolean {
-  return "state" in proposal || proposal.dismissed;
+  eventLabel: string,
+  edited: TriggerCardText | null | undefined,
+): TriggerCardText {
+  if (edited) return edited;
+  const provider = connectorCatalogueProvider(proposal.catalogueId);
+  return {
+    name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
+    scope: placeText(proposal, provider),
+    findEvent: "state" in proposal || proposal.dismissed,
+    chips: [
+      eventLabel,
+      ...proposedFilterWords(provider, {
+        kind: proposal.eventKind,
+        parameters: proposal.filters,
+      }),
+    ],
+  };
 }
 
-function triggerFindText(
+export function triggerFindText(
   trigger: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  edited: TriggerCardText | null,
 ): string {
-  const { filters, name, scope } = triggerProposalText(trigger);
+  const { chips, name, scope, findEvent } = triggerProposalText(
+    trigger,
+    proposedEventLabel(trigger, undefined),
+    edited,
+  );
   // The row's own lines are live, so its card marks only its heading.
   if (rowProvider(trigger.catalogueId) !== null)
     return resumesTrigger(trigger) ? `Resume ${name}` : name;
-  const place = isEventFound(trigger)
-    ? [scope, proposedEventLabel(trigger, undefined)]
-    : [scope];
+  const [event, ...rest] = chips;
+  const place = findEvent ? [scope, event] : [scope];
   return [
     name,
     place.join(resumesTrigger(trigger) ? " · " : "\n"),
-    ...filters,
+    ...rest,
   ].join("\n");
 }
 
 /**
  * The words find counts in a proposal's card, `null` where the block has none.
- * Only a bot's conversation still draws a card the person dismissed.
  */
 export function proposalFindText(
   segment: Pick<
@@ -138,8 +199,9 @@ export function proposalFindText(
     | "triggerProposal"
     | "webhook"
   >,
-  isBotConversation: boolean,
-  webhookWords: ReadWebhookCardWords,
+  webhookWords: (
+    bindingId: string,
+  ) => { readonly name: string; readonly instruction: string } | null,
 ): string | null {
   const { connectorProposal, webhook } = segment;
   if (webhook !== undefined) {
@@ -149,16 +211,12 @@ export function proposalFindText(
     return [words.name, words.instruction].join("\n");
   }
   if (connectorProposal !== undefined) {
-    const { catalogueId, dismissed, place, repository } = connectorProposal;
-    if (dismissed && !isBotConversation) return null;
+    const { catalogueId, place, repository } = connectorProposal;
     return repository === undefined
       ? (place?.name ?? connectorCatalogueName(catalogueId))
       : proposedRepositoryTitle(repository);
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;
-  const dismissed =
-    "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
-  if (dismissed && !isBotConversation) return null;
-  return triggerFindText(trigger);
+  return triggerFindText(trigger, null);
 }

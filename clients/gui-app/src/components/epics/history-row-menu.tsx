@@ -14,16 +14,26 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import {
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 
-/** A row's menu, the same from its ⋯ button and from a right click. */
+/**
+ * A task row's menu: the desktop row's ⋯ button and right click, and the held
+ * row of the phone's task list.
+ */
 export function HistoryRowMenuItems(props: {
   readonly item: HistoryItem;
   readonly rights: HistoryRowRights;
   readonly isOpen: boolean;
   readonly isRenameBlocked: boolean;
   readonly isPinPending: boolean;
+  /** Drawn in a dropdown menu rather than a context menu. */
+  readonly dropdown: boolean;
   readonly onRename: () => void;
-  readonly onSelect: () => void;
+  /** Null where tasks cannot be selected. */
+  readonly onSelect: (() => void) | null;
   readonly onSetPinned: (epicId: string, pinned: boolean) => void;
   /** Null where this app opens no second window. */
   readonly onOpenInNewWindow: (() => void) | null;
@@ -31,31 +41,35 @@ export function HistoryRowMenuItems(props: {
   readonly onSweep: (() => void) | null;
   readonly onDelete: () => void;
 }): ReactNode {
-  const { item, rights } = props;
+  const { item, rights, dropdown } = props;
   const isPhase = item.taskType === "phase";
+  const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
+  const Separator = dropdown ? DropdownMenuSeparator : ContextMenuSeparator;
   const pin = useHistoryRowPin(item);
   return (
     <>
       {isPhase ? null : (
-        <ContextMenuItem
+        <Item
           disabled={!rights.canEditTitle || props.isRenameBlocked}
           onSelect={props.onRename}
           data-testid="epics-list-row-rename-menu"
         >
           <Pencil />
           Rename
-        </ContextMenuItem>
+        </Item>
       )}
-      <ContextMenuItem
-        disabled={!rights.canDeleteItem}
-        onSelect={props.onSelect}
-        data-testid="epics-list-row-select-menu"
-      >
-        <SquareCheck />
-        Select
-      </ContextMenuItem>
+      {props.onSelect === null ? null : (
+        <Item
+          disabled={!rights.canDeleteItem}
+          onSelect={props.onSelect}
+          data-testid="epics-list-row-select-menu"
+        >
+          <SquareCheck />
+          Select
+        </Item>
+      )}
       {isPhase ? null : (
-        <ContextMenuItem
+        <Item
           disabled={pin.unavailable !== null || props.isPinPending}
           onSelect={() => props.onSetPinned(item.epicId, !item.isPinned)}
           data-testid="epics-list-row-pin-menu"
@@ -64,24 +78,30 @@ export function HistoryRowMenuItems(props: {
           <MenuItemText reason={pin.unavailable}>
             {item.isPinned ? "Unpin" : "Pin"}
           </MenuItemText>
-        </ContextMenuItem>
+        </Item>
       )}
-      <HistoryTaskOrganizationMenu item={item} canEdit={rights.canEditTitle} />
-      <HistoryOpenInBackgroundMenuItem item={item} isOpen={props.isOpen} />
+      <HistoryTaskOrganizationMenu
+        item={item}
+        canEdit={rights.canEditTitle}
+        dropdown={dropdown}
+      />
+      <HistoryOpenInBackgroundMenuItem
+        item={item}
+        isOpen={props.isOpen}
+        dropdown={dropdown}
+      />
       {props.onOpenInNewWindow === null ? null : (
         <HistoryOpenInNewWindowMenuItem onSelect={props.onOpenInNewWindow} />
       )}
-      <ContextMenuSeparator />
+      {/* Hidden where nothing comes before it, as in a phase's menu. */}
+      <Separator className="first:hidden" />
       {props.onSweep === null ? null : (
-        <ContextMenuItem
-          onSelect={props.onSweep}
-          data-testid="epics-list-row-sweep-menu"
-        >
+        <Item onSelect={props.onSweep} data-testid="epics-list-row-sweep-menu">
           <Paintbrush />
           Sweep Worktrees…
-        </ContextMenuItem>
+        </Item>
       )}
-      <ContextMenuItem
+      <Item
         variant="destructive"
         disabled={!rights.canDeleteItem}
         onSelect={props.onDelete}
@@ -93,7 +113,7 @@ export function HistoryRowMenuItems(props: {
         >
           Delete
         </MenuItemText>
-      </ContextMenuItem>
+      </Item>
     </>
   );
 }

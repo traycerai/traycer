@@ -410,6 +410,9 @@ export function publishedChatSessionState(
     // The windowed index for a `1.2` head is its own path.
     transcriptWindow: emptyTranscriptWindow(),
     transcriptDerived: null,
+    openingTranscript: null,
+    openingTaskChats: null,
+    openingTakenBack: null,
     accumulatedFileChangeCount: 0,
     // A published copy is static: nothing evicts, nothing jumps, and there is
     // no stream to request hydration from. All are the inert values.
@@ -504,6 +507,8 @@ export function publishedChatSessionState(
     retryPoolStream: () => undefined,
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
+    retryAfterComputerReturn: () => undefined,
+    isComputerSnapshotHeld: () => false,
     retryHistoryBackfill: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,

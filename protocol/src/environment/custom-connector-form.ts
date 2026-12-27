@@ -65,8 +65,9 @@ export type CustomConnectorMode =
   /** A service that takes a key and nothing else, so only the key is asked for. */
   | { readonly kind: "key-only"; readonly service: string };
 
-/** What authn answered about an address. */
+/** Whether authn can check the address and what it answered. */
 export type AddressCheck =
+  | { readonly kind: "local" }
   | { readonly kind: "checking" }
   | { readonly kind: "failed" }
   | {
@@ -292,11 +293,13 @@ export function openEditForm(saved: SavedCustomConnector): CustomConnectorForm {
         : {
             kind: "web",
             url: saved.url,
-            check: {
-              kind: "answered",
-              signIn: signIn ?? "none",
-              tools: null,
-            },
+            check: isLocalAddress(saved.url)
+              ? { kind: "local" }
+              : {
+                  kind: "answered",
+                  signIn: signIn ?? "none",
+                  tools: null,
+                },
             open: true,
           },
     name: saved.name,
@@ -973,6 +976,50 @@ export function typeInBox(
   });
 }
 
+function localIPv4(first: number, second: number): boolean {
+  return (
+    first === 0 ||
+    first === 127 ||
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) ||
+    (first === 169 && second === 254) ||
+    (first === 100 && second >= 64 && second <= 127)
+  );
+}
+
+/** The cloud check cannot see the computer's loopback or local network.
+ * URL normalizes shorthand IPv4 and compresses IPv6, including mapped IPv4. */
+function isLocalAddress(address: string): boolean {
+  let host: string;
+  try {
+    host = new URL(address).hostname.replace(/\.$/, "");
+  } catch {
+    return false;
+  }
+  if (!host) return false;
+  if (host.startsWith("[")) {
+    const mapped = /^\[::ffff:([\da-f]+):[\da-f]+\]$/.exec(host);
+    if (mapped) {
+      const pair = Number.parseInt(mapped[1], 16);
+      return localIPv4(pair >> 8, pair & 255);
+    }
+    return (
+      host === "[::]" ||
+      host === "[::1]" ||
+      /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(host)
+    );
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [first, second] = host.split(".").map(Number);
+    return localIPv4(first, second);
+  }
+  return (
+    !host.includes(".") ||
+    /\.(?:localhost|local|lan|internal|home\.arpa)$/.test(host)
+  );
+}
+
 function settleAddress(
   form: CustomConnectorForm,
   text: string,
@@ -990,10 +1037,11 @@ function settleAddress(
       target: { kind: "service", catalogueId: service, url },
       warnings: [...next.warnings, ...unusedLines(next)],
     };
+  const ready = { ...next, errors: {}, boxOffer: null };
+  if (isLocalAddress(url))
+    return openAddress(ready, url, { kind: "local" }, null);
   return {
-    ...next,
-    errors: {},
-    boxOffer: null,
+    ...ready,
     target: {
       kind: "web",
       url,
@@ -1147,22 +1195,31 @@ export function addressChecked(
     signIn === null
       ? { kind: "failed" }
       : { kind: "answered", signIn, tools: answer?.tools ?? null };
+  return openAddress(form, url, check, answer?.name ?? null);
+}
+
+function openAddress(
+  form: CustomConnectorForm,
+  url: string,
+  check: AddressCheck,
+  name: string | null,
+): CustomConnectorForm {
   // A key that came first is now for the site that answered.
-  const site = signIn === null ? null : siteOf(url);
+  const site = check.kind === "answered" ? siteOf(url) : null;
   return {
     ...form,
     keySite: form.keySite ?? site,
     headerSite: form.headerSite ?? site,
     target: { kind: "web", url, check, open: true },
     signIn: form.signInChosen ? form.signIn : detectedSignIn(form, check),
-    name: form.nameTyped ? form.name : (answer?.name ?? nameFromAddress(url)),
+    name: form.nameTyped ? form.name : (name ?? nameFromAddress(url)),
   };
 }
 
 export function checkAddressAgain(
   form: CustomConnectorForm,
 ): CustomConnectorForm {
-  return form.target?.kind === "web"
+  return form.target?.kind === "web" && form.target.check.kind !== "local"
     ? changed(form, {
         target: { ...form.target, check: { kind: "checking" } },
       })
@@ -1661,6 +1718,13 @@ export function trialAnswered(
   };
 }
 
+/** Somebody else changed the connector since the form saw it. */
+export function connectorChanged(
+  form: CustomConnectorForm,
+): CustomConnectorForm {
+  return { ...form, formError: "This connector changed. Reopen it to edit." };
+}
+
 /** Authn refused the save. `secretName` names the picked secret, if any. */
 export function saveRefused(
   form: CustomConnectorForm,
@@ -1679,11 +1743,7 @@ export function saveRefused(
         formError: "You can’t change connectors here any more",
       };
     case "revision_conflict":
-      if (editing)
-        return {
-          ...form,
-          formError: "This connector changed. Reopen it to edit.",
-        };
+      if (editing) return connectorChanged(form);
       break;
     case "connector_connected": {
       const moved =
@@ -1720,6 +1780,16 @@ export function saveRefused(
   return {
     ...form,
     formError: `Couldn’t ${editing ? "save" : "add"} this connector. Try again.`,
+  };
+}
+
+/** The command was saved, and a computer could not start it. */
+export function commandNotStarted(
+  form: CustomConnectorForm,
+): CustomConnectorForm {
+  return {
+    ...form,
+    formError: "Couldn’t start this command. Check it and try again.",
   };
 }
 

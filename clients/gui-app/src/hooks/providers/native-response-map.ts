@@ -1,5 +1,4 @@
 import type {
-  NativeAuthResult,
   NativeListResultV1016,
   NativeMutationResultV15,
   ProviderMcpServer,
@@ -26,18 +25,17 @@ export type ProvidersNativeMutateWireResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.nativeMutate"
 >;
-export type ProvidersMcpAuthWireResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "providers.mcpAuth"
->;
-
 /** Cached list shapes for tab consumers. */
 export type McpListData = {
+  /** A host predating native MCP lists answered providers.list without one. */
+  readonly missingNativeList?: true;
   readonly servers: readonly ProviderMcpServer[];
   readonly notices: readonly ProviderMcpNotice[];
   readonly coverage: ProviderMcpCoverage | null;
   /** A failed full-list refresh retained when other responses update rows. */
   readonly refreshError: HostRpcError | null;
+  /** The servers that were asked and answered after that failed refresh. */
+  readonly answeredSince?: readonly string[];
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
 export type SkillsListData = {
@@ -64,9 +62,6 @@ export type SkillsListMutateData = {
 
 /** Inspect does not rewrite the listed set; create/import/remove do. */
 export type SkillsMutateData = SkillsInspectData | SkillsListMutateData;
-
-/** External auth result shape (unwraps `providers.mcpAuth`'s result). */
-export type McpAuthData = { readonly result: NativeAuthResult };
 
 export class ProviderNativeRpcError extends HostRpcError {
   readonly nativeCode: ProviderNativeMutateErrorCode;
@@ -132,7 +127,9 @@ export function mapProvidersListToMcpServers(args: {
 }): McpListData {
   const native = args.response.native;
   throwIfNativeError(native, "providers.list");
-  if (native === null || native.kind !== "mcp") {
+  if (native === null)
+    return { ...completeMcpList([], [], null), missingNativeList: true };
+  if (native.kind !== "mcp") {
     return completeMcpList([], [], null);
   }
   return completeMcpList(
@@ -270,20 +267,6 @@ export function mapNativeMutateToSkillsMutate(args: {
     });
   }
   return { kind: "skills", skills: result.skills };
-}
-
-export function mapMcpAuthResponse(args: {
-  readonly response: ProvidersMcpAuthWireResponse;
-}): McpAuthData {
-  const result = args.response.result;
-  if (result.kind === "error") {
-    throw new ProviderNativeRpcError({
-      code: result.code,
-      detail: result.detail,
-      method: "providers.mcpAuth",
-    });
-  }
-  return { result };
 }
 
 /**

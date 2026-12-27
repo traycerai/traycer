@@ -294,6 +294,7 @@
   border-left: 1px solid;
   border-right: 1px solid;
   word-break: normal;
+  user-select: none;
   pointer-events: none;
 }
 

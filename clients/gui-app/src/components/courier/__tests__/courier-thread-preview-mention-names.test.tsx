@@ -1,13 +1,22 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import {
   chatProjection,
   coolAllEpics,
+  rowAhead,
   warmEpic,
+  warmEpicAhead,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import {
   __getOpenEpicRegistryForTests,
@@ -76,6 +85,19 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   useAuthStore.setState({ profile: null });
+});
+
+it("names a mentioned chat that came ahead of the task's list as that will name it", () => {
+  const { listed } = warmEpicAhead(EPIC_ID, [
+    rowAhead(HELPER_ID, { title: "Release helper" }),
+  ]);
+  const text = `ask @chat:${EPIC_ID}/${HELPER_ID} please`;
+  const { result } = renderHook(() => useMentionNamesInText(text, "dropped"));
+  const before = result.current;
+  expect(before).toContain("Release helper");
+
+  listed();
+  expect(result.current).toBe(before);
 });
 
 describe("a thread chip's newest-message preview", () => {

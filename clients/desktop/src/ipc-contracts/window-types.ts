@@ -398,6 +398,7 @@ export type MenuCommandId =
   | "app.about"
   | "app.aboutDetails"
   | "app.reportIssue"
+  | "app.whatsNew"
   | "app.quit"
   | "host.restart"
   | "host.installUpdate"

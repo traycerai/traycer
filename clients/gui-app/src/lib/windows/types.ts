@@ -352,6 +352,7 @@ export type DesktopMenuCommandId =
   | "app.about"
   | "app.aboutDetails"
   | "app.reportIssue"
+  | "app.whatsNew"
   | "app.quit"
   | "host.restart"
   | "host.installUpdate"
@@ -1061,22 +1062,7 @@ export interface DesktopPowerBridge {
   setSleepBlocked(blocked: boolean): Promise<void>;
 }
 
-export interface LaunchPanel {
-  readonly strip: {
-    readonly side: "left" | "right";
-    readonly width: number;
-  } | null;
-  readonly width: number;
-  readonly side: "left" | "right";
-  readonly folded: boolean;
-}
-
 export interface DesktopWindowsBridge {
-  readonly launchPanel?: LaunchPanel | null;
-  readonly reportLaunchPanel?: (
-    admission: number,
-    panel: LaunchPanel | null,
-  ) => Promise<void>;
   readonly windowId: string;
   list(): Promise<readonly DesktopWindowSummary[]>;
   onChange(handler: (windows: readonly DesktopWindowSummary[]) => void): {

@@ -18,6 +18,7 @@ import type {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSearchArtifacts } from "@/hooks/epic/use-epic-search-artifacts-query";
+import { useIndexAuthorityEpoch } from "@/hooks/epic/use-drawn-index-answer";
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import {
@@ -25,7 +26,7 @@ import {
   isMarkdownArtifactKind,
 } from "@/lib/artifacts/node-display";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactTypeFilter } from "@/stores/epics/left-panel-store";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -71,6 +72,7 @@ export function useArtifactSearchResults(args: {
     client,
     hostId: activeHostId,
     scopeSignature,
+    askedUnder,
   } = useArtifactSearchScope(epicId, kinds.length > 0);
 
   const searchActive = debouncedQuery.trim().length > 0;
@@ -91,7 +93,10 @@ export function useArtifactSearchResults(args: {
   const kindFilter =
     kinds.length === 0
       ? null
-      : { kinds: wireKinds, cacheKeyIdentity: [scopeSignature, version] };
+      : {
+          kinds: wireKinds,
+          cacheKeyIdentity: [scopeSignature, version, askedUnder],
+        };
   const selectionUnsupported =
     kindFilter !== null && (version === false || wireKinds.length === 0);
   const query = useEpicSearchArtifacts({
@@ -153,8 +158,9 @@ function describePartialSearch(
 }
 
 /**
- * Keep the last success across text edits in the same scope. A kind,
- * negotiated version, or authority change cannot retain that answer.
+ * Keep the last success across text edits in the same scope, and while the
+ * task's index is held. A kind, negotiated version, or authority change
+ * cannot retain that answer.
  */
 function useRetainedArtifactSearchResponse({
   retentionKey,
@@ -186,8 +192,9 @@ function useRetainedArtifactSearchResponse({
 function useArtifactSearchScope(epicId: string, filtered: boolean) {
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
-  const session = useArtifactIndexSession();
-  const confirmation = useEpicIndexConfirmation(session);
+  const displaySession = useArtifactIndexDisplaySession();
+  const authorityEpoch = useIndexAuthorityEpoch(displaySession);
+  const confirmation = useEpicIndexConfirmation(displaySession);
   const { requestContextUserId } = useReactiveHostReadiness(client);
   const viewId = useId();
   const binding = useMemo(
@@ -195,11 +202,18 @@ function useArtifactSearchScope(epicId: string, filtered: boolean) {
       epicId,
       client,
       hostId,
-      session,
-      confirmation,
+      displaySession,
+      authorityEpoch,
       requestContextUserId,
     }),
-    [epicId, client, hostId, session, confirmation, requestContextUserId],
+    [
+      epicId,
+      client,
+      hostId,
+      displaySession,
+      authorityEpoch,
+      requestContextUserId,
+    ],
   );
   const [scope, setScope] = useState({ binding, revision: 0 });
   const current =
@@ -207,9 +221,16 @@ function useArtifactSearchScope(epicId: string, filtered: boolean) {
       ? scope
       : { binding, revision: scope.revision + 1 };
   if (current !== scope) setScope(current);
+  // A hold has no confirmation of its own: it asks nothing afresh, and the
+  // index asks once more when it stands again.
+  const [lastConfirmation, setLastConfirmation] = useState(confirmation);
+  if (confirmation !== null && confirmation !== lastConfirmation) {
+    setLastConfirmation(confirmation);
+  }
   return {
     client,
     hostId,
+    askedUnder: confirmation ?? lastConfirmation,
     scopeSignature: filtered
       ? `${viewId}:${current.revision}`
       : JSON.stringify([epicId, hostId]),

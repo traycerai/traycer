@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
@@ -83,6 +84,7 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
@@ -157,16 +159,21 @@ function OpenTaskCard(props: {
   readonly task: TaskCardTask;
   readonly handle: OpenEpicStoreHandle;
 }): ReactNode {
-  const chats = useStore(props.handle.store, (state) => state.chats);
+  const chats = useStore(
+    props.handle.store,
+    (state) => taskAsDrawn(state).chats,
+  );
   const migrationResult = useStore(
     props.handle.store,
     (state) => state.chatMigration.result,
   );
-  const census = useStore(props.handle.store, taskChatCensus);
+  const census = useStore(props.handle.store, (state) =>
+    taskChatCensus(taskAsDrawn(state)),
+  );
   // An empty store is not an empty task until the bot list has answered.
   const listAnswered = useStore(
     props.handle.store,
-    (state) => state.chatRecordListAuthoritative,
+    (state) => taskAsDrawn(state).chatRecordListAuthoritative,
   );
   const listFailed = useStore(
     props.handle.store,
@@ -178,7 +185,7 @@ function OpenTaskCard(props: {
     useHostMethodSupport(props.handle.hostId, "epic.listChatRecords") === false;
   const starters = useStore(
     props.handle.store,
-    (state) => state.chatRecordStarters,
+    (state) => taskAsDrawn(state).chatRecordStarters,
   );
   const rows = useMemo(() => {
     const list: TaskChatRow[] = [];
@@ -440,7 +447,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   ).length;
   const addBot = useAddBotAction(task.id);
   const assistantTask = useIsAssistantTask(task.id);
-  const botsReachable = useTaskPanelViewReachable("bots");
+  const drawerUnavailable = useTaskDrawerUnavailable(task.id, task.tabId);
+  const botsReachable = useTaskPanelViewReachable("bots") && !drawerUnavailable;
   const openPanel = (): void => {
     task.onOpen();
     showTaskPanel(task.id, "bots", null);

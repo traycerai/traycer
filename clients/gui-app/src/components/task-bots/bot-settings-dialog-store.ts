@@ -317,15 +317,15 @@ export function openBotTab(
 }
 
 export function openBotTriggers(
-  taskId: string,
-  botChatId: string,
+  bot: ConnectorBotKey,
   opener: HTMLElement,
   on: TriggersOpening | null,
 ): void {
   if (heldByAnother()) return;
   openBotView({
-    taskId,
-    botChatId,
+    taskId: bot.taskId,
+    botChatId: bot.botChatId,
+    botOwnerKey: bot.botOwnerKey,
     view: "settings",
     initialTab: "triggers",
     triggersOn: on,
@@ -410,15 +410,15 @@ export function settleBotTeamsList(): void {
 
 /** Opens Triggers at one webhook, at its recent requests, or adding one. */
 export function openBotWebhook(
-  taskId: string,
-  botChatId: string,
+  bot: ConnectorBotKey,
   webhook: BotWebhookOpening,
   opener: HTMLElement | null,
 ): void {
   if (heldByAnother()) return;
   openBotView({
-    taskId,
-    botChatId,
+    taskId: bot.taskId,
+    botChatId: bot.botChatId,
+    botOwnerKey: bot.botOwnerKey,
     view: "settings",
     initialTab: "triggers",
     webhook,

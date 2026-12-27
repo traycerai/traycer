@@ -50,6 +50,17 @@ describe("foldOutsideExchanges: one exchange", () => {
     turn("t1", DAY_ONE + 1, [words("answer", DAY_ONE + 1, "ask")]),
   ];
 
+  it("keeps a part with its turn's only exchange when its segments are missing", () => {
+    const drawn = draw(messages, ["ask"], (rows) =>
+      rows.map((row) =>
+        row.kind === "hydrated" && row.model.role === "assistant"
+          ? { ...row, part: { index: 1, count: 2 } }
+          : row,
+      ),
+    );
+    expect(shape(drawn.rows)).toEqual([`ask (${ONE})`, "assistant:t1#1 end"]);
+  });
+
   it("closes a finished one into a divider over the message and the answer", () => {
     const drawn = draw(messages, [], asListed);
 
@@ -1054,6 +1065,10 @@ describe("foldOutsideExchanges: a day of issues", () => {
   it.each([
     { folds: "all closed", open: [] },
     { folds: "the second opened", open: ["issue-2"] },
+    {
+      folds: "two open folds splitting one turn",
+      open: ["issue-2", "issue-3"],
+    },
   ])("counts every unread answer once, $folds", ({ open }) => {
     const drawn = draw(BUSY_DAY, open, asListed);
 

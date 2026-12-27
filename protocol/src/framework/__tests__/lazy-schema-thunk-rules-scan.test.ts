@@ -152,7 +152,7 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
-    "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    "parse-runs-callbacks placeLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
     {
       count: 1,
       reason:
@@ -512,6 +512,62 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 1,
       reason:
         "`match[4]` is the extension the regex captured, a string, and `.toLowerCase()` returns a new string",
+    },
+  ],
+  [
+    "method-on-non-schema parseUrl.get (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "parseUrl returns a fresh URL or null; `.get` only reads its query, in the naming URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema parseUrl.split (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "parseUrl returns a fresh URL or null; `.split` returns a fresh array from the scope it holds, in the naming URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.get (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 5,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.get` only reads it, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.getAll (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 2,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.getAll` returns a fresh array, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.has (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.has` only reads it, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.split (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.split` returns a fresh array from its scope string, so sorting it changes nothing else, in the authorize URL's refine callback, at parse time",
+    },
+  ],
+  [
+    "method-on-unknown-provenance params.trim (protocol/src/environment/connector-linear-app.ts)",
+    {
+      count: 1,
+      reason:
+        "params is the query of the fresh URL that parseUrl builds for the value; `.trim` returns a new string from one of its values, in the authorize URL's refine callback, at parse time",
     },
   ],
 ]);
@@ -1619,8 +1675,8 @@ describe("allow-list premises", () => {
         name: "rowReaderSchema",
       },
       {
-        file: "protocol/src/persistence/epic/outside-conversation.ts",
-        name: "listeningLevelSchema",
+        file: "protocol/src/environment/connector-places.ts",
+        name: "placeLevelSchema",
       },
       {
         file: "protocol/src/environment/connector-bot-settings.ts",

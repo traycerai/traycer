@@ -1,6 +1,5 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { contentHasInput } from "@/lib/composer/composer-content";
+import { appendBlocks, contentHasInput } from "@/lib/composer/composer-blocks";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 
@@ -14,7 +13,7 @@ const INLINE_LEAF_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /** How many editor positions `node` spans; an empty block spans two. */
-function editorNodeSize(node: JsonContent): number {
+export function editorNodeSize(node: JsonContent): number {
   if (node.type === "text") return (node.text ?? "").length;
   if (node.type !== undefined && INLINE_LEAF_TYPES.has(node.type)) return 1;
   return (node.content ?? []).reduce(

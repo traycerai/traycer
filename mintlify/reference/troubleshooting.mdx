@@ -59,33 +59,6 @@ In Kaspersky, add `Traycer.exe` as a trusted application with **Do not monitor a
 
 Kaspersky then stops checking what Traycer does on your computer. If the window is still black, remove `Traycer.exe` from the trusted applications again.
 
-## Missing Home Activity
-
-**Some activity may be missing** on the **Home** tab means Home can't see every running Task right now. When only some of your machines are affected, the notice sits under that machine's heading.
-
-A line under the notice names each affected machine and why, worst first:
-
-| Line | What it means |
-|---|---|
-| Lost connection to _host_. Its tasks aren't shown. | This app's connection to that host is down, so that host's Tasks are left out until it reconnects. |
-| Reconnecting to _host_… | That connection is coming back. |
-| _host_ isn't connected to Traycer, so tasks from your other machines may be missing. | That host's own Tasks still show. Activity from your other machines reaches Home through the host's link to Traycer, and that link is down. |
-| _host_ is reconnecting to Traycer, so tasks from your other machines may be missing. | The same, while the link comes back. |
-
-When no machine has reported yet, the line is about your sign-in instead:
-
-| Line | What to do |
-|---|---|
-| You're signed out, so running tasks can't be loaded. | Sign in. See [Sign In](/account/sign-in). |
-| Signing in… | Wait. |
-| Can't reach Traycer to confirm your sign-in, so running tasks may not load until it can. | Check your connection. Running Tasks load once Traycer can be reached. |
-| Your session has expired. Sign in again to see running tasks. | Sign in again. |
-| This account is no longer available, so running tasks can't be loaded. | Sign in with another account. |
-| This window's session was ended from another window, so running tasks can't be loaded here. | Sign in again in this window. |
-| Connecting to your machines… | Wait. |
-
-A Task missing from Home hasn't been deleted. To check a machine, see its [status](#host-status). To find a Task, use [History](/concepts/history).
-
 ## Updates
 
 **App updates.** When a new version of Traycer is available, a download button appears in the header. See [Updates](/install#updates).
@@ -276,7 +249,7 @@ Traycer keeps trusting its normal certificates. Traycer, and the agents it runs,
 
 ## App Menus
 
-**Help menu:** **Documentation**, **Release Notes**, **Report Issue**, **Open Logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
+**Help menu:** **Documentation**, **What's New**, **Release Notes**, **Report Issue**, **Open Logs**, **Restart Host**, **Check for Updates** and **About Traycer**.
 
 **Tray menu:** **Open Traycer**, your recent Tasks, **Settings…**, **Update to &lt;version&gt;** (when a host update is available), **Check for Updates**, **Restart Host**, **Open Logs**, your account with **Sign In** or **Sign Out**, and **Quit Traycer**.
 

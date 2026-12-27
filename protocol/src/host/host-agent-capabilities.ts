@@ -22,7 +22,10 @@
  * for a future copy verb that moves bytes host-to-host without the agent
  * ever holding them. Do not reintroduce a byte-carrying file RPC.
  */
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { agentModeSchema } from "@traycer/protocol/common/schemas";
 import {
   chatKindSchema,
@@ -242,7 +245,7 @@ export type HostFileCopyManifestSummary = z.infer<
  * impossible to report through one unary status response. The object refine
  * enforces that each count equals its sample length plus omitted remainder.
  */
-export const hostFileCopyManifestSchema = lazySchema(() =>
+export const hostFileCopyManifestV10Schema = lazySchema(() =>
   z
     .object({
       summary: hostFileCopyManifestSummarySchema,
@@ -282,15 +285,57 @@ export const hostFileCopyManifestSchema = lazySchema(() =>
       }
     }),
 );
+
+export const hostFileCopyLinkWarningSchema = lazySchema(() =>
+  z.object({
+    relativePath: z.string().max(HOST_FILE_COPY_MANIFEST_PATH_MAX_LENGTH),
+    reason: z.enum(["ambiguous-target", "unknown-link-type"]),
+  }),
+);
+export type HostFileCopyLinkWarning = z.infer<
+  typeof hostFileCopyLinkWarningSchema
+>;
+
+/** One created link can have both warnings. Coverage distinguishes a legacy
+ * receipt from a copy that checked every link and reported no warnings. */
+export const hostFileCopyManifestSchema = lazySchema(() =>
+  hostFileCopyManifestV10Schema
+    .safeExtend({
+      linkWarningCoverage: z.enum(["reported", "unavailable"]),
+      linkWarningCount: z.number().int().nonnegative(),
+      linkWarnings: z
+        .array(hostFileCopyLinkWarningSchema)
+        .max(HOST_FILE_COPY_MANIFEST_ITEM_LIMIT),
+      linkWarningsOmitted: z.number().int().nonnegative(),
+    })
+    .superRefine((manifest, ctx) => {
+      if (
+        manifest.linkWarningCount !==
+        manifest.linkWarnings.length + manifest.linkWarningsOmitted
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["linkWarningCount"],
+          message:
+            "linkWarningCount must equal linkWarnings.length + linkWarningsOmitted",
+        });
+      }
+      if (
+        manifest.linkWarningCoverage === "unavailable" &&
+        manifest.linkWarningCount !== 0
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["linkWarningCoverage"],
+          message: "Unavailable coverage cannot report warnings",
+        });
+      }
+    }),
+);
 export type HostFileCopyManifest = z.infer<typeof hostFileCopyManifestSchema>;
 
 const hostFileCopyActiveStatusFields = {
   progress: hostFileCopyProgressSchema,
-} as const;
-
-const hostFileCopyTerminalStatusFields = {
-  ...hostFileCopyActiveStatusFields,
-  manifest: hostFileCopyManifestSchema,
 } as const;
 
 /**
@@ -319,8 +364,14 @@ const hostFileCopyNoFailureReasonField = {
  * v1 design keeps out of scope. Unlike a known terminal state, there is no
  * progress or manifest left to return for an unknown id.
  */
-export const hostFileCopyStatusResponseSchema = lazySchema(() =>
-  z.discriminatedUnion("state", [
+function fileCopyStatusResponse<Manifest extends z.ZodType>(
+  manifest: Manifest,
+) {
+  const hostFileCopyTerminalStatusFields = {
+    ...hostFileCopyActiveStatusFields,
+    manifest,
+  };
+  return z.discriminatedUnion("state", [
     z.object({
       state: z.literal("queued"),
       ...hostFileCopyActiveStatusFields,
@@ -350,7 +401,14 @@ export const hostFileCopyStatusResponseSchema = lazySchema(() =>
       state: z.literal("unknown-job"),
       ...hostFileCopyNoFailureReasonField,
     }),
-  ]),
+  ]);
+}
+
+export const hostFileCopyStatusResponseV10Schema = lazySchema(() =>
+  fileCopyStatusResponse(hostFileCopyManifestV10Schema),
+);
+export const hostFileCopyStatusResponseSchema = lazySchema(() =>
+  fileCopyStatusResponse(hostFileCopyManifestSchema),
 );
 export type HostFileCopyStatusResponse = z.infer<
   typeof hostFileCopyStatusResponseSchema
@@ -369,7 +427,36 @@ export const hostFileCopyStatusV10 = defineRpcContract({
   method: "host.fileCopy.status",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFileCopyStatusRequestSchema,
+  responseSchema: hostFileCopyStatusResponseV10Schema,
+});
+
+export const hostFileCopyStatusV11 = defineRpcContract({
+  method: "host.fileCopy.status",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostFileCopyStatusRequestSchema,
   responseSchema: hostFileCopyStatusResponseSchema,
+});
+
+export const hostFileCopyStatusUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostFileCopyStatusV10,
+  typeof hostFileCopyStatusV11
+>({
+  from: hostFileCopyStatusV10.schemaVersion,
+  to: hostFileCopyStatusV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => {
+    if (!("manifest" in response)) return response;
+    return {
+      ...response,
+      manifest: {
+        ...response.manifest,
+        linkWarningCoverage: "unavailable",
+        linkWarningCount: 0,
+        linkWarnings: [],
+        linkWarningsOmitted: 0,
+      },
+    };
+  },
 });
 
 export const hostFileCopyCancelRequestSchema = lazySchema(() =>
@@ -412,6 +499,15 @@ const hostFileTransferUnreadableOperationSchema = lazySchema(() =>
   hostFileCopyFailureOperationSchema.extract(["stat", "readlink", "readdir"]),
 );
 
+const hostFileTransferSymlinkV10Schema = lazySchema(() =>
+  z.object({
+    kind: z.literal("symlink"),
+    ...hostFileTransferEntryMetadataFields,
+    target: z.string(),
+    safety: z.enum(["safe", "unsafe"]),
+  }),
+);
+
 /**
  * The source walk computes symlink safety against the transferred tree's
  * boundary. `safety` is therefore an authoritative fact carried to the
@@ -419,8 +515,8 @@ const hostFileTransferUnreadableOperationSchema = lazySchema(() =>
  * absolute target or `..` resolution escaping the transferred tree (rsync
  * `--safe-links` semantics).
  */
-export const hostFileTransferEntrySchema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
+function fileTransferEntry<Link extends z.ZodObject>(symlink: Link) {
+  return z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("file"),
       ...hostFileTransferEntryMetadataFields,
@@ -430,12 +526,7 @@ export const hostFileTransferEntrySchema = lazySchema(() =>
       kind: z.literal("directory"),
       ...hostFileTransferEntryMetadataFields,
     }),
-    z.object({
-      kind: z.literal("symlink"),
-      ...hostFileTransferEntryMetadataFields,
-      target: z.string(),
-      safety: z.enum(["safe", "unsafe"]),
-    }),
+    symlink,
     /**
      * A source-authored per-entry failure keeps the page and later walk entries
      * usable. `message` is bounded because it reaches the agent through the
@@ -447,7 +538,47 @@ export const hostFileTransferEntrySchema = lazySchema(() =>
       operation: hostFileTransferUnreadableOperationSchema,
       message: z.string().max(HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH),
     }),
-  ]),
+  ]);
+}
+
+const hostFileTransferEntryV10Schema = lazySchema(() =>
+  fileTransferEntry(hostFileTransferSymlinkV10Schema),
+);
+
+export const hostFileTransferEntrySchema = lazySchema(() =>
+  fileTransferEntry(
+    hostFileTransferSymlinkV10Schema
+      .extend({
+        targetFormat: z.enum(["native-relative", "literal", "unknown"]),
+        nativeLinkType: z.enum(["file", "directory"]).optional(),
+      })
+      .superRefine((link, ctx) => {
+        if (link.targetFormat !== "native-relative") {
+          if (link.nativeLinkType !== undefined) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["nativeLinkType"],
+              message: "Only a native relative target can carry a link type",
+            });
+          }
+          return;
+        }
+        if (
+          link.safety !== "safe" ||
+          link.target.length === 0 ||
+          link.target.startsWith("/") ||
+          /^[a-zA-Z]:/.test(link.target) ||
+          link.target.includes("\\")
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["targetFormat"],
+            message:
+              "Native relative targets must be safe relative paths with forward slashes",
+          });
+        }
+      }),
+  ),
 );
 export type HostFileTransferEntry = z.infer<typeof hostFileTransferEntrySchema>;
 
@@ -468,12 +599,19 @@ export type HostFileTransferEnumerateRequest = z.infer<
   typeof hostFileTransferEnumerateRequestSchema
 >;
 
-export const hostFileTransferEnumerateResponseSchema = lazySchema(() =>
+const hostFileTransferEnumerateResponseV10Schema = lazySchema(() =>
   z.object({
+    entries: z
+      .array(hostFileTransferEntryV10Schema)
+      .max(HOST_FILE_TRANSFER_ENUMERATE_PAGE_SIZE),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+);
+export const hostFileTransferEnumerateResponseSchema = lazySchema(() =>
+  hostFileTransferEnumerateResponseV10Schema.extend({
     entries: z
       .array(hostFileTransferEntrySchema)
       .max(HOST_FILE_TRANSFER_ENUMERATE_PAGE_SIZE),
-    nextCursor: z.string().min(1).nullable(),
   }),
 );
 export type HostFileTransferEnumerateResponse = z.infer<
@@ -484,7 +622,31 @@ export const hostFileTransferEnumerateV10 = defineRpcContract({
   method: "host.fileTransfer.enumerate",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFileTransferEnumerateRequestSchema,
+  responseSchema: hostFileTransferEnumerateResponseV10Schema,
+});
+
+export const hostFileTransferEnumerateV11 = defineRpcContract({
+  method: "host.fileTransfer.enumerate",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostFileTransferEnumerateRequestSchema,
   responseSchema: hostFileTransferEnumerateResponseSchema,
+});
+
+export const hostFileTransferEnumerateUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostFileTransferEnumerateV10,
+  typeof hostFileTransferEnumerateV11
+>({
+  from: hostFileTransferEnumerateV10.schemaVersion,
+  to: hostFileTransferEnumerateV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    entries: response.entries.map((entry) =>
+      entry.kind === "symlink"
+        ? { ...entry, targetFormat: "unknown" as const }
+        : entry,
+    ),
+  }),
 });
 
 export const hostFileTransferOpenRequestSchema = lazySchema(() =>
@@ -571,8 +733,12 @@ export const hostFileTransferReadChunkV10 = defineRpcContract({
 export const HOST_FILE_TRANSFER_MAX_BATCH_READS = 64;
 export const HOST_FILE_TRANSFER_MAX_BATCH_BYTES = 256 * 1024;
 
-export const hostFileTransferReadRequestSchema = lazySchema(() =>
-  z.object({
+// Digests return one short checksum per range instead of the file bytes.
+// Bound the source work per call even when the file spans many lists.
+export const HOST_FILE_TRANSFER_MAX_DIGEST_BYTES = 4 * 1024 * 1024;
+
+function fileTransferRangeRequest(maxBytes: number) {
+  return z.object({
     epicId: z.string().min(1),
     sourcePath: z.string().min(1),
     reads: z
@@ -591,11 +757,14 @@ export const hostFileTransferReadRequestSchema = lazySchema(() =>
       .max(HOST_FILE_TRANSFER_MAX_BATCH_READS)
       .refine(
         (reads) =>
-          reads.reduce((total, read) => total + read.length, 0) <=
-          HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+          reads.reduce((total, read) => total + read.length, 0) <= maxBytes,
         { message: "Requested ranges exceed the batch byte limit" },
       ),
-  }),
+  });
+}
+
+export const hostFileTransferReadRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_BATCH_BYTES),
 );
 export type HostFileTransferReadRequest = z.infer<
   typeof hostFileTransferReadRequestSchema
@@ -637,6 +806,54 @@ export const hostFileTransferReadV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostFileTransferReadRequestSchema,
   responseSchema: hostFileTransferReadResponseSchema,
+});
+
+/**
+ * Digest up to 64 ranges of at most 256 KiB each, up to 4 MiB per call.
+ * Compare ordered range digests from independent passes before and after
+ * transfer with the same ranges of the received bytes under one file pin.
+ *
+ * A peer advertising host.fileTransfer.digest must also serve
+ * host.fileTransfer.read. Each data range must carry the same pin as
+ * both digest passes. A legacy open reply cannot establish that binding.
+ * Once digest is negotiated, never fall back to an unverified transfer.
+ */
+export const hostFileTransferDigestRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES),
+);
+export type HostFileTransferDigestRequest = z.infer<
+  typeof hostFileTransferDigestRequestSchema
+>;
+
+export const hostFileTransferDigestResponseSchema = lazySchema(() =>
+  z.object({
+    // One result per requested range in request order. A final range can
+    // be short. An offset at EOF hashes zero bytes, beyond EOF it fails.
+    results: z
+      .array(
+        z.discriminatedUnion("ok", [
+          z.object({
+            ok: z.literal(true),
+            sizeBytes: z.number().int().nonnegative(),
+            pin: z.string().min(1),
+            sha256: z.string().regex(/^[0-9a-f]{64}$/),
+          }),
+          z.object({ ok: z.literal(false) }),
+        ]),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS),
+  }),
+);
+export type HostFileTransferDigestResponse = z.infer<
+  typeof hostFileTransferDigestResponseSchema
+>;
+
+export const hostFileTransferDigestV10 = defineRpcContract({
+  method: "host.fileTransfer.digest",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFileTransferDigestRequestSchema,
+  responseSchema: hostFileTransferDigestResponseSchema,
 });
 
 export const hostFileTransferCloseRequestSchema = lazySchema(() =>

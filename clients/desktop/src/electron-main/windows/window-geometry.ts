@@ -1,7 +1,3 @@
-import {
-  parseLaunchPanel,
-  type LaunchPanel,
-} from "../../ipc-contracts/launch-panel";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { app } from "electron";
 import { readFileSync } from "node:fs";
@@ -27,7 +23,6 @@ export interface WindowGeometryBounds {
 }
 
 export interface WindowGeometryState {
-  readonly panels?: Readonly<Record<string, LaunchPanel>>;
   readonly bounds: WindowGeometryBounds | null;
   readonly maximized: boolean;
 }
@@ -54,14 +49,7 @@ export interface PersistedGeometryWindow extends WindowGeometrySource {
 
 export type WindowGeometryStore = JsonFileStore<WindowGeometryState>;
 
-export interface WindowPanels {
-  get(windowId: string): LaunchPanel | null;
-  set(windowId: string, panel: LaunchPanel | null): void;
-  clear(): void;
-}
-
 export interface WindowGeometryPersistence {
-  readonly panels: WindowPanels;
   install(
     window: PersistedGeometryWindow,
     onPersist: ((state: WindowGeometryState) => void) | null,
@@ -85,9 +73,8 @@ export function createWindowGeometryStore(): WindowGeometryStore {
 
 export function createWindowGeometryPersistence(
   store: WindowGeometryStore,
-  initial: WindowGeometryState,
 ): WindowGeometryPersistence {
-  return new CoalescingWindowGeometryPersistence(store, initial);
+  return new CoalescingWindowGeometryPersistence(store);
 }
 
 export function loadInitialWindowGeometrySync(): WindowGeometryState {
@@ -185,43 +172,9 @@ class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
   private debounceTimer: NodeJS.Timeout | null = null;
   private latestState: WindowGeometryState | null = null;
 
-  // Keep the current bounds independently of the pending write. A secondary
-  // window can report its panel before the primary has ever moved.
-  private current: WindowGeometryState;
-  private readonly hints: Map<string, LaunchPanel>;
-  constructor(store: WindowGeometryStore, initial: WindowGeometryState) {
+  constructor(store: WindowGeometryStore) {
     this.store = store;
-    this.current = initial;
-    this.hints = new Map(Object.entries(initial.panels ?? {}));
   }
-
-  readonly panels: WindowPanels = {
-    get: (id) => this.hints.get(id) ?? null,
-    set: (id, panel) => {
-      const previous = this.hints.get(id);
-      if (!panel) {
-        if (!this.hints.delete(id)) return;
-      } else {
-        if (
-          previous?.side === panel.side &&
-          previous.width === panel.width &&
-          previous.folded === panel.folded &&
-          previous.strip?.side === panel.strip?.side &&
-          previous.strip?.width === panel.strip?.width
-        )
-          return;
-        this.hints.set(id, panel);
-      }
-      this.latestState = this.current;
-      this.scheduleFlush();
-    },
-    clear: () => {
-      if (!this.hints.size) return;
-      this.hints.clear();
-      this.latestState = this.current;
-      this.scheduleFlush();
-    },
-  };
 
   install(
     window: PersistedGeometryWindow,
@@ -271,11 +224,7 @@ class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
     while (this.latestState !== null) {
       const state = this.latestState;
       this.latestState = null;
-      await this.store.save({
-        bounds: state.bounds,
-        maximized: state.maximized,
-        ...(this.hints.size ? { panels: Object.fromEntries(this.hints) } : {}),
-      });
+      await this.store.save(state);
     }
     await this.store.flush();
   }
@@ -288,7 +237,6 @@ class CoalescingWindowGeometryPersistence implements WindowGeometryPersistence {
       return null;
     }
     const state = readPersistableGeometry(window);
-    this.current = state;
     onPersist?.(state);
     return state;
   }
@@ -342,14 +290,7 @@ function parseWindowGeometryState(value: unknown): WindowGeometryState {
     return EMPTY_GEOMETRY_STATE;
   }
   const bounds = parseBounds(value.bounds);
-  const panels = Object.entries(
-    isRecord(value.panels) ? value.panels : {},
-  ).flatMap(([key, raw]) => {
-    const panel = parseLaunchPanel(raw);
-    return panel ? [[key, panel] as const] : [];
-  });
   return {
-    ...(panels.length ? { panels: Object.fromEntries(panels) } : {}),
     bounds,
     maximized: value.maximized === true,
   };

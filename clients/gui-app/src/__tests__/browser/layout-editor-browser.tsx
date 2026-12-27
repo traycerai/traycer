@@ -106,8 +106,6 @@ import { createPageQueryClient } from "./page-query-client";
  * the gap is stated by a person rather than discovered by a count.
  */
 const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
-  homeTab:
-    "the real Home item is drawn by the tab strip, which reads the tabs store and the router",
   tracyTab:
     "the real Tracy item is drawn by the tab strip, which reads the tabs store and the router",
   usageLimits:

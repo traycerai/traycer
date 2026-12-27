@@ -23,7 +23,7 @@ const SAMPLE_ITEM_ID = tabItemId(SAMPLE_REF);
 const HISTORY_REF: TabRef = { kind: "history", id: "history" };
 const HISTORY_ITEM_ID = tabItemId(HISTORY_REF);
 
-describe("S1 - the capture rides on the sample strip item", () => {
+describe("Sample workspace return selection", () => {
   function layoutWith(
     capture: string | null | undefined,
   ): PersistedTabStripLayout {
@@ -54,29 +54,21 @@ describe("S1 - the capture rides on the sample strip item", () => {
     };
   }
 
-  it("removing the active sample restores Home when the capture is null", () => {
-    expect(
-      withoutSampleWorkspace(layoutWith(null), true).activeItemId,
-    ).toBeNull();
-  });
-
   it("removing the active sample restores the captured item id", () => {
     expect(
-      withoutSampleWorkspace(layoutWith(HISTORY_ITEM_ID), true).activeItemId,
+      withoutSampleWorkspace(layoutWith(HISTORY_ITEM_ID)).activeItemId,
     ).toBe(HISTORY_ITEM_ID);
   });
 
   it("with no capture (legacy/hand-written) it falls back to ordinary neighbour selection without throwing", () => {
-    const stripped = withoutSampleWorkspace(layoutWith(undefined), true);
+    const stripped = withoutSampleWorkspace(layoutWith(undefined));
     expect(stripped.items.map((item) => item.id)).toEqual([HISTORY_ITEM_ID]);
     expect(stripped.activeItemId).toBe(HISTORY_ITEM_ID);
   });
 
   it("does not disturb the selection when the sample is not the active item", () => {
     const layout = { ...layoutWith(null), activeItemId: HISTORY_ITEM_ID };
-    expect(withoutSampleWorkspace(layout, true).activeItemId).toBe(
-      HISTORY_ITEM_ID,
-    );
+    expect(withoutSampleWorkspace(layout).activeItemId).toBe(HISTORY_ITEM_ID);
   });
 
   it("repairLayout preserves the capture, including null", () => {
@@ -88,60 +80,16 @@ describe("S1 - the capture rides on the sample strip item", () => {
       ).toBe(capture);
     }
   });
-});
-
-describe("S1 round 2 - pure reducer, Home unavailable", () => {
-  function layoutFor(capture: string | null): PersistedTabStripLayout {
-    return {
-      version: 2,
-      items: [
-        { kind: "tab", id: HISTORY_ITEM_ID, ref: HISTORY_REF },
-        {
-          kind: "tab",
-          id: SAMPLE_ITEM_ID,
-          ref: SAMPLE_REF,
-          sampleReturnItemId: capture,
-        },
-      ],
-      activeItemId: SAMPLE_ITEM_ID,
-      systemTabs: {
-        history: {
-          id: "history",
-          kind: "history",
-          name: "History",
-          lastPath: null,
-        },
-        settings: null,
-      },
-      activationHistory: [],
-    };
-  }
-
-  it("a Home capture with Home disabled falls back to the retained tab, not a dangling null", () => {
-    const stripped = withoutSampleWorkspace(layoutFor(null), false);
+  it("a null capture falls back to the retained tab, not a dangling null", () => {
+    const stripped = withoutSampleWorkspace(layoutWith(null));
 
     expect(stripped.items.map((item) => item.id)).toEqual([HISTORY_ITEM_ID]);
     expect(stripped.activeItemId).toBe(HISTORY_ITEM_ID);
   });
 
-  it("a Home capture with Home enabled still restores Home", () => {
-    expect(
-      withoutSampleWorkspace(layoutFor(null), true).activeItemId,
-    ).toBeNull();
-  });
-
-  it("a real-tab capture is honoured whether or not Home is enabled", () => {
-    for (const homeEnabled of [true, false]) {
-      expect(
-        withoutSampleWorkspace(layoutFor(HISTORY_ITEM_ID), homeEnabled)
-          .activeItemId,
-      ).toBe(HISTORY_ITEM_ID);
-    }
-  });
-
-  it("with nothing retained and Home disabled it leaves an empty, unselected window", () => {
+  it("with nothing retained it leaves an empty, unselected window", () => {
     const onlySample: PersistedTabStripLayout = {
-      ...layoutFor(null),
+      ...layoutWith(null),
       items: [
         {
           kind: "tab",
@@ -153,7 +101,7 @@ describe("S1 round 2 - pure reducer, Home unavailable", () => {
       systemTabs: { history: null, settings: null },
     };
 
-    const stripped = withoutSampleWorkspace(onlySample, false);
+    const stripped = withoutSampleWorkspace(onlySample);
 
     expect(stripped.items).toEqual([]);
     expect(stripped.activeItemId).toBeNull();

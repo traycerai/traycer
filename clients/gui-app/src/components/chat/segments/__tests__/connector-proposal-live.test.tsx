@@ -1,3 +1,9 @@
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
@@ -55,10 +61,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
 import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type {
+  ChatConnectorProposalRequest,
+  ChatConnectorProposalResponse,
+} from "@traycer/protocol/host/chat/connector-proposal";
+import * as hostErrorToast from "@/lib/host-error-toast";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -77,7 +92,11 @@ import {
   withHeldConnectorNotifications,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { slackServiceRow } from "@/components/settings/environment/__tests__/environment-connectors-plain-row-support";
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+  hostEntryFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
 import {
   createOwnEnvironmentAuthRuntime,
   jsonResponse,
@@ -89,7 +108,229 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 installLiveHarness();
 
+const LOST_JIRA = {
+  id: "77777777-7777-4777-8777-777777777777",
+  environmentId: ENVIRONMENT_ID,
+  provider: "jira",
+  vendorAccountId: "site-1",
+  vendorAccountLabel: "Acme",
+  botAddress: null,
+  status: "disconnected",
+  statusReason: "credential_revoked",
+};
+
+function mountFailedEnvironmentList(
+  path: "personal-directory" | "full-list",
+  peerBlockId: string | undefined,
+  runner: MockRunnerHost | undefined,
+) {
+  let failedReadsRemaining = 1;
+  let directoryReads = 0;
+  const setFocused = startEnvironmentListClock();
+  serveListed(CATALOGUE_ID, "disconnected");
+  serveDirectory(personalDirectory, (url, method) => {
+    if (url.pathname !== "/api/environments" || method !== "GET")
+      return undefined;
+    directoryReads += 1;
+    if (failedReadsRemaining === 0) return undefined;
+    failedReadsRemaining -= 1;
+    return jsonResponse(503, {});
+  });
+  useAuthStore.setState({ shareableTeams: [] });
+  const live = renderLive({
+    environmentResolver:
+      path === "full-list" ? environmentAnswer(PERSONAL_ID) : undefined,
+    connect: vi.fn<UnifiedConnectorConnect>(),
+    dismiss: vi.fn(),
+    transcriptHostId: WINDOW_HOST,
+    ...(runner === undefined ? {} : { runner }),
+    ...(peerBlockId === undefined ? {} : { peerBlockId }),
+    binding: placementBinding(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
+      ["environment.status"],
+    ),
+  });
+  return {
+    live,
+    setFocused,
+    directoryReads: () => directoryReads,
+    failNextRead: () => {
+      failedReadsRemaining += 1;
+    },
+  };
+}
+
+const reopenedConnector: ChatConnectorProposalResponse = {
+  kind: "proposal",
+  proposal: {
+    catalogueId: CATALOGUE_ID,
+    reason: "Use Slack for team updates.",
+    dismissed: false,
+  },
+};
+
+function mountDismissedConnector(
+  answer: (nth: number) => Promise<ChatConnectorProposalResponse>,
+) {
+  if (harness.runtime === null) throw new Error("auth runtime was not started");
+  const requests: ChatConnectorProposalRequest[] = [];
+  const built = buildEnvironmentClient({
+    hostId: HOST_ID,
+    handlers: {
+      "chat.connectorProposal": (request) => {
+        requests.push(request);
+        return answer(requests.length);
+      },
+    },
+  });
+  built.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.connectorProposal": { major: 1, minor: 2 },
+  });
+  const binding = {
+    ...harness.runtime.binding,
+    hostClient: built.spine,
+    hostId: null,
+  };
+  serveListed(CATALOGUE_ID, "disconnected");
+  const live = renderLive({
+    environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+    connect: vi.fn<UnifiedConnectorConnect>(),
+    dismiss: undefined,
+    dismissed: true,
+    transcriptHostId: HOST_ID,
+    binding,
+  });
+  return { live, binding, requests };
+}
+
 describe("ConnectorProposalLive", () => {
+  it("reopens the same dismissed connector on 1.2 and hides Ask again on 1.1", async () => {
+    const { live, binding, requests } = mountDismissedConnector(() =>
+      Promise.resolve(reopenedConnector),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests).toEqual([
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId: "block-1",
+        action: "reopen",
+      },
+    ]);
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+
+    live.reopenPrimary();
+    expect(screen.queryByText("Dismissed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+    const connectButton = await pressableConnect();
+    expect(connectButton).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    live.unmount();
+
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.connectorProposal": { major: 1, minor: 1 },
+    });
+    renderLive({
+      environmentResolver: undefined,
+      connect: undefined,
+      dismiss: undefined,
+      dismissed: true,
+      transcriptHostId: HOST_ID,
+      binding,
+    });
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("keeps Ask again disabled with its label and spinner during one reopen", async () => {
+    const firstAnswer = deferred<ChatConnectorProposalResponse>();
+    const { live, requests } = mountDismissedConnector(
+      () => firstAnswer.promise,
+    );
+    const askAgain = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+
+    act(() => {
+      fireEvent.click(askAgain);
+      fireEvent.click(askAgain);
+    });
+    expect(askAgain.disabled).toBe(true);
+    expect(askAgain.textContent).toContain("Ask again");
+    expect(within(askAgain).getByTestId("ask-again-pending")).toBeTruthy();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    firstAnswer.resolve(reopenedConnector);
+    await waitFor(() => expect(askAgain.disabled).toBe(false));
+    expect(requests).toHaveLength(1);
+    live.unmount();
+  });
+
+  it("allows another Ask again after a successful reopen is dismissed before the active row renders", async () => {
+    const { live, requests } = mountDismissedConnector(() =>
+      Promise.resolve(reopenedConnector),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(live.queryClient.isMutating()).toBe(0));
+    live.dismissPrimary();
+    const retry = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests.map(({ action }) => action)).toEqual(["reopen", "reopen"]);
+    live.unmount();
+  });
+
+  it("uses one host error toast for a rejected reopen and one retryable generic toast for an unsuccessful answer", async () => {
+    const hostToast = vi
+      .spyOn(hostErrorToast, "toastFromHostError")
+      .mockImplementation(() => undefined);
+    const genericToast = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      hostToast.mockRestore();
+      genericToast.mockRestore();
+    });
+    const { live, requests } = mountDismissedConnector((nth) => {
+      if (nth === 1) return Promise.reject(new Error("host refused reopen"));
+      if (nth === 2)
+        return Promise.resolve({ kind: "error", code: "session-unavailable" });
+      return Promise.resolve(reopenedConnector);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(hostToast).toHaveBeenCalledTimes(1));
+    expect(genericToast).not.toHaveBeenCalled();
+    const askAgain = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+    expect(askAgain.disabled).toBe(false);
+
+    fireEvent.click(askAgain);
+    await waitFor(() => expect(genericToast).toHaveBeenCalledTimes(1));
+    expect(hostToast).toHaveBeenCalledTimes(1);
+    expect(genericToast).toHaveBeenCalledWith("Couldn’t reopen this request");
+    expect(askAgain.disabled).toBe(false);
+
+    fireEvent.click(askAgain);
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests.map(({ action }) => action)).toEqual([
+      "reopen",
+      "reopen",
+      "reopen",
+    ]);
+    live.unmount();
+  });
+
   it("shows Slack with Dismiss when the resolver is unavailable", async () => {
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);
@@ -311,6 +552,100 @@ describe("ConnectorProposalLive", () => {
     expect(screen.queryAllByTestId("connector-proposal")).toHaveLength(1);
     expect(screen.queryByText("Webhook")).toBeNull();
   });
+
+  it.each([
+    ["no bot is in Jira", 0, { tools: "disconnected", events: null }, false],
+    ["a bot is", 1, { tools: "disconnected", events: null }, true],
+    [
+      "the shared connection lost its sign-in",
+      1,
+      { tools: "disconnected", events: "credential_revoked" },
+      false,
+    ],
+    [
+      "no tools are offered",
+      1,
+      { tools: null, events: "never-connected" },
+      false,
+    ],
+  ] as const)(
+    "says what Connect asks for when %s",
+    async (_when, count, { tools, events }, toolsAlone) => {
+      const { connectors } = listed("atlassian", "disconnected");
+      const lost = events === "credential_revoked";
+      harness.servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: connectors.map((row) => ({
+            ...row,
+            tools: tools === null ? null : row.tools,
+            events:
+              events === null
+                ? null
+                : { status: "disconnected", installs: lost ? [LOST_JIRA] : [] },
+            actionSnapshot: {
+              tools: null,
+              install: lost
+                ? {
+                    installKey: LOST_JIRA.id,
+                    ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+                    credentialRevision: 1,
+                  }
+                : null,
+            },
+            jiraBots: { count, siteUrls: [] },
+          })),
+        });
+      renderLive({
+        catalogueId: "atlassian",
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn(),
+        dismiss: vi.fn(),
+      });
+
+      const title = toolsAlone
+        ? "Connect tools for Atlassian (Jira, Confluence)"
+        : "Connect Atlassian (Jira, Confluence) to Personal";
+      expect(await screen.findByText(markedLine(title))).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ["isn't offered", null],
+    ["was never connected", { status: "disconnected", installs: [] }],
+  ])(
+    "keeps its title once Jira's tools are connected, when the shared connection %s",
+    async (_when, events) => {
+      let tools: "connected" | "disconnected" = "disconnected";
+      harness.servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: listed("atlassian", tools).connectors.map((row) => ({
+            ...row,
+            events,
+            jiraBots: { count: 1, siteUrls: [] },
+          })),
+        });
+      const live = renderLive({
+        catalogueId: "atlassian",
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn(),
+        dismiss: vi.fn(),
+      });
+      const title = markedLine(
+        "Connect tools for Atlassian (Jira, Confluence)",
+      );
+      expect(await screen.findByText(title)).toBeTruthy();
+
+      tools = "connected";
+      await act(() =>
+        live.queryClient.refetchQueries({ queryKey: scopeKey() }),
+      );
+
+      expect(await screen.findByText("Connected")).toBeTruthy();
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.queryByRole("button")).toBeNull();
+    },
+  );
 
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
@@ -1404,6 +1739,122 @@ describe("ConnectorProposalLive", () => {
       fireEvent.click(await pressableConnect());
       await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
       expect(connect.mock.calls[0][0].environmentId).toBe(PERSONAL_ID);
+    },
+  );
+
+  it.each(["personal-directory", "full-list"] as const)(
+    "shares the next %s read across open cards and stops on success",
+    async (path) => {
+      const fixture = mountFailedEnvironmentList(
+        path,
+        "connector-proposal-peer",
+        undefined,
+      );
+      await advanceEnvironmentTime(29_999);
+      expect(fixture.directoryReads()).toBe(1);
+      await advanceEnvironmentTime(1);
+      expect(fixture.directoryReads()).toBe(2);
+      await act(async () => {
+        await vi.waitFor(() => {
+          const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+            name: /^Connect/,
+          });
+          expect(buttons).toHaveLength(2);
+          expect(buttons.every((button) => !button.disabled)).toBe(true);
+        });
+      });
+      // Once placement is known the card also reads its environment name.
+      const readsWhenReady = fixture.directoryReads();
+      await advanceEnvironmentTime(60_000);
+      expect(fixture.directoryReads()).toBe(readsWhenReady);
+    },
+  );
+
+  it("stops retrying the environment list after services omit the catalogue id", async () => {
+    const fixture = mountFailedEnvironmentList(
+      "full-list",
+      undefined,
+      undefined,
+    );
+    await advanceEnvironmentTime(1_000);
+    expect(fixture.directoryReads()).toBe(1);
+    expect(screen.getByText("Slack")).toBeTruthy();
+    serveListed("sentry", "connected");
+    await act(async () => {
+      await fixture.live.queryClient.refetchQueries({
+        queryKey: connectorServicesScopeKey(PERSONAL_ID, VIEWER_ID),
+      });
+    });
+    await advanceEnvironmentTime(1_000);
+    expect(screen.queryByText("Slack")).toBeNull();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(1);
+  });
+
+  it("does not repeat a failed read in a hidden window", async () => {
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    try {
+      const fixture = mountFailedEnvironmentList(
+        "personal-directory",
+        undefined,
+        undefined,
+      );
+      await advanceEnvironmentTime(60_000);
+      expect(fixture.directoryReads()).toBe(1);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("stops after the last card leaves even if the second read failed", async () => {
+    const fixture = mountFailedEnvironmentList(
+      "personal-directory",
+      undefined,
+      undefined,
+    );
+    fixture.failNextRead();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(2);
+    fixture.live.unmount();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(2);
+  });
+
+  it.each([true, false])(
+    "reads a failed environment list on return to the window (focused on resume: %s)",
+    async (focused) => {
+      const runner = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.test/sign-in",
+        authnBaseUrl: "https://auth.traycer.test",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: false,
+        traycerCli: null,
+      });
+      const fixture = mountFailedEnvironmentList(
+        "full-list",
+        undefined,
+        runner,
+      );
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(1);
+      if (!focused) fixture.setFocused(false);
+      act(() =>
+        runner.emitSystemResumed({
+          backgroundedForMs: 1_000,
+          screenLocked: false,
+        }),
+      );
+      if (!focused) {
+        await advanceEnvironmentTime(30_000);
+        expect(fixture.directoryReads()).toBe(1);
+        fixture.setFocused(true);
+      }
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(2);
     },
   );
 

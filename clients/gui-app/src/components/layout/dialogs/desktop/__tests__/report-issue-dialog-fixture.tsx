@@ -231,10 +231,6 @@ function createBaseRunnerHost(): IRunnerHost {
     rebuildSandboxSetup: () => Promise.resolve({ kind: "route-missing" }),
     cancelSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
     useSandboxSetupBuild: () => Promise.resolve({ kind: "route-missing" }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
@@ -269,6 +265,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>

@@ -1,11 +1,24 @@
 import { describe, expect, it } from "vitest";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+  upgradeRequestToVersion,
+} from "@traycer/protocol/framework/index";
+import {
+  prepareRequestPayload,
+  decodeResponsePayload,
+} from "@traycer/protocol/host-transport/remote/rpc-codec";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { agentArchiveV10 } from "@traycer/protocol/host/agent/archive";
 import {
+  HOST_FILE_COPY_MANIFEST_ITEM_LIMIT,
   HOST_FILE_COPY_MANIFEST_PATH_MAX_LENGTH,
   HOST_FILE_TRANSFER_MAX_CHUNK_BASE64_CHARS,
   HOST_FILE_TRANSFER_MAX_CHUNK_BYTES,
+  HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+  HOST_FILE_TRANSFER_MAX_BATCH_READS,
+  HOST_FILE_TRANSFER_MAX_DIGEST_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
   hostAgentCreateFromRemoteSenderV13,
   hostFileCopyCancelV10,
@@ -14,10 +27,16 @@ import {
   hostFileCopySkippedUnsafeSymlinkSchema,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
+  hostFileCopyStatusV11,
   hostFileTransferCloseV10,
+  hostFileTransferDigestRequestSchema,
+  hostFileTransferDigestResponseSchema,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
+  hostFileTransferEnumerateV11,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
+  hostFileTransferReadRequestSchema,
   hostFileTransferReadV10,
   hostOneOffShellRunV10,
   hostResolveRepoPathsV10,
@@ -48,6 +67,7 @@ const NEW_METHODS = [
   hostFileCopyCancelV10.method,
   hostFileTransferEnumerateV10.method,
   hostFileTransferOpenV10.method,
+  hostFileTransferDigestV10.method,
   hostFileTransferReadChunkV10.method,
   hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
@@ -66,6 +86,244 @@ describe("host-agent capability contracts", () => {
       expect(entry).toBeDefined();
       expect(entry.degrade).toEqual({ kind: "unsupported" });
     }
+  });
+
+  describe("host.fileTransfer.digest@1.0", () => {
+    const source = { epicId: "epic-1", sourcePath: "/source" };
+    const range = { relativePath: "", offset: 0, length: 4 * 1024 };
+
+    it("uses the shared range fields and accepts a root-relative range", () => {
+      const request = { ...source, reads: [range] };
+      expect(hostFileTransferDigestRequestSchema.parse(request)).toEqual(
+        request,
+      );
+    });
+
+    it("caps digest work at 4 MiB while keeping each range capped at 256 KiB", () => {
+      expect(HOST_FILE_TRANSFER_MAX_BATCH_BYTES).toBe(256 * 1024);
+      expect(HOST_FILE_TRANSFER_MAX_BATCH_READS).toBe(64);
+      expect(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES).toBe(4 * 1024 * 1024);
+
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: Array.from({ length: 64 }, () => ({
+            ...range,
+            length: 64 * 1024,
+          })),
+        }).success,
+      ).toBe(true);
+      const fullRange = {
+        ...range,
+        length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+      };
+      const fullList = Array.from(
+        {
+          length:
+            HOST_FILE_TRANSFER_MAX_DIGEST_BYTES /
+            HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+        },
+        () => fullRange,
+      );
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: fullList,
+        }).success,
+      ).toBe(true);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [...fullList, { ...range, length: 1 }],
+        }).success,
+      ).toBe(false);
+
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: Array.from({ length: 65 }, () => range),
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("keeps ordinary reads capped at 256 KiB total", () => {
+      const readRange = { ...range, length: 4 * 1024 };
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: Array.from(
+            { length: HOST_FILE_TRANSFER_MAX_BATCH_READS },
+            () => readRange,
+          ),
+        }).success,
+      ).toBe(true);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: [
+            { ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES },
+            { ...range, length: 1 },
+          ],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("rejects empty authorization fields and invalid ranges", () => {
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          epicId: "",
+          reads: [range],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          sourcePath: "",
+          reads: [range],
+        }).success,
+      ).toBe(false);
+      for (const invalidRange of [
+        { ...range, offset: -1 },
+        { ...range, length: 0 },
+      ]) {
+        expect(
+          hostFileTransferDigestRequestSchema.safeParse({
+            ...source,
+            reads: [invalidRange],
+          }).success,
+        ).toBe(false);
+      }
+    });
+
+    it("preserves one ordered result for each range, including an empty failure result", () => {
+      const response = {
+        results: [
+          {
+            ok: true,
+            sizeBytes: 10,
+            pin: "file-version",
+            sha256: "a".repeat(64),
+          },
+          { ok: false },
+          {
+            ok: true,
+            sizeBytes: 0,
+            pin: "empty-file-version",
+            sha256: "b".repeat(64),
+          },
+        ],
+      };
+      expect(hostFileTransferDigestResponseSchema.parse(response)).toEqual(
+        response,
+      );
+      expect(
+        hostFileTransferDigestResponseSchema.parse({
+          results: [
+            { ok: false, operation: "read", message: "private detail" },
+          ],
+        }),
+      ).toEqual({ results: [{ ok: false }] });
+    });
+
+    it("rejects invalid success hashes and malformed digest results", () => {
+      const validResult = {
+        ok: true,
+        sizeBytes: Number.MAX_SAFE_INTEGER,
+        pin: "file-version",
+        sha256: "a".repeat(64),
+      };
+      for (const sha256 of [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+      ]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: [{ ...validResult, sha256 }],
+          }).success,
+        ).toBe(false);
+      }
+      for (const invalidSize of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: [{ ...validResult, sizeBytes: invalidSize }],
+          }).success,
+        ).toBe(false);
+      }
+      expect(
+        hostFileTransferDigestResponseSchema.safeParse({
+          results: [{ ...validResult, pin: "" }],
+        }).success,
+      ).toBe(false);
+      for (const count of [1, 64]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: Array.from({ length: count }, () => ({ ok: false })),
+          }).success,
+        ).toBe(true);
+      }
+      for (const results of [
+        [],
+        Array.from({ length: 65 }, () => ({ ok: false })),
+      ]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({ results }).success,
+        ).toBe(false);
+      }
+      expect(
+        hostFileTransferDigestResponseSchema.safeParse({
+          results: [{ ok: "true" }],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("registers a distinct unary 1.0 capability and preserves legacy transfer methods", () => {
+      const entry = hostRpcRegistry["host.fileTransfer.digest"];
+      expect(hostFileTransferDigestV10.method).toBe("host.fileTransfer.digest");
+      expect(hostFileTransferDigestV10.schemaVersion).toEqual({
+        major: 1,
+        minor: 0,
+      });
+      expect(entry.degrade).toEqual({ kind: "unsupported" });
+      expect(entry[1].latestMinor).toBe(0);
+      expect(entry[1].versions[0].contract).toBe(hostFileTransferDigestV10);
+      expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
+      expect(entry[1].downgradePathsFromLatest).toEqual({});
+      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(
+        hostFileTransferDigestV10.method,
+      );
+
+      const legacyContracts = [
+        ["host.fileTransfer.enumerate", hostFileTransferEnumerateV10],
+        ["host.fileTransfer.open", hostFileTransferOpenV10],
+        ["host.fileTransfer.read", hostFileTransferReadV10],
+        ["host.fileTransfer.readChunk", hostFileTransferReadChunkV10],
+        ["host.fileTransfer.close", hostFileTransferCloseV10],
+      ] as const;
+      for (const [method, contract] of legacyContracts) {
+        expect(hostRpcRegistry[method][1].versions[0].contract).toBe(contract);
+      }
+    });
   });
 
   it("parses a one-off shell result", () => {
@@ -422,6 +680,10 @@ describe("host-agent capability contracts", () => {
       failuresOmitted: 0,
       skippedUnsafeSymlinkCount: 0,
       skippedUnsafeSymlinks: [],
+      linkWarningCoverage: "reported",
+      linkWarningCount: 0,
+      linkWarnings: [],
+      linkWarningsOmitted: 0,
       skippedUnsafeSymlinksOmitted: 0,
     };
     expect(hostFileCopyManifestSchema.safeParse(consistent).success).toBe(true);
@@ -796,5 +1058,311 @@ describe("host-agent capability contracts", () => {
         });
       });
     });
+  });
+});
+
+describe("file copy link evidence across minor versions", () => {
+  const v10 = { major: 1, minor: 0 } as const;
+  const v11 = { major: 1, minor: 1 } as const;
+  const enumerate = hostRpcRegistry["host.fileTransfer.enumerate"];
+  const status = hostRpcRegistry["host.fileCopy.status"];
+  const link = {
+    kind: "symlink",
+    relativePath: "dir/link",
+    target: "../target",
+    mode: 0o777,
+    mtimeMs: 42,
+    safety: "safe",
+  };
+  const progress = { filesCompleted: 1, bytesTransferred: 3 };
+  const manifest = {
+    summary: {
+      filesCopied: 1,
+      directoriesCreated: 1,
+      symlinksCreated: 1,
+      bytesCopied: 3,
+      replacements: 0,
+      skippedExisting: 0,
+    },
+    failureCount: 0,
+    failures: [],
+    failuresOmitted: 0,
+    skippedUnsafeSymlinkCount: 0,
+    skippedUnsafeSymlinks: [],
+    skippedUnsafeSymlinksOmitted: 0,
+  };
+  const warning = {
+    relativePath: link.relativePath,
+    reason: "ambiguous-target",
+  };
+  const unavailable = {
+    linkWarningCoverage: "unavailable",
+    linkWarningCount: 0,
+    linkWarnings: [],
+    linkWarningsOmitted: 0,
+  };
+
+  it("keeps both 1.0 request shapes on either side of a 1.1 call", () => {
+    const page = {
+      epicId: "task",
+      sourcePath: "/tree",
+      exclude: ["tmp"],
+      cursor: "after-dir",
+    };
+    const job = { jobId: "copy" };
+    const { optionalManifest } = splitConnectionManifest(
+      hostRpcRegistry,
+      RELEASED_FLOOR_METHOD_NAMES,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const pageVersion = optionalManifest[hostFileTransferEnumerateV11.method];
+    const statusVersion = optionalManifest[hostFileCopyStatusV11.method];
+    expect(pageVersion).toMatchObject(v11);
+    expect(statusVersion).toMatchObject(v11);
+    expect(upgradeRequestToVersion(enumerate, v10, v11, page)).toEqual(page);
+    expect(upgradeRequestToVersion(status, v10, v11, job)).toEqual(job);
+    expect(
+      prepareRequestPayload(
+        enumerate,
+        pageVersion,
+        v10,
+        page,
+        "req",
+        hostFileTransferEnumerateV11.method,
+      ),
+    ).toEqual({
+      onWireVersion: v10,
+      onWirePayload: page,
+    });
+    expect(
+      prepareRequestPayload(
+        status,
+        statusVersion,
+        v10,
+        job,
+        "req",
+        hostFileCopyStatusV11.method,
+      ),
+    ).toEqual({
+      onWireVersion: v10,
+      onWirePayload: job,
+    });
+  });
+
+  it("keeps spelling, source verdict, modes and pagination when evidence is lost", () => {
+    const directory = {
+      kind: "directory",
+      relativePath: "dir",
+      mode: 0o700,
+      mtimeMs: 42,
+    };
+    const literal = { ...link, relativePath: "dir/literal", target: "a\\b" };
+    const skipped = {
+      ...link,
+      relativePath: "dir/out",
+      target: "..\\..\\outside",
+      safety: "unsafe",
+    };
+    const page = {
+      entries: [
+        directory,
+        {
+          ...link,
+          targetFormat: "native-relative",
+          nativeLinkType: "directory",
+        },
+        { ...literal, targetFormat: "literal" },
+        { ...skipped, targetFormat: "unknown" },
+      ],
+      nextCursor: "next",
+    };
+    const live = enumerate[1].versions[1].contract.responseSchema.parse(page);
+    expect(
+      decodeResponsePayload<unknown>(
+        enumerate,
+        v11,
+        v11,
+        live,
+        "req",
+        hostFileTransferEnumerateV11.method,
+      ),
+    ).toEqual(page);
+    const legacy = hostFileTransferEnumerateV10.responseSchema.parse(live);
+    expect(legacy).toEqual({
+      entries: [directory, link, literal, skipped],
+      nextCursor: "next",
+    });
+    const decoded = decodeResponsePayload<unknown>(
+      enumerate,
+      v11,
+      v10,
+      legacy,
+      "req",
+      hostFileTransferEnumerateV11.method,
+    );
+    expect(hostFileTransferEnumerateV11.responseSchema.parse(decoded)).toEqual({
+      entries: [
+        directory,
+        ...[link, literal, skipped].map((entry) => ({
+          ...entry,
+          targetFormat: "unknown",
+        })),
+      ],
+      nextCursor: "next",
+    });
+  });
+
+  it("accepts canonical file targets and refuses contradictory evidence", () => {
+    const native = {
+      ...link,
+      targetFormat: "native-relative",
+      nativeLinkType: "file",
+    };
+    const schema = hostFileTransferEnumerateV11.responseSchema;
+    const page = {
+      entries: [
+        native,
+        { ...link, targetFormat: "native-relative", target: ".././a//b" },
+      ],
+      nextCursor: null,
+    };
+    expect(schema.parse(page)).toEqual(page);
+    for (const entry of [
+      link,
+      { ...native, safety: "unsafe" },
+      { ...native, targetFormat: "literal" },
+      { ...native, targetFormat: "unknown" },
+      { ...native, nativeLinkType: "dir" },
+      ...[
+        "",
+        "/path",
+        "C:relative",
+        "d:/path",
+        "..\\target",
+        "\\\\host\\share",
+      ].map((target) => ({ ...native, target })),
+    ]) {
+      expect(
+        schema.safeParse({ entries: [entry], nextCursor: null }).success,
+      ).toBe(false);
+    }
+  });
+
+  it.each([
+    { state: "completed" },
+    { state: "cancelled" },
+    {
+      state: "failed",
+      reason: { operation: "enumerate", message: "source unavailable" },
+    },
+  ])(
+    "preserves $state with both warnings for one link and marks 1.0 coverage unavailable",
+    (terminal) => {
+      const result = {
+        ...terminal,
+        progress,
+        manifest: {
+          ...manifest,
+          linkWarningCoverage: "reported",
+          linkWarningCount: 2,
+          linkWarnings: [warning, { ...warning, reason: "unknown-link-type" }],
+          linkWarningsOmitted: 0,
+        },
+      };
+      const live = status[1].versions[1].contract.responseSchema.parse(result);
+      expect(
+        decodeResponsePayload<unknown>(
+          status,
+          v11,
+          v11,
+          live,
+          "req",
+          hostFileCopyStatusV11.method,
+        ),
+      ).toEqual(result);
+      const legacy = hostFileCopyStatusV10.responseSchema.parse(live);
+      expect(legacy).toEqual({ ...terminal, progress, manifest });
+      const decoded = decodeResponsePayload<unknown>(
+        status,
+        v11,
+        v10,
+        legacy,
+        "req",
+        hostFileCopyStatusV11.method,
+      );
+      expect(hostFileCopyStatusV11.responseSchema.parse(decoded)).toEqual({
+        ...terminal,
+        progress,
+        manifest: { ...manifest, ...unavailable },
+      });
+    },
+  );
+
+  it("adds no manifest until the job has a terminal result", () => {
+    for (const result of [
+      { state: "queued", progress },
+      { state: "running", progress },
+      { state: "unknown-job" },
+    ]) {
+      expect(
+        decodeResponsePayload<unknown>(
+          status,
+          v11,
+          v10,
+          result,
+          "req",
+          hostFileCopyStatusV11.method,
+        ),
+      ).toEqual(result);
+    }
+  });
+
+  it("requires a complete bounded sample with exact counts and honest coverage", () => {
+    const empty = {
+      ...manifest,
+      ...unavailable,
+      linkWarningCoverage: "reported",
+    };
+    expect(hostFileCopyManifestSchema.parse(empty)).toEqual(empty);
+    const sample = {
+      ...empty,
+      linkWarningCount: HOST_FILE_COPY_MANIFEST_ITEM_LIMIT + 1,
+      linkWarnings: Array.from(
+        { length: HOST_FILE_COPY_MANIFEST_ITEM_LIMIT },
+        () => warning,
+      ),
+      linkWarningsOmitted: 1,
+    };
+    expect(hostFileCopyManifestSchema.parse(sample)).toEqual(sample);
+    for (const invalid of [
+      manifest,
+      { ...manifest, linkWarnings: [] },
+      { ...sample, linkWarningCoverage: "unavailable" },
+      { ...sample, linkWarningsOmitted: 0 },
+      {
+        ...sample,
+        linkWarnings: [...sample.linkWarnings, warning],
+        linkWarningsOmitted: 0,
+      },
+      {
+        ...empty,
+        linkWarningCount: 1,
+        linkWarnings: [{ ...warning, reason: "other" }],
+      },
+      {
+        ...empty,
+        linkWarningCount: 1,
+        linkWarnings: [
+          {
+            ...warning,
+            relativePath: "a".repeat(
+              HOST_FILE_COPY_MANIFEST_PATH_MAX_LENGTH + 1,
+            ),
+          },
+        ],
+      },
+    ]) {
+      expect(hostFileCopyManifestSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 });

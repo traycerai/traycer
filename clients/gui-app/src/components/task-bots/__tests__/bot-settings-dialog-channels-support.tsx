@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -360,9 +361,6 @@ export function openDialogAtTab(
   openWindow(server, ownerId);
   // A bot with no key has no tabs: its window is the Profile fields alone.
   if (screen.queryByRole("tablist") === null) return;
-  // Pressing the tab already shown picks nothing, and the window would still
-  // choose its own once the reads answer: Profile is picked from another tab.
-  if (tab === "profile") pickTab("Channels");
   pickTab(
     { profile: "Profile", channels: "Channels", triggers: "Triggers" }[tab],
   );
@@ -393,8 +391,9 @@ export function openWindowWith(
   warmTask(ownerId);
   act(open);
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
-    wrapper: (props: { readonly children: ReactNode }) =>
-      withProviders(server, props.children),
+    wrapper: withRouter({
+      Wrapper: ({ children }) => withProviders(server, children),
+    }),
   });
 }
 

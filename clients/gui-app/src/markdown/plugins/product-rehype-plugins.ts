@@ -1,9 +1,13 @@
-import type { PluggableList } from "unified";
+import type { Pluggable, PluggableList } from "unified";
 import { rehypeBracketedHostLinks } from "./rehype-bracketed-host-links";
 import { rehypeCustomMermaid } from "./rehype-custom-mermaid";
 import { rehypeCustomWireframe } from "./rehype-custom-wireframe";
 import { rehypeTraycerAgentReferences } from "./rehype-traycer-agent-references";
-import { rehypeTraycerArtifactReferences } from "./rehype-traycer-artifact-references";
+import {
+  rehypeStreamingTailTraycerArtifactReferences,
+  rehypeTraycerArtifactReferences,
+  type StreamingTailCarry,
+} from "./rehype-traycer-artifact-references";
 import { rehypeTraycerChat } from "./rehype-traycer-chat";
 import { rehypeTraycerEpic } from "./rehype-traycer-epic";
 import { rehypeTraycerSpec } from "./rehype-traycer-spec";
@@ -39,3 +43,22 @@ export const AGENT_REFERENCE_REHYPE_PLUGINS: PluggableList = [
   rehypeTraycerArtifactReferences,
   rehypeTraycerAgentReferences,
 ];
+
+/**
+ * Replaces `rehypeTraycerArtifactReferences` with an instance carrying
+ * `tailCarry` for the single active streaming block; returns `plugins`
+ * unchanged when the artifact-reference plugin is not in `plugins`.
+ */
+export function withStreamingArtifactTailCarry(
+  plugins: PluggableList,
+  tailCarry: StreamingTailCarry,
+): PluggableList {
+  if (!plugins.includes(rehypeTraycerArtifactReferences)) {
+    return plugins;
+  }
+  return plugins.map((entry): Pluggable =>
+    entry === rehypeTraycerArtifactReferences
+      ? [rehypeStreamingTailTraycerArtifactReferences, { tailCarry }]
+      : entry,
+  );
+}

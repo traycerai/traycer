@@ -81,11 +81,7 @@ export function SavedPane(props: {
     scope?.tabId ?? "",
     pending && props.engaged,
   );
-  return pending ? (
-    <ChatWaitLine chat={selection} engaged={props.engaged} />
-  ) : (
-    <CanvasSkeleton />
-  );
+  return pending ? <ChatWaitLine /> : <CanvasSkeleton />;
 }
 
 const MergedContext = createContext<EpicCanvasState | null>(null);

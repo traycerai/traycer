@@ -128,7 +128,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
-import { compareAscending } from "@/lib/home-focus/focus-identity";
+import { compareAscending } from "@/lib/compare-ascending";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerDisplayName } from "@/lib/provider-ordering";
@@ -274,10 +274,18 @@ function OpenOnePlanMoveDialog(props: {
   useEffect(() => {
     if (!handoffLegacyMoveSheet) return;
     onClose();
-    useMoveSheetStore
-      .getState()
-      .openSheet({ hostId: request.hostId, hostName });
-  }, [handoffLegacyMoveSheet, hostName, onClose, request.hostId]);
+    useMoveSheetStore.getState().openSheet({
+      hostId: request.hostId,
+      hostName,
+      purpose: request.purpose,
+    });
+  }, [
+    handoffLegacyMoveSheet,
+    hostName,
+    onClose,
+    request.hostId,
+    request.purpose,
+  ]);
 
   if (handoffLegacyMoveSheet) return null;
 
@@ -306,6 +314,7 @@ function OpenOnePlanMoveDialog(props: {
         <MoveDestinationPicker
           hostName={hostName}
           from={request.from}
+          purpose={request.purpose}
           currentTeamId={currentTeamId}
           onSelect={(next) => pick(next)}
           onClose={onClose}
@@ -1255,7 +1264,9 @@ function PlannedRouteSession(props: {
   return (
     <>
       <OnePlanMoveReviewView
-        review={review}
+        review={
+          request.purpose ? { ...review, subtitle: request.purpose } : review
+        }
         destination={reviewDestination}
         staleNotice={staleNotice}
         confirmPending={confirmPending}

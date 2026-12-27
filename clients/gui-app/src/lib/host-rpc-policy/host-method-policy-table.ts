@@ -66,6 +66,7 @@ type HostMethodPollPolicy<Method extends keyof HostRpcRegistry & string> =
       readonly intervalMs: number;
       readonly requiresWindowAttention?: true;
     }
+  | { readonly kind: "after-error"; readonly intervalMs: number }
   | ErasedConditionPollPolicy<Method>;
 
 type HostMethodScheduling<Method extends keyof HostRpcRegistry & string> = {
@@ -1090,6 +1091,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.fileTransfer.digest": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "host.fileTransfer.read": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1386,8 +1392,25 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Deleting a chat permanently removes its collaboration record.
   "epic.deleteChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The same, with every chat under it.
+  "epic.deleteChatGroup": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Reparenting a chat changes document hierarchy.
   "epic.reparentChat": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Optional host capability, read-only: what a role change would do. Never
+  // polled: asked when a person opens the choice, and again after a reconnect.
+  "epic.previewChatRoleChange": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a chat's role writes chats. An undo follows its change by the
+  // undo id in the answer, not by this queue: requests with other parameters
+  // do not wait for each other.
+  "epic.changeChatRole": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
@@ -1506,6 +1529,22 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Closing the lesson of a migrated task saves that it was seen, and the tick.
+  "epic.closeMigrationLesson": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // One method reads the person's setting for the lesson and saves its tick.
+  "epic.migrationLessonSettings": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Optional host capability, read-only: the person's own chats on this
+  // computer while a task migrates. Never polled: asked once for each wait,
+  // and again after a reconnect or Retry.
+  "epic.listChatsDuringMigration": { ...LATEST_SCHEDULING, poll: null },
   // Granting access changes the epic's collaborator set.
   "epic.grantAccess": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.attachEnvironment": {
@@ -2974,21 +3013,12 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The account-wide chat auto-archive setting. Read on Settings mount, never
-  // polled: another device's save reaches this host's cache on its own
-  // 5-minute refresh, and a timer here would only wake the host for it.
-  "chatAutoArchive.get": { ...LATEST_SCHEDULING, poll: null },
-  // Last-write-wins on the server, ordered on the client by
-  // `chatAutoArchiveWriteScope` on `useChatAutoArchiveSetMutation`, exactly as
-  // `autoPolicy.set` above.
-  "chatAutoArchive.set": {
-    mode: "fifo",
-    joinResponseTimeoutMs: null,
-    poll: null,
+  // Some open cards have no Retry. Only those readers opt in, and a
+  // successful list needs no further reads on a timer.
+  "environment.list": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "after-error", intervalMs: 30 * SECOND_MS },
   },
-  // The user's team environments, cached by the host for the signed-in
-  // session; no GUI reads them yet.
-  "environment.list": { ...LATEST_SCHEDULING, poll: null },
   "environment.host.read": { ...LATEST_SCHEDULING, poll: null },
   // Marks drawn from a sheet follow the hash its list gives it.
   "environment.configuration.spriteSheets.list": {

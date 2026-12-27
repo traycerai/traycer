@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import type { CloudConfigurationTarget } from "@/components/settings/environment/configuration-source-boundary";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -75,6 +76,14 @@ afterEach(() => {
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
 
+/** Whether the "⋯" takes a press, and whether it shows progress. */
+export function menuProgress(more: HTMLElement) {
+  return {
+    held: more.getAttribute("aria-disabled") === "true",
+    spinner: more.querySelector(SPINNER) !== null,
+  };
+}
+
 /** The buttons of `scope` that show the pending spinner. */
 export function spinningButtons(scope: HTMLElement): HTMLElement[] {
   return within(scope)
@@ -105,10 +114,9 @@ export const DISCONNECTED_ACCOUNT = githubAccount(1, {
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
 /** A connection that failed because something changed under it. */
-export const CHANGED_WHILE_CONNECTING_LINE =
-  "The connector changed while you were connecting";
+export const CHANGED_WHILE_CONNECTING_LINE = "Couldn't connect GitHub.";
 export const OTHER_USER_LINE = "Different GitHub user";
-export const WAITING_LINE = "Waiting for GitHub"; // S11
+export const WAITING_LINE = "Finish connecting in your browser"; // S11
 /** The line of a Connect view; the list's rows say more. */
 export const FAILED_LINE = "Couldn't connect";
 /** A list row's line for a refusal it has no words for. */
@@ -412,7 +420,7 @@ export async function mountGithubReturns(
 
 export function renderPage(harness: TeamPageHarness): void {
   render(createElement(EnvironmentMcpServersPage), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
 }
 
@@ -487,8 +495,9 @@ export async function githubItem(): Promise<HTMLElement> {
 
 export function accountItem(github: HTMLElement, login: string): HTMLElement {
   const item = within(github)
-    .getAllByRole("listitem")
+    .queryAllByRole("listitem")
     .find((row) => row.textContent.includes(login));
+  if (item === undefined && github.textContent.includes(login)) return github;
   if (item === undefined) throw new Error(`No account row for ${login}.`);
   return item;
 }

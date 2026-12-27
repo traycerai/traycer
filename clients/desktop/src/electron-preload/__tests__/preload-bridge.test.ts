@@ -128,14 +128,12 @@ interface PreloadLocalHostSnapshot {
 }
 
 interface PreloadBridge {
-  readonly initialRoute: string | null;
   onLocalHostChange(
     handler: (snapshot: PreloadLocalHostSnapshot | null) => void,
   ): { dispose: () => void };
   readonly authnBaseUrl: string;
   readonly poolBaseUrl: string;
   readonly windows: {
-    readonly launchPanel: unknown;
     readonly windowId: string;
     list(): Promise<unknown>;
     requestFocus(windowId: string): Promise<void>;
@@ -189,6 +187,7 @@ interface PreloadBridge {
   revokeAllSessions(bearerToken: string): Promise<unknown>;
   requestStepUpChallenge(bearerToken: string): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
+  claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -342,41 +341,6 @@ describe("preload auth-callback replay", () => {
     fakeElectron.reset();
     vi.unstubAllGlobals();
   });
-
-  const panel = {
-    side: "left",
-    width: 326,
-    folded: false,
-    strip: { side: "right", width: 240 },
-  };
-  it.each([
-    [{ route: "/", panel }, "/", panel],
-    [{ route: "/home", panel: { ...panel, width: -1 } }, "/home", null],
-    [
-      { route: "/", panel: { ...panel, strip: { side: "left", width: -1 } } },
-      "/",
-      null,
-    ],
-    ["/settings", "/settings", null],
-  ] as const)(
-    "reads the launch geometry on the existing route call, preserving the route %j",
-    async (reply, route, hint) => {
-      const bridge = await loadPreload({
-        authnApiUrl: undefined,
-        desktopDev: undefined,
-        invokeFn: undefined,
-        sendSyncFn: (channel) =>
-          channel === RunnerHostSync.initialRoute ? reply : null,
-      });
-      expect(bridge.initialRoute).toBe(route);
-      expect(bridge.windows.launchPanel).toEqual(hint);
-      expect(
-        fakeElectron.syncCalls.filter(
-          (call) => call.channel === RunnerHostSync.initialRoute,
-        ),
-      ).toHaveLength(1);
-    },
-  );
 
   it("replays the cached browser-return signal to subscribers that arrive after the IPC event fired", async () => {
     const bridge = await loadPreload({
@@ -705,6 +669,7 @@ describe("preload new-capability wiring", () => {
     await bridge.revokeAllSessions("jwt");
     await bridge.requestStepUpChallenge("jwt");
     await bridge.verifyStepUpChallenge("jwt", "123456");
+    await bridge.claimWhatsNew("jwt", "2.0");
 
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.listUserSessions,
@@ -728,6 +693,11 @@ describe("preload new-capability wiring", () => {
       RunnerHostInvoke.verifyStepUpChallenge,
       "jwt",
       "123456",
+    );
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.claimWhatsNew,
+      "jwt",
+      "2.0",
     );
   });
 

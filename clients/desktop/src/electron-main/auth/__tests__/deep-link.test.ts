@@ -424,6 +424,36 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     ).toEqual([own]);
   });
 
+  it("routes a Discord new-bot callback to the app-link handler", async () => {
+    const mod = await import("../deep-link");
+    const handlers = {
+      authReturn: vi.fn(),
+      connectorReturn: vi.fn(),
+      connectorLink: vi.fn(),
+      appLink: vi.fn(),
+      webhook: vi.fn(),
+    };
+    mod.registerDeepLinkHandling(
+      handlers.authReturn,
+      handlers.connectorReturn,
+      handlers.connectorLink,
+      handlers.appLink,
+      handlers.webhook,
+    );
+
+    const search = new URLSearchParams({
+      newBot: "discord",
+      server: "Acme & Friends / Support",
+    });
+    fireOpenUrl(`traycer://auth/callback?${search.toString()}`);
+
+    expect(handlers.appLink).toHaveBeenCalledExactlyOnceWith({
+      kind: "discord-new-bot",
+      server: "Acme & Friends / Support",
+    });
+    expect(handlers.authReturn).not.toHaveBeenCalled();
+  });
+
   it("hands a malformed chat link to no handler, and a sign-in return never to the chat link one", async () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();

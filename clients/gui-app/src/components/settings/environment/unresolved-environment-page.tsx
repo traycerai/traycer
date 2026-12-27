@@ -4,10 +4,12 @@ import {
   HostReadFailure,
   HostScopeGate,
 } from "@/components/settings/host-scope/host-scope-gate";
+import { findHostOption } from "@/components/settings/host-scope/host-scope-model";
 import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
+import { useSettingsEnvironmentDefaultHost } from "@/components/settings/settings-default-host";
 import {
   TeamReadFailed,
   TeamReadRetry,
@@ -32,7 +34,23 @@ function statusQueryKey(hostId: string) {
 export function UnresolvedEnvironmentPage(): ReactNode {
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const queryClient = useQueryClient();
-  const hostId = scope.activeHostId;
+  const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
+    scope,
+    scope.activeHostId,
+  );
+  const awaitedHost = isOwnComputer
+    ? findHostOption(scope.hosts, hostId)
+    : scope.host;
+  const awaitedScope =
+    awaitedHost === scope.host && hostId === scope.hostId
+      ? scope
+      : {
+          ...scope,
+          host: awaitedHost,
+          hostId: awaitedHost?.hostId ?? null,
+          hostLabel: awaitedHost?.name ?? scope.hostLabel,
+          isViewingActive: hostId !== null && hostId === scope.activeHostId,
+        };
   const subscribe = useQueryEntrySubscribe(
     hostId === null ? null : statusQueryKey(hostId),
   );
@@ -63,7 +81,7 @@ export function UnresolvedEnvironmentPage(): ReactNode {
   if (failure !== null) {
     return (
       <HostReadFailure
-        scope={scope}
+        scope={awaitedScope}
         error={failure}
         form="notice"
         retry={<TeamReadRetry onRetry={retry} />}

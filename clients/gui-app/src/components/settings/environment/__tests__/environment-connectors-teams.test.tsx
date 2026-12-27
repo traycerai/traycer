@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
   fireEvent,
@@ -7,7 +8,6 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import userEvent from "@testing-library/user-event";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -392,7 +392,11 @@ async function mount(over: Partial<PageOptions>) {
   // The app's own freshness: coming back to the window alone reads no services.
   const { queryClient } = harness;
   queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, staleTime: 60_000 },
+    queries: {
+      ...queryClient.getDefaultOptions().queries,
+      staleTime: 60_000,
+      retryDelay: 0,
+    },
   });
   const router = createRouter({
     routeTree: createRootRoute({
@@ -448,8 +452,8 @@ const row = (): HTMLElement => connectorNamed("Teams");
 
 /** Presses `button`, which opens the environment's bots, and picks one. */
 async function pickReviewer(button: HTMLElement): Promise<void> {
-  await userEvent.click(button);
-  await userEvent.click(
+  await setupConnectorUser().click(button);
+  await setupConnectorUser().click(
     await screen.findByRole("menuitem", { name: /Reviewer/ }),
   );
 }
@@ -522,7 +526,9 @@ describe("Teams that isn't connected", () => {
     const page = await ready({});
     onChange(page, ASKED);
     await press("Teams", "Connect");
-    await waitFor(() => expect(standingOf(row())).toBe("Waiting for Teams"));
+    await waitFor(() =>
+      expect(standingOf(row())).toBe("Finish connecting in your browser"),
+    );
 
     const trouble = await screen.findByRole("button", {
       name: "Having trouble?",
@@ -652,7 +658,7 @@ describe("Teams with a sign-in missing", () => {
       bots: BOTS,
     });
 
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeUndefined();
     expect(rowButton(row(), "Copy request")).toBeDefined();
   });
 
@@ -691,7 +697,7 @@ describe("Teams that is connected", () => {
     await connectedRow({});
 
     expect(standingOf(row())).toBe("Connected · Acme Corp · No bots yet");
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -700,20 +706,26 @@ describe("Teams that is connected", () => {
   it("offers New bot beside the environment's bots, with a first message about Teams", async () => {
     await connectedRow({});
 
-    await userEvent.click(rowButtonNamed("Add to a bot"));
+    await setupConnectorUser().click(rowButtonNamed("Add a bot"));
     expect(
       await screen.findByRole("menuitem", { name: /Reviewer/ }),
     ).toBeTruthy();
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
-    await userEvent.click(
+    await setupConnectorUser().click(
+      screen.getByRole("menuitem", { name: "New bot" }),
+    );
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "Ship the release" }),
     );
 
-    expect(
-      await screen.findByRole<HTMLTextAreaElement>("textbox", {
-        name: "First message",
-      }),
-    ).toHaveProperty("value", "Answer questions in Microsoft Teams");
+    const firstMessage = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "First message" },
+    );
+    expect(firstMessage.value).toBe(
+      "Add yourself to Microsoft Teams, in Acme Corp.",
+    );
+    expect(firstMessage.selectionStart).toBe(0);
+    expect(firstMessage.selectionEnd).toBe(firstMessage.value.length);
   });
 
   it("still adds a bot while full access is asked for", async () => {
@@ -725,7 +737,7 @@ describe("Teams that is connected", () => {
       bots: BOTS,
     });
 
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -733,14 +745,14 @@ describe("Teams that is connected", () => {
 
   it("counts its bots, lists them, and adds another under the list", async () => {
     await connectedRow({ bots: BOTS });
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeDefined();
 
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     for (const { title } of BOTS)
       expect(
         within(row()).getByRole("button", { name: `Edit ${title}` }),
       ).toBeTruthy();
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -748,7 +760,7 @@ describe("Teams that is connected", () => {
 
   it("keeps its bots listed while who uses it is read again", async () => {
     const page = await connectedRow({ bots: BOTS });
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     const again = Promise.withResolvers<void>();
     page.held.usageHold = again.promise;
 
@@ -839,18 +851,18 @@ describe("Teams that is connected", () => {
   it("counts bots it can't name, with no way to open one", async () => {
     await connectedRow({ bots: [], more: 2 });
 
-    await userEvent.click(rowButtonNamed("2 bots"));
+    await setupConnectorUser().click(rowButtonNamed("2 bots"));
 
     expect(within(row()).getAllByText("2 bots")).toHaveLength(2);
     expect(within(row()).queryByRole("button", { name: /^Edit / })).toBeNull();
-    expect(rowButton(row(), "Add to a bot")).toBeDefined();
+    expect(rowButton(row(), "Add a bot")).toBeDefined();
   });
 
   it("counts the bots the server doesn't name, in the list and in the question", async () => {
     await connectedRow({ bots: BOTS.slice(0, 2), more: 2 });
 
     expect(standingOf(row())).toBe("Connected · Acme Corp");
-    await userEvent.click(rowButtonNamed("4 bots"));
+    await setupConnectorUser().click(rowButtonNamed("4 bots"));
     expect(screen.getByText("2 more bots")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(2);
     await press("Teams", "Disconnect for Acme");
@@ -973,7 +985,7 @@ describe("the shared app with no connection for own apps", () => {
     await act(() => page.harness.queryClient.resetQueries());
     await waitFor(() => expect(standingOf(row())).toBe("Connected · Acme"));
     await settled(page.harness);
-    expect(offeredBy(row())).toEqual(["Add to a team", "Disconnect"]);
+    expect(offeredBy(row())).toEqual(["Add to a team", "Disconnect for Acme"]);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -981,7 +993,7 @@ describe("the shared app with no connection for own apps", () => {
     const page = await ready({ service: SHARED_APP });
 
     expect(standingOf(row())).toBe("Connected · Acme");
-    expect(offeredBy(row())).toEqual(["Reconnect", "Disconnect"]);
+    expect(offeredBy(row())).toEqual(["Reconnect", "Disconnect for Acme"]);
 
     await press("Teams", "Reconnect");
 
@@ -1017,10 +1029,10 @@ describe("the shared app with no connection for own apps", () => {
       "Disconnect for Acme",
     ]);
     expect(rowButton(row(), "Ask for less access")).toBeDefined();
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     expect(screen.getByRole("button", { name: "Edit Support" })).toBeTruthy();
     // The new connection isn't there yet to add a bot to.
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeUndefined();
     await press("Teams", "Disconnect for Acme");
 
     expect(

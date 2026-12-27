@@ -179,6 +179,10 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // ArrowRight moves from a task menu's row to its pin: a named key.
   "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
+  // A press before the task's answer is held on Enter, Space or, on a menu's
+  // opener, an arrow, and any other key but a modifier drops it. Named keys,
+  // not registered chords.
+  "gui-app/src/components/epic-canvas/renderers/held-presses.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
   "gui-app/src/components/epic-canvas/sidebar/epic-browser-sidebar-row.tsx": 1,
@@ -279,6 +283,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/ui/select.tsx": 1,
+  // Escape leaves the What's new tour and the arrows move through it: named
+  // keys, not registered shortcut identity.
+  "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Escape is left to the list that holds focus instead of the overlay around
@@ -302,9 +309,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Tab leave an untargeted field, notices dropped text keys when unchecked
   // typing is refused, and leaves an unidentified or input-method key to the
   // keyboard's own text. Typed text and page input, not a registered chord.
-  // A single character or Enter can also capture the visible page for
-  // a mirrored field so the next document can check where the key belongs.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 30,
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 28,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so

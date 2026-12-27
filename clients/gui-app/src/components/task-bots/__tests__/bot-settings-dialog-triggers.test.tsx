@@ -1,3 +1,5 @@
+import * as slackPage from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
+import { EnvironmentListRecoveryContext } from "@/hooks/environment/use-environment-list-query";
 import {
   host,
   PUSH_SCHEMA,
@@ -20,7 +22,7 @@ import {
   SENTRY_NEW_ISSUE_DESCRIPTOR,
   formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
-import { useEffect, type ReactNode } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -179,6 +181,33 @@ function SettingsBridge() {
   }, [modal]);
   return null;
 }
+
+it("withdraws the retained Slack row’s environment reads on empty Triggers", async () => {
+  const usePage = slackPage.useSlackPage;
+  const recovery = vi.fn<(allowed: boolean) => void>();
+  const page = vi
+    .spyOn(slackPage, "useSlackPage")
+    .mockImplementation(function useObservedPage() {
+      recovery(use(EnvironmentListRecoveryContext));
+      return usePage();
+    });
+  onTestFinished(() => {
+    page.mockRestore();
+  });
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    descriptors: [],
+    bindings: [],
+  });
+  openDialogAtTab(server, OWNER_ID, false, "channels");
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(recovery).toHaveBeenLastCalledWith(true));
+  await userEvent.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+  expect(
+    within(dialog).queryByRole("list", { name: "Event triggers" }),
+  ).toBeNull();
+  expect(recovery).toHaveBeenLastCalledWith(false);
+});
 
 it.each([
   { section: "Channels", service: "Slack", press: "Add to Slack" },
@@ -776,6 +805,9 @@ describe("the bot settings dialog's Triggers section", () => {
     const opening = useBotSettingsDialogStore.getState().target;
     expect(opening?.opening).not.toBe(pressedOn?.opening);
     const dialog = screen.getByRole("dialog");
+    await userEvent
+      .setup()
+      .click(within(dialog).getByRole("tab", { name: /^Profile/u }));
     const name = within(dialog).getByRole("textbox", { name: "Name" });
     expect(name).toHaveProperty("disabled", false);
 
@@ -834,43 +866,49 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
-  it("lists stored triggers read only for a person who may not change the bot's connectors", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
-      descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
-      optionsClosed: ["J1"],
-      canEditMentions: false,
-      webhooks: webhookServer([ALERTS]),
-    });
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const region = within(
-      await screen.findByRole("region", { name: "Triggers" }),
-    );
+  it.each([
+    { source: "mentions", rights: { canEditMentions: false } },
+    { source: "channels", rights: { mayChange: false } },
+  ])(
+    "lists stored triggers read only when $source denies changes",
+    async ({ rights }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [LINEAR_ROW, { ...JIRA_ROW, scopeKey: "all" }],
+        descriptors: [UNCONNECTED_GITHUB, LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+        optionsClosed: ["J1"],
+        ...rights,
+        webhooks: webhookServer([ALERTS]),
+      });
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const region = within(
+        await screen.findByRole("region", { name: "Triggers" }),
+      );
 
-    await waitFor(() => {
-      expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
-      expect(dialogState.queryClient.isFetching()).toBe(0);
-    });
-    const list = await region.findByRole("list", { name: "Event triggers" });
-    expect(within(list).getByText(/1 repository/)).toBeTruthy();
-    expect(within(list).getByText(/All repositories/)).toBeTruthy();
-    expect(within(list).queryByText(/repo:1/)).toBeNull();
-    const webhook = await region.findByRole("region", { name: "Alerts" });
-    expect(within(webhook).queryAllByRole("button")).toEqual([]);
-    expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
-    expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
-    expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
-    expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
-    expect(region.queryByRole("switch")).toBeNull();
-    expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
-    // Channels reads Slack's own list; Triggers reads none.
-    expect(
-      opsOf(server, "options.list").filter(
-        (request) => request.query.provider !== "slack",
-      ),
-    ).toEqual([]);
-  });
+      await waitFor(() => {
+        expect(opsOf(server, "mentions.list").length).toBeGreaterThan(0);
+        expect(dialogState.queryClient.isFetching()).toBe(0);
+      });
+      const list = await region.findByRole("list", { name: "Event triggers" });
+      expect(within(list).getByText(/1 repository/)).toBeTruthy();
+      expect(within(list).getByText(/All repositories/)).toBeTruthy();
+      expect(within(list).queryByText(/repo:1/)).toBeNull();
+      const webhook = await region.findByRole("region", { name: "Alerts" });
+      expect(within(webhook).queryAllByRole("button")).toEqual([]);
+      expect(region.queryByRole("button", { name: "Add by hand" })).toBeNull();
+      expect(region.queryByRole("button", { name: "Ask in chat" })).toBeNull();
+      expect(region.queryByRole("button", { name: /^Edit/ })).toBeNull();
+      expect(region.queryByRole("button", { name: "Connect Jira" })).toBeNull();
+      expect(region.queryByRole("switch")).toBeNull();
+      expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
+      // Channels reads Slack's own list; Triggers reads none.
+      expect(
+        opsOf(server, "options.list").filter(
+          (request) => request.query.provider !== "slack",
+        ),
+      ).toEqual([]);
+    },
+  );
 
   // The answers a team bot's viewer gets: no service takes a mention.
   it("offers no control where no service takes mentions", async () => {
@@ -972,10 +1010,17 @@ describe("adding a PagerDuty trigger at once", () => {
     await user.click(
       await screen.findByRole("button", { name: "Add by hand" }),
     );
-    await user.click(screen.getByRole("button", { name: /^Add PagerDuty/ }));
+    await user.click(screen.getByRole("button", { name: /^PagerDuty/ }));
+    await user.click(screen.getByRole("option", { name: "checkout-api" }));
     await waitFor(() =>
       expect(opsOf(server, "bindings.create")).toHaveLength(1),
     );
+    expect(opsOf(server, "bindings.create")[0]?.binding).toMatchObject({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
     return { server, answer: gate.resolve };
   }
 
@@ -1000,8 +1045,12 @@ describe("adding a PagerDuty trigger at once", () => {
 
     expect(screen.getByTestId("bot-trigger-adding")).toBeDefined();
     expect(
-      screen.getByRole("button", { name: /^Add PagerDuty/ }),
-    ).toHaveProperty("disabled", true);
+      screen
+        .getAllByRole("option")
+        .every((option) => option.getAttribute("aria-disabled") === "true"),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("option", { name: "checkout-api" }));
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
       "disabled",
       true,
@@ -1030,6 +1079,7 @@ describe("adding a PagerDuty trigger at once", () => {
     answer();
 
     await expectAdded(server);
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
   });
 });
 

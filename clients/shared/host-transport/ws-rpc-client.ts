@@ -1,8 +1,9 @@
 import { mintLocalSessionGrant } from "./create-local-open-auth";
 import { responseTimeoutMessage } from "./transport-config";
 import {
-  guardHostDispatch,
+  carryHostDispatch,
   hostDispatchIsCurrent,
+  noteHostHandoff,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -780,9 +781,10 @@ export class WsRpcClient<
             options.authority.abortSignal,
             remaining,
           );
-          // The retries dispatch under this signal, so it carries the caller's check.
-          guardHostDispatch(registration.abort.signal, () =>
-            hostDispatchIsCurrent(options.authority.abortSignal),
+          // The retries dispatch under this signal, in place of the caller's.
+          carryHostDispatch(
+            registration.abort.signal,
+            options.authority.abortSignal,
           );
           this.registrationDeadlineSignals.set(registration.abort.signal, {
             caller: options.authority.abortSignal,
@@ -2364,6 +2366,7 @@ export class WsRpcClient<
           responseTimeoutMs,
           selected.hostId,
           wireIdempotencyKey,
+          authority.abortSignal,
         );
       }
 
@@ -2381,6 +2384,7 @@ export class WsRpcClient<
         responseTimeoutMs,
         selected.hostId,
         wireIdempotencyKey,
+        authority.abortSignal,
       );
       noteHostUpdateIdleCapability(
         method,
@@ -2469,6 +2473,7 @@ async function executeAvailableMethodRequest<Payload, Response>(
   responseTimeoutMs: number,
   hostId: string,
   idempotencyKey: string | null,
+  dispatchSignal: AbortSignal,
 ): Promise<Response> {
   const preparedRequest = prepareRequestPayload<Payload>(
     methodRegistry,
@@ -2489,6 +2494,7 @@ async function executeAvailableMethodRequest<Payload, Response>(
     params: preparedRequest.onWirePayload,
     idempotencyKey,
   });
+  noteHostHandoff(dispatchSignal);
 
   // From here the request has been handed to the socket, so it may have
   // reached the host and run. A failure this side detects - a fatal after the
@@ -2618,6 +2624,7 @@ async function executeUnavailableMethodDegrade<
   responseTimeoutMs: number,
   hostId: string,
   idempotencyKey: string | null,
+  dispatchSignal: AbortSignal,
 ): Promise<ResponseOfMethod<Registry, Method>> {
   // Degrade POLICY is shared with the remote mux transport (see
   // `unavailable-method-degrade.ts`); only the dispatch below is ws-specific.
@@ -2642,6 +2649,7 @@ async function executeUnavailableMethodDegrade<
         responseTimeoutMs,
         hostId,
         idempotencyKey,
+        dispatchSignal,
       ),
   })) as ResponseOfMethod<Registry, Method>;
 }

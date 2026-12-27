@@ -1,5 +1,14 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import "../../../../../__tests__/test-browser-apis";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
@@ -345,7 +354,7 @@ function mountPage(server: TelegramServer, role: "editor" | "viewer"): Page {
     <BotConnectorSettingsClientContext value={server.client}>
       <EnvironmentMcpServersPage />
     </BotConnectorSettingsClientContext>,
-    { wrapper: harness.Wrapper },
+    { wrapper: withRouter(harness) },
   );
   const reread = (read: "telegram" | "telegram-bots") =>
     act(() =>
@@ -378,31 +387,42 @@ function telegramLine(): string {
 }
 
 async function pickFrom(button: HTMLElement, bot: RegExp): Promise<void> {
-  await userEvent.click(button);
-  const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
-  await userEvent.click(
-    await within(menu).findByRole("menuitem", { name: bot }),
+  await setupConnectorUser().click(button);
+  const dialog = screen.getByRole("dialog", {
+    name: "Which bot should be in Telegram?",
+  });
+  await setupConnectorUser().click(
+    await within(dialog).findByRole("button", { name: bot }),
   );
 }
 
 /** What an open choice of a bot offers, in order. */
-function pickNames(menu: HTMLElement): string[] {
-  return within(menu)
-    .getAllByRole("menuitem")
-    .map(({ textContent }) => textContent);
+function pickNames(dialog: HTMLElement): string[] {
+  return Array.from(
+    within(dialog)
+      .getByRole("list")
+      .querySelectorAll<HTMLButtonElement>(":scope > li > button"),
+  ).map(({ textContent }) => textContent);
+}
+
+/** Waits for the code itself: its panel opens before the claim is sent. */
+function codeDrawn(): Promise<HTMLElement> {
+  return screen.findByRole("img", { name: SCAN });
 }
 
 async function pressCancel(): Promise<void> {
-  await userEvent.click(
+  await setupConnectorUser().click(
     within(connectorNamed("Telegram")).getByRole("button", { name: "Cancel" }),
   );
 }
 
-/** Opens the bots under Telegram's row, for its "Add to a bot". */
+/** Opens the bots under Telegram's row, for its "Add a bot". */
 async function addButton(count: string): Promise<HTMLElement> {
   const row = connectorNamed("Telegram");
-  await userEvent.click(within(row).getByRole("button", { name: count }));
-  return within(row).getByRole("button", { name: "Add to a bot" });
+  await setupConnectorUser().click(
+    within(row).getByRole("button", { name: count }),
+  );
+  return within(row).getByRole("button", { name: "Add a bot" });
 }
 
 /** Whether the Telegram tile was drawn at all from here on. */
@@ -428,23 +448,38 @@ function watchForTile() {
 }
 
 describe("Telegram in the list of connectors", () => {
+  it("opens a Telegram-labeled task chooser when there are no editable bots", async () => {
+    const server = telegramServer();
+    server.editableBots = [];
+    await openPage(server, "editor");
+
+    await setupConnectorUser().click(telegramTile());
+
+    const chooser = await screen.findByRole("dialog", {
+      name: "New bot for Telegram",
+    });
+    expect(within(chooser).getByText("Choose a task")).toBeTruthy();
+  });
+
   it("is a tile that asks which bot, and only then reads the bots", async () => {
     const server = telegramServer();
     await openPage(server, "editor");
     expect(isTile(connectorNamed("Telegram"))).toBe(true);
     expect(server.sent("bots.list")).toEqual([]);
 
-    await userEvent.click(telegramTile());
+    await setupConnectorUser().click(telegramTile());
 
-    const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
+    const dialog = screen.getByRole("dialog", {
+      name: "Which bot should be in Telegram?",
+    });
     expect(
-      await within(menu).findByRole("menuitem", { name: /Release bot/u }),
+      await within(dialog).findByRole("button", { name: /Release bot/u }),
     ).toBeTruthy();
-    expect(pickNames(menu)).toEqual([
+    expect(pickNames(dialog)).toEqual([
+      "New bot",
       "Build botCheckout",
       "Release botReleases",
       "Docs botHandbook",
-      "New bot",
     ]);
     expect(server.sent("bots.list")).toHaveLength(1);
     expect(server.sent("telegram.claim")).toEqual([]);
@@ -454,13 +489,13 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     const search = screen.getByRole<HTMLInputElement>("searchbox");
-    await userEvent.type(search, "telegram");
+    fireEvent.change(search, { target: { value: "telegram" } });
 
     await pickFrom(telegramTile(), /Build bot/u);
 
     expect(search.value).toBe("");
     expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     expect(server.sent("telegram.claim")).toHaveLength(1);
     const tileDrawn = watchForTile();
 
@@ -520,12 +555,12 @@ describe("Telegram in the list of connectors", () => {
       }),
     ];
     const page = await openPage(server, "editor");
-    await userEvent.click(partTab(ADD, false));
+    await setupConnectorUser().click(partTab(ADD, false));
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    await screen.findByText(SCAN);
-    await userEvent.click(
+    await codeDrawn();
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Close Telegram" }),
     );
     expect(partTab(YOURS, true)).toBeTruthy();
@@ -543,13 +578,15 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
-    await userEvent.click(
+    await codeDrawn();
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Close Telegram" }),
     );
     expect(screen.queryByText(SCAN)).toBeNull();
 
-    await userEvent.type(screen.getByRole("searchbox"), "slack");
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "slack" },
+    });
     await settled(page.harness);
 
     expect(listedConnectors()).toEqual({ rows: [], tiles: ["Slack"] });
@@ -574,7 +611,7 @@ describe("Telegram in the list of connectors", () => {
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     expect(
       server.requests
         .map((request) => request.op)
@@ -604,12 +641,14 @@ describe("Telegram in the list of connectors", () => {
     expect(telegramLine()).toBe("Connected");
     expect(server.sent("bots.list")).toEqual([]);
 
-    await userEvent.click(within(row).getByRole("button", { name: "2 bots" }));
+    await setupConnectorUser().click(
+      within(row).getByRole("button", { name: "2 bots" }),
+    );
 
     await within(row).findByText("Build bot");
     expect(within(row).getByText("Release bot")).toBeTruthy();
     expect(within(row).queryByText("Docs bot")).toBeNull();
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(row).getByRole("button", { name: "Edit Release bot" }),
     );
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
@@ -629,11 +668,13 @@ describe("Telegram in the list of connectors", () => {
     const add = await addButton("2 bots");
     const row = connectorNamed("Telegram");
     expect(await within(row).findByText("1 bot you can't edit")).toBeTruthy();
-    await userEvent.click(add);
+    await setupConnectorUser().click(add);
 
-    const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
-    await within(menu).findByRole("menuitem", { name: /Docs bot/u });
-    expect(pickNames(menu)).toEqual(["Docs botHandbook", "New bot"]);
+    const dialog = screen.getByRole("dialog", {
+      name: "Which bot should be in Telegram?",
+    });
+    await within(dialog).findByRole("button", { name: /Docs bot/u });
+    expect(pickNames(dialog)).toEqual(["New bot", "Docs botHandbook"]);
   });
 
   it("asks a new bot to add itself where every bot is there already", async () => {
@@ -641,8 +682,8 @@ describe("Telegram in the list of connectors", () => {
     for (const bot of BOTS)
       server.states.set(bot.botChatId, telegramConnected({}));
     await openPage(server, "editor");
-    await userEvent.click(await addButton("3 bots"));
-    await userEvent.click(
+    await setupConnectorUser().click(await addButton("3 bots"));
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "Ship the release" }),
     );
 
@@ -652,7 +693,7 @@ describe("Telegram in the list of connectors", () => {
           name: "First message",
         })
       ).value,
-    ).toBe("Add yourself to Telegram");
+    ).toBe("Add yourself to Telegram.");
   });
 
   it("opens the choice of a bot by itself where a link asks for it, also while a bot's window is aside", async () => {
@@ -671,11 +712,11 @@ describe("Telegram in the list of connectors", () => {
       });
     });
 
-    const menu = await screen.findByRole("menu", {
-      name: "Add Telegram to a bot",
+    const dialog = await screen.findByRole("dialog", {
+      name: "Which bot should be in Telegram?",
     });
     expect(
-      await within(menu).findByRole("menuitem", { name: /Build bot/u }),
+      await within(dialog).findByRole("button", { name: /Build bot/u }),
     ).toBeTruthy();
   });
 
@@ -697,7 +738,7 @@ describe("Telegram in the list of connectors", () => {
         line === null ? telegramTile() : await addButton("1 bot"),
         /Build bot/u,
       );
-      await screen.findByText(SCAN);
+      await codeDrawn();
       await page.reread("telegram-bots");
       const expectEnded = (): void => {
         if (line === null)
@@ -707,8 +748,10 @@ describe("Telegram in the list of connectors", () => {
 
       await pressCancel();
 
-      await waitFor(expectEnded);
-      expect(server.sent("telegram.cancel")).toHaveLength(1);
+      await waitFor(() => {
+        expectEnded();
+        expect(server.sent("telegram.cancel")).toHaveLength(1);
+      });
       server.staleWaiting = [BUILD];
       await page.reread("telegram-bots");
       await settled(page.harness);
@@ -717,7 +760,7 @@ describe("Telegram in the list of connectors", () => {
     },
   );
 
-  it("ignores setups started elsewhere and keeps its count and Add to a bot", async () => {
+  it("ignores setups started elsewhere and keeps its count and Add a bot", async () => {
     const server = telegramServer();
     server.states.set(BUILD.botChatId, OTHER);
     const page = await openPage(server, "editor");
@@ -754,12 +797,16 @@ describe("Telegram in the list of connectors", () => {
     expect(server.sent("telegram.claim")).toEqual([]);
 
     // Dismissing returns to none in cache; if it becomes unfinished again elsewhere, picking still shows Finish.
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(connectorNamed("Telegram")).getByRole("button", {
         name: "Dismiss",
       }),
     );
-    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+    await waitFor(() => {
+      expect(isTile(connectorNamed("Telegram"))).toBe(true);
+      expect(server.sent("telegram.dismiss")).toHaveLength(1);
+    });
+    await settled(page.harness);
     server.states.set(BUILD.botChatId, UNFINISHED);
     await pickFrom(telegramTile(), /Build bot/u);
     expect(await screen.findByRole("button", { name: "Finish" })).toBeTruthy();
@@ -771,7 +818,7 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
+    await codeDrawn();
     server.states.set(BUILD.botChatId, telegramConnected({}));
     await page.reread("telegram");
     await waitFor(() => expect(telegramLine()).toBe("Connected"));
@@ -782,7 +829,7 @@ describe("Telegram in the list of connectors", () => {
     const claims = server.sent("telegram.claim").length;
 
     await pickFrom(telegramTile(), /Build bot/u);
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     await settled(page.harness);
     expect(server.sent("telegram.claim")).toHaveLength(claims + 1);
   });
@@ -791,15 +838,15 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");
     await pickFrom(telegramTile(), /Build bot/u);
-    await screen.findByText(SCAN);
+    await codeDrawn();
 
     server.cancelFails = true;
     await pressCancel();
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
     await settled(page.harness);
     await page.reread("telegram-bots");
     await settled(page.harness);
 
-    expect(server.sent("telegram.cancel")).toHaveLength(1);
     expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
 
     const gate = Promise.withResolvers<undefined>();
@@ -836,10 +883,10 @@ describe("Telegram in the list of connectors", () => {
     await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
 
     await pickFrom(telegramTile(), /Build bot/u);
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     await page.reread("telegram");
     await settled(page.harness);
-    expect(screen.queryByText(SCAN)).not.toBeNull();
+    expect(screen.queryByRole("img", { name: SCAN })).not.toBeNull();
   });
 
   it("says a Cancel pressed before the code failed, and keeps the row to try again", async () => {
@@ -864,8 +911,10 @@ describe("Telegram in the list of connectors", () => {
 
     server.cancelFails = false;
     await pressCancel();
-    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
-    expect(server.sent("telegram.cancel")).toHaveLength(2);
+    await waitFor(() => {
+      expect(isTile(connectorNamed("Telegram"))).toBe(true);
+      expect(server.sent("telegram.cancel")).toHaveLength(2);
+    });
     failed.mockRestore();
   });
 
@@ -912,19 +961,23 @@ describe("Telegram in the list of connectors", () => {
       return { status: 503, text: "{}" };
     });
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Connect Hugging Face" }),
     );
     await reached.promise;
     // Adding Hugging Face opened the other part.
-    await userEvent.click(await screen.findByRole("tab", { name: ADD }));
+    await setupConnectorUser().click(
+      await screen.findByRole("tab", { name: ADD }),
+    );
     await waitFor(() =>
       expect(telegramTile().getAttribute("aria-disabled")).toBe("true"),
     );
 
-    await userEvent.click(telegramTile());
+    await setupConnectorUser().click(telegramTile());
     expect(
-      screen.queryByRole("menu", { name: "Add Telegram to a bot" }),
+      screen.queryByRole("dialog", {
+        name: "Which bot should be in Telegram?",
+      }),
     ).toBeNull();
 
     await act(async () => {
@@ -936,7 +989,9 @@ describe("Telegram in the list of connectors", () => {
     );
     await settled(page.harness);
     expect(
-      screen.queryByRole("menu", { name: "Add Telegram to a bot" }),
+      screen.queryByRole("dialog", {
+        name: "Which bot should be in Telegram?",
+      }),
     ).toBeNull();
     expect(server.sent("bots.list")).toEqual([]);
   });
@@ -950,15 +1005,15 @@ describe("Telegram in the list of connectors", () => {
     const server = telegramServer();
     await openPage(server, "editor");
 
-    await userEvent.click(telegramTile());
+    await setupConnectorUser().click(telegramTile());
     const sheet = await screen.findByRole("dialog", {
-      name: "Add Telegram to a bot",
+      name: "Which bot should be in Telegram?",
     });
-    await userEvent.click(
+    await setupConnectorUser().click(
       await within(sheet).findByRole("button", { name: /Build bot/u }),
     );
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
   });
 
   async function pickUnreadable() {
@@ -980,9 +1035,11 @@ describe("Telegram in the list of connectors", () => {
     expect(server.sent("telegram.claim")).toEqual([]);
 
     server.unreadableChats.clear();
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Try again" }),
+    );
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     expect(server.sent("telegram.claim")).toHaveLength(1);
   });
 
@@ -1008,7 +1065,7 @@ describe("Telegram in the list of connectors", () => {
     expect(screen.queryByText(SCAN)).toBeNull();
 
     server.dismissFails = true;
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(connectorNamed("Telegram")).getByRole("button", {
         name: "Dismiss",
       }),
@@ -1034,15 +1091,17 @@ describe("Telegram in the list of connectors", () => {
     server.listFailure = "unavailable";
     await openPage(server, "editor");
 
-    await userEvent.click(telegramTile());
+    await setupConnectorUser().click(telegramTile());
 
     expect(await screen.findByText("Couldn't load bots.")).toBeTruthy();
     const asked = server.sent("bots.telegram").length;
     server.listFailure = null;
-    await userEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Retry" }),
+    );
 
     expect(
-      await screen.findByRole("menuitem", { name: /Release bot/u }),
+      await screen.findByRole("button", { name: /Release bot/u }),
     ).toBeTruthy();
     expect(server.sent("bots.telegram")).toHaveLength(asked + 1);
   });
@@ -1053,7 +1112,7 @@ describe("Telegram in the list of connectors", () => {
 
     await pickFrom(telegramTile(), /Build bot/u);
 
-    expect(await screen.findByText(SCAN)).toBeTruthy();
+    expect(await codeDrawn()).toBeTruthy();
     expect(server.sent("telegram.claim")).toHaveLength(1);
   });
 });

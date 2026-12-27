@@ -27,6 +27,7 @@ import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
 import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { censusOf, type TaskChatCensus } from "@/lib/bots-in-tasks";
 import {
   EMPTY_EPIC_AGENT_ACTIVITY,
@@ -386,12 +387,16 @@ export function useOpenTaskHoldings(): {
   return { uncheckedChatIds };
 }
 
-/** Starts each thread among `bots` this device has not met yet as read. */
+/**
+ * Starts each thread among `bots` this device has not met yet as read, once
+ * the task's own list is in.
+ */
 export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
   const meetThreads = useThreadReadStore((state) => state.meetThreads);
+  const ahead = useChatsDrawnAhead();
   useEffect(() => {
-    meetThreads(threadsOf(bots).map((thread) => thread.chat));
-  }, [bots, meetThreads]);
+    if (!ahead) meetThreads(threadsOf(bots).map((thread) => thread.chat));
+  }, [ahead, bots, meetThreads]);
 }
 
 /**

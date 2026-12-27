@@ -1,26 +1,40 @@
-import { use, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
+import {
+  chosenPlaces,
+  namedPlaces,
+  type NamedPlace,
+} from "@/hooks/bot-triggers/shared-trigger-places";
+import { triggerServiceForm } from "@/hooks/bot-triggers/trigger-form-services";
+import { idsToName } from "@/hooks/bot-triggers/trigger-row-text";
 import {
   useBindingsReadFor,
   useBotConnectorBindings,
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
-import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
-import { OFFER_BY_RIGHT, type Offer } from "./answer-offer";
-import { BotHostLine } from "./bot-host-line";
-import { OfferedButton } from "./offered-button";
 import {
-  TriggerProposalContext,
-  useCanEditProposals,
-  type TriggerProposalSession,
-} from "./trigger-proposal-context";
+  useBotTriggerScopeOptions,
+  useNextPages,
+} from "@/hooks/bot-triggers/use-bot-connector-options";
+import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
+import { useTaskAgentName } from "@/hooks/factory-dashboard/use-task-agent-name";
+import { OFFER_BY_RIGHT, type Offer } from "./answer-offer";
+import { OfferedButton } from "./offered-button";
+import { useCanEditProposals, useTriggerBot } from "./trigger-proposal-context";
 import { TriggerRow } from "./trigger-row";
-import type { TriggerRowWords } from "./trigger-row-words";
-import { useTriggerRowWords } from "./use-trigger-row-words";
+import {
+  hasServiceName,
+  PLACE_KIND,
+  triggerRowLine,
+} from "./trigger-row-words";
 
 type Binding = BotBindingsList["bindings"][number];
 
@@ -54,41 +68,41 @@ interface WatchProps {
  * press.
  */
 export function TriggerWatchCard(props: WatchProps): ReactNode {
-  const session = use(TriggerProposalContext);
+  const bot = useTriggerBot();
   const canEdit = useCanEditProposals();
-  if (session === null) return <GoneTrigger {...props} />;
+  if (bot === null) return <GoneTrigger {...props} />;
   return canEdit ? (
-    <EditorsTrigger {...props} session={session} />
+    <EditorsTrigger {...props} bot={bot} />
   ) : (
-    <ListedTrigger {...props} session={session} offer="gone" />
+    <ListedTrigger {...props} bot={bot} offer="gone" />
   );
 }
 
 /** Only for someone who can edit the bot is the connector right read. */
-function EditorsTrigger(props: SessionProps): ReactNode {
-  const right = useBotConnectorRight(props.session.bot);
+function EditorsTrigger(props: BotProps): ReactNode {
+  const right = useBotConnectorRight(props.bot);
   return <ListedTrigger {...props} offer={OFFER_BY_RIGHT[right]} />;
 }
 
 function GoneTrigger(props: WatchProps): ReactNode {
-  return drawRow(props, { line: props.line, week: null }, false, null);
+  return drawRow(props, props.line, false, null);
 }
 
 function drawRow(
   { provider, findUnitId, draw }: WatchProps,
-  words: TriggerRowWords,
+  line: string,
   paused: boolean,
   end: ReactNode,
 ): ReactNode {
   const name = connectorProviderLabel(provider);
   return draw({
-    text: `${name} · ${words.line}`,
+    text: `${name} · ${line}`,
     content: (
       <TriggerRow
         catalogueId={provider}
         heading={name}
         name={name}
-        words={words}
+        words={{ line, week: null }}
         replaces={null}
         findUnitId={findUnitId}
         paused={paused}
@@ -98,106 +112,176 @@ function drawRow(
   });
 }
 
-interface SessionProps extends WatchProps {
-  readonly session: TriggerProposalSession;
+interface BotProps extends WatchProps {
+  readonly bot: ConnectorBotKey;
 }
 
-interface ListedProps extends SessionProps {
+interface ListedProps extends BotProps {
   /** The buttons that change it, by whether the server takes that. */
   readonly offer: Offer;
 }
 
 function ListedTrigger(props: ListedProps): ReactNode {
-  const { bot } = props.session;
+  const { bot } = props;
   const list = useBotConnectorBindings(bot);
   const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
-  const binding = triggerOf(listed, props);
-  // Also while the card has it from a read of its own: the list still gives an
-  // older card the trigger that this one took the place of.
-  const inList = listed !== undefined && binding === listed;
-  // One the list had and lacks now was replaced or removed since.
+  const { originRef } = props;
+  const inList =
+    listed !== undefined &&
+    (originRef === undefined || (listed.originRef ?? null) === originRef);
+  // Once the list has seen this trigger, its absence means removal or replacement.
   const [known, setKnown] = useState(false);
   if (inList && !known) setKnown(true);
-  const missing = list.data !== undefined && !inList && !known;
-  useBindingsReadFor(bot, list, missing ? (props.originRef ?? null) : null);
-  return binding === null ? (
+  const { binding, readFor } = currentTrigger(listed, props, inList, known);
+  const confirmed = useBindingsReadFor(
+    bot,
+    list,
+    list.data === undefined ? null : readFor,
+  );
+  return binding === null || (!inList && confirmed) ? (
     <GoneTrigger {...props} />
   ) : (
     <LiveTrigger {...props} binding={binding} />
   );
 }
 
-/** The trigger the card is about, of what the bot's list has under its id. */
-function triggerOf(
+function currentTrigger(
   listed: Binding | undefined,
-  { originRef, found }: WatchProps,
-): Binding | null {
-  if (listed === undefined) return found;
-  if (originRef === undefined || (listed.originRef ?? null) === originRef)
-    return listed;
-  // The list can also be from before this trigger took the other one's place.
-  return found !== null &&
-    Date.parse(found.updatedAt) > Date.parse(listed.updatedAt)
-    ? found
-    : null;
+  { found, originRef }: WatchProps,
+  inList: boolean,
+  known: boolean,
+): { binding: Binding | null; readFor: string | null } {
+  if (!inList && known) return { binding: null, readFor: null };
+  // A proposal reads afresh on open. Even the same trigger in the cached
+  // list may predate a pause or edit. Refresh the version the buttons use too.
+  const newer =
+    found !== null &&
+    (listed === undefined ||
+      Date.parse(found.updatedAt) > Date.parse(listed.updatedAt));
+  if (newer)
+    return {
+      binding: found,
+      readFor: JSON.stringify([found.id, found.updatedAt]),
+    };
+  if (!inList) return { binding: null, readFor: originRef ?? null };
+  return { binding: listed ?? null, readFor: null };
 }
 
-function LiveTrigger(
-  props: ListedProps & { readonly binding: Binding },
-): ReactNode {
-  const { session, binding, provider } = props;
-  const { paused } = binding;
-  const words = useTriggerRowWords({
-    bot: session.bot,
+const serviceNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
+
+interface LiveProps extends ListedProps {
+  readonly binding: Binding;
+}
+
+function useWatchedPlaces(
+  { bot, binding, provider }: LiveProps,
+  watching: boolean,
+) {
+  const { scopeKey, triggers, installKey } = binding;
+  const { shared } = triggerServiceForm(provider);
+  const places =
+    !watching || shared === undefined
+      ? null
+      : chosenPlaces(shared, scopeKey, sharedValues(shared, triggers));
+  const ids = watching ? (places ?? []) : idsToName(shared, binding).places;
+  const byName = ids.length > 0 && (!watching || ids.length <= 3);
+  const services = useBotTriggerScopeOptions({
+    bot,
     provider,
-    installKey: binding.installKey,
-    row: binding,
-    named: [],
-    counted: !paused,
+    installKey,
+    scopeKind: PLACE_KIND,
+    enabled: byName,
   });
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {drawRow(
-        props,
-        words ?? { line: props.line, week: null },
-        paused,
-        props.offer === "gone" ? null : (
-          <WatchActions
-            session={session}
-            binding={binding}
-            offer={props.offer}
-          />
-        ),
-      )}
-      {paused ? null : <BotHostLine session={session} waiting="Incidents" />}
-    </div>
+  const saved = { key: scopeKey, label: binding.scopeName ?? "" };
+  const options = services.whole ?? services.options;
+  const list = {
+    options: byName ? [saved, ...options].filter(hasServiceName) : [],
+    whole: null,
+  };
+  const named = byName ? namedPlaces(PLACE_KIND, ids, list) : null;
+  useNextPages(services, byName && named === null);
+  return { places, named, list };
+}
+
+function useWatchLine(props: LiveProps): string {
+  const { bot, binding, provider, line } = props;
+  const { paused, triggers, receiverChatId } = binding;
+  const watching = provider === "pagerduty" && !paused;
+  const { places, named, list } = useWatchedPlaces(props, watching);
+  const descriptors = useBotTriggerDescriptorsQuery(bot, !watching);
+  const receiver =
+    receiverChatId === bot.botChatId ? null : (receiverChatId ?? null);
+  const agent = useTaskAgentName(receiver);
+  if (!watching) {
+    return (
+      triggerRowLine(provider, binding, {
+        descriptor:
+          descriptors.data?.providers.find(
+            (entry) => entry.provider === provider,
+          )?.bindingSchema ?? null,
+        list,
+        priorities: null,
+      }) ?? line
+    );
+  }
+  const events = triggers.some(({ kind }) => kind === "incident.triggered")
+    ? "New incidents"
+    : "Incident updates";
+  const destination =
+    receiver === null ? "appear here" : `go to ${agent ?? "another agent"}`;
+  return `Watching ${watchedServices(places, named)}. ${events} ${destination}.`;
+}
+
+function LiveTrigger(props: LiveProps): ReactNode {
+  const line = useWatchLine(props);
+  const { bot, binding, offer } = props;
+  return drawRow(
+    props,
+    line,
+    binding.paused,
+    offer === "gone" ? null : (
+      <WatchActions bot={bot} binding={binding} offer={offer} />
+    ),
   );
+}
+
+function watchedServices(
+  places: readonly string[] | null,
+  named: readonly NamedPlace[] | null,
+): string {
+  if (places === null) return "all PagerDuty services";
+  if (named !== null)
+    return serviceNames.format(named.map(({ label }) => label));
+  return places.length === 1
+    ? "1 PagerDuty service"
+    : `${places.length} PagerDuty services`;
 }
 
 /** Edit and Pause; for a paused trigger, Resume alone. */
 function WatchActions(props: {
-  readonly session: TriggerProposalSession;
+  readonly bot: ConnectorBotKey;
   readonly binding: Binding;
   readonly offer: Offer;
 }): ReactNode {
   const {
-    session: { bot },
+    bot,
     binding: { id, paused },
     offer,
   } = props;
+  const canOpen = useCanOpenBotSettings(bot);
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
   return (
     <>
       {failed.has(id) ? (
         <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
-      {paused ? null : (
+      {paused || !canOpen ? null : (
         <OfferedButton
           offer={offer}
           size="sm"
           variant="outline"
           onClick={(press) =>
-            openBotTriggers(bot.taskId, bot.botChatId, press.currentTarget, {
+            openBotTriggers(bot, press.currentTarget, {
               kind: "trigger",
               bindingId: id,
             })

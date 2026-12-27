@@ -11,6 +11,7 @@ import {
   chooseServer,
   chooseSignIn,
   firstProblem,
+  fieldsOpen,
   keepSavedKey,
   openAddForm,
   openEditForm,
@@ -333,7 +334,7 @@ describe("adding from a paste", () => {
     expect(form.signIn).toBe("key");
     expect(signInStatus(form)?.text).toBe("API key pasted");
     expect(lineTexts(form)).toContain("Found an address and a key ending ks91");
-    expect(submit(form).step).toBe("save");
+    expect(submit(chooseSignIn(form, "none")).step).toBe("save");
   });
 
   it("waits for the browser and says when the sign-in was not finished", () => {
@@ -543,6 +544,82 @@ describe("a service Traycer has", () => {
 });
 
 describe("checking the address", () => {
+  it.each([
+    ["IPv4 loopback", "http://127.0.0.1:4317/mcp"],
+    ["IPv6 loopback", "http://[::1]:4317/mcp"],
+    ["private IPv4", "http://192.168.1.24:4317/mcp"],
+    ["private IPv6", "http://[fd12:3456:789a::5]:4317/mcp"],
+    ["local name", "http://mcp-server.local:4317/mcp"],
+    ["localhost", "http://localhost:4317/mcp"],
+  ])("leaves a %s address unchecked and opens sign-in", (_kind, url) => {
+    const form = pasted(url);
+
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(signInStatus(form)).toEqual({ tone: "muted", text: "Choose one" });
+    const ready = submit(chooseSignIn(form, "none"));
+    expect(ready.step).toBe("save");
+    expect(trialBody(ready.form)).toBeNull();
+    expect(customConnectorOutcome(ready.form, null)).toEqual({
+      kind: "not-checked",
+    });
+  });
+
+  it("checks a public numeric address instead of treating its shape as local", () => {
+    const url = "http://8.8.8.8:4317/mcp";
+    expect(addressToCheck(pasted(url))).toBe(url);
+  });
+
+  it("does not check a local address read from a named MCP config", () => {
+    const form = pasted(
+      '{"mcpServers":{"local":{"url":"http://127.0.0.1:4317/mcp"}}}',
+    );
+
+    expect(form.name).toBe("Local");
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(signInStatus(form)).toEqual({ tone: "muted", text: "Choose one" });
+  });
+
+  it("checks a public address after the box changes from a local address", () => {
+    const local = pasted("http://127.0.0.1:4317/mcp");
+    const publicForm = typed(local, ADDRESS);
+
+    expect(addressToCheck(publicForm)).toBe(ADDRESS);
+  });
+
+  it("leaves a local edit unchecked and does not trial its key", () => {
+    const saved = savedConnector(
+      { url: "http://127.0.0.1:4317/mcp" },
+      { signIn: "key" },
+    );
+    const form = openEditForm(saved);
+
+    expect(addressToCheck(form)).toBeNull();
+    expect(boxLines(form)).toContainEqual({
+      tone: "muted",
+      text: "Not checked yet",
+      busy: false,
+      action: null,
+    });
+    expect(fieldsOpen(form)).toBe(true);
+    expect(trialBody(form)).toBeNull();
+    expect(trialBody(typeKey(form, "new-local-key"))).toBeNull();
+    expect(submit(form).step).toBe("save");
+  });
+
   it("lets the person choose a sign-in when the address could not be reached", () => {
     const failed = atAddress(null);
     expect(boxLines(failed)).toContainEqual({
@@ -1467,9 +1544,10 @@ describe("the line under the sign-in choices", () => {
   const computers = "Works on computers, not in sandboxes";
   const neither = "Won’t work with this address";
   /** Addresses a sandbox takes no header for. */
-  const PLAIN = "http://10.0.0.5:3000/mcp";
+  const PLAIN = ADDRESS.replace(/^https:/u, "http:");
   const LOGIN = `https://sam:${PASSWORD}@tools.acme.example/mcp`;
   const HASH = `${ADDRESS}#tools`;
+  const LOCAL = "https://localhost:4321/mcp";
 
   it.each<[string, CustomConnectorForm, string | null, string | null]>([
     ["a default key", signingIn(ADDRESS, "key"), sandboxes, null],
@@ -1501,8 +1579,38 @@ describe("the line under the sign-in choices", () => {
       computers,
     ],
     [
+      "a default key to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "key"),
+      neither,
+      computers,
+    ],
+    [
+      "a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "none")),
+      neither,
+      computers,
+    ],
+    [
+      "no login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "none"),
+      null,
+      null,
+    ],
+    [
       "a browser login with a header over http",
       withHeader(signingIn(PLAIN, "browser")),
+      null,
+      null,
+    ],
+    [
+      "a browser login with a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "browser")),
+      neither,
+      null,
+    ],
+    [
+      "a browser login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "browser"),
       null,
       null,
     ],

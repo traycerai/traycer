@@ -18,6 +18,8 @@ import {
   mayActivateTilePane,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   use,
@@ -46,6 +48,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
+import { WhatsNewBotWatcher } from "@/components/whats-new/whats-new-bot-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
 import { ChatMigrationProgressWindow } from "@/components/epic-canvas/chat-migration-progress-window";
 import { CanvasColumn } from "@/components/epic-canvas/canvas-column";
@@ -351,6 +354,7 @@ function EpicShellServices(props: EpicShellProps) {
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} />
+      <WhatsNewBotWatcher epicId={props.epicId} />
     </>
   );
 }
@@ -368,14 +372,15 @@ function EpicShellFallback(props: {
   const landing = useFirstLanding();
   const active = useEpicSurfaceActive();
   // Once the saved tabs have appeared, closing the last one must not
-  // take the task back to the launch animation.
+  // take the task back to its first loading line.
   const hasTabs = useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[props.tabId];
     return !!canvas?.root && Object.keys(canvas.tilesByInstanceId).length > 0;
   });
   const [hadTabs, setHadTabs] = useState(hasTabs);
   if (hasTabs && !hadTabs) setHadTabs(true);
-  if (failure !== null) return <EpicRepointFailure presentation={failure} />;
+  if (failure !== null)
+    return <EpicRepointFailure presentation={failure} tabId={props.tabId} />;
   const fallback = landing ? <FirstLandingWait /> : <FirstCanvasFallback />;
   return (
     <>
@@ -415,7 +420,15 @@ function EpicShellFallback(props: {
  */
 function EpicRepointFailure(props: {
   readonly presentation: EpicSessionPresentation;
+  readonly tabId: string;
 }) {
+  const phone = useIsMobileViewport();
+  const { tabId } = props;
+  // A press during startup can predate the drawer itself. Do not carry that
+  // request past the error card and open it over a later successful Retry.
+  useLayoutEffect(() => {
+    if (phone) useMobileTaskPanelStore.getState().setOpen(tabId, false);
+  }, [phone, tabId]);
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-6">
       <EpicRepointFailureCard presentation={props.presentation} />

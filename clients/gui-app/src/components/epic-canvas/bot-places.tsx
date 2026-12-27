@@ -62,7 +62,7 @@ function PlacesOfBot(props: {
       botChatId,
       provider,
       rows.flatMap((place): GivenPlace[] =>
-        place.receiverChatId === null
+        place.level === "off" || place.receiverChatId === null
           ? []
           : [{ provider, receiverChatId: place.receiverChatId, place }],
       ),

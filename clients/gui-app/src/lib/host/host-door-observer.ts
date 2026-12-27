@@ -44,6 +44,22 @@ function hostAdmittedNow(hostId: string): boolean {
 
 const admittedClearListeners = new Set<(hostId: string) => void>();
 
+const admissionListeners = new Map<string, Set<() => void>>();
+
+/** A new admission can arrive while the host's lease stays ready throughout. */
+export function subscribeHostAdmission(
+  hostId: string,
+  listener: () => void,
+): () => void {
+  const listeners = admissionListeners.get(hostId) ?? new Set<() => void>();
+  listeners.add(listener);
+  admissionListeners.set(hostId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) admissionListeners.delete(hostId);
+  };
+}
+
 /**
  * Calls `listener` with a host id after an admitted open of that host removed
  * a door state that refuses for good (it blocks and offers no Retry), while
@@ -63,6 +79,18 @@ export function subscribeDoorStateClearedByAdmission(
 function admit(instance: HostInstance): DoorAdmissionRelease {
   admittedNow.set(instance, (admittedNow.get(instance) ?? 0) + 1);
   const hostId = instance.hostId;
+  const listeners = admissionListeners.get(hostId);
+  if (listeners !== undefined) {
+    const waiting = [...listeners];
+    queueMicrotask(() => {
+      if (
+        !processReleasedHosts.isCurrent(instance) ||
+        hostDoorStateFor(hostId) !== null
+      )
+        return;
+      for (const notify of waiting) if (listeners.has(notify)) notify();
+    });
+  }
   // An open on the held token says nothing about authn: a state only a renewal clears stays.
   const state = hostDoorStateFor(hostId);
   if (

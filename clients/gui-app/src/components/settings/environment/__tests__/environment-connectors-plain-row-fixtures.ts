@@ -13,6 +13,7 @@ import {
 } from "./environment-connectors-support";
 import {
   SLACK_OWNERSHIP_GENERATION,
+  SLACK_INSTALL_KEY,
   catalogueEntryById,
   connectedOAuthAuthnServer,
   mountEnvPage,
@@ -262,11 +263,9 @@ export function moreOf(row: string): HTMLElement {
   return buttonIn(row, `More for ${row}`);
 }
 
-/** The "⋯" entry that disconnects `row`: Slack's, Linear's and GitLab's name the environment. */
-export function disconnectEntry(row: string): string {
-  return ["Slack", "Linear", "GitLab"].includes(row)
-    ? "Disconnect for Acme"
-    : "Disconnect";
+/** The "⋯" entry names the team the row disconnects. */
+export function disconnectEntry(_row: string): string {
+  return "Disconnect for Acme";
 }
 
 export async function offersDisconnect(row: string): Promise<void> {
@@ -290,7 +289,7 @@ export const RELEASE_BOT = {
 
 /** `bots` on the one install of `provider` that the fixtures here connect. */
 export function usageOf(
-  provider: "discord" | "pagerduty" | "github",
+  provider: "discord" | "pagerduty" | "github" | "sentry",
   bots: readonly ConnectorUsageBot[],
 ): ConnectorUsageResponse {
   return {
@@ -298,7 +297,8 @@ export function usageOf(
     installs: [
       {
         provider,
-        installKey: EVENTS_INSTALL_KEY,
+        installKey:
+          provider === "sentry" ? SLACK_INSTALL_KEY : EVENTS_INSTALL_KEY,
         ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
         complete: true,
         total: bots.length,

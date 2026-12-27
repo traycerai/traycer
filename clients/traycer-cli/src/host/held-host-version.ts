@@ -57,8 +57,9 @@ import { createCliLogger } from "../logger";
 // downgrade - a stale record (after a forward move, or any later reinstall) is
 // inert because that new install has a different id, and the next downgrade
 // overwrites the record for its own instance. The stage keeps downloading
-// throughout, so an explicit update is still a fast restart: the hold gates
-// the APPLY, never the DOWNLOAD, and an explicit forward apply is never gated
+// throughout for ordinary prefetch. Replacing an automatic park also
+// authorizes a future apply, so that download checks the hold too.
+// An explicit forward apply is never gated
 // (it is not an implicit path), so it always wins and then leaves
 // `installedRecord.installId !== held.installId`. The uninstall reset
 // ({@link resetHeldHostVersion}) is tidiness on top of that binding, not the

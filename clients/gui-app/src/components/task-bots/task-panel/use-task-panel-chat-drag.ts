@@ -29,6 +29,7 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** A Bots list row's drag: a mouse's press, or a finger's hold. */
@@ -101,7 +102,8 @@ function useRowDragSource(
  * a pane, a tab in a pane or its tab strip, or a new header tab, and an
  * already open tab moves there. A row whose click opens nothing (`opens`
  * false: set aside, or a bot being moved) drags to a message box only
- * (`mentionOnly`).
+ * (`mentionOnly`). A row drawn ahead of the task's list does not drag: every
+ * place it could be dropped on asks the task for the chat.
  *
  * The row takes the pointer sensor's press and the touch sensor's hold
  * ({@link useRowDragSource}), and never the keyboard sensor's, so Enter and
@@ -147,6 +149,7 @@ export function useTaskPanelChatDrag(input: {
   );
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getTaskPanelChatDragId(occurrenceId)),
+    disabled: useChatsDrawnAhead(),
     data,
   });
   useVirtualRowPin(`${rowKind}:${chat.id}`, isDragging);
@@ -212,8 +215,10 @@ export function useTaskChatNameDrag(input: {
     };
   }, [chatId, epicId, hostId, jumpKind, jumpMessageId, ownerUserId, viewTabId]);
   const touchPointer = useDragSourceDisabled();
+  const ahead = useChatsDrawnAhead();
   const disabled =
     touchPointer ||
+    ahead ||
     data === undefined ||
     (input.hostId !== null && input.hostId !== hostId);
   const occurrenceId = useId();

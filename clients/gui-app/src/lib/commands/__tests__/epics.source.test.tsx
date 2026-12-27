@@ -101,6 +101,8 @@ function historyResult(
 interface HistoryItemOverrides {
   readonly epicId: string;
   readonly title?: string;
+  readonly updatedAtMs?: number;
+  readonly recentAtMs?: number;
   readonly pullRequestNumbers?: ReadonlyArray<string>;
   readonly worktreeBranches?: ReadonlyArray<string>;
   readonly linkedRepos?: ReadonlyArray<string>;
@@ -116,9 +118,10 @@ function historyItem(overrides: HistoryItemOverrides): HistoryItem {
     title: overrides.title ?? "Untitled row",
     initialUserPrompt: "",
     createdAtMs: 0,
-    updatedAtMs: 0,
+    updatedAtMs: overrides.updatedAtMs ?? 0,
     updatedLabel: "",
     updatedBucket: "today",
+    recentAtMs: overrides.recentAtMs,
     linkedRepos: overrides.linkedRepos ?? [],
     linkedWorkspaces: [],
     chatHostIds: null,
@@ -248,6 +251,26 @@ describe("epicsSource", () => {
     }
   });
 
+  it("carries the latest history activity time without changing task search text", () => {
+    const row = historyItem({
+      epicId: "epic-active-row",
+      title: "Release train",
+      updatedAtMs: 10,
+      recentAtMs: 30,
+      worktreeBranches: ["release/next"],
+    });
+    mockState.result = historyResult([row]);
+
+    const item = captureEpicsItems("release").find(
+      (candidate) => candidate.id === "epic:epic-active-row",
+    );
+
+    expect(item).toBeDefined();
+    expect(item?.label).toBe("Release train");
+    expect(item?.keywords).toContain("release/next");
+    expect(item?.taskActivityAtMs).toBe(30);
+  });
+
   it("keeps the PR/branch-matched item alive under the palette's cmdk filter", () => {
     const row = historyItem({
       epicId: "epic-pr-row",
@@ -353,6 +376,7 @@ describe("epicsSource", () => {
     if (item === undefined) throw new Error("item missing");
     expect(item.description).toBe("Open");
     expect(item.keywords).toEqual(["task", "epic", "open"]);
+    expect(item.taskActivityAtMs).toBeUndefined();
   });
 
   // The palette has no row to show a delete in, and opening a task the host is

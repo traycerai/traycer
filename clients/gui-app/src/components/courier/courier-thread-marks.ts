@@ -29,7 +29,10 @@ import {
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
 import { hasRenderableMessageTime } from "@/lib/relative-time";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type {
+  BotSend,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 import { shallow } from "zustand/shallow";
 
@@ -86,6 +89,8 @@ export interface CourierThreadMarks {
    * seen, which the New divider stands above; `null` for none.
    */
   readonly unreadFrom: string | null;
+  /** That first bubble itself, which keeps its name wherever it is drawn. */
+  readonly unreadReply: BotSend | null;
   /** How many bubbles the person had not seen, of those in rows that are
    *  loaded. */
   readonly unreadCount: number;
@@ -116,6 +121,7 @@ const MARK_UNCHANGED: {
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
   unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
+  unreadReply: (a, b) => shallow(a.unreadReply, b.unreadReply),
   unreadCount: (a, b) => a.unreadCount === b.unreadCount,
   unreadMore: (a, b) => a.unreadMore === b.unreadMore,
 };
@@ -220,6 +226,7 @@ interface MutableMarks {
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
+  unreadReply: BotSend | null;
   unreadCount: number;
   /** Even a later, seen row cannot rule out a send in a gap. */
   unreadMore: boolean;
@@ -234,7 +241,8 @@ export function courierSegmentKey(
 
 /**
  * The items a bot's turn draws with a time of their own: a request the
- * agent raised, in its shell's header or its outcome line. An interview, an
+ * agent raised, in its shell's header or its outcome line, and a failed turn,
+ * beside its name. An interview, an
  * approval that raised no request and an unchecked-command line carry no
  * time, so the run keeps its own.
  */
@@ -244,9 +252,19 @@ function isRequestItem(segment: MessageSegment): boolean {
     case "file_change":
     case "approval":
       return segment.request !== undefined;
+    case "error":
+      return true;
     default:
       return false;
   }
+}
+
+/**
+ * Whether `segment` has no time of its own: a line, or routing's notice that
+ * its error's card says, whichever of the two the host wrote last.
+ */
+function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
+  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
 }
 
 /** Whether the row is a post's line alone, with no bubble to hold a time. */
@@ -501,8 +519,7 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
-    // A line has no time and ends no run.
-    if (isCourierLine(segment)) continue;
+    if (endsNoRun(segment, message)) continue;
     const at = courierItemTime(segment, floor);
     floor = at;
     if (drawn?.has(segment) === false) continue;
@@ -519,7 +536,12 @@ function walkTurn(
       at,
     );
     const sentAt = courierReplyTime(segment, message);
-    if (sentAt !== null) markUnread(walk.unseen, { rowKey, at: sentAt }, marks);
+    if (sentAt !== null)
+      markUnread(
+        walk.unseen,
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
+        marks,
+      );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
@@ -529,11 +551,12 @@ function walkTurn(
 /** Counts a bubble of the bot's, drawn in or folded into the row `rowKey` names. */
 function markUnread(
   unseen: CourierUnseen | null,
-  { rowKey, at }: { readonly rowKey: string; readonly at: number },
+  { rowKey, send }: { readonly rowKey: string; readonly send: BotSend },
   marks: MutableMarks,
 ): void {
-  if (isUnreadReply(unseen, at)) {
+  if (isUnreadReply(unseen, send.at)) {
     marks.unreadFrom ??= rowKey;
+    marks.unreadReply ??= send;
     marks.unreadCount += 1;
   }
 }
@@ -612,8 +635,8 @@ function atClosedFold(
   if (head === null) return false;
   endRun(walk, marks);
   if (head.open) return false;
-  for (const at of head.sentAt) {
-    markUnread(walk.unseen, { rowKey: row.key, at }, marks);
+  for (const send of head.sends) {
+    markUnread(walk.unseen, { rowKey: row.key, send }, marks);
   }
   return true;
 }
@@ -721,6 +744,7 @@ export function courierThreadMarks(
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
+    unreadReply: null,
     unreadCount: 0,
     unreadMore: false,
   };
@@ -778,6 +802,7 @@ export function courierThreadMarks(
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,
     unreadFrom: marks.unreadFrom,
+    unreadReply: marks.unreadReply,
     unreadCount: marks.unreadCount,
     unreadMore: marks.unreadMore,
   };

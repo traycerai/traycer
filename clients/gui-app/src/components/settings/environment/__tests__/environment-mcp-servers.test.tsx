@@ -1,17 +1,18 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
-  redialRemoteSessionsFor,
   CAPABLE,
   ALL_METHODS,
-  SWITCH_FAILURE_CASES,
   OWNED_MCP_SECRET,
   EXTERNAL_MCP_SECRET,
   handlers,
   authnWritesSince,
-  refuseNextMcpItemPut,
   offFor,
 } from "./environment-mcp-servers-test-support";
 import { Profiler } from "react";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   BotConnectorSettingsClient,
   BotConnectorSignIn,
@@ -24,13 +25,9 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
-import { describe, expect, it, vi } from "vitest";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { hostMcpServer, reachableHost } from "./mcp-skills-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   configurationItem,
   personalPoolSource,
@@ -41,12 +38,10 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
-import { press } from "./environment-connectors-plain-row-support";
+import { press, settled } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
-  connectorsNamed,
   menuOf,
   offeredBy,
   standingOf,
@@ -57,10 +52,6 @@ import {
   poolSource,
   TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
-
-async function expectStanding(name: string, line: string): Promise<void> {
-  await waitFor(() => expect(standingOf(connectorNamed(name))).toBe(line));
-}
 
 class EnvironmentUsageClient implements BotConnectorSettingsClient {
   readonly requests: string[] = [];
@@ -112,6 +103,22 @@ const LINEAR_USAGE: ConnectorUsageResponse = {
     },
   ],
 };
+
+function isForcedDocsDiscovery(params: unknown): boolean {
+  if (typeof params !== "object" || params === null || !("native" in params))
+    return false;
+  const native = params.native;
+  return (
+    typeof native === "object" &&
+    native !== null &&
+    "kind" in native &&
+    "serverName" in native &&
+    "forceRefresh" in native &&
+    native.kind === "mcpDiscover" &&
+    native.serverName === "docs" &&
+    native.forceRefresh === true
+  );
+}
 
 const LINEAR_SERVICE = {
   catalogueId: "linear",
@@ -206,7 +213,7 @@ function mountLinearBots(client: ChangingUsageClient) {
     </BotConnectorSettingsClientContext>
   );
   const view = render(page(poolSource("editor")), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
   return {
     harness,
@@ -274,7 +281,7 @@ describe("The MCP servers page", () => {
           <EnvironmentMcpServersPage />
         </Profiler>
       </BotConnectorSettingsClientContext>,
-      { wrapper: harness.Wrapper },
+      { wrapper: withRouter(harness) },
     );
 
     try {
@@ -318,7 +325,9 @@ describe("The MCP servers page", () => {
   it("closes the open bots list when a read finds none, and leaves it closed when they return", async () => {
     const client = new ChangingUsageClient();
     const { harness } = mountLinearBots(client);
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "1 bot" }),
+    );
     expect(
       screen.getByRole("button", { name: "Edit Linear bot" }),
     ).toBeTruthy();
@@ -343,7 +352,9 @@ describe("The MCP servers page", () => {
   it("keeps bots, open list and focus through a held re-read, then says a failure", async () => {
     const client = new ChangingUsageClient();
     const { harness } = mountLinearBots(client);
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "1 bot" }),
+    );
     const edit = screen.getByRole("button", { name: "Edit Linear bot" });
     const list = edit.closest("section");
     if (list === null) throw new Error("the connector list is not drawn");
@@ -393,7 +404,9 @@ describe("The MCP servers page", () => {
     const client = new ChangingUsageClient();
     client.held = "env-personal";
     const { show } = mountLinearBots(client);
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "1 bot" }),
+    );
 
     show(personalPoolSource());
 
@@ -407,45 +420,45 @@ describe("The MCP servers page", () => {
     }
   });
 
-  it("keeps an open Tools panel's unsaved change while its connector is read again", async () => {
+  it("shows a newer edit returned by the reread after a tool save", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
-        hostServers: [hostMcpServer("github", ["search"])],
+    const response = Promise.withResolvers<{
+      outcome: "saved";
+      revision: number;
+    }>();
+    const server = declaredServer({ serverId: "srv-1", name: "github" });
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () => [server],
+        hostServers: [hostMcpServer("github", ["search", "open"])],
       }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      "environment.configuration.items.put": () => response.promise,
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
-    await userEvent.click(search);
-    const listReads = harness.paramsOf(
-      "environment.configuration.mcpServers.list",
-    ).length;
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    const open = screen.getByRole("switch", { name: "github Open" });
+    await setupConnectorUser().click(search);
+    expect(search.getAttribute("aria-checked")).toBe("false");
+    expect(open.getAttribute("aria-checked")).toBe("true");
 
-    await act(() => harness.queryClient.invalidateQueries());
-
+    server.item = {
+      key: "github",
+      revision: 6,
+      toolToggles: { codex: { open: false } },
+      offFor: [],
+    };
+    response.resolve({ outcome: "saved", revision: 5 });
     await waitFor(() =>
-      expect(
-        harness.paramsOf("environment.configuration.mcpServers.list").length,
-      ).toBeGreaterThan(listReads),
+      expect(open.getAttribute("aria-checked")).toBe("false"),
     );
-    expect(
-      screen
-        .getByRole("switch", { name: "github search" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    expect(search.getAttribute("aria-checked")).toBe("true");
     expect(
       harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
-  it("forgets the unsaved change of a tool that left the list, when it returns", async () => {
+  it("does not write when a provider tool leaves its list and returns", async () => {
     negotiateMethods(ALL_METHODS);
     const hostServers = [hostMcpServer("github", ["search", "fetch"])];
     const harness = mountSignedInTeamPage(
@@ -455,30 +468,27 @@ describe("The MCP servers page", () => {
         hostServers,
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Tools");
-    await userEvent.click(
-      await screen.findByRole("switch", { name: "github search" }),
-    );
+    await screen.findByRole("switch", { name: "github Search" });
 
     hostServers[0] = hostMcpServer("github", ["fetch"]);
     await act(() => harness.queryClient.invalidateQueries());
     await waitFor(() =>
       expect(
-        screen.queryByRole("switch", { name: "github search" }),
+        screen.queryByRole("switch", { name: "github Search" }),
       ).toBeNull(),
     );
     hostServers[0] = hostMcpServer("github", ["search", "fetch"]);
     await act(() => harness.queryClient.invalidateQueries());
 
     const returned = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(returned.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(0);
   });
 
   it("waits for the services read before showing an empty search result", async () => {
@@ -498,7 +508,7 @@ describe("The MCP servers page", () => {
         return { status: 200, text: JSON.stringify({ connectors: [] }) };
       },
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     try {
       await waitFor(() => {
@@ -541,7 +551,7 @@ describe("The MCP servers page", () => {
         hostServers: [],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     const add = await screen.findByRole("button", { name: "Add custom" });
     expect(
@@ -567,7 +577,7 @@ describe("The MCP servers page", () => {
     ]);
   });
 
-  it("lists no tools for a server every provider is off for", async () => {
+  it("asks to enable a server every provider is off for", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -587,12 +597,255 @@ describe("The MCP servers page", () => {
         hostServers: [hostMcpServer("github", ["search"])],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
 
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("keeps the no-tools line when an older host omits the native MCP response", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [],
+        legacyNoNativeMcp: true,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      state: "stopped",
+      status: "disconnected" as const,
+      statusDetail: "The server is not running.",
+      reason: "Stopped",
+    },
+    {
+      state: "404",
+      status: "error" as const,
+      statusDetail: "The server returned 404.",
+      reason: "HTTP 404",
+    },
+    {
+      state: "timeout",
+      status: "error" as const,
+      statusDetail: "Connection timed out.",
+      reason: "Timed out",
+    },
+    {
+      state: "unreachable",
+      status: "error" as const,
+      statusDetail: "Host is unreachable.",
+      reason: "Couldn’t reach this address",
+    },
+  ])(
+    "shows a $state reason and retries tools with a forced discovery",
+    async ({ status, statusDetail, reason }) => {
+      negotiateMethods(ALL_METHODS);
+      const stopped = {
+        ...hostMcpServer("docs", []),
+        status,
+        statusDetail,
+      };
+      const discovered = hostMcpServer("docs", ["search"]);
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+          hostServers: [stopped],
+          discoverServer: () => discovered,
+        }),
+      );
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+      await press("docs", "Tools");
+      expect(await screen.findByText(reason)).toBeTruthy();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      await setupConnectorUser().click(retry);
+
+      await waitFor(() =>
+        expect(
+          harness.paramsOf("providers.list").some(isForcedDocsDiscovery),
+        ).toBe(true),
+      );
+      expect(await screen.findByText("Search")).toBeTruthy();
+      expect(screen.queryByText(reason)).toBeNull();
+    },
+  );
+
+  it("does not display an error's server-supplied detail", async () => {
+    negotiateMethods(ALL_METHODS);
+    const secretDetail = "Invalid X-Workspace: demo-value-for-review";
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "error",
+            statusDetail: secretDetail,
+          },
+        ],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText(secretDetail)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("uses the connection fallback for a server missing from the current host list", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("uses approval wording for an unloaded Cursor server", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "unknown",
+            statusDetail: "not loaded (needs approval)",
+          },
+        ],
+        providers: ["cursor"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Needs approval")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("asks to enable a disabled server instead of listing no tools", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [{ ...hostMcpServer("docs", []), enabled: false }],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("keeps the no-tools line for a connected server with an empty current list", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [hostMcpServer("docs", [])],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  });
+
+  it("shows discovery checking instead of an earlier failure while Retry's discovery is pending", async () => {
+    negotiateMethods(ALL_METHODS);
+    const discovery = Promise.withResolvers<ProviderMcpServer>();
+    const staleFailure = {
+      ...hostMcpServer("docs", []),
+      status: "error" as const,
+      statusDetail: "HTTP 404",
+    };
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [staleFailure],
+        discoverServer: () => discovery.promise,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+    expect(await screen.findByText("HTTP 404")).toBeTruthy();
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Retry" }),
+    );
+
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("HTTP 404")).toBeNull();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    await act(async () => {
+      discovery.resolve(hostMcpServer("docs", ["search"]));
+      await discovery.promise;
+    });
+    expect(await screen.findByText("Search")).toBeTruthy();
+  });
+
+  it("shows that a connected tool read is still checking instead of saying no tools exist", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "connecting",
+            discoveryPending: true,
+          },
+        ],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
   });
 
   it("offers Tools on a custom connector that is switched off, and its panel lists none and writes nothing", async () => {
@@ -606,7 +859,7 @@ describe("The MCP servers page", () => {
         hostServers: [],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitForOffer(() =>
       expect(menuOf(connectorNamed("docs"))).toEqual([
         "Edit",
@@ -619,7 +872,10 @@ describe("The MCP servers page", () => {
 
     await press("docs", "Tools");
 
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(authnWritesSince(harness, fetchStart)).toEqual([]);
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
@@ -637,12 +893,13 @@ describe("The MCP servers page", () => {
         hostServers: [hostMcpServer("github", ["search"])],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
     expect(await screen.findByText("1 of 1")).toBeTruthy();
     await press("docs", "Tools");
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
   });
 
   it("stops the tools spinner once the enabled reads answer, though Antigravity's read is off, and saves a tool under its own provider", async () => {
@@ -661,11 +918,11 @@ describe("The MCP servers page", () => {
         providers: ["claude-code", "antigravity", "opencode"],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
     // Claude Code's read has answered: its tool is listed.
-    expect(await screen.findByText("search")).toBeTruthy();
+    expect(await screen.findByText("Search")).toBeTruthy();
     expect(screen.queryByTestId("muted-agent-spinner")).toBeNull();
     expect(
       harness
@@ -673,10 +930,9 @@ describe("The MCP servers page", () => {
         .some((params) => JSON.stringify(params).includes("antigravity")),
     ).toBe(false);
 
-    await userEvent.click(
-      await screen.findByRole("switch", { name: "github fetch" }),
+    await setupConnectorUser().click(
+      await screen.findByRole("switch", { name: "github Fetch" }),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
@@ -704,894 +960,372 @@ describe("The MCP servers page", () => {
         hostServers: [],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await waitFor(() =>
       expect(standingOf(connectorNamed("local"))).toBe('"npx serve"'),
     );
   });
 
-  it("reads a server with no item as disabled, and Turn on restores its item", async () => {
+  interface OwnServer {
+    readonly state: string;
+    readonly command: string | null;
+    readonly enabled: boolean;
+    readonly byAgent: Partial<Record<ProviderId, readonly ProviderMcpServer[]>>;
+    readonly line: string;
+  }
+  const mountOwnServer = (input: OwnServer) => {
     negotiateMethods(ALL_METHODS);
-    let enabled = false;
-    const item = {
-      key: "github",
-      revision: 5,
-      toolToggles: {},
-      offFor: [],
-    };
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: enabled ? item : null,
-          }),
-        ],
+    const { command, byAgent } = input;
+    const declared = declaredServer({
+      serverId: "srv-1",
+      name: "docs",
+      ...(command === null
+        ? { url: "http://localhost:4321/mcp" }
+        : { transport: "stdio" as const, command, url: null }),
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [input.enabled ? declared : { ...declared, item: null }],
         hostServers: [],
+        hostServersByProvider: byAgent,
+        providers: ["codex", "opencode"],
       }),
-      "environment.configuration.items": () => ({
-        items: enabled
-          ? [
-              configurationItem({
-                kind: "mcp_server",
-                key: item.key,
-                value: {
-                  mcpServerId: "srv-1",
-                  toolToggles: item.toolToggles,
-                  offFor: item.offFor,
-                },
-                revision: item.revision,
-              }),
-            ]
-          : [],
-      }),
-      "environment.configuration.items.put": () => {
-        enabled = true;
-        return { outcome: "saved", revision: 5 };
-      },
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await expectStanding("github", "Off · github.invalid");
-    const listReadsBefore = harness.paramsOf(
-      "environment.configuration.mcpServers.list",
-    ).length;
-    const fetchStart = harness.cloudRequests.length;
-    await press("github", "Turn on github");
-
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items.put"),
-      ).toHaveLength(1);
-      expect(
-        harness.paramsOf("environment.configuration.mcpServers.list").length,
-      ).toBeGreaterThan(listReadsBefore + 1);
-    });
-    expect(authnWritesSince(harness, fetchStart)).toEqual([
-      {
-        method: "PUT",
-        path: "/api/v3/environments/env-a/items/mcp_server",
-        body: {
-          key: "github",
-          os: null,
-          value: { mcpServerId: "srv-1", toolToggles: {} },
-          revision: null,
-          upload: null,
-        },
-      },
-    ]);
-    expect(
-      harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
-    ).toEqual([]);
-    await expectStanding("github", "github.invalid");
-  });
-
-  it("turns an enabled server off by preserving its switches and deleting its shown item revision", async () => {
-    negotiateMethods(ALL_METHODS);
-    let enabled = true;
-    const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: enabled ? item : null,
-          }),
-        ],
-        hostServers: [],
-      }),
-      "environment.configuration.items.delete": () => {
-        enabled = false;
-        return { outcome: "saved", revision: null };
-      },
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await expectStanding("github", "github.invalid");
-    const listReadsBefore = harness.paramsOf(
-      "environment.configuration.mcpServers.list",
-    ).length;
-    const fetchStart = harness.cloudRequests.length;
-    await press("github", "Turn off");
-
-    await waitFor(() => {
-      expect(
-        harness.paramsOf("environment.configuration.items.delete"),
-      ).toHaveLength(1);
-      expect(
-        harness.paramsOf("environment.configuration.mcpServers.list").length,
-      ).toBeGreaterThan(listReadsBefore);
-    });
-    expect(authnWritesSince(harness, fetchStart)).toEqual([
-      {
-        method: "PATCH",
-        path: "/api/v3/environments/env-a/mcp-servers/srv-1",
-        body: { toolToggles: {} },
-      },
-      {
-        method: "DELETE",
-        path: "/api/v3/environments/env-a/items/mcp_server",
-        body: { key: "github", os: null, revision: 4, upload: null },
-      },
-    ]);
-    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual([
-      {
-        environmentId: "env-a",
-        kind: "mcp_server",
-        key: "github",
-        os: null,
-        revision: 4,
-      },
-    ]);
-    expect(
-      harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
-    ).toEqual([]);
-    await expectStanding("github", "Off · github.invalid");
-  });
-
-  it("removes a server that was switched off with only the server DELETE, after the switch's PATCH and item DELETE", async () => {
-    negotiateMethods(ALL_METHODS);
-    let enabled = true;
-    let removed = false;
-    const item = { key: "github", revision: 4, toolToggles: {}, offFor: [] };
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () =>
-          removed
-            ? []
-            : [
-                declaredServer({
-                  serverId: "srv-1",
-                  name: "github",
-                  item: enabled ? item : null,
-                }),
-              ],
-        hostServers: [],
-      }),
-      "environment.configuration.items.delete": () => {
-        enabled = false;
-        return { outcome: "saved", revision: null };
-      },
-      "environment.configuration.mcpServers.delete": () => {
-        removed = true;
-        return { outcome: "saved", reason: null };
-      },
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-    await expectStanding("github", "github.invalid");
-    const fetchStart = harness.cloudRequests.length;
-
-    await press("github", "Turn off");
-    await expectStanding("github", "Off · github.invalid");
-    await press("github", "Remove");
-    const remove = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Remove server" },
     );
-    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
-    await userEvent.click(remove);
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    return harness;
+  };
+  const LOCAL = "localhost:4321";
+  const answering: ProviderMcpServer = {
+    ...hostMcpServer("docs", ["search"]),
+    transport: { type: "http", url: "http://localhost:4321/mcp", auth: null },
+  };
+  const refused: ProviderMcpServer = {
+    ...answering,
+    tools: [],
+    status: "error",
+    statusDetail: "connect ECONNREFUSED 127.0.0.1:4321",
+  };
+  const missing: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    transport: { type: "stdio", command: "npx-qa-missing", env: null },
+    status: "disconnected",
+    statusDetail: "spawn npx-qa-missing ENOENT",
+  };
 
-    await waitFor(() => expect(connectorsNamed("github")).toEqual([]));
-    expect(
-      authnWritesSince(harness, fetchStart).map(({ method, path }) => [
-        method,
-        path,
-      ]),
-    ).toEqual([
-      ["PATCH", "/api/v3/environments/env-a/mcp-servers/srv-1"],
-      ["DELETE", "/api/v3/environments/env-a/items/mcp_server"],
-      ["DELETE", "/api/v3/environments/env-a/mcp-servers/srv-1"],
-    ]);
-  });
-
-  it("keeps the server enabled when authn refuses its revision-guarded item DELETE", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
-        hostServers: [],
-      }),
-      "environment.configuration.items.delete": () => ({
-        outcome: "conflict",
-        current: { revision: 5, changedBy: "Teammate", changedAt: 2 },
-      }),
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    const fetchStart = harness.cloudRequests.length;
-    await press("github", "Turn off");
-
-    expect(
-      await screen.findByText("Couldn't turn github off. Try again."),
-    ).toBeTruthy();
-    expect(harness.paramsOf("environment.configuration.items.delete")).toEqual([
-      expect.objectContaining({ key: "github", revision: 4 }),
-    ]);
-    expect(authnWritesSince(harness, fetchStart)).toEqual([
-      {
-        method: "PATCH",
-        path: "/api/v3/environments/env-a/mcp-servers/srv-1",
-        body: { toolToggles: {} },
-      },
-      {
-        method: "DELETE",
-        path: "/api/v3/environments/env-a/items/mcp_server",
-        body: { key: "github", os: null, revision: 4, upload: null },
-      },
-    ]);
-    expect(standingOf(connectorNamed("github"))).toBe("github.invalid");
-    await waitForOffer(() =>
-      expect(offeredBy(connectorNamed("github"))).toContain("Turn off"),
-    );
-    expect(toast.error).not.toHaveBeenCalled();
-  });
-
-  it.each(SWITCH_FAILURE_CASES)(
-    "shows the inline refusal line when authn answers 5xx: $message",
-    async ({ item, message }) => {
-      negotiateMethods(ALL_METHODS);
-      const harness = mountSignedInTeamPage(poolSource("editor"), {
-        ...handlers({
-          servers: () => [
-            declaredServer({ serverId: "srv-1", name: "github", item }),
-          ],
-          hostServers: [],
-        }),
-      });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-      harness.cloudResponses.set(
-        `${item === null ? "PUT" : "DELETE"} /api/v3/environments/env-a/items/mcp_server`,
-        () => ({ status: 503, text: "{}" }),
-      );
-
-      await press("github", item === null ? "Turn on github" : "Turn off");
-
-      expect(await screen.findByText(message)).toBeTruthy();
-      expect(toast.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(SWITCH_FAILURE_CASES)(
-    "toasts $message when the authn transport rejects without an answer",
-    async ({ item, message }) => {
-      negotiateMethods(ALL_METHODS);
-      const harness = mountSignedInTeamPage(poolSource("editor"), {
-        ...handlers({
-          servers: () => [
-            declaredServer({ serverId: "srv-1", name: "github", item }),
-          ],
-          hostServers: [],
-        }),
-      });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-      await waitForOffer(() =>
-        expect(offeredBy(connectorNamed("github"))).toContain("Edit"),
-      );
-      harness.cloudResponses.set(
-        `${item === null ? "PUT" : "DELETE"} /api/v3/environments/env-a/items/mcp_server`,
-        () => {
-          throw new Error("The transport did not answer.");
-        },
-      );
-      await press("github", item === null ? "Turn on github" : "Turn off");
-
-      await waitFor(() => {
-        expect(toast.error).toHaveBeenCalledTimes(1);
-      });
-      expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).toContain(
-        message,
-      );
-      expect(
-        harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
-      ).toHaveLength(0);
-    },
-  );
-
-  it.each([
+  it.each<OwnServer>([
     {
-      reason: "name_taken",
-      line: "Acme already has a server named github. Pick another name.",
-    },
-    { reason: "invalid_body", line: "Couldn't turn github on. Try again." },
-  ])(
-    "shows the switch's refusal line for an authn item-write answer ($reason)",
-    async ({ reason, line }) => {
-      negotiateMethods(ALL_METHODS);
-      const harness = mountSignedInTeamPage(poolSource("editor"), {
-        ...handlers({
-          servers: () => [
-            declaredServer({ serverId: "srv-1", name: "github", item: null }),
-          ],
-          hostServers: [],
-        }),
-      });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-      const requests = refuseNextMcpItemPut(400, reason);
-      await press("github", "Turn on github");
-
-      expect(await screen.findByText(line)).toBeTruthy();
-      expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
-        [],
-      );
-      expect(
-        harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
-      ).toEqual([]);
-      expect(
-        requests.map(({ method, url, body }) => ({
-          method,
-          path: new URL(url).pathname,
-          body,
-        })),
-      ).toEqual([
-        {
-          method: "PUT",
-          path: "/api/v3/environments/env-a/items/mcp_server",
-          body: {
-            key: "github",
-            os: null,
-            value: { mcpServerId: "srv-1", toolToggles: {} },
-            revision: null,
-            upload: null,
-          },
-        },
-      ]);
-      expect(toast.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it("shows the standing permission refusal when authn forbids the switch item write", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [
-          declaredServer({ serverId: "srv-1", name: "github", item: null }),
-        ],
-        hostServers: [],
-      }),
-      "environment.configuration.items.put": () => ({
-        outcome: "forbidden" as const,
-      }),
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Turn on github");
-
-    expect(
-      await screen.findByText(
-        "You no longer have access to change these settings.",
-      ),
-    ).toBeTruthy();
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(1);
-    expect(toast.error).not.toHaveBeenCalled();
-  });
-
-  it("shows a mixed tool off and restores its switches through item writes", async () => {
-    negotiateMethods(ALL_METHODS);
-    const host = {
+      state: "a server no agent reaches",
+      command: null,
       enabled: true,
-      toolToggles: { [providerIdToGuiHarnessId("codex")]: { search: false } },
-    };
-    const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: host.enabled
-              ? {
-                  key: "github",
-                  revision: 4,
-                  toolToggles: host.toolToggles,
-                  offFor: [],
-                }
-              : null,
-          }),
-        ],
-        hostServers: [hostMcpServer("github", ["search", "open"])],
-      }),
-      "environment.configuration.items.delete": () => {
-        host.enabled = false;
-        return { outcome: "saved" as const, revision: null };
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Couldn’t reach this address · ${LOCAL}`,
+    },
+    {
+      state: "a command that can't start",
+      command: "npx-qa-missing",
+      enabled: true,
+      byAgent: { codex: [missing], opencode: [] },
+      line: "Not connected · npx-qa-missing",
+    },
+    {
+      state: "a login one agent asks for",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...refused, status: "needs_auth" }] },
+      line: `Not connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent of two reaches",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [refused], opencode: [answering] },
+      line: `Connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent still checks",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [refused],
+        opencode: [{ ...refused, discoveryPending: true }],
       },
-      "environment.configuration.items.put": () => {
-        host.enabled = true;
-        return { outcome: "saved" as const, revision: 5 };
+      line: LOCAL,
+    },
+    {
+      state: "a server one agent reached and checks again",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [refused],
+        opencode: [{ ...answering, discoveryPending: true }],
       },
-    });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Turn off");
-    await expectStanding("github", "Off · github.invalid");
-    await press("github", "Turn on github");
-    await expectStanding("github", "github.invalid");
-    await press("github", "Tools");
-
-    const sharedSearch = await screen.findByRole("switch", {
-      name: "github search",
-    });
-    expect(sharedSearch.getAttribute("aria-checked")).toBe("false");
-    const searchName = screen.getByText("search");
-    expect(searchName.tagName).toBe("SPAN");
-    expect(searchName.className).toContain("truncate");
-    expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
-    ).toBeNull();
-    const ordinaryOpen = screen.getByRole("switch", { name: "github open" });
-    expect(ordinaryOpen.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getAllByRole("switch", { name: "github open" })).toHaveLength(
-      1,
+      line: LOCAL,
+    },
+    {
+      state: "a server the agents still hold at its earlier address",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [hostMcpServer("docs", ["search"])],
+        opencode: [missing],
+      },
+      line: LOCAL,
+    },
+    {
+      state: "a server the agents can't tell about",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...answering, configOnly: true }], opencode: [] },
+      line: LOCAL,
+    },
+    {
+      state: "a server that is switched off",
+      command: null,
+      enabled: false,
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Off · ${LOCAL}`,
+    },
+  ])("says how $state stands in its row", async (input) => {
+    const harness = mountOwnServer(input);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(input.line),
     );
-    expect(screen.getByRole("button", { name: "Enable all" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Disable all" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(
-      harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
-    ).toEqual([]);
-    expect(
-      harness.paramsOf("environment.configuration.items.delete"),
-    ).toHaveLength(1);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(1);
+    await settled(harness);
+    expect(standingOf(connectorNamed("docs"))).toBe(input.line);
   });
 
-  it("shows one mixed shared tool switch and saves its state across providers once", async () => {
+  it("forgets what an agent said once its list can't be read", async () => {
     negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: {
-              key: "github",
-              revision: 4,
-              toolToggles: { claude: { search: false } },
-              offFor: [],
-            },
-          }),
-        ],
-        hostServers: [hostMcpServer("github", ["search"])],
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Tools");
-    const sharedSwitch = await screen.findByRole("switch", {
-      name: "github search",
-    });
-    expect(sharedSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(
-      screen.getAllByRole("switch", { name: "github search" }),
-    ).toHaveLength(1);
-    expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
-    ).toBeNull();
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-
-    await userEvent.click(sharedSwitch);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toMatchObject({
-        environmentId: "env-a",
-        kind: "mcp_server",
-        key: "github",
-        value: {
-          mcpServerId: "srv-1",
-          toolToggles: Object.fromEntries(
-            CAPABLE.map((providerId) => [
-              providerIdToGuiHarnessId(providerId),
-              { search: true },
-            ]),
-          ),
-        },
-        revision: 4,
-      });
-    });
-    expect(
-      harness.paramsOf("environment.configuration.mcpServers.put"),
-    ).toHaveLength(0);
-  });
-
-  it("turns a mixed tool off for the provider that had it on when Disable all saves", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: {
-              key: "github",
-              revision: 4,
-              toolToggles: {
-                [providerIdToGuiHarnessId("claude-code")]: { search: false },
-              },
-              offFor: [],
-            },
-          }),
-        ],
-        hostServers: [],
-        hostServersByProvider: {
-          codex: [hostMcpServer("github", ["search", "open"])],
-          "claude-code": [hostMcpServer("github", ["search", "open"])],
-        },
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Tools");
-    const search = await screen.findByRole("switch", {
-      name: "github search",
-    });
-    expect(search.getAttribute("aria-checked")).toBe("false");
-    expect(
-      screen
-        .getByRole("switch", { name: "github open" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Disable all" }));
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toHaveProperty("value.toolToggles", {
-        [providerIdToGuiHarnessId("claude-code")]: {
-          search: false,
-          open: false,
-        },
-        [providerIdToGuiHarnessId("codex")]: { search: false, open: false },
-      });
-    });
-  });
-
-  it("enables Disable all for a mixed tool that is the only one on anywhere, and saves that provider off", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: {
-              key: "github",
-              revision: 4,
-              toolToggles: {
-                [providerIdToGuiHarnessId("claude-code")]: { search: false },
-              },
-              offFor: [],
-            },
-          }),
-        ],
-        hostServers: [],
-        hostServersByProvider: {
-          codex: [hostMcpServer("github", ["search"])],
-          "claude-code": [hostMcpServer("github", ["search"])],
-        },
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Tools");
-    const search = await screen.findByRole("switch", {
-      name: "github search",
-    });
-    expect(search.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByRole("button", { name: "Disable all" })).toHaveProperty(
-      "disabled",
-      false,
-    );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-
-    await userEvent.click(screen.getByRole("button", { name: "Disable all" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toHaveProperty("value.toolToggles", {
-        [providerIdToGuiHarnessId("claude-code")]: { search: false },
-        [providerIdToGuiHarnessId("codex")]: { search: false },
-      });
-    });
-  });
-
-  it("leaves a mixed tool's providers as stored when another tool is the one saved", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: {
-              key: "github",
-              revision: 4,
-              toolToggles: {
-                [providerIdToGuiHarnessId("codex")]: { search: true },
-                [providerIdToGuiHarnessId("claude-code")]: { search: false },
-              },
-              offFor: [],
-            },
-          }),
-        ],
-        hostServers: [],
-        hostServersByProvider: {
-          codex: [hostMcpServer("github", ["search", "open"])],
-          "claude-code": [hostMcpServer("github", ["search", "open"])],
-        },
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Tools");
-    expect(
-      (
-        await screen.findByRole("switch", { name: "github search" })
-      ).getAttribute("aria-checked"),
-    ).toBe("false");
-    const open = screen.getByRole("switch", { name: "github open" });
-    expect(open.getAttribute("aria-checked")).toBe("true");
-
-    await userEvent.click(open);
-    expect(
-      screen
-        .getByRole("switch", { name: "github search" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toHaveProperty("value.toolToggles", {
-        [providerIdToGuiHarnessId("codex")]: { search: true, open: false },
-        [providerIdToGuiHarnessId("claude-code")]: {
-          search: false,
-          open: false,
-        },
-      });
-    });
-  });
-
-  it("writes a shared tool setting only to providers that listed it", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [
-          declaredServer({
-            serverId: "srv-1",
-            name: "github",
-            item: {
-              key: "github",
-              revision: 4,
-              toolToggles: {
-                claude: { search: false },
-                opencode: { open: false },
-              },
-              offFor: [],
-            },
-          }),
-        ],
-        hostServers: [],
-        hostServersByProvider: {
-          codex: [hostMcpServer("github", ["search"])],
-        },
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-    await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
-    expect(search.getAttribute("aria-checked")).toBe("true");
-    expect(
-      screen.queryByRole("switch", { name: "github Codex search" }),
-    ).toBeNull();
-    expect(screen.queryByText("Claude Code · Not listed")).toBeNull();
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-
-    await userEvent.click(search);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
-    await waitFor(() => {
-      const writes = harness.paramsOf("environment.configuration.items.put");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toMatchObject({
-        environmentId: "env-a",
-        kind: "mcp_server",
-        key: "github",
-        revision: 4,
-      });
-      expect(writes[0]).toHaveProperty("value.mcpServerId", "srv-1");
-      expect(writes[0]).toHaveProperty("value.toolToggles", {
-        codex: { search: false },
-        claude: { search: false },
-        opencode: { open: false },
-      });
-    });
-  });
-
-  describe("a server's Tools that cannot be shown", () => {
-    /** One server only Claude Code serves, so its Tools section is one provider's. */
-    function claudeOnly(): EnvironmentMcpServerDeclaration {
-      return declaredServer({
-        serverId: "srv-1",
-        name: "github",
-        item: {
-          key: "github",
-          revision: 4,
-          toolToggles: {},
-          offFor: offFor(CAPABLE.filter((id) => id !== "claude-code")),
-        },
-      });
-    }
-
-    it("says the provider's tools could not be read when the read fails, and Retry shows them", async () => {
-      negotiateMethods(ALL_METHODS);
-      let failing = true;
-      const base = handlers({
-        servers: () => [claudeOnly()],
-        hostServers: [hostMcpServer("github", ["search"])],
-      });
-      const providersList = base["providers.list"];
-      if (providersList === undefined)
-        throw new Error("The harness serves providers.list.");
-      const harness = mountSignedInTeamPage(poolSource("editor"), {
-        ...base,
-        "providers.list": (request) => {
-          if (failing && request.native !== null) {
-            throw new Error("host unavailable");
-          }
-          return providersList(request);
-        },
-      });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-
-      await press("github", "Tools");
-
-      expect(await screen.findByText("Couldn't read the tools")).toBeTruthy();
-
-      failing = false;
-      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-
-      expect(
-        await screen.findByRole("switch", {
-          name: "github search",
+    let later = false;
+    const base = handlers({
+      servers: () => [
+        declaredServer({
+          serverId: "srv-1",
+          name: "docs",
+          url: "http://localhost:4321/mcp",
         }),
-      ).toBeTruthy();
+      ],
+      hostServers: [answering],
+      providers: ["codex", "opencode"],
     });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": (request) => {
+        const { native } = request;
+        if (!later || native?.kind !== "mcp") return providersList(request);
+        if (native.providerId === "codex") throw new Error("host unavailable");
+        return {
+          providers: [],
+          native: {
+            ok: true as const,
+            kind: "mcp" as const,
+            servers: [refused],
+          },
+        };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
 
-    it("redials the computer the tools read went to when that read never reached it", async () => {
-      negotiateMethods(ALL_METHODS);
-      const base = handlers({
-        servers: () => [claudeOnly()],
-        hostServers: [hostMcpServer("github", ["search"])],
-      });
-      const providersList = base["providers.list"];
-      if (providersList === undefined)
-        throw new Error("The harness serves providers.list.");
-      const harness = mountSignedInTeamPage(poolSource("editor"), {
-        ...base,
-        "providers.list": (request) => {
-          if (request.native !== null) {
-            return Promise.reject(
-              new RetryableTransportError({
-                replaySafetyFromKey: false,
-                code: "RPC_ERROR",
-                message: "The relay did not answer.",
-                requestId: "req-tools",
-                method: "providers.list",
-                fatalDetails: null,
-              }),
-            );
-          }
-          return providersList(request);
-        },
-      });
-      const hostId = mockLocalHostEntry.hostId;
-      mountTestSelectionAuthority({
-        hosts: [
-          { hostId, kind: "local", teamOwned: false, route: "relay" as const },
+    later = true;
+    await act(() => harness.queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(
+        `Couldn’t reach this address · ${LOCAL}`,
+      ),
+    );
+  });
+
+  it("shows no failure while Retry asks the agent again", async () => {
+    negotiateMethods(ALL_METHODS);
+    const answer = Promise.withResolvers<ProviderMcpServer>();
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "docs",
+            url: "http://localhost:4321/mcp",
+          }),
         ],
-        localHostId: hostId,
-        readyComputers: [hostId],
-        pool: "disabled",
-      });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+        hostServers: [refused],
+        discoverServer: () => answer.promise,
+        providers: ["codex"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    const failed = `Couldn’t reach this address · ${LOCAL}`;
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(failed),
+    );
+    await press("docs", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Retry" }),
+    );
+    await waitFor(() => expect(standingOf(connectorNamed("docs"))).toBe(LOCAL));
 
-      await press("github", "Tools");
-      expect(await screen.findByText("Couldn't read the tools")).toBeTruthy();
+    answer.resolve(answering);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
+  });
 
-      await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-
-      expect(redialRemoteSessionsFor.mock.calls).toEqual([
-        [mockLocalHostEntry.hostId, "user-retry"],
-      ]);
+  it("keeps an unread answer forgotten when Retry reads another server", async () => {
+    negotiateMethods(ALL_METHODS);
+    const answer = Promise.withResolvers<ProviderMcpServer>();
+    let later = false;
+    const named = (server: ProviderMcpServer) => [
+      { ...server, name: "docs" },
+      { ...refused, name: "wiki" },
+    ];
+    const base = handlers({
+      servers: () =>
+        ["docs", "wiki"].map((name) =>
+          declaredServer({
+            serverId: `srv-${name}`,
+            name,
+            url: "http://localhost:4321/mcp",
+          }),
+        ),
+      hostServers: named(answering),
+      discoverServer: () => answer.promise,
+      providers: ["codex", "opencode"],
     });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": (request) => {
+        const { native } = request;
+        if (!later || native?.kind !== "mcp") return providersList(request);
+        if (native.providerId === "codex") throw new Error("host unavailable");
+        return {
+          providers: [],
+          native: {
+            ok: true as const,
+            kind: "mcp" as const,
+            servers: named(refused),
+          },
+        };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    const line = (name: string) => standingOf(connectorNamed(name));
+    await waitFor(() => expect(line("docs")).toBe(`Connected · ${LOCAL}`));
+    await press("wiki", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Retry" }),
+    );
 
-    it("says there are no tools listed yet when the read answers without the server", async () => {
-      negotiateMethods(ALL_METHODS);
-      const harness = mountSignedInTeamPage(
-        poolSource("editor"),
-        handlers({
-          servers: () => [claudeOnly()],
-          hostServers: [hostMcpServer("other", ["search"])],
+    later = true;
+    await act(() => harness.queryClient.invalidateQueries());
+    const failed = `Couldn’t reach this address · ${LOCAL}`;
+    await waitFor(() => expect(line("docs")).toBe(failed));
+
+    answer.resolve({ ...answering, name: "wiki" });
+    await waitFor(() => expect(line("wiki")).toBe(`Connected · ${LOCAL}`));
+    expect(line("docs")).toBe(failed);
+  });
+
+  it("asks no agent until it is known which take servers", async () => {
+    negotiateMethods(ALL_METHODS);
+    const catalogue = Promise.withResolvers<void>();
+    const base = handlers({
+      servers: () => [
+        declaredServer({
+          serverId: "srv-1",
+          name: "docs",
+          url: "http://localhost:4321/mcp",
+        }),
+      ],
+      hostServers: [answering],
+      providers: ["codex"],
+    });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": async (request) => {
+        if (request.native === null) await catalogue.promise;
+        return providersList(request);
+      },
+    });
+    const asked = () =>
+      new Set(
+        harness.messenger.calls.flatMap(({ method, params }) => {
+          if (method !== "providers.list") return [];
+          const { native } = params as {
+            native: { providerId: string } | null;
+          };
+          return native === null ? [] : [native.providerId];
         }),
       );
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() => expect(standingOf(connectorNamed("docs"))).toBe(LOCAL));
+    expect(asked()).toEqual(new Set());
 
-      await press("github", "Tools");
+    catalogue.resolve();
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
+    expect(asked()).toEqual(new Set(["codex"]));
+  });
 
-      expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  it("asks an agent again once for all rows while it checks", async () => {
+    const started = vi.spyOn(window, "setInterval");
+    const stopped = vi.spyOn(window, "clearInterval");
+    onTestFinished(() => {
+      started.mockRestore();
+      stopped.mockRestore();
     });
+    const checking: ProviderMcpServer = {
+      ...answering,
+      discoveryPending: true,
+    };
+    const names = ["docs", "wiki", "notes"];
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () =>
+          names.map((name) =>
+            declaredServer({
+              serverId: `srv-${name}`,
+              name,
+              url: "http://localhost:4321/mcp",
+            }),
+          ),
+        hostServers: [],
+        hostServersByProvider: {
+          codex: names.map((name) => ({ ...checking, name })),
+        },
+        providers: ["codex"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() => connectorNamed("notes"));
+    const running = () => {
+      const ended = new Set<unknown>(
+        stopped.mock.calls.map(([handle]) => handle),
+      );
+      return started.mock.results.filter(
+        ({ value }, at) =>
+          started.mock.calls[at][1] === 800 && !ended.has(value),
+      ).length;
+    };
+    await waitFor(() => expect(running()).toBe(1));
+    await settled(harness);
+    expect(running()).toBe(1);
   });
 
   it.each([
@@ -1652,7 +1386,7 @@ describe("The MCP servers page", () => {
         }),
         "environment.secrets.list": () => ({ secrets, removed: [] }),
       });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
       const previews = () =>
         harness.cloudRequests
@@ -1706,14 +1440,16 @@ describe("The MCP servers page", () => {
     });
     const key = "GET /api/v3/environments/env-personal/secrets";
     harness.cloudResponses.set(key, () => ({ status: 500, text: "{}" }));
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Remove");
     const dialog = within(await screen.findByRole("dialog"));
     await dialog.findByText("Couldn't check this connector's credential.");
     const remove = dialog.getByRole("button", { name: "Remove server" });
     expect(remove).toHaveProperty("disabled", true);
     harness.cloudResponses.delete(key);
-    await userEvent.click(dialog.getByRole("button", { name: "Retry" }));
+    await setupConnectorUser().click(
+      dialog.getByRole("button", { name: "Retry" }),
+    );
     await dialog.findByText(/was added with this server/);
     expect(remove).toHaveProperty("disabled", false);
     expect(
@@ -1744,7 +1480,7 @@ describe("The MCP servers page", () => {
         removed: [],
       }),
     });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Remove");
     const dialog = await screen.findByRole("dialog");
@@ -1753,7 +1489,7 @@ describe("The MCP servers page", () => {
         "Its secret, MCP_SRV1_GitHub token, was added with this server and is deleted with it.",
       ),
     ).toBeTruthy();
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(dialog).getByRole("button", { name: "Remove server" }),
     );
 
@@ -1774,10 +1510,10 @@ describe("The MCP servers page", () => {
         hostServers: [],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Remove");
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Cancel",
       }),
@@ -1790,7 +1526,7 @@ describe("The MCP servers page", () => {
     ).toHaveLength(0);
 
     await press("github", "Remove");
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Remove server",
       }),
@@ -1825,10 +1561,10 @@ describe("The MCP servers page", () => {
           reason: null,
         }),
       });
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
       await press("github", "Remove");
-      await userEvent.click(
+      await setupConnectorUser().click(
         within(await screen.findByRole("dialog")).getByRole("button", {
           name: "Remove server",
         }),
@@ -1842,22 +1578,26 @@ describe("The MCP servers page", () => {
     },
   );
 
-  it("gives a viewer the servers with no Add, Edit, Remove or switch", async () => {
+  it("lets a viewer inspect tools with editing disabled", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("viewer"),
       handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
-        hostServers: [],
+        hostServers: [hostMcpServer("github", ["search"])],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("github"))).toEqual(["Tools"]),
     );
     expect(screen.queryByRole("button", { name: "Add custom" })).toBeNull();
-    expect(screen.queryByRole("switch")).toBeNull();
+    await press("github", "Tools");
+    expect(
+      await screen.findByRole("switch", { name: "github Search" }),
+    ).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", { name: "Disable all" })).toBeNull();
   });
 
   it("reads the Personal environment rather than the team environment", async () => {
@@ -1866,7 +1606,7 @@ describe("The MCP servers page", () => {
       personalPoolSource(),
       handlers({ servers: () => [], hostServers: [] }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await screen.findByRole("heading", { name: "Connectors", level: 1 });
     await screen.findByRole("region", { name: "Connectors" });
@@ -1881,7 +1621,7 @@ describe("The MCP servers page", () => {
       poolSource("editor"),
       handlers({ servers: () => [], hostServers: [] }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await screen.findByRole("heading", { name: "Connectors", level: 1 });
     expect(
@@ -1909,7 +1649,7 @@ describe("The MCP servers page", () => {
         poolSource("editor"),
         handlers({ servers: () => [], hostServers: held }),
       );
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
       expect(
         await screen.findByText(
@@ -1932,7 +1672,7 @@ describe("The MCP servers page", () => {
         hostServers: [hostMcpServer("github", [])],
       }),
     );
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await screen.findByRole("heading", { name: "Connectors", level: 1 });
     await waitFor(() => {
@@ -1953,11 +1693,11 @@ describe("The MCP servers page", () => {
         };
       },
     });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     const failure = await screen.findByText("Couldn't read Acme's connectors.");
     fail = false;
-    await userEvent.click(
+    await setupConnectorUser().click(
       failure.closest("p")?.querySelector("button") ?? failure,
     );
 
@@ -1983,7 +1723,7 @@ describe("The MCP servers page", () => {
         ],
       }),
     });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     expect(await screen.findByText("github")).toBeTruthy();
     expect(

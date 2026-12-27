@@ -439,8 +439,9 @@ Publisher: Traycer AI
 PublisherUrl: ${homepage}
 PackageName: Traycer
 PackageUrl: ${homepage}
+PrivacyUrl: https://traycer.ai/legal/privacy-policy
 License: ${license}
-ShortDescription: Traycer desktop app
+ShortDescription: Open-source desktop app for orchestrating coding agents with shared context, collaboration, and cross-device sync.
 ReleaseNotesUrl: ${releaseNotesUrl}
 ManifestType: defaultLocale
 ManifestVersion: ${WINGET_MANIFEST_VERSION}

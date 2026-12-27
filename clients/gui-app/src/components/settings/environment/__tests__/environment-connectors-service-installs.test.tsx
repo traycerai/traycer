@@ -1,5 +1,5 @@
+import { withRouter } from "@/__tests__/connector-router";
 import {
-  withRouter,
   BASE,
   legacyStartRequests,
   rowFor,
@@ -23,7 +23,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
@@ -40,6 +39,7 @@ import {
   HELD_INSTALL_SNAPSHOT,
   mountHeldServiceRow,
   press,
+  rereadServices,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -121,7 +121,10 @@ describe("environment-scoped service-only connector rows", () => {
     }));
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await waitForOffer(() =>
-      expect(offeredBy(serverRow("Notion"))).toEqual(["Tools", "Disconnect"]),
+      expect(offeredBy(serverRow("Notion"))).toEqual([
+        "Tools",
+        "Disconnect for Acme",
+      ]),
     );
     expect(screen.queryByText("Discord", { exact: true })).toBeNull();
     expect(connectorsNamed("Teams")).toEqual([]);
@@ -131,7 +134,7 @@ describe("environment-scoped service-only connector rows", () => {
 
     choose(row, "Tools");
     expect(
-      await within(row).findByRole("switch", { name: "Notion search" }),
+      await within(row).findByRole("switch", { name: "Notion Search" }),
     ).toBeTruthy();
     expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
     expect(legacyStartRequests(harness)).toEqual([]);
@@ -241,7 +244,9 @@ describe("environment-scoped service-only connector rows", () => {
         },
       });
       await waitFor(() =>
-        expect(standingOf(connectorNamed(name))).toMatch(/^Waiting for /u),
+        expect(standingOf(connectorNamed(name))).toMatch(
+          /^Finish connecting in your browser/u,
+        ),
       );
       await waitForReturnIdle(connectorNamed(name));
 
@@ -251,7 +256,7 @@ describe("environment-scoped service-only connector rows", () => {
       act(() => {
         refreshConnectorReturns();
       });
-      await press(name, "Disconnect");
+      await press(name, "Disconnect for Acme");
       confirmDisconnect();
       await waitFor(() =>
         expect(
@@ -333,7 +338,7 @@ describe("environment-scoped service-only connector rows", () => {
     );
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     const listItem = await rowFor("Discord");
-    choose(listItem, "Disconnect");
+    choose(listItem, "Disconnect for Acme");
     confirmDisconnect();
     await waitForOffer(() => expectTile("Discord"));
     expect(
@@ -359,7 +364,7 @@ function serviceReads(harness: TeamPageHarness): number {
   ).length;
 }
 
-const PENDING_ACTIONS = ["Add to a team", "Reconnect", "Disconnect"];
+const PENDING_ACTIONS = ["Add to a team", "Reconnect", "Disconnect for Acme"];
 
 describe("the Teams row's add-to-team link", () => {
   it("is offered beside Reconnect while no team has the app, opens outside the app and writes nothing, beside a Disconnect that ends the service", async () => {
@@ -374,16 +379,14 @@ describe("the Teams row's add-to-team link", () => {
     expect(isTile(row)).toBe(false);
     const requestStart = harness.cloudRequests.length;
 
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Add to a team" }),
-    );
+    choose(row, "Add to a team");
     // "app" is a kind that always leaves for the outside browser.
     expect(openConnectorAuthorization.mock.calls).toEqual([
       [TEAMS_ADD_URL, "app", expect.anything()],
     ]);
     expect(authnWritesSince(harness, requestStart)).toEqual([]);
 
-    choose(row, "Disconnect");
+    choose(row, "Disconnect for Acme");
     confirmDisconnect();
     await waitForOffer(() => expectTile("Teams"));
     expect(authnWritesSince(harness, requestStart)).toEqual([
@@ -426,6 +429,43 @@ describe("the Teams row's add-to-team link", () => {
     expect(openConnectorAuthorization).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { provider: "teams" as const, name: "Teams", addUrl: TEAMS_ADD_URL },
+    { provider: "sentry" as const, name: "Sentry", addUrl: null },
+  ])(
+    "stops showing $name's waiting attempt as soon as a fresh service read sees the external connection",
+    async ({ provider, name, addUrl }) => {
+      const { harness, connect } = mountHeldServiceRow({
+        provider,
+        status: "connected",
+        teamsAddUrl: addUrl,
+        role: "editor",
+        initiallyHeld: false,
+      });
+      const { runtime } = await mountConnectorReturns(harness, {});
+      const row = await rowFor(name);
+
+      choose(row, "Connect");
+      await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(name))).toMatch(
+          /^Finish connecting in your browser/u,
+        ),
+      );
+
+      // The install is completed outside this app. The next authoritative
+      // services read is the point at which this row can stop owning the wait.
+      connect();
+      await rereadServices(harness);
+
+      await waitFor(() =>
+        expect(offeredBy(connectorNamed(name))).not.toContain("Cancel"),
+      );
+      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(runtime.saved()).toEqual([]);
+    },
+  );
+
   it("rereads the services on each window focus after Add to a team, and shows Teams connected", async () => {
     const { harness, connect } = mountHeldServiceRow({
       provider: "teams",
@@ -434,9 +474,7 @@ describe("the Teams row's add-to-team link", () => {
       role: "editor",
     });
     const row = await rowFor("Teams");
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Add to a team" }),
-    );
+    choose(row, "Add to a team");
     await settled(harness);
     const reads = serviceReads(harness);
 
@@ -450,7 +488,7 @@ describe("the Teams row's add-to-team link", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Teams"))).toEqual([
         "Add to a team",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);
@@ -466,9 +504,7 @@ describe("the Teams row's add-to-team link", () => {
       role: "editor",
     });
     const row = await rowFor("Teams");
-    await userEvent.click(
-      within(row).getByRole("button", { name: "Add to a team" }),
-    );
+    choose(row, "Add to a team");
     await settled(harness);
     const reads = serviceReads(harness);
 
@@ -489,7 +525,7 @@ describe("the Teams row's add-to-team link", () => {
     });
     expect(offeredBy(await rowFor("Teams"))).toEqual([
       "Add to a team",
-      "Disconnect",
+      "Disconnect for Acme",
     ]);
   });
 
@@ -501,7 +537,7 @@ describe("the Teams row's add-to-team link", () => {
       role: "editor",
     });
     const row = await rowFor("Teams");
-    expect(offeredBy(row)).toEqual(["Reconnect", "Disconnect"]);
+    expect(offeredBy(row)).toEqual(["Reconnect", "Disconnect for Acme"]);
     expect(isTile(row)).toBe(false);
   });
 

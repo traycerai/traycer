@@ -89,6 +89,9 @@ export async function mount(
       listed("octo-other", { installationId: "43" }),
     ]),
   );
+  harness.queryClient.setQueryDefaults(["environment", "connector-services"], {
+    retryDelay: 0,
+  });
   renderPage(harness);
   await githubItem();
   await settled(harness);
@@ -164,8 +167,9 @@ export async function answerClaim(page: Page, result: unknown): Promise<void> {
 
 export async function openAccountList(): Promise<HTMLElement> {
   await userEvent.click(
-    within(github()).getByRole("button", { name: "Add account" }),
+    within(github()).getByRole("button", { name: "More for GitHub" }),
   );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Add account" }));
   return screen.findByRole("dialog", { name: LIST_TITLE });
 }
 
@@ -175,8 +179,9 @@ export const LIT = "connector-row-connected";
 export async function leaveFromRow(): Promise<Page> {
   const page = await mount([CONNECTED], false);
   await userEvent.click(
-    within(github()).getByRole("button", { name: "Add account" }),
+    within(github()).getByRole("button", { name: "More for GitHub" }),
   );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Add account" }));
   await within(github()).findByText(WAITING_LINE);
   await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
   await settled(page.harness);
