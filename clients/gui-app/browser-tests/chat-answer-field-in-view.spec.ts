@@ -1,3 +1,4 @@
+import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Page } from "@playwright/test";
 import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
@@ -393,6 +394,46 @@ test.describe("answer field stays in view while the chat grows", () => {
       });
     }
   }
+
+  test("a bot question stays put from its first paint as older rows load", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, "view=bots&botSends=12&botSendLines=2&question=text");
+    await installFrameReader(page);
+    const capture = await page.locator(SCROLL).evaluateHandle((node) => {
+      window.__chatScrollProbe.holdRanges();
+      const tops: (number | null)[] = [];
+      const stop = window.__inEveryFrame((frame) => {
+        const field = node.querySelector('[role="textbox"]');
+        tops[frame - 1] = field?.getBoundingClientRect().top ?? null;
+      });
+      return () => {
+        stop();
+        return tops.slice(tops.findIndex((top) => top !== null));
+      };
+    });
+    await ask(page, "q1");
+    await expect(page.locator(`${SCROLL} [role="textbox"]`)).toBeInViewport();
+    await nextFrames(page, 2);
+    const height = await page.locator(SCROLL).evaluate((node) => {
+      const before = node.scrollHeight;
+      window.__chatScrollProbe.releaseRanges();
+      return before;
+    });
+    await page.waitForFunction((before) => {
+      const view = window.__chatScrollProbe.geometry();
+      return view !== null && view.scrollHeight < before;
+    }, height);
+    await settle(page, 4);
+    const frames = await capture.evaluate((finish) => finish());
+    expect(frames.length).toBeGreaterThan(2);
+    const tops = frames.map((top) => {
+      if (top === null) throw new Error("question disappeared");
+      return top;
+    });
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+  });
 
   test("bots view answer stays in place while bot messages arrive", async ({
     page,

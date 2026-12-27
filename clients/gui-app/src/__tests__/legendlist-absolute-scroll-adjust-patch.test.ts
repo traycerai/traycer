@@ -7014,6 +7014,91 @@ recheckReaderAnchor(ctx);`,
       expect(state.applyingMeasurementsAwaitingData).toBeUndefined();
     });
 
+    it.each([
+      { name: "at the end", override: {}, offset: 5703, immediate: true },
+      {
+        name: "above the end before the scroll report",
+        override: {},
+        offset: 5670,
+        immediate: false,
+      },
+      {
+        name: "with a finger down",
+        override: { touchScroll: { touching: true } },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "during momentum",
+        override: { touchScroll: { momentum: true } },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "with a reader anchor awaiting its row",
+        override: { readerAnchorCommitted: {} },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "during a scroll command",
+        override: { scrollingTo: {} },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "without a clamp",
+        override: { totalSize: 6503 },
+        offset: 5703,
+        immediate: false,
+      },
+    ])(
+      `${file} schedules a locked measurement $name`,
+      ({ override, offset, immediate }) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const frame = vi.fn();
+        const layout = vi.fn();
+        const lock = { id: "question" };
+        const ctx = {
+          state: {
+            props: {},
+            scroll: 5703,
+            scrollLength: 800,
+            totalSize: 6471,
+            mvcpAnchorLock: lock,
+            scheduledWork: { has: () => false, frame },
+            ...override,
+          },
+        };
+        const run: unknown = runInNewContext(
+          `${sliceFunction(source, "readerAnchorHasOtherOwner")}
+        ${sliceFunction(source, "runOrScheduleMVCPRecalculate")}
+        runOrScheduleMVCPRecalculate`,
+          {
+            EDGE_POSITION_EPSILON: 1,
+            getReaderAnchor: () => undefined,
+            peek$: () => true,
+            hasActiveInitialScroll: () => false,
+            getContentSize: () => ctx.state.totalSize,
+            getReaderAnchorScroller: () => ({
+              clientHeight: 800,
+              scrollHeight: 6503,
+              scrollTop: offset,
+            }),
+            calculateItemsInView: layout,
+            getDeferredSizePassBaseline: () => 0,
+          },
+        );
+        if (typeof run !== "function") throw new Error("no recalculation");
+        Reflect.apply(run, undefined, [ctx]);
+        expect(ctx.state.mvcpAnchorLock).toBe(immediate ? undefined : lock);
+        expect(layout.mock.calls).toEqual(
+          immediate ? [[ctx, { doMVCP: true }]] : [],
+        );
+        expect(frame).toHaveBeenCalledTimes(immediate ? 0 : 1);
+      },
+    );
+
     it.each([true, false])(
       `${file} handles a locked size pass with replay flag %s`,
       (replaying) => {
