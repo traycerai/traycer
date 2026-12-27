@@ -37,8 +37,8 @@ afterEach(unmountSkillsPage);
 
 const REFUSED: ShellAnswer = { status: 500, body: { code: "internal_error" } };
 
-const ALPHA = ordinaryChangeSkill("alpha", "alpha-w1", "A.", minutesAgo(60));
-const BETA = ordinaryChangeSkill("beta", "beta-w1", "B.", minutesAgo(30));
+const ALPHA = ordinaryChangeSkill("alpha", "alpha-w1", "A.", minutesAgo(30));
+const BETA = ordinaryChangeSkill("beta", "beta-w1", "B.", minutesAgo(60));
 
 /** A skill made here on which a bot's change and a second one wait. */
 const COMPETING: ListedSkill = listedSkill({
@@ -129,7 +129,7 @@ describe("what comes of a decision, in the review's window", () => {
           skillId,
           `${skillId}-w1`,
           "Changed.",
-          minutesAgo(90 - index),
+          minutesAgo(80 + index),
         ),
       ),
     );
