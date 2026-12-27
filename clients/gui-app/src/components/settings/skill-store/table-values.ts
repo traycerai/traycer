@@ -22,7 +22,7 @@ export type ValueMark =
   | { readonly kind: "factory"; readonly appearance: TaskAppearance | null }
   | { readonly kind: "bot"; readonly bot: PicturedBot | null }
   | { readonly kind: "person" }
-  | { readonly kind: "own" }
+  | { readonly kind: "made_here" }
   | { readonly kind: "repository" }
   | { readonly kind: "team" }
   | { readonly kind: "traycer" }

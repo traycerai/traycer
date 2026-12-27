@@ -4,7 +4,6 @@ import {
   type SkillSetting,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  OWN_SOURCE_NAME,
   WHO_GETS_IT,
   ownerEnvironmentName,
   reachWords,
@@ -14,7 +13,6 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
-  OWN_SOURCE,
   TRAYCER_SOURCE,
   environmentOwner,
   ownedHere,
@@ -165,7 +163,7 @@ export function sourceValue(
   if (!ownedHere(environment, row.owner))
     return { key, label: row.owner.name ?? "A team", mark: { kind: "team" } };
   return row.source === null
-    ? OWN
+    ? MADE_HERE
     : {
         key,
         label: sourceRepositoryName(row.source),
@@ -173,10 +171,10 @@ export function sourceValue(
       };
 }
 
-const OWN: ColumnValue = {
-  key: OWN_SOURCE,
-  label: OWN_SOURCE_NAME,
-  mark: { kind: "own" },
+const MADE_HERE: ColumnValue = {
+  key: "here",
+  label: "Made here",
+  mark: { kind: "made_here" },
 };
 
 export const TRAYCER: ColumnValue = {
@@ -386,7 +384,7 @@ function inheritedValue(
   }
 }
 
-/** The environment's own, each repository, in Personal each team, then Traycer. */
+/** "Made here", each repository, in Personal each team, then Traycer. */
 function sourceValues(
   environment: SkillsPickEnvironment,
   rows: readonly ListRow[],
@@ -401,7 +399,7 @@ function sourceValues(
     [...found.values()]
       .filter((value) => value.mark?.kind === kind)
       .sort((a, b) => a.label.localeCompare(b.label));
-  return [OWN, ...named("repository"), ...named("team"), TRAYCER].map(
+  return [MADE_HERE, ...named("repository"), ...named("team"), TRAYCER].map(
     plainValue,
   );
 }

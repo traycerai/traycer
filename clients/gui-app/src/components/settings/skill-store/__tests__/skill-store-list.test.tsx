@@ -1,7 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { OWN_SOURCE_NAME } from "@/lib/skill-store/skill-store-words";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SKILL_STORE_ROUND_MS } from "@/hooks/skill-store/use-skill-store-reads";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
@@ -171,9 +170,7 @@ describe("the filter", () => {
     const filter = await openFilter(user);
     await user.click(box(filter, "Release 2.1"));
     await user.click(box(filter, "All of Acme"));
-    expect(box(filter, OWN_SOURCE_NAME).textContent).toBe(
-      `${OWN_SOURCE_NAME}2`,
-    );
+    expect(box(filter, "Made here").textContent).toBe("Made here2");
     expect(box(filter, "acme/skills").textContent).toBe("acme/skills1");
     await user.click(box(filter, "acme/skills"));
     await showsRows("alpha");

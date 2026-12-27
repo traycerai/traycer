@@ -214,12 +214,9 @@ function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
 /** The key of Traycer's skills among the values of "Source". */
 export const TRAYCER_SOURCE = "traycer";
 
-/** The same of the environment's own, from no repository. */
-export const OWN_SOURCE = "here";
-
 /**
  * Where a skill comes from, as "Source" tells it: Traycer, the team whose skill
- * reaches Personal, its repository, or none of these, the environment's own.
+ * reaches Personal, its repository, or none of these, made here.
  */
 export function sourceKey(
   environment: SkillsPickEnvironment,
@@ -229,7 +226,7 @@ export function sourceKey(
   if (!ownedHere(environment, row.owner))
     return `team:${row.owner.environmentId ?? ""}`;
   return row.source === null
-    ? OWN_SOURCE
+    ? "here"
     : `repository:${sourceRepositoryName(row.source)}`;
 }
 

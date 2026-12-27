@@ -17,7 +17,6 @@ export const SKILLS = defineSettingsSection("skills", {
       "agents",
       "sources",
       "new skills",
-      "custom",
       "made here",
       "approval",
       "turn off skills",

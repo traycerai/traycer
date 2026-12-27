@@ -60,7 +60,7 @@ import {
   sourceMark,
   waitingLine,
   type SkillMark,
-  OWN_MARK,
+  MADE_HERE_MARK,
 } from "./skill-dialog-words";
 import { EditableSkillFile, SkillFileOnGitHub } from "./skill-file-edit";
 import { SkillFilePreview, SkillFilesTab } from "./skill-files-tab";
@@ -332,7 +332,7 @@ function copyMarks(
     ? null
     : (skill.owner.name ?? "A team");
   // A team's own, seen from Personal, comes from that team.
-  const own = team === null ? [OWN_MARK] : [];
+  const own = team === null ? [MADE_HERE_MARK] : [];
   return {
     team,
     chips:

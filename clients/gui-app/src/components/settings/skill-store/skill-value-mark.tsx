@@ -97,7 +97,7 @@ function Drawn({
       ) : (
         <BotMascot {...mark.bot} size={14} />
       );
-    case "own":
+    case "made_here":
       return <Pencil className="size-3.5" />;
     case "repository":
       return <GitBranch className="size-3.5" />;

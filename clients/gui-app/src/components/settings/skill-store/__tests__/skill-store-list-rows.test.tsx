@@ -1,7 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { OWN_SOURCE_NAME } from "@/lib/skill-store/skill-store-words";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "@traycer/protocol/host/__fixtures__/host-status-golden-fixture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -103,7 +102,7 @@ describe("the list's rows", () => {
     expect(
       within(careful).getByText("Review before merging. Then label it."),
     ).toBeTruthy();
-    const source = within(careful).getByText(OWN_SOURCE_NAME);
+    const source = within(careful).getByText("Made here");
     expect(source.parentElement?.querySelector(".lucide-pencil")).toBeTruthy();
     expect(modeValue(labeledModeSelectOf(careful, "Mode of careful"))).toBe(
       "Self-evolving",
@@ -225,7 +224,7 @@ describe("the list's rows", () => {
     mountSkillsPage(shell, "personal", "owner");
 
     expect(
-      within(await findListRow("my-notes")).getByText(OWN_SOURCE_NAME),
+      within(await findListRow("my-notes")).getByText("Made here"),
     ).toBeTruthy();
     expect(
       drawnIn(await findListRow("my-notes"), "All your agents"),

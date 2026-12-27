@@ -26,7 +26,6 @@ import {
   RENAME_IT,
   nameFormLine,
   needsApproval,
-  OWN_SOURCE_NAME,
   ownerEnvironmentName,
   whereShown,
   possessive,
@@ -350,10 +349,9 @@ export interface SkillMark {
   readonly tooltip: string | null;
 }
 
-/** The source chip beside the name of a skill that is the environment's own. */
-export const OWN_MARK: SkillMark = {
-  label: OWN_SOURCE_NAME,
-  mark: { kind: "own" },
+export const MADE_HERE_MARK: SkillMark = {
+  label: "Made here",
+  mark: { kind: "made_here" },
   warns: false,
   tooltip: null,
 };

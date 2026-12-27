@@ -1,7 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { OWN_SOURCE_NAME } from "@/lib/skill-store/skill-store-words";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -108,13 +107,11 @@ describe("Group by", () => {
     await groupBy(user, "Source");
 
     await showsRows(...WORLD_NAMES);
-    expect(headingIsOpen(OWN_SOURCE_NAME)).toBe(true);
+    expect(headingIsOpen("Made here")).toBe(true);
     expect(headingIsOpen("acme/skills")).toBe(true);
     expect(heading("acme/skills").textContent).toContain("Followed");
     // The source is in the heading, so the row's cell is empty.
-    expect((await findListRow("gamma")).textContent).not.toContain(
-      OWN_SOURCE_NAME,
-    );
+    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
 
     // A search that leaves only the imported one still says it is followed.
     await user.type(searchBox(), "copied");
@@ -126,7 +123,7 @@ describe("Group by", () => {
 
     await pressInGroupMenu(user, "Fold all");
     await showsRows();
-    expect(headingIsOpen(OWN_SOURCE_NAME)).toBe(false);
+    expect(headingIsOpen("Made here")).toBe(false);
 
     await user.type(searchBox(), "copied");
     expect(await screen.findByRole("button", { name: "copied" })).toBeTruthy();

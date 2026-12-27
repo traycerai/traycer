@@ -5,7 +5,6 @@ import {
   type SkillPlace,
   type TraycerSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { OWN_SOURCE_NAME } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { listRows, type ListRow } from "../skill-list-model";
 import {
@@ -180,7 +179,7 @@ describe("what the columns' filters offer", () => {
       ["Release 2.1", ["Docs bot", "Release bot"]],
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
-      OWN_SOURCE_NAME,
+      "Made here",
       "acme/skills",
       "Traycer built-in",
     ]);
@@ -256,7 +255,7 @@ describe("ticking", () => {
       "imported",
       "whole-env",
     ]);
-    const source = ticking(table, "source", OWN_SOURCE_NAME);
+    const source = ticking(table, "source", "Made here");
     expect(namesLeft(table, "", { who, source })).toEqual([
       "everywhere",
       "whole-env",
@@ -281,7 +280,7 @@ describe("ticking", () => {
     // Under the repository tick alone, then under the environment tick alone.
     expect(count("who", "All of traycerai", "")).toBe(1);
     expect(count("who", "traycerai and everyone's Personal", "")).toBe(0);
-    expect(count("source", OWN_SOURCE_NAME, "")).toBe(1);
+    expect(count("source", "Made here", "")).toBe(1);
     expect(count("source", "acme/skills", "")).toBe(1);
     expect(count("source", "acme/skills", "whole")).toBe(0);
     // A skill on two bots of a task is one skill of that task.
@@ -382,7 +381,7 @@ describe("sorting", () => {
       "ancient",
       "alpha",
     ]);
-    // "acme/skills", the team's own, "Traycer built-in".
+    // "acme/skills", "Made here", "Traycer built-in".
     expect(sorted(table, "source", false)).toEqual([
       "beta",
       "gamma",
@@ -553,9 +552,11 @@ describe("headings", () => {
     expect(headed({ who: ticking(table, "who", "Hotfix") })).toEqual([
       "Hotfix",
     ]);
-    expect(
-      headed({ source: ticking(table, "source", OWN_SOURCE_NAME) }),
-    ).toEqual(["All of traycerai", "Hotfix", "Release 2.1"]);
+    expect(headed({ source: ticking(table, "source", "Made here") })).toEqual([
+      "All of traycerai",
+      "Hotfix",
+      "Release 2.1",
+    ]);
   });
 
   it("lists a skill only under the bots that are ticked, not under a task for another bot of it", () => {
@@ -597,9 +598,9 @@ describe("headings", () => {
       TRAYCER_SKILLS,
     );
 
-  it("heads source by the team's own, each repository and Traycer, a repository both followed and imported reading Followed", () => {
+  it("heads source by Made here, each repository and Traycer, a repository both followed and imported reading Followed", () => {
     expect(headings(bySourceWorld(), "source")).toEqual([
-      [OWN_SOURCE_NAME, null, ["made-here"]],
+      ["Made here", null, ["made-here"]],
       ["acme/skills", "Followed", ["imported", "followed"]],
       ["zeta/skills", "Imported", ["copied"]],
       ["Traycer built-in", null, ["traycer-review"]],
@@ -638,7 +639,7 @@ describe("Personal", () => {
       "traycerai and everyone's Personal",
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
-      OWN_SOURCE_NAME,
+      "Made here",
       "traycerai",
       "Traycer built-in",
     ]);

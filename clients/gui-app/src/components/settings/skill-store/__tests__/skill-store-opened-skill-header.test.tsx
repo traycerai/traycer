@@ -142,13 +142,13 @@ describe("the marks beside an opened skill's name", () => {
       whose: "a team's own, on its page",
       owner: { kind: "team", name: "Acme" },
       environment: "team",
-      says: "Custom",
+      says: "Made here",
     },
     {
       whose: "a person's own",
       owner: { kind: "user", name: null },
       environment: "personal",
-      says: "Custom",
+      says: "Made here",
     },
     {
       whose: "a team's own, in Personal",
@@ -179,7 +179,7 @@ describe("the marks beside an opened skill's name", () => {
       const dialog = await screen.findByRole("dialog", { name: "plain" });
 
       expect(within(dialog).getByText(says)).toBeTruthy();
-      for (const other of ["Custom", "Acme"])
+      for (const other of ["Made here", "Acme"])
         if (other !== says)
           expect(within(dialog).queryByText(other)).toBeNull();
     },
