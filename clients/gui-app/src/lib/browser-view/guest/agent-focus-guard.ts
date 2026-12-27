@@ -78,8 +78,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
    * which fires no blur and is caught on its ancestors.
    */
   let putBack: Element | null = null;
+  let paint: number | null = null;
   let putBackRemoval: MutationObserver | null = null;
   const clearPutBack = (): void => {
+    if (paint !== null) cancelAnimationFrame(paint);
+    paint = null;
     putBack = null;
     putBackRemoval?.disconnect();
     putBackRemoval = null;
@@ -87,6 +90,22 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   const expectAnnouncement = (element: Element): void => {
     clearPutBack();
     putBack = element;
+    // Emulation keeps document.hasFocus() true, but Blink can still paint
+    // the restored element without its caret until this frame regains focus.
+    // If that hand-back missed paint, focus only the frame, never the element.
+    paint = requestAnimationFrame(() => {
+      paint = null;
+      if (
+        document.activeElement === element &&
+        intent === element &&
+        document.hasFocus() &&
+        !element.matches(":focus")
+      ) {
+        quietly(() => {
+          window.focus();
+        });
+      }
+    });
     putBackRemoval = new MutationObserver(() => {
       if (document.activeElement !== putBack) clearPutBack();
     });

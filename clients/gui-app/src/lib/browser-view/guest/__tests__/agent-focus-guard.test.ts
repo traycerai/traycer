@@ -713,6 +713,36 @@ describe("startAgentFocusGuard", () => {
     }
   });
 
+  it.each(["missing", "returned", "background", "moved", "stopped"] as const)(
+    "checks the restored element’s frame before paint (%s)",
+    async (state) => {
+      vi.useFakeTimers({
+        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { input, webview, bridge, guardHandlers } =
+        setupWithGuardHandlers();
+      const move = vi.spyOn(input, "focus").mockImplementation(() => {
+        setActiveElement(input);
+      });
+      vi.spyOn(input, "matches").mockReturnValue(state === "returned");
+      bridge.emitAgentFocusSignal(beginSignal("paint"));
+      setActiveElement(webview);
+      guardHandlers.get("blur")?.(trustedFocusEvent("blur", window).event);
+      await Promise.resolve();
+      expect(document.activeElement).toBe(input);
+      if (state === "background") hasFocus.mockReturnValue(false);
+      if (state === "moved") setActiveElement(document.createElement("button"));
+      if (state === "stopped") {
+        dispose?.();
+        dispose = null;
+      }
+      vi.advanceTimersToNextFrame();
+      expect(windowFocus).toHaveBeenCalledTimes(state === "missing" ? 1 : 0);
+      expect(move).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("suppresses Chromium's focus replay after an agent bracket", async () => {
     const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const { input, webview, bridge, guardHandlers } = setupWithGuardHandlers();
