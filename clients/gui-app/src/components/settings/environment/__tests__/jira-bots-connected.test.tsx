@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { JiraAppWorld } from "@/__tests__/browser/jira-app-world";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { withJiraBots } from "../connector-list-model";
 import {
   disconnectRoute,
   press,
@@ -124,6 +125,35 @@ describe("Atlassian with bots in Jira", () => {
     expect(within(row).getByText("Bot count unavailable")).toBeTruthy();
   });
 
+  it("names the shared connection's bots beside those it only counts", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 0, siteUrls: [] },
+        tools: "none",
+        shared: "working",
+      },
+      world: new JiraAppWorld(),
+      role: "editor",
+      sharedBots: [
+        {
+          taskId: "task-1",
+          botOwnerKey: "owner-shared",
+          botChatId: "chat-shared",
+          title: "Shared Jira bot",
+        },
+      ],
+      sharedUnnamed: 3,
+    });
+    const row = connectorNamed(ROW);
+
+    await setupConnectorUser().click(
+      await within(row).findByRole("button", { name: "4 bots" }),
+    );
+
+    expect(within(row).getByText("Shared Jira bot")).toBeTruthy();
+    expect(within(row).getByText("3 more bots")).toBeTruthy();
+  });
+
   it("says the site and the number, with what Jira's menu holds", async () => {
     await mountAtlassian({
       row: {
@@ -166,6 +196,23 @@ describe("Atlassian with bots in Jira", () => {
     // Its app is set up on Channels, not on Triggers.
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       initialTab: "channels",
+    });
+  });
+
+  it("adds a bot of its own to those the shared read only counted", () => {
+    const [named, unnamed] = worldWithBots([SITE, SITE]).bots;
+    const shared = {
+      environmentId: "env-a",
+      installKey: null,
+      connectedBy: null,
+      connected: true,
+      bots: [named],
+      more: 5,
+    };
+
+    expect(withJiraBots(shared, "env-a", [named, unnamed])).toMatchObject({
+      bots: [{ title: named.title }, { title: unnamed.title }],
+      more: 5,
     });
   });
 

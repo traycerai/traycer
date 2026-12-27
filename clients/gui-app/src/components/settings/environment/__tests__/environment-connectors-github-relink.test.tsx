@@ -11,6 +11,8 @@ import {
   newWorld,
   rowOf,
   servicesReads,
+  environmentARead,
+  nextListResult,
   type World,
   spinners,
   spinningButtons,
@@ -230,7 +232,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
 
     const row = await failedRow(OTHER_USER_LINE, FAILED_ACTIONS);
     // The failed row starts nothing by itself.
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toHaveLength(1);
     expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]);
@@ -308,7 +310,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
       await awaitLaunch(runtime);
       returnFromBrowser(wire);
       const row = await failedRow(OTHER_USER_LINE, FAILED_ACTIONS);
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await environmentARead(harness).promise;
 
       pressTryAgain(row);
 
@@ -350,7 +352,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     await awaitLaunch(runtime);
     returnFromBrowser(wire);
     await failedRow(OTHER_USER_LINE, FAILED_ACTIONS);
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
 
     choose(accountItem(github, "octo-1"), "Stop waiting");
 
@@ -386,7 +388,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     });
 
     expect(await within(github).findByText(OTHER_USER_LINE)).toBeTruthy();
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
     expect(
       wire.attemptCalls().filter((call) => call.operation === "preview"),
     ).toHaveLength(1);
@@ -570,7 +572,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     const watch = watchInstall();
     const view = render(pageAs("viewer"), { wrapper: harness.Wrapper });
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(0));
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
     const key = connectorKey("env-a", "github", null);
     // The viewer's page is up and its effect has run: no Connection exists yet.
     expect(returnView(key)).toBeNull();
@@ -642,7 +644,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
       held.resolve(githubServicesAnswer(world.accounts, world));
 
       expect(await screen.findByText(OTHER_USER_LINE)).toBeTruthy();
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await environmentARead(harness).promise;
       expect(wire.prepares()).toEqual([]);
       expect(runtime.opened).toEqual([]);
     },
@@ -661,7 +663,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     returnFromBrowser(wire);
 
     expect(await screen.findByText(FAILED_LINE)).toBeTruthy();
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
     expect(wire.prepares()).toHaveLength(1);
   });
 });
@@ -800,7 +802,7 @@ describe("a failed GitHub Connect under the real configuration boundary", () => 
       }
 
       const row = await failedRow(OTHER_USER_LINE, FAILED_ACTIONS);
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await environmentARead(harness).promise;
       expect(wire.prepares()).toEqual([]);
 
       pressTryAgain(row);
@@ -841,10 +843,11 @@ describe("a failed GitHub Connect under the real configuration boundary", () => 
     team.state.fails = true;
     await rereadList(harness);
     expect(await screen.findByText(READ_FAILED)).toBeTruthy();
+    // The failed install refreshes the list alongside unrelated connector reads.
+    const refresh = nextListResult(harness);
     claim.resolve(undefined);
     await watch.failed;
-    // A failed install refreshes the directory too. Let that read fail before repairing it.
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await expect(refresh).resolves.toBe("error");
 
     // The cached descriptor still lists the team, but its role is unknown.
     expect(screen.queryByText(OTHER_USER_LINE)).toBeNull();

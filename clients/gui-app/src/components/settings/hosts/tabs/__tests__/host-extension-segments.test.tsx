@@ -16,7 +16,6 @@ import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-o
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   markMayHaveReachedHost,
@@ -24,18 +23,13 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { HostRpcRegistry } from "@/lib/host";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
-import {
-  listedSkill,
-  traycerSkill,
-} from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import { OVERRIDE_WRITE_FAILED } from "@/hooks/environment/use-host-override-mutations";
 import { useHostOverridesQuery } from "@/hooks/environment/use-host-overrides-query";
-import { providersMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
+import { providersMutationKeys } from "@/lib/query-keys";
 import { hostOverrideMutationKeys } from "@/lib/query-keys/host-override-keys";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
-import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/host-skills-segment";
 import { HostPluginsSegment } from "@/components/settings/hosts/tabs/providers/host-plugins-segment";
 import {
   admitCurrentUserToTeamWindow,
@@ -45,7 +39,6 @@ import {
   requireTeamEnvironmentAuthnBinding,
   requireTeamHostClient,
   resetTeamPageHarness,
-  TEAM_TEST_VIEWER,
   teamPageSignedIn,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -69,17 +62,8 @@ import {
 import {
   ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
   ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION,
-  SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION,
-  SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
 } from "@traycer/protocol/host";
-import {
-  handlers as providerHandlers,
-  teamProviderProfile,
-} from "@/components/settings/environment/__tests__/team-providers-test-support";
-import {
-  antigravityAccountSelectionFor,
-  type AntigravityAccountTabContext,
-} from "@/components/settings/panels/antigravity-account-selection";
+import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -94,10 +78,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
 }));
 
 const localHostId = mockLocalHostEntry.hostId;
-const removalMethods = {
-  "providers.list": SKILL_REMOVAL_LIST_REQUIRED_HOST_VERSION.version,
-  "providers.nativeMutate": SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION.version,
-};
 const connectorPath = "GET /api/v3/environments/env-a/mcp-servers";
 const connectorServicesPath = `GET ${CONNECTOR_SERVICES_PATH}`;
 
@@ -125,16 +105,7 @@ async function mountHostHarnessWithSource(
   harness.cloudResponses.set(connectorServicesPath, () =>
     jsonEnvironmentAnswer({ connectors: [] }),
   );
-  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
-  skillsRequest.mockResolvedValue({
-    kind: "answered",
-    status: 200,
-    text: JSON.stringify({
-      newSkillsMode: "self_evolving",
-      skills: [listedSkill({ skillId: "cloud-visible-skill" })],
-    }),
-  });
-  return { ...harness, skillsRequest };
+  return harness;
 }
 
 async function mountHostHarness(
@@ -153,16 +124,13 @@ function readiness() {
   };
 }
 
-function providerStateForTest(
-  globalPlugins: boolean,
-  globalRemove: boolean,
-): ProviderCliState {
+function providerStateForTest(globalPlugins: boolean): ProviderCliState {
   const base = providerState("claude-code", null);
   return {
     ...base,
     nativeCapabilities: {
       ...base.nativeCapabilities,
-      supportedTabs: ["plugins", "skills"],
+      supportedTabs: ["plugins"],
       plugins: {
         addModes: ["cli-source", "marketplace"],
         marketplaceBrowse: true,
@@ -174,54 +142,15 @@ function providerStateForTest(
         },
         traycerSessionToolsNotice: false,
       },
-      skills: {
-        actionScopes: {
-          list: ["global"],
-          add: ["global"],
-          create: ["global"],
-          import: ["global"],
-          remove: globalRemove ? ["global"] : ["project"],
-        },
-      },
     },
   };
 }
 
-function managedAntigravityContext(): AntigravityAccountTabContext {
-  const profile = teamProviderProfile({
-    profileId: "reviewer",
-    label: "Reviewer",
-    authStatus: "authenticated",
-    personNotice: null,
-    apiKeyConfigured: false,
-  });
-  return {
-    state: {
-      ...providerStateForTest(true, true),
-      providerId: "antigravity",
-      profiles: [profile],
-    },
-    selectedProfileId: profile.profileId,
-    removedProfiles: [],
-    onSelectedProfileIdChange: () => undefined,
-    onAddProfile: null,
-    canAddProfile: false,
-    addProfileDisabledReason: null,
-    profileEnablementAvailable: false,
-    profileEnablementPending: () => false,
-    onSetProfileEnabled: () => undefined,
-    computerName: "Mock Mac",
-  };
-}
-
-function holdPut(
-  harness: TeamPageHarness,
-  kind: "host_mcp_server" | "host_skill" | "skill_provider_toggle",
-) {
+function holdPut(harness: TeamPageHarness) {
   const held = Promise.withResolvers<void>();
   const reached = Promise.withResolvers<unknown>();
   harness.cloudResponses.set(
-    `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/${kind}`,
+    `PUT /api/v3/environments/env-a/host-overrides/${localHostId}/host_mcp_server`,
     async ({ body }) => {
       reached.resolve(body);
       await held.promise;
@@ -229,7 +158,7 @@ function holdPut(
         override: {
           ...z.object({ key: z.string(), value: z.json() }).parse(body),
           hostId: localHostId,
-          kind,
+          kind: "host_mcp_server",
           revision: "1",
           updatedAt: "2026-12-18T00:00:00.000Z",
         },
@@ -251,18 +180,6 @@ function holdPut(
   };
 }
 
-function captureSkillReset(harness: TeamPageHarness) {
-  const reset = Promise.withResolvers<unknown>();
-  harness.cloudResponses.set(
-    `DELETE /api/v3/environments/env-a/host-overrides/${localHostId}/skill_provider_toggle`,
-    ({ body }) => {
-      reset.resolve(body);
-      return { status: 204, text: "" };
-    },
-  );
-  return reset.promise;
-}
-
 function emptySegmentProps() {
   return {
     environmentId: "env-a",
@@ -277,15 +194,6 @@ function emptySegmentProps() {
     overrides: [] as readonly HostOverrideRow[],
     antigravityContext: null,
     antigravitySelection: null,
-  };
-}
-
-function folderSkill(name: string) {
-  return {
-    name,
-    description: "Folder skill",
-    path: `/skills/${name}`,
-    source: "provider" as const,
   };
 }
 
@@ -307,7 +215,7 @@ function pluginProps() {
     ...emptySegmentProps(),
     isCloudHost: true,
     readiness: readiness(),
-    liveState: providerStateForTest(true, true),
+    liveState: providerStateForTest(true),
     liveStateLoading: false,
   };
 }
@@ -367,7 +275,7 @@ describe("host extension segments", () => {
 
   it("preserves a newer connector add draft when the submitted write succeeds", async () => {
     const harness = await mountHostHarness({});
-    const save = holdPut(harness, "host_mcp_server");
+    const save = holdPut(harness);
     const user = userEvent.setup();
     render(<HostConnectorsSegment {...emptySegmentProps()} />, {
       wrapper: harness.Wrapper,
@@ -397,95 +305,6 @@ describe("host extension segments", () => {
     ).toHaveProperty("value", "command-b");
   });
 
-  it("keeps cloud skills on folder failure and rechecks global removal after retry", async () => {
-    let listCalls = 0;
-    const harness = await mountHostHarness({
-      "providers.list": (raw): ProvidersListResponse => {
-        if (raw.native !== null && raw.native.kind === "skills") {
-          listCalls += 1;
-          if (listCalls === 1) throw new Error("First folder read failed");
-          return {
-            providers: [],
-            native: {
-              ok: true,
-              kind: "skills",
-              skills: [
-                {
-                  removalId: "a".repeat(64),
-                  name: "local-after-retry",
-                  description: "Local",
-                  path: "/skills/local-after-retry",
-                  source: "provider",
-                },
-              ],
-            },
-          };
-        }
-        return { providers: [providerStateForTest(true, true)], native: null };
-      },
-    });
-    negotiateMethodsOn(localHostId, removalMethods);
-    const props = {
-      ...emptySegmentProps(),
-      readiness: readiness(),
-      liveState: providerStateForTest(true, true),
-    };
-    const view = render(<HostSkillsSegment {...props} />, {
-      wrapper: harness.Wrapper,
-    });
-    expect(
-      await screen.findByText("Couldn't load folder skills."),
-    ).toBeTruthy();
-    expect(await screen.findByText("cloud-visible-skill")).toBeTruthy();
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await user.click(
-      await screen.findByRole("button", { name: "Remove local-after-retry" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    view.rerender(
-      <HostSkillsSegment
-        {...props}
-        liveState={providerStateForTest(true, false)}
-      />,
-    );
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    expect(await screen.findByText("Couldn't remove this skill.")).toBeTruthy();
-    expect(harness.queryClient.getMutationCache().getAll()).toHaveLength(0);
-  });
-
-  it("preserves a newer host skill draft when the submitted write succeeds", async () => {
-    const harness = await mountHostHarness({});
-    const save = holdPut(harness, "host_skill");
-    const user = userEvent.setup();
-    const offline = { ...readiness(), liveReadable: false, client: null };
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={offline}
-        liveState={null}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    await user.click(screen.getByRole("button", { name: "Add skill" }));
-    const name = screen.getByRole("textbox", { name: "Skill name" });
-    await user.type(name, "submitted-a");
-    await user.click(screen.getByRole("button", { name: "Add" }));
-    expect(await save.reached).toMatchObject({
-      value: { enabled: true, origin: "added" },
-    });
-    expect(
-      await screen.findByRole("button", { name: "Add", busy: true }),
-    ).toBeTruthy();
-    await user.clear(name);
-    await user.type(name, "newer-b");
-    await save.finish();
-    expect(screen.getByRole("textbox", { name: "Skill name" })).toHaveProperty(
-      "value",
-      "newer-b",
-    );
-  });
-
   it("uses current global plugin capabilities and serializes writes to one list", async () => {
     const delayed: Array<() => void> = [];
     let installed = [plugin("alpha"), plugin("beta")];
@@ -496,7 +315,7 @@ describe("host extension segments", () => {
               providers: [],
               native: { ok: true, kind: "plugins", plugins: installed },
             }
-          : { providers: [providerStateForTest(true, true)], native: null },
+          : { providers: [providerStateForTest(true)], native: null },
       "providers.nativeMutate": (raw) =>
         new Promise((resolve) => {
           let snapshot = installed;
@@ -539,377 +358,12 @@ describe("host extension segments", () => {
 
     const withoutList = {
       ...props,
-      liveState: providerStateForTest(false, true),
+      liveState: providerStateForTest(false),
     };
     view.rerender(<HostPluginsSegment {...withoutList} />);
     expect(
       screen.getByText("This provider does not support plugins."),
     ).toBeTruthy();
-  });
-
-  it.each([
-    {
-      method: "providers.list",
-      version: { major: 10, minor: 21 },
-    },
-    {
-      method: "providers.nativeMutate",
-      version: { major: 1, minor: 6 },
-    },
-  ])(
-    "keeps folders readable and refuses a pending removal after $method downgrades",
-    async ({ method, version }) => {
-      const harness = await mountHostHarness({
-        "providers.list": () => ({
-          providers: [],
-          native: {
-            ok: true,
-            kind: "skills",
-            skills: [{ ...folderSkill("selected"), removalId: "a".repeat(64) }],
-          },
-        }),
-      });
-      negotiateMethodsOn(localHostId, removalMethods);
-      render(
-        <HostSkillsSegment
-          {...emptySegmentProps()}
-          readiness={readiness()}
-          liveState={providerStateForTest(true, true)}
-        />,
-        { wrapper: harness.Wrapper },
-      );
-      const user = userEvent.setup();
-      await user.click(
-        await screen.findByRole("button", { name: "Remove selected" }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      const downgrade = () =>
-        negotiateMethodsOn(localHostId, {
-          ...removalMethods,
-          [method]: version,
-        });
-      // Cover both boundaries: an open dialog and the gap between a
-      // confirmation and the mutation function receiving its request.
-      if (method === "providers.list") act(downgrade);
-      const stop = harness.queryClient.getMutationCache().subscribe((event) => {
-        if (method === "providers.nativeMutate" && event.type === "added") {
-          downgrade();
-        }
-      });
-      try {
-        await user.click(
-          within(dialog).getByRole("button", { name: "Remove" }),
-        );
-        expect((await screen.findByRole("alert")).textContent).toBe(
-          "Removing skills needs an updated host.",
-        );
-      } finally {
-        stop();
-      }
-      const row = within(screen.getByTestId("host-local-skill-selected"));
-      expect(row.getByText("selected")).toBeTruthy();
-      expect(
-        row.getByText("Removing skills needs an updated host."),
-      ).toBeTruthy();
-      expect(row.queryByRole("button")).toBeNull();
-      expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
-      expect(harness.paramsOf("providers.list")).toHaveLength(1);
-    },
-  );
-
-  it("distinguishes unknown versions and missing or malformed folder IDs from an old host", async () => {
-    const harness = await mountHostHarness({
-      "providers.list": () => ({
-        providers: [],
-        native: {
-          ok: true,
-          kind: "skills",
-          skills: [
-            { ...folderSkill("verified"), removalId: "a".repeat(64) },
-            folderSkill("missing"),
-            { ...folderSkill("malformed"), removalId: "X".repeat(64) },
-          ],
-        },
-      }),
-    });
-    recordNegotiatedHostMethods(localHostId, Object.keys(removalMethods));
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={readiness()}
-        liveState={providerStateForTest(true, true)}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const verified = within(
-      await screen.findByTestId("host-local-skill-verified"),
-    );
-    const unavailable = "Couldn't verify this folder for removal.";
-    expect(verified.getByText(unavailable)).toBeTruthy();
-    expect(verified.queryByRole("button")).toBeNull();
-    act(() => negotiateMethodsOn(localHostId, removalMethods));
-    expect(
-      verified.getByRole("button", { name: "Remove verified" }),
-    ).toBeTruthy();
-    for (const name of ["missing", "malformed"]) {
-      const row = within(screen.getByTestId(`host-local-skill-${name}`));
-      expect(row.getByText(unavailable)).toBeTruthy();
-      expect(row.queryByRole("button")).toBeNull();
-    }
-    expect(
-      screen.queryByText("Removing skills needs an updated host."),
-    ).toBeNull();
-    expect(harness.paramsOf("providers.list")).toHaveLength(1);
-    expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
-  });
-
-  it("sends the confirmed Antigravity folder ID and requires a fresh list before the next removal", async () => {
-    const context = managedAntigravityContext();
-    const first = folderSkill("first");
-    const second = folderSkill("second");
-    const listings = [
-      [
-        { ...first, removalId: "a".repeat(64) },
-        { ...second, removalId: "b".repeat(64) },
-      ],
-      [{ ...second, removalId: "c".repeat(64) }],
-      [],
-    ];
-    let writes = 0;
-    const reached = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const harness = await mountHostHarness({
-      "providers.list": async (raw): Promise<ProvidersListResponse> => {
-        if (raw.native === null || raw.native.kind !== "skills") {
-          return { providers: [context.state], native: null };
-        }
-        if (writes === 1) {
-          reached.resolve();
-          await release.promise;
-        }
-        const skills = listings[writes];
-        return { providers: [], native: { ok: true, kind: "skills", skills } };
-      },
-      "providers.nativeMutate": () => {
-        writes += 1;
-        return {
-          result: {
-            ok: true,
-            kind: "skills",
-            skills: writes === 1 ? [second] : [],
-          },
-        };
-      },
-    });
-    negotiateMethodsOn(localHostId, removalMethods);
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        providerId="antigravity"
-        readiness={readiness()}
-        liveState={context.state}
-        antigravityContext={context}
-        antigravitySelection={antigravityAccountSelectionFor(context)}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const user = userEvent.setup();
-    const confirm = async (name: string) => {
-      await user.click(
-        await screen.findByRole("button", { name: `Remove ${name}` }),
-      );
-      const dialog = await screen.findByRole("dialog");
-      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    };
-    try {
-      await confirm(first.name);
-      await reached.promise;
-      expect(screen.getByRole("dialog")).toBeTruthy();
-      expect(harness.paramsOf("providers.nativeMutate")).toHaveLength(1);
-    } finally {
-      release.resolve();
-    }
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await confirm(second.name);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const mutations = harness.messenger.calls.filter(
-      (call) => call.method === "providers.nativeMutate",
-    );
-    expect(mutations).toHaveLength(2);
-    for (const [index, skill] of [first, second].entries()) {
-      expect(mutations[index].requiredHostMethodVersion).toEqual(
-        SKILL_REMOVAL_MUTATE_REQUIRED_HOST_VERSION,
-      );
-      expect(mutations[index].params).toEqual({
-        providerId: "antigravity",
-        account: { kind: "managed", profileId: "reviewer" },
-        expectedEnvironmentId: "env-a",
-        executableWriteGrant: null,
-        expectedSkillRemovalId: (index === 0 ? "a" : "c").repeat(64),
-        mutation: {
-          kind: "skills",
-          scope: "global",
-          workspaceRoot: null,
-          mutation: { action: "remove", name: skill.name, path: skill.path },
-        },
-      });
-    }
-  });
-
-  it("rejects folder removal on invalidation, during refresh and after an identical re-read", async () => {
-    const reached = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let hold = false;
-    const harness = await mountHostHarness({
-      "providers.list": async (raw): Promise<ProvidersListResponse> => {
-        if (raw.native === null || raw.native.kind !== "skills") {
-          return {
-            providers: [providerStateForTest(true, true)],
-            native: null,
-          };
-        }
-        if (hold) {
-          reached.resolve();
-          await release.promise;
-        }
-        return {
-          providers: [],
-          native: {
-            ok: true,
-            kind: "skills",
-            skills: [
-              {
-                removalId: "a".repeat(64),
-                name: "replaceable",
-                description: "Original",
-                path: "/skills/replaceable",
-                source: "provider",
-              },
-            ],
-          },
-        };
-      },
-    });
-    negotiateMethodsOn(localHostId, removalMethods);
-    const user = userEvent.setup();
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={readiness()}
-        liveState={providerStateForTest(true, true)}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const list = {
-      queryKey: providersNativeQueryKeys.skillsList(localHostId, globalList),
-      exact: true,
-    };
-    const open = async () => {
-      await user.click(
-        await screen.findByRole("button", { name: "Remove replaceable" }),
-      );
-      return within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove",
-      });
-    };
-    const first = await open();
-    await harness.queryClient.invalidateQueries({
-      ...list,
-      refetchType: "none",
-    });
-    await user.click(first);
-    const failure = "Couldn't remove this skill.";
-    expect(await screen.findByText(failure)).toBeTruthy();
-    await harness.queryClient.refetchQueries(list);
-    const second = await open();
-    hold = true;
-    const refresh = harness.queryClient.refetchQueries(list);
-    try {
-      await reached.promise;
-      await user.click(second);
-      expect(await screen.findByText(failure)).toBeTruthy();
-    } finally {
-      release.resolve();
-      await refresh;
-    }
-
-    const third = await open();
-    await harness.queryClient.refetchQueries(list);
-    await user.click(third);
-    expect(await screen.findByText(failure)).toBeTruthy();
-    expect(harness.paramsOf("providers.nativeMutate")).toEqual([]);
-  });
-
-  it("refuses folder-skill removal when a refreshed list marks the open target conflicted", async () => {
-    const skillPath = "/skills/review-ready";
-    let listCalls = 0;
-    let nativeMutationCalls = 0;
-    const harness = await mountHostHarness({
-      "providers.list": (raw): ProvidersListResponse => {
-        if (raw.native !== null && raw.native.kind === "skills") {
-          listCalls += 1;
-          return {
-            providers: [],
-            native: {
-              ok: true,
-              kind: "skills",
-              skills: [
-                {
-                  removalId: "a".repeat(64),
-                  name: "review-ready",
-                  description: "Review changes",
-                  path: skillPath,
-                  source: "provider",
-                  ...(listCalls > 1 ? { conflict: true } : {}),
-                },
-              ],
-            },
-          };
-        }
-        return { providers: [providerStateForTest(true, true)], native: null };
-      },
-      "providers.nativeMutate": () => {
-        nativeMutationCalls += 1;
-        return {
-          result: {
-            ok: true,
-            kind: "skills",
-            skills: [],
-          },
-        };
-      },
-    });
-    negotiateMethodsOn(localHostId, removalMethods);
-    const props = {
-      ...emptySegmentProps(),
-      readiness: readiness(),
-      liveState: providerStateForTest(true, true),
-    };
-    render(<HostSkillsSegment {...props} />, { wrapper: harness.Wrapper });
-    const user = userEvent.setup();
-    const remove = await screen.findByRole("button", {
-      name: "Remove review-ready",
-    });
-    await user.click(remove);
-    const dialog = await screen.findByRole("dialog");
-
-    const skillsKey = providersNativeQueryKeys.skillsList(
-      localHostId,
-      globalList,
-    );
-    await harness.queryClient.invalidateQueries({
-      queryKey: skillsKey,
-      exact: true,
-    });
-    expect(
-      await within(
-        screen.getByTestId("host-local-skill-review-ready"),
-      ).findByText("Conflict"),
-    ).toBeTruthy();
-
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    expect(await screen.findByText("Couldn't remove this skill.")).toBeTruthy();
-    expect(nativeMutationCalls).toBe(0);
   });
 
   it("does not dispatch a queued plugin toggle after the first response removes its row", async () => {
@@ -925,7 +379,7 @@ describe("host extension segments", () => {
               providers: [],
               native: { ok: true, kind: "plugins", plugins: [alpha, beta] },
             }
-          : { providers: [providerStateForTest(true, true)], native: null },
+          : { providers: [providerStateForTest(true)], native: null },
       "providers.nativeMutate": async () => {
         nativeMutationCalls += 1;
         firstReached.resolve();
@@ -973,7 +427,7 @@ describe("host extension segments", () => {
             native: { ok: true, kind: "plugins", plugins: previous },
           };
         }
-        return { providers: [providerStateForTest(true, true)], native: null };
+        return { providers: [providerStateForTest(true)], native: null };
       },
       "providers.nativeMutate": (raw) => {
         if (
@@ -1104,42 +558,6 @@ describe("host extension segments", () => {
     });
   });
 
-  it("reports a refused host skill removal and clears it after a successful toggle", async () => {
-    const harness = await mountHostHarness({});
-    const added: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "host_skill",
-      key: "claude:added",
-      value: { enabled: true, origin: "added" },
-      revision: "2",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    harness.cloudResponses.set(
-      `DELETE /api/v3/environments/env-a/host-overrides/${localHostId}/host_skill`,
-      () => ({ status: 409, text: JSON.stringify({ code: "host_not_bound" }) }),
-    );
-    const save = holdPut(harness, "host_skill");
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-        overrides={[added]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Remove" }));
-    const failure = "Couldn't save this host's value.";
-    expect(await screen.findByText(failure)).toBeTruthy();
-    await user.click(
-      screen.getByRole("switch", { name: "added for Claude Code on Mock Mac" }),
-    );
-    await save.reached;
-    await save.finish();
-    expect(screen.queryByText(failure)).toBeNull();
-  });
-
   it("shows connector conflict feedback and keeps the add draft", async () => {
     const harness = await mountHostHarness({});
     harness.cloudResponses.set(
@@ -1183,331 +601,6 @@ describe("host extension segments", () => {
     ).toHaveProperty("value", "connector-command");
   });
 
-  it("preserves folder origin when toggling a host skill through the cloud write", async () => {
-    const harness = await mountHostHarness({});
-    const folderOverride: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "host_skill",
-      key: "claude:folder-origin",
-      value: { enabled: true, origin: "folder" },
-      revision: "4",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    const save = holdPut(harness, "host_skill");
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-        overrides={[folderOverride]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const user = userEvent.setup();
-    await user.click(
-      await screen.findByRole("switch", {
-        name: "folder-origin for Claude Code on Mock Mac",
-      }),
-    );
-    expect(await save.reached).toEqual({
-      key: folderOverride.key,
-      revision: folderOverride.revision,
-      value: { enabled: false, origin: "folder" },
-    });
-    await save.finish();
-  });
-
-  it("switches one of Traycer's skills by its name, and a bot's own copy of it by its store id", async () => {
-    const harness = await mountHostHarness({});
-    const copy = listedSkill({
-      skillId: "20b7be99-8a63-40ed-b2d0-5aa54fe7c554",
-      inUse: {
-        version: "copy-v1",
-        name: "traycer-plan",
-        description: null,
-        places: [{ kind: "bot", chatId: "chat-scribe", name: "Scribe" }],
-        changedAt: 1,
-      },
-    });
-    harness.skillsRequest.mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [copy],
-        traycerSkills: [traycerSkill({ name: "traycer-plan" })],
-      }),
-    });
-    const save = holdPut(harness, "skill_provider_toggle");
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        envItems={[
-          configurationItem({
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:traycer-plan",
-            value: { enabled: false },
-          }),
-        ]}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const toggle = within(
-      await screen.findByTestId("host-skill-card-traycer-plan"),
-    ).getByRole("switch");
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(
-      within(screen.getByTestId(`host-skill-card-${copy.skillId}`))
-        .getByRole("switch")
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-
-    await userEvent.setup().click(toggle);
-
-    expect(await save.reached).toEqual({
-      key: "claude:builtin:traycer-plan",
-      value: { enabled: true },
-      revision: null,
-    });
-    await save.finish();
-  });
-
-  it("deletes a Traycer skill's override when its switch returns to the environment value", async () => {
-    const harness = await mountHostHarness({});
-    harness.skillsRequest.mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [],
-        traycerSkills: [traycerSkill({ name: "traycer-review" })],
-      }),
-    });
-    const override: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "skill_provider_toggle",
-      key: "claude:builtin:traycer-review",
-      value: { enabled: false },
-      revision: "7",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    const path = `/api/v3/environments/env-a/host-overrides/${localHostId}/skill_provider_toggle`;
-    const deletes: unknown[] = [];
-    harness.cloudResponses.set(`DELETE ${path}`, (request) => {
-      deletes.push(request.body);
-      return jsonEnvironmentAnswer({});
-    });
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-        overrides={[override]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const card = within(
-      await screen.findByTestId("host-skill-card-traycer-review"),
-    );
-    const toggle = card.getByRole("switch", { checked: false });
-
-    await userEvent.setup().click(toggle);
-    await waitFor(() => {
-      expect(deletes).toEqual([
-        { key: override.key, revision: override.revision },
-      ]);
-    });
-  });
-
-  it("gives no switch to a system skill, though one is stored as off, nor to a Traycer skill removed here", async () => {
-    const harness = await mountHostHarness({});
-    harness.skillsRequest.mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [],
-        traycerSkills: [
-          traycerSkill({ name: "traycer-review" }),
-          traycerSkill({
-            name: "traycer-debate",
-            off: { by: "Dana", at: 1 },
-          }),
-        ],
-      }),
-    });
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        envItems={[
-          configurationItem({
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:traycer-browser",
-            value: { enabled: false },
-          }),
-        ]}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-        overrides={[
-          {
-            hostId: localHostId,
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:traycer-browser",
-            value: { enabled: false },
-            revision: "3",
-            updatedAt: "2026-12-18T00:00:00.000Z",
-          },
-        ]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    await screen.findByRole("switch", {
-      name: "traycer-review for Claude Code on Mock Mac",
-    });
-    expect(
-      screen
-        .getAllByRole("switch")
-        .map((toggle) => toggle.getAttribute("aria-label")),
-    ).toEqual(["traycer-review for Claude Code on Mock Mac"]);
-  });
-
-  it("gates a Traycer skill's reset through a held and failed list read", async () => {
-    const harness = await mountHostHarness({});
-    harness.skillsRequest.mockResolvedValue({
-      kind: "answered",
-      status: 200,
-      text: JSON.stringify({
-        newSkillsMode: "self_evolving",
-        skills: [],
-        traycerSkills: [traycerSkill({ name: "traycer-review" })],
-      }),
-    });
-    const stored: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "skill_provider_toggle",
-      key: "claude:builtin:traycer-review",
-      value: { enabled: false },
-      revision: "4",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    const reset = captureSkillReset(harness);
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={{ ...readiness(), liveReadable: false, client: null }}
-        liveState={null}
-        overrides={[
-          stored,
-          {
-            ...stored,
-            kind: "host_skill",
-            key: "claude:independent",
-            value: { enabled: true, origin: "added" },
-          },
-        ]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-    const card = within(
-      await screen.findByTestId("host-skill-card-traycer-review"),
-    );
-    const toggle = card.getByRole("switch", { checked: false });
-    const button = card.getByRole("button", { name: "Use default" });
-    const local = screen.getByRole("switch", {
-      name: "independent for Claude Code on Mock Mac",
-    });
-    const held = Promise.withResolvers<void>();
-    harness.skillsRequest.mockImplementationOnce(async () => {
-      await held.promise;
-      throw new Error("Skill store is unavailable");
-    });
-    const refresh = harness.queryClient.refetchQueries({
-      queryKey: skillStoreQueryKeys.list(TEAM_TEST_VIEWER, "env-a"),
-      exact: true,
-    });
-    await waitFor(() => expect(toggle).toHaveProperty("disabled", true));
-    expect(button).toHaveProperty("disabled", true);
-    expect(local).toHaveProperty("disabled", false);
-    held.resolve();
-    await refresh;
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
-    expect(toggle).toHaveProperty("disabled", true);
-    expect(button).toHaveProperty("disabled", true);
-    expect(local).toHaveProperty("disabled", false);
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(button).toHaveProperty("disabled", false));
-    await user.click(button);
-    await user.click(
-      await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
-    );
-    expect(await reset).toEqual({
-      key: stored.key,
-      revision: stored.revision,
-    });
-  });
-
-  it("keeps folder and host-added skills visible while environment skills fail and retry", async () => {
-    const harness = await mountHostHarness({
-      "providers.list": (raw): ProvidersListResponse =>
-        raw.native !== null && raw.native.kind === "skills"
-          ? {
-              providers: [],
-              native: {
-                ok: true,
-                kind: "skills",
-                skills: [
-                  {
-                    name: "visible-folder-skill",
-                    description: "Folder skill",
-                    path: "/skills/visible-folder-skill",
-                    source: "provider",
-                  },
-                ],
-              },
-            }
-          : { providers: [providerStateForTest(true, true)], native: null },
-    });
-    harness.skillsRequest.mockRejectedValueOnce(
-      new Error("Skill store is unavailable"),
-    );
-    const added: HostOverrideRow = {
-      hostId: localHostId,
-      kind: "host_skill",
-      key: "claude:host-added-visible",
-      value: { enabled: true, origin: "added" },
-      revision: "2",
-      updatedAt: "2026-12-18T00:00:00.000Z",
-    };
-    render(
-      <HostSkillsSegment
-        {...emptySegmentProps()}
-        readiness={readiness()}
-        liveState={providerStateForTest(true, true)}
-        overrides={[added]}
-      />,
-      { wrapper: harness.Wrapper },
-    );
-
-    const error = "Couldn't read Acme's skills.";
-    expect(await screen.findByText(error)).toBeTruthy();
-    expect(
-      await screen.findByTestId("host-local-skill-visible-folder-skill"),
-    ).toBeTruthy();
-    expect(screen.getByText("host-added-visible")).toBeTruthy();
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("cloud-visible-skill")).toBeTruthy();
-    expect(screen.queryByText(error)).toBeNull();
-  });
-
   it("retires a missing plugin removal target and refuses an invalidated toggle", async () => {
     const alpha = plugin("alpha");
     let plugins = [alpha, plugin("beta")];
@@ -1515,7 +608,7 @@ describe("host extension segments", () => {
       "providers.list": (raw): ProvidersListResponse =>
         raw.native !== null && raw.native.kind === "plugins"
           ? { providers: [], native: { ok: true, kind: "plugins", plugins } }
-          : { providers: [providerStateForTest(true, true)], native: null },
+          : { providers: [providerStateForTest(true)], native: null },
     });
     render(<HostPluginsSegment {...pluginProps()} />, {
       wrapper: harness.Wrapper,
@@ -1568,7 +661,7 @@ describe("host extension segments", () => {
         "providers.list": async (raw): Promise<ProvidersListResponse> => {
           if (raw.native === null || raw.native.kind !== "plugins") {
             return {
-              providers: [providerStateForTest(true, true)],
+              providers: [providerStateForTest(true)],
               native: null,
             };
           }

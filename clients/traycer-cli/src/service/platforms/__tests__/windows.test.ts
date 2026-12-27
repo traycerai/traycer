@@ -7847,7 +7847,7 @@ describe("Windows controller — task registration mode and rollback", () => {
     expect(queryCount).toBe(2);
   });
 
-  it("refuses hidden other-owner task preparation and keeps CLI publication unavailable", async () => {
+  it("distinguishes a hidden task from a failed query without attributing it to another owner", async () => {
     const taskName = windowsTaskName(label);
     const pathFailure = new ProcessRunError(
       `schtasks /Query /TN ${taskName} exited with code 1: ERROR: The system cannot find the path specified.`,
@@ -7878,19 +7878,33 @@ describe("Windows controller — task registration mode and rollback", () => {
         label,
       ),
     ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
       exitCode: 1,
       details: {
-        reason: "Windows did not confirm how the task starts",
+        task: taskName,
+        verb: "create",
+        reason: "unconfirmed",
       },
     });
-    expect(hiddenProbe).toHaveBeenCalled();
+    expect(hiddenProbe).toHaveBeenCalledTimes(1);
     expect(runner).not.toHaveBeenCalled();
 
-    await expect(retryWindowsRegistrationMode(label)).resolves.toBe(
-      "unavailable",
-    );
-    expect(hiddenProbe).toHaveBeenCalled();
+    await expect(retryWindowsRegistrationMode(label)).resolves.toBe("hidden");
+    expect(hiddenProbe).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats a readable task owned by another user as absent for the swap", async () => {
+    setWindowsTaskUserSidReaderForTests(() => "S-1-5-21-1000-2000-3000-1002");
+    setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
+    const runner: ProcessRunner = vi.fn(async () => success(""));
+
+    await expect(
+      createWindowsController(runner, noTimingDeps).prepareUnattendedHostSwap(
+        label,
+      ),
+    ).resolves.toBeNull();
+    expect(runner).not.toHaveBeenCalled();
+    await expect(retryWindowsRegistrationMode(label)).resolves.toBe("absent");
   });
 
   it("keeps an unreadable task definition unavailable for host swap preparation", async () => {

@@ -1,6 +1,13 @@
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import { useLayoutEffect, useMemo, useState, useRef } from "react";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   readHostDirectoryEntry,
   subscribeHostRowChanged,
@@ -11,7 +18,7 @@ import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useReactiveHostsReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { directoryHostOwner } from "@/lib/host/host-owner";
+import { directoryHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 import { chatSearchGroupKey } from "@/lib/chat-search/chat-search-results";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
@@ -161,10 +168,23 @@ export function TaskMessageReader(props: SourceProps) {
   );
   const clients = useMemo(() => [client], [client]);
   const [ready] = useReactiveHostsReadiness(clients);
-  const owner = useHostOwner(hostId);
+  const subscribe = useCallback(
+    (changed: () => void) => subscribeHostRowChanged(hostId, changed),
+    [hostId],
+  );
+  const local = useSyncExternalStore(
+    subscribe,
+    () => directoryHostOwner(hostId) === "local",
+  );
+  // Only the sign-in service knows who owns this machine. The open task already
+  // reads and writes through it, so a search there starts without that answer
+  // and is not started over when it arrives.
+  const ownLocal = local && client !== null && client === session;
+  const known = useHostOwner(hostId);
+  const owner = ownLocal ? null : known;
   // This reader lives for one viewer, task, host and query. A directory
   // replacement cannot inherit the query addressed to the prior owner.
-  const recipient = useRef<typeof owner>(null);
+  const recipient = useRef<HostOwnerRead | null>(null);
   const cache = useQueryClient();
   const [attempt, setAttempt] = useState(0);
   useLayoutEffect(() => {
@@ -192,36 +212,49 @@ export function TaskMessageReader(props: SourceProps) {
       );
     };
     if (owner && !recipient.current) recipient.current = owner;
-    const ownerAllowed = () =>
-      owner?.kind === "team"
+    const ownerAllowed = (expected: HostOwnerRead) =>
+      expected.kind === "team"
         ? team || personal
-        : owner?.id === viewer && personal;
+        : expected.id === viewer && personal;
     const localOwner = () => {
       const record = cache.getQueryData<HostOwnership>(key);
-      return record?.hostId === hostId ? record.owner : null;
+      const read = record?.hostId === hostId ? record.owner : null;
+      return read ?? readHostDirectoryEntry(hostId)?.owner ?? null;
     };
-    const sameRecipient = () =>
-      recipient.current?.id === owner?.id &&
-      recipient.current?.kind === owner?.kind;
-    const current = () => {
-      if (!authorized() || !owner || !sameRecipient()) return false;
-      const source = directoryHostOwner(hostId);
-      const live = source === "local" ? localOwner() : source;
+    const ownerMatches = (
+      live: HostOwnerRead | null,
+      expected: HostOwnerRead,
+    ) => {
       const row = readHostDirectoryEntry(hostId);
       if (
         !row ||
         row.kind === "pool" ||
         row.transportDialability !== "dialable" ||
-        live?.kind !== owner.kind ||
-        live.id !== owner.id
+        live?.kind !== expected.kind ||
+        live.id !== expected.id
       )
         return false;
       if (
-        !consistentOwner(row.owner, owner) ||
-        !consistentOwner(client?.getActiveHost()?.owner, owner)
+        !consistentOwner(row.owner, expected) ||
+        !consistentOwner(client?.getActiveHost()?.owner, expected)
       )
         return false;
-      return ownerAllowed();
+      return ownerAllowed(expected);
+    };
+    const current = () => {
+      if (!authorized()) return false;
+      const source = directoryHostOwner(hostId);
+      const live = source === "local" ? localOwner() : source;
+      if (ownLocal && source === "local" && !live) return true;
+      const expected = ownLocal ? live : owner;
+      if (!expected) return false;
+      recipient.current ??= expected;
+      if (
+        recipient.current.id !== expected.id ||
+        recipient.current.kind !== expected.kind
+      )
+        return false;
+      return ownerMatches(live, expected);
     };
     const fail = (unsupported: boolean) =>
       publish(hostId, {
@@ -247,9 +280,10 @@ export function TaskMessageReader(props: SourceProps) {
     });
     const offRow = subscribeHostRowChanged(hostId, invalidate);
     const offClient = client?.onChange(invalidate);
+    const ownerHash = cache.defaultQueryOptions({ queryKey: key }).queryHash;
     const offCache = cache.getQueryCache().subscribe((event) => {
       if (
-        event.query.queryHash === hashKey(key) &&
+        event.query.queryHash === ownerHash &&
         directoryHostOwner(hostId) === "local"
       )
         invalidate();
@@ -269,6 +303,7 @@ export function TaskMessageReader(props: SourceProps) {
       offRow();
       offClient?.();
       offCache();
+      if (signal.aborted) return;
       lifetime.abort();
       publish(hostId, null);
     };
@@ -280,6 +315,7 @@ export function TaskMessageReader(props: SourceProps) {
     epicId,
     hostId,
     owner,
+    ownLocal,
     personal,
     team,
     publish,

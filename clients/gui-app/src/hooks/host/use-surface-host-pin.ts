@@ -115,7 +115,12 @@ export interface SurfaceHostPinWithDefault extends SurfaceHostPin {
  * returns to the pin when the lease recovers. See {@link isSurfacePinDeposed}.
  */
 export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
-  return useSurfaceHostPinResolved(surfaceKey, null, honorsWhileServing);
+  return useSurfaceHostPinResolved(
+    surfaceKey,
+    null,
+    honorsWhileServing,
+    honorsWhileServing,
+  );
 }
 
 /**
@@ -125,8 +130,9 @@ export function useSurfaceHostPin(surfaceKey: string): SurfaceHostPin {
 export function useSurfaceHostPinByRule(
   surfaceKey: string,
   honors: SurfacePinRule,
+  readHonors: SurfacePinRule,
 ): SurfaceHostPin {
-  return useSurfaceHostPinResolved(surfaceKey, null, honors);
+  return useSurfaceHostPinResolved(surfaceKey, null, honors, readHonors);
 }
 
 /**
@@ -150,6 +156,7 @@ export function useSurfaceHostPinWithDefault(
   return useSurfaceHostPinResolved(
     surfaceKey,
     defaultHostId,
+    honorsWhileServing,
     honorsWhileServing,
   );
 }
@@ -199,6 +206,7 @@ function useSurfaceHostPinResolved(
   surfaceKey: string,
   defaultHostId: string | null,
   honors: SurfacePinRule,
+  readHonors: SurfacePinRule,
 ): SurfaceHostPinWithDefault {
   const nodeHostIds = useEpicNodeHostIds();
   const epic = useMaybeOpenEpicHandle();
@@ -295,7 +303,7 @@ function useSurfaceHostPinResolved(
           : null;
       const pinned =
         useSurfaceHostSelectionStore.getState().selections[surfaceKey];
-      if (pinned !== undefined && honors(pinned, fleet)) return pinned;
+      if (pinned !== undefined && readHonors(pinned, fleet)) return pinned;
       return (
         resolveDefault(taskHostId, defaultHostId, fleet) ??
         servingComputerHostIdOf(useSelectionAuthorityStore.getState())

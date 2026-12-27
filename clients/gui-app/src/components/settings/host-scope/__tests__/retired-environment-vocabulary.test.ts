@@ -192,7 +192,7 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/host-scope/host-choice-list.tsx",
     texts: ["Local"],
   },
-  // Approved Round 3 Environments UX prototype copy for Local environments and local folder skills.
+  // Approved Round 3 Environments UX prototype copy for Local environments.
   // "Individual" is the kind line under Personal, as "Team" is under a team.
   {
     file: "components/settings/environment/environment-sidebar-switcher.tsx",
@@ -206,21 +206,13 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/environments/environments-page-model.ts",
     texts: ["Individual", "Local"],
   },
-  {
-    file: "components/settings/panels/provider-skill-source-badge.ts",
-    texts: ["Local"],
-  },
   // A still-local host seen from Personal: the Local environment it still runs on.
   {
     file: "components/settings/panels/host-overview-panel.tsx",
     texts: ["Local"],
   },
-  // Approved Environments UX prototype copy: the host Skills segment and the
-  // model-provider source column name a source that lives on the computer.
-  {
-    file: "components/settings/hosts/tabs/providers/host-skills-segment.tsx",
-    texts: ["Local"],
-  },
+  // Approved Environments UX prototype copy: the model-provider source column
+  // names a source that lives on the computer.
   {
     file: "components/settings/environment/cloud-model-providers-section.tsx",
     texts: ["Local"],

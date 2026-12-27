@@ -154,13 +154,27 @@ function shownPage(input: {
   readonly pick: CardPick;
   /** The version on show, `null` where it is the current one. */
   readonly selected: HtmlArtifactVersionSelection | null;
+  /** The page Latest serves, where the capture is Latest. */
+  readonly served: ArtifactManifest | null;
   readonly readSpan: ArtifactReadSpan;
 }): ShownPage | null {
   const { latest, capture, pick, selected } = input;
   const showLatest = (standIn: boolean): ShownPage | null =>
     latest === null ? null : { page: latest, latest: true, standIn };
+  // A capture that is Latest shows the page as it is served now, with the
+  // markers its comments' pins are drawn by.
   const showCapture = (): ShownPage | null =>
-    capture === null ? null : { page: capture, latest: false, standIn: false };
+    capture === null
+      ? null
+      : {
+          page:
+            input.served === null ||
+            artifactManifestsEqual(input.served, capture.manifest)
+              ? capture
+              : { ...capture, manifest: input.served },
+          latest: false,
+          standIn: false,
+        };
   if (pick.kind === "capture")
     return (
       (input.captureMissing || capture === null ? showLatest(true) : null) ??
@@ -257,8 +271,10 @@ function useShownPage(input: {
     html: row !== null,
     live: latest?.selection ?? null,
     pinned,
+    readSpan: input.readSpan,
     onSelect: input.onPick,
   });
+  const served = useStableManifest(selected === null ? version.manifest : null);
   const shown =
     row === null
       ? null
@@ -269,6 +285,7 @@ function useShownPage(input: {
           captureMissing,
           pick,
           selected,
+          served,
           readSpan: input.readSpan,
         });
   return { shown, selected, version, settle: gap.settle };
@@ -423,7 +440,7 @@ export function IndexedArtifactRow(props: {
   });
   // Only a Latest the card renders is kept through a gap: one decided while
   // it says Loading was never shown.
-  settle(view.kind === "page" && shown?.latest === true);
+  settle(view.kind === "page" && view.selected === null);
   return (
     <ArtifactRowBody
       toolCallId={props.toolCallId}

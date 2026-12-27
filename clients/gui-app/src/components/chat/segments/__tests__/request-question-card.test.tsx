@@ -1,3 +1,7 @@
+import {
+  hasUnsentRequestAnswer,
+  useRequestDraftStore,
+} from "@/stores/composer/request-drafts";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
@@ -100,6 +104,7 @@ const BY_MIA = {
 let session: RequestSession;
 
 beforeEach(() => {
+  useRequestDraftStore.setState({ drafts: {} });
   useAuthStore.setState({
     profile: {
       userId: REQUEST_IDS.userId,
@@ -1049,6 +1054,15 @@ describe("RequestQuestionCard typed answers", () => {
     fireEvent.click(press("Other"));
 
     expect(document.activeElement).toBe(theLiveEditor().dom);
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "A different account" }),
+      );
+    });
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    expect(hasUnsentRequestAnswer({ ...SCOPE, epicId: "another-task" })).toBe(
+      false,
+    );
   });
 
   it("keeps a typed draft across the card unmounting: back static with the text, and Send carries it", () => {
@@ -1180,6 +1194,26 @@ describe("RequestQuestionCard typed answers", () => {
     expect(answersSent()).toEqual([]);
   });
 });
+function rejectAnswer(): void {
+  const [answer] = session.sent.filter(
+    (frame) => frame.kind === "requestAnswer",
+  );
+  act(() => {
+    session.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      clientActionId: answer.clientActionId,
+      action: "requestAnswer",
+      status: "rejected",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
+}
+
 function finishHighlight(): void {
   act(() => {
     vi.advanceTimersByTime(150);
@@ -1187,6 +1221,26 @@ function finishHighlight(): void {
 }
 
 describe("Answering a numbered question", () => {
+  it("protects a picked answer across unmount only until the one-click send", () => {
+    const card = renderCard("delete-after-pick", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    finishHighlight();
+    expect(answersSent()).toHaveLength(1);
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+  });
+
+  it("protects a refused one-click answer before its recycled row mounts again", () => {
+    const card = renderCard("retry-offscreen", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    finishHighlight();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+    rejectAnswer();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+  });
+
   it("highlights before sending once and ignores another pick until the reply", () => {
     renderCard("one-press", CURRENCY, "open");
     const first = press("Original currency");
@@ -1210,6 +1264,7 @@ describe("Answering a numbered question", () => {
     finishHighlight();
     expect(answersSent()).toEqual([]);
     expect(screen.getByText("1 of 2")).toBeDefined();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
   });
 
   it("shows only the nine single-digit shortcuts, even with ten options and Other", () => {
@@ -1262,23 +1317,8 @@ describe("Answering a numbered question", () => {
     finishHighlight();
     expect(answersSent()).toEqual([]);
     fireEvent.click(press("Send answer"));
-    const [answer] = session.sent.filter(
-      (frame) => frame.kind === "requestAnswer",
-    );
-    act(() => {
-      session.callbacks().onActionAck({
-        kind: "actionAck",
-        hasBinaryPayload: false,
-        ...REQUEST_IDS,
-        clientActionId: answer.clientActionId,
-        action: "requestAnswer",
-        status: "rejected",
-        reason: null,
-        code: null,
-        backgroundStopTaskIds: [],
-        token: null,
-      });
-    });
+    rejectAnswer();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
     expect(screen.getByRole("textbox").textContent).toBe("Euros");
     fireEvent.click(press("Send answer"));
     expect(answersSent()).toHaveLength(2);

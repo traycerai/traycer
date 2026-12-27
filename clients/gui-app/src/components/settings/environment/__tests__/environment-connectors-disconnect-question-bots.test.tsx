@@ -178,6 +178,35 @@ describe("Disconnect names the bots that stop", () => {
     expect(within(stoppedBots[1]).getByText("Paused bot")).toBeTruthy();
   });
 
+  it("counts the bots that were too many to name, and gives no number of those that stop", async () => {
+    const harness = mountServiceRows("editor", () => [
+      sentryServiceRow({
+        status: "connected",
+        statusReason: null,
+        approval: null,
+        tools: null,
+      }),
+    ]);
+    const named = usageOf("sentry", [BUILD_BOT, RELEASE_BOT]);
+    await renderWithUsage(harness, "Sentry", () => ({
+      ...named,
+      installs: named.installs.map((install) => ({
+        ...install,
+        moreBots: true,
+      })),
+      unnamedBots: { sentry: 3 },
+    }));
+
+    const row = connectorNamed("Sentry");
+    fireEvent.click(within(row).getByRole("button", { name: "5 bots" }));
+    expect(within(row).getByText("3 more bots")).toBeTruthy();
+
+    await press("Sentry", disconnectEntry("Sentry"));
+    expect(screen.getByRole("dialog").textContent).toBe(
+      "Disconnect Sentry?Bots in Acme stop working with Sentry.CancelDisconnect",
+    );
+  });
+
   it("asks once about a service with a pasted token, saying both what stops and what becomes of the secret", async () => {
     const harness = mountPagerDutyWithSecret();
     await renderWithUsage(harness, "PagerDuty", () => null);

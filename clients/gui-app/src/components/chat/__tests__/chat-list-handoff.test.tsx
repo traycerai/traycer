@@ -1,6 +1,8 @@
-import { createRef } from "react";
+import { createRef, type ReactNode } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BlankPlaceholdersContext } from "@/components/chat/chat-placeholder-paint-log";
+import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import { ChatListHandoff } from "../chat-list-handoff";
 
 function measure(node: HTMLDivElement | null) {
@@ -8,34 +10,45 @@ function measure(node: HTMLDivElement | null) {
   node.getBoundingClientRect = () => new DOMRect(0, 0, 300, 120);
   // WebView 119 only understands the original visibility options.
   node.checkVisibility = (options) =>
-    !(options?.checkVisibilityCSS && node.hidden) &&
-    !(options?.checkOpacity && node.classList.contains("measuring"));
+    !(
+      options?.checkVisibilityCSS &&
+      (node.hidden || node.closest(".invisible"))
+    ) && !(options?.checkOpacity && node.classList.contains("measuring"));
 }
 
 function setup(fold: boolean) {
   const ref = createRef<HTMLDivElement>();
-  const view = (revision: number, chat: string, empty: boolean) => (
+  const view = (
+    revision: number,
+    chat: string,
+    empty: boolean,
+    content: ReactNode,
+  ) => (
     <ChatListHandoff key={chat} container={ref} revision={revision}>
       <div key={revision} ref={ref} data-chat-empty={empty ? "" : undefined}>
-        <div
-          ref={measure}
-          data-row-key={fold ? undefined : "row"}
-          data-testid={fold ? "old-history-fold" : undefined}
-          hidden={revision > 0}
-        >
-          {revision === 0 ? "Departing" : "Arriving"}
-        </div>
+        {content ?? (
+          <div
+            ref={measure}
+            data-row-key={fold ? undefined : "row"}
+            data-testid={fold ? "old-history-fold" : undefined}
+            hidden={revision > 0}
+          >
+            {revision === 0 ? "Departing" : "Arriving"}
+          </div>
+        )}
       </div>
     </ChatListHandoff>
   );
-  const ui = render(view(0, "same", false));
+  const ui = render(view(0, "same", false, null));
   // The viewport itself also needs a non-zero box on every replacement.
   const box = vi
     .spyOn(HTMLDivElement.prototype, "getBoundingClientRect")
     .mockImplementation(() => new DOMRect(0, 0, 300, 120));
   return {
     swap: (revision: number, chat: string, empty: boolean) =>
-      ui.rerender(view(revision, chat, empty)),
+      ui.rerender(view(revision, chat, empty, null)),
+    replace: (content: ReactNode) =>
+      ui.rerender(view(1, "same", false, content)),
     layer: () => ui.container.querySelector<HTMLElement>("[data-chat-handoff]"),
     arriving: () => ui.getByText("Arriving"),
     unmount: () => {
@@ -55,7 +68,65 @@ describe("the first layout of a fresh list", () => {
     vi.restoreAllMocks();
   });
 
-  it("holds one inert layer through two more replacements under the first frame deadline", () => {
+  it("releases on a painted unavailable preview without carrying that preview forward", () => {
+    const ui = setup(false);
+    const preview = (blank: boolean) => (
+      <div ref={(el) => el?.querySelectorAll("div").forEach(measure)}>
+        <BlankPlaceholdersContext value={blank}>
+          <ChatTranscriptPlaceholderRow
+            entry={{
+              rowId: "missing",
+              role: "user",
+              createdAt: 1,
+              bodyDigest: "d0",
+              byteLength: 1_980,
+              preview: "Remembered question",
+            }}
+            ordinal={1}
+            heightMemory={null}
+            unavailableStamp="missing"
+          />
+        </BlankPlaceholdersContext>
+      </div>
+    );
+    ui.replace(preview(true));
+    vi.advanceTimersToNextFrame();
+    expect(ui.layer()?.textContent).toBe("Departing");
+    ui.replace(preview(false));
+    vi.advanceTimersToNextFrame();
+    expect(ui.layer()).toBeNull();
+    ui.swap(2, "same", false);
+    expect(ui.layer()).toBeNull();
+  });
+
+  it.each(["ready", "empty", "reveal", "timeout"])(
+    "leaves no departing rows in React's snapshot after %s",
+    (exit) => {
+      const snapshot = vi.spyOn(
+        ChatListHandoff.prototype,
+        "getSnapshotBeforeUpdate",
+      );
+      const ui = setup(false);
+      if (exit === "ready") {
+        ui.replace(
+          <div ref={measure} data-row-key="ready">
+            Arriving
+          </div>,
+        );
+      } else ui.swap(1, "same", exit === "empty");
+      if (exit === "reveal" || exit === "timeout") {
+        expect(ui.layer()?.textContent).toBe("Departing");
+        if (exit === "reveal") {
+          ui.arriving().hidden = false;
+          vi.advanceTimersToNextFrame();
+        } else vi.advanceTimersByTime(1_000);
+      }
+      expect(ui.layer()).toBeNull();
+      expect(snapshot.mock.results.at(-1)?.value).toHaveLength(0);
+    },
+  );
+
+  it("keeps one inert layer across replacements until the delayed list appears", () => {
     const ui = setup(false);
     ui.swap(1, "same", false);
     const first = ui.layer();
@@ -66,9 +137,9 @@ describe("the first layout of a fresh list", () => {
     vi.advanceTimersToNextFrame();
     ui.swap(3, "same", false);
     expect(ui.layer()).toBe(first);
-    vi.advanceTimersToNextFrame();
-    vi.advanceTimersToNextFrame();
+    vi.advanceTimersByTime(600);
     expect(first?.isConnected).toBe(true);
+    ui.arriving().hidden = false;
     vi.advanceTimersToNextFrame();
     expect(ui.layer()).toBeNull();
   });
@@ -85,14 +156,14 @@ describe("the first layout of a fresh list", () => {
     expect(ui.layer()).toBeNull();
   });
 
-  it("expires even with frames paused", () => {
+  it("expires at the original deadline across replacements with frames paused", () => {
     vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
     const ui = setup(false);
     ui.swap(1, "same", false);
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(700);
     ui.swap(2, "same", false);
     expect(ui.layer()).not.toBeNull();
-    vi.advanceTimersByTime(21);
+    vi.advanceTimersByTime(301);
     expect(ui.layer()).toBeNull();
   });
 

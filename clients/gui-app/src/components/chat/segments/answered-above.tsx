@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { useChatsAskingPermission } from "@/components/chat/use-open-chat-requests";
+import { useChatAsksPermission } from "@/components/chat/use-open-chat-requests";
 import { useAnsweringChat } from "@/components/task-bots/answering-chat";
 import { Button } from "@/components/ui/button";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
@@ -28,9 +28,9 @@ export function AnsweredAbove(props: {
   // Most cards wait for nothing: those follow no task.
   const epicId = props.waiting ? (scope?.epicId ?? "") : "";
   const chatId = scope?.chatId ?? "";
-  const above = useAnsweringChat(epicId, chatId, scope?.hostId ?? null);
-  // What the chat above lists by (`useChildChatRequests`).
-  const listed = useChatsAskingPermission(epicId).has(chatId);
+  const hostId = scope?.hostId ?? null;
+  const above = useAnsweringChat(epicId, chatId, hostId);
+  const listed = useChatAsksPermission(epicId, chatId, hostId);
   if (!props.waiting || above === null || !listed) return props.children;
   return (
     <div className="flex flex-col gap-2">

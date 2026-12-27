@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -173,6 +174,8 @@ export class SlackServer implements BotConnectorSettingsClient {
   async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "usage.list" && request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     if (request.op === "usage.list")
       return { kind: "ok", answer: { op: "usage.list", usage: this.usage() } };
     if (request.op === "chat-services.waiting")

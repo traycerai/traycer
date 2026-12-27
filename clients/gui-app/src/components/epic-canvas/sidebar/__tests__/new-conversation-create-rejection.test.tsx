@@ -88,7 +88,10 @@ interface RejectionCreateChatRequest {
 }
 
 const testState = vi.hoisted(() => ({
-  closeTiles: vi.fn<(epicId: string, chatId: string, hostId: string) => void>(),
+  closeTiles:
+    vi.fn<
+      (epicId: string, chatId: string, hostId: string, identity: null) => void
+    >(),
   /** Resolved per test - a rejection, or a deferred one for the race case. */
   createChat:
     vi.fn<(request: RejectionCreateChatRequest) => Promise<unknown>>(),
@@ -673,7 +676,7 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
 
     expect(handoff()?.status).toBe("failed");
     expect(testState.closeTiles.mock.calls).toEqual([
-      [EPIC_ID, testState.createRequests[0].chatId, HOST_ID],
+      [EPIC_ID, testState.createRequests[0].chatId, HOST_ID, null],
     ]);
   });
 

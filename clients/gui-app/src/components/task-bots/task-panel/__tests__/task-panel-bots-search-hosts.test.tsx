@@ -7,9 +7,12 @@ import {
   THREAD_ID,
   secondSearch,
   remoteHandshake,
+  changeLocalOwner,
   changeRemoteOwner,
+  remoteClient,
   answer,
   panel,
+  queryClient,
   requests,
   messageMatch,
   enterQuery,
@@ -19,7 +22,14 @@ import {
   searchInput,
 } from "./task-panel-bots-search-fixture";
 import { BotListStatusContext } from "../task-rail-context";
-import { SearchPanel } from "./task-panel-bots-search-harness";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { TaskMessageReader, type SourceProps } from "../task-message-reader";
+import { Providers, SearchPanel } from "./task-panel-bots-search-harness";
 import {
   act,
   fireEvent,
@@ -29,10 +39,11 @@ import {
 } from "@testing-library/react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { userEvent } from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { TaskSearchCloudChatsContext } from "../use-teammate-task-bots";
@@ -89,6 +100,160 @@ async function search() {
   render(<SearchPanel />);
   await enterQuery(userEvent.setup(), "beacon");
 }
+
+it("searches the open computer and opens its hit when the ownership read fails offline", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  await expect(
+    queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => Promise.reject(new Error("offline")),
+    }),
+  ).rejects.toThrow("offline");
+  panel.searchHandler = () => answer([local]);
+  render(
+    <BotListStatusContext value="pending">
+      <SearchPanel />
+    </BotListStatusContext>,
+  );
+  await enterQuery(userEvent.setup(), "beacon");
+  fireEvent.click(await screen.findByText(local.best.snippet.text));
+  expect(requests).toHaveLength(1);
+  expect(
+    useChatTranscriptJumpStore.getState().requestsByChatId[
+      chatTranscriptJumpKey(HOST_ID, BOT_ID)
+    ]?.target,
+  ).toEqual({ kind: "message", messageId: local.best.messageId });
+});
+
+it("keeps the open computer's answer when its owner is confirmed, and drops it when the computer changes hands", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  panel.searchHandler = () => answer([{ ...local, matchCount: 2 }]);
+  await search();
+  const expand = await screen.findByRole("button", {
+    expanded: false,
+    name: /2/,
+  });
+  const ownedBy = (id: string) =>
+    act(() => {
+      queryClient.setQueryData(queryKey, {
+        hostId: HOST_ID,
+        owner: { kind: "user", id },
+      });
+    });
+  ownedBy(OWNER_ID);
+  expect(expand.isConnected).toBe(true);
+  expect(requests).toHaveLength(1);
+  ownedBy("other-owner");
+  expect(expand.isConnected).toBe(false);
+  await screen.findByText("Message search isn't available right now.");
+  expect(requests).toHaveLength(1);
+});
+
+it("clears and aborts the reader when the open computer changes hands in the app cache", async () => {
+  const cache = createAppQueryClient();
+  const { service } = createAuthServiceTestFixture();
+  onTestFinished(() => {
+    cache.clear();
+    service.dispose();
+  });
+  const binding = {
+    auth: service,
+    hostClient: panel.sessionClient,
+  } as HostRuntimeBinding<HostRpcRegistry>;
+  const queryKey = authQueryKeys.hostOwnership(service, OWNER_ID, HOST_ID);
+  const ownedBy = (id: string) => {
+    cache.setQueryData(queryKey, {
+      hostId: HOST_ID,
+      owner: { kind: "user", id },
+    });
+  };
+  ownedBy(OWNER_ID);
+  panel.searchHandler = () => answer([local]);
+  const publish = vi.fn<SourceProps["publish"]>();
+  render(
+    <Providers>
+      <QueryClientProvider client={cache}>
+        <HostRuntimeContext.Provider value={binding}>
+          <TaskMessageReader
+            epicId={EPIC_ID}
+            hostId={HOST_ID}
+            viewer={OWNER_ID}
+            personal
+            team={false}
+            query="beacon"
+            publish={publish}
+          />
+        </HostRuntimeContext.Provider>
+      </QueryClientProvider>
+    </Providers>,
+  );
+  await waitFor(() =>
+    expect(publish.mock.lastCall?.[1]?.page?.matches).toHaveLength(1),
+  );
+  const peer = publish.mock.lastCall?.[1]?.peer;
+  expect(peer?.current()).toBe(true);
+  act(() => ownedBy("other-owner"));
+  expect(peer?.current()).toBe(false);
+  expect({
+    clears: publish.mock.calls.filter(([, value]) => value === null).length,
+    aborted: peer?.signal.aborted,
+  }).toEqual({ clears: 1, aborted: true });
+  expect(requests).toHaveLength(1);
+});
+
+it("drops the local result when the directory owner changes to a team with no cached ownership read", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  changeLocalOwner({ kind: "user", id: OWNER_ID });
+  panel.searchHandler = () => answer([{ ...local, matchCount: 2 }]);
+  await search();
+  const expand = await screen.findByRole("button", {
+    expanded: false,
+    name: /2/,
+  });
+  expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+  expect(requests).toHaveLength(1);
+
+  act(() =>
+    changeLocalOwner({ kind: "team", id: "other-team", name: "Other team" }),
+  );
+  expect(expand.isConnected).toBe(false);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(requests).toHaveLength(1);
+  expect(screen.queryByText(local.best.snippet.text)).toBeNull();
+});
+
+it("does not search a remote host without ownership evidence", async () => {
+  addRemoteBots();
+  changeRemoteOwner(null);
+  panel.searchHandler = () => answer([local]);
+
+  await search();
+
+  await screen.findByText(local.best.snippet.text);
+  expect(secondSearch).not.toHaveBeenCalled();
+  expect(screen.queryByText(far.best.snippet.text)).toBeNull();
+});
+
+it("sends nothing through the previous viewer's session when another person signs in", async () => {
+  const userId = "next-viewer";
+  useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (!handle) throw new Error("Expected a warm task");
+  const bot = chatProjection(BOT_ID, {
+    hostId: HOST_ID,
+    userId,
+    chatKind: "bot",
+  });
+  handle.store.setState({
+    chats: { byId: { [BOT_ID]: bot }, allIds: [BOT_ID] },
+  });
+  await search();
+  await screen.findByText("Message search isn't available right now.");
+  expect(requests).toEqual([]);
+});
 
 it("shows the fast answer immediately, and retries just the failed computer once for both of its bots", async () => {
   addRemoteBots();
@@ -375,22 +540,30 @@ it("drops a queued title click on sign-out even if its viewer signs straight bac
   }
 });
 
-it("drops an expandable result on loss of access and keeps Retry off the excluded computer", async () => {
-  addRemoteBots();
-  secondSearch.mockReturnValue(answer([{ ...far, matchCount: 2 }]));
-  await search();
-  const expand = await screen.findByRole("button", {
-    expanded: false,
-    name: /2/,
-  });
-  act(() => changeRemoteOwner({ kind: "user", id: "other-owner" }));
-  expect(expand.isConnected).toBe(false);
-  fireEvent.click(expand);
-  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(secondSearch).toHaveBeenCalledTimes(1);
-  expect(remoteHandshake).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText(far.best.snippet.text)).toBeNull();
-});
+it.each(["another computer", "the open task's own computer"])(
+  "drops an expandable result on loss of access to %s and keeps Retry off it",
+  async (computer) => {
+    addRemoteBots();
+    if (computer !== "another computer") {
+      panel.sessionHostId = OTHER_HOST_ID;
+      panel.sessionClient = remoteClient;
+    }
+    secondSearch.mockReturnValue(answer([{ ...far, matchCount: 2 }]));
+    await search();
+    const expand = await screen.findByRole("button", {
+      expanded: false,
+      name: /2/,
+    });
+    const handshakes = remoteHandshake.mock.calls.length;
+    act(() => changeRemoteOwner({ kind: "user", id: "other-owner" }));
+    expect(expand.isConnected).toBe(false);
+    fireEvent.click(expand);
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(secondSearch).toHaveBeenCalledTimes(1);
+    expect(remoteHandshake).toHaveBeenCalledTimes(handshakes);
+    expect(screen.queryByText(far.best.snippet.text)).toBeNull();
+  },
+);
 
 it("waits for discovery before announcing no messages", async () => {
   const { rerender } = render(

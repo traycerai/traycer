@@ -42,7 +42,6 @@ async function mountReconnect(
   const mounted = prepareLinearPage(viewer, {
     state,
     bots: [],
-    unnamed: { kind: "none", canChange: true },
   });
   const returns = await mountConnectorReturns(mounted.harness, {
     environmentPath: mounted.environmentPath,

@@ -148,9 +148,17 @@ const defaultRemote = {
 let remote: Omit<typeof defaultRemote, "owner"> & {
   owner:
     | typeof defaultRemote.owner
-    | { kind: "team"; id: string; name: string };
+    | { kind: "team"; id: string; name: string }
+    | null;
 } = defaultRemote;
+let localHost = mockLocalHostEntry;
 let directoryChanged: () => void;
+export function changeLocalOwner(
+  owner: NonNullable<typeof mockLocalHostEntry.owner>,
+) {
+  localHost = { ...mockLocalHostEntry, owner };
+  directoryChanged();
+}
 export function changeRemoteOwner(owner: typeof remote.owner) {
   remote = { ...defaultRemote, owner };
   directoryChanged();
@@ -173,6 +181,7 @@ export const secondSearch =
   vi.fn<MockMethodHandler<HostRpcRegistry, "chat.search">>();
 export let queryClient: QueryClient;
 export let client: HostClient<HostRpcRegistry>;
+export let remoteClient: HostClient<HostRpcRegistry>;
 export let tabId = "";
 
 export let panel: {
@@ -181,6 +190,7 @@ export let panel: {
   inDrawer: boolean;
   tooltipsSuppressed: boolean;
   sessionHostId: string;
+  sessionClient: HostClient<HostRpcRegistry>;
 };
 
 /** What each `chat.search` request asked, in arrival order. */
@@ -286,11 +296,12 @@ beforeEach(() => {
     authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID),
     { hostId: HOST_ID, owner: { kind: "user", id: OWNER_ID } },
   );
+  localHost = mockLocalHostEntry;
   remote = defaultRemote;
   installHostConnectionRegistrySource({
     directory: {
       findById: (id) => {
-        if (id === HOST_ID) return mockLocalHostEntry;
+        if (id === HOST_ID) return localHost;
         return id === OTHER_HOST_ID ? remote : null;
       },
       onDirectoryChanged: (listener) => {
@@ -320,7 +331,7 @@ beforeEach(() => {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    findHostById: (hostId) => (hostId === HOST_ID ? localHost : null),
     messenger,
   });
   const context = createRequestContextFixture({
@@ -346,6 +357,7 @@ beforeEach(() => {
   });
   second.setRequestContext(viewer);
   const named = second.createRequesterForHostId(OTHER_HOST_ID);
+  remoteClient = named;
   vi.spyOn(clients, "resolveNamedHostClient").mockImplementation(
     (_binding, id) => (id === OTHER_HOST_ID ? named : null),
   );
@@ -363,6 +375,7 @@ beforeEach(() => {
     inDrawer: false,
     tooltipsSuppressed: false,
     sessionHostId: HOST_ID,
+    sessionClient: client,
   };
   navigateSpy.mockReset();
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });

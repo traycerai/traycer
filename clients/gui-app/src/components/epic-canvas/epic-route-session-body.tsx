@@ -11,7 +11,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useRetryChatMigrationOnReturn } from "./use-chat-migration-retry";
-import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
+import { HeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
@@ -91,12 +91,14 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
-  useHeldChatDeletions(props.epicId);
   useRetryChatMigrationOnReturn(props.epicId);
   return (
-    <OnActiveEpicSurface>
-      <EpicRouteActiveEffects {...props} poolChats={poolChats} />
-    </OnActiveEpicSurface>
+    <>
+      <HeldChatDeletions epicId={props.epicId} />
+      <OnActiveEpicSurface>
+        <EpicRouteActiveEffects {...props} poolChats={poolChats} />
+      </OnActiveEpicSurface>
+    </>
   );
 }
 

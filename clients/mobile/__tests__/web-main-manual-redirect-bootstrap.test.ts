@@ -6,6 +6,7 @@ const boot = vi.hoisted(() => ({
   request: vi.fn(),
   onRender: null as (() => void) | null,
   hostOptions: [] as unknown[],
+  setSharingEnvironment: vi.fn(),
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -75,6 +76,7 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     TraycerApp: () => null,
     hostRpcRegistry: {},
     initializeWindowLineage: lineage.initializeWindowLineage,
+    setArtifactSharingDogfoodEnvironment: boot.setSharingEnvironment,
     setCanvasPageOpener: vi.fn(),
     setMobileApp: vi.fn(),
     setMobileAppPlatform: vi.fn(),
@@ -90,6 +92,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  setArtifactSharingDogfoodEnvironment: vi.fn(),
   setCanvasPageOpener: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
@@ -182,6 +185,7 @@ afterEach(() => {
   boot.onRender = null;
   boot.request.mockReset();
   boot.hostOptions = [];
+  boot.setSharingEnvironment.mockReset();
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -327,6 +331,9 @@ describe("a staging entry's runner host", () => {
     await import("../src/web/main");
     await rendered.rendered;
 
+    expect(boot.setSharingEnvironment).toHaveBeenCalledExactlyOnceWith(
+      "staging",
+    );
     expect(boot.hostOptions).toHaveLength(1);
     const options = boot.hostOptions[0];
     if (typeof options !== "object" || options === null) {

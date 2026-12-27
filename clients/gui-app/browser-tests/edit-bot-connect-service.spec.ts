@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, settledLayer } from "./support/fixtures.ts";
 
 /**
  * Connecting Sentry from the bot's window: the window steps aside for the real
@@ -24,7 +24,7 @@ function pathname(page: Page): Promise<unknown> {
 
 /** Changes the bot's name, then double-clicks Connect for Sentry on Triggers. */
 async function renameAndConnect(page: Page): Promise<void> {
-  const window = botWindow(page);
+  const window = await settledLayer(page, botWindow(page));
   await window.getByRole("tab", { name: "Profile" }).click();
   await window.getByRole("textbox", { name: "Name" }).fill(NAME);
   await window.getByRole("tab", { name: "Triggers" }).click();
@@ -74,7 +74,7 @@ async function expectWaiting(page: Page): Promise<void> {
 
 /** The task's page with the bot's window over it, and no Settings. */
 async function expectBackAtTask(page: Page): Promise<void> {
-  await expect(botWindow(page)).toBeVisible();
+  await settledLayer(page, botWindow(page));
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(
     page.getByRole("heading", { name: "Connectors", exact: true }),

@@ -9,6 +9,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-operations";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+import { authorComposerCommand } from "@/lib/composer/composer-authored-edit";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
 import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import { saveBeforeQuit } from "@/lib/windows/window-going";
@@ -71,7 +72,7 @@ it("returns waiting messages in order before desktop quit stops accepting writes
   };
   const editor = editorOf(box);
   act(() => {
-    editor.commands.setContent(prompt);
+    authorComposerCommand(editor, () => editor.commands.setContent(prompt));
   });
   const second = editor.getJSON();
   expect(second).toMatchObject(prompt);

@@ -698,6 +698,35 @@ describe("what is in the box", () => {
     expect(lineTexts(form)).toEqual(["Paste one command only"]);
   });
 
+  it.each([
+    ['cmd /c "exit 1"', ""],
+    ["cmd /c npx -y acme-mcp", "Acme"],
+    ["cmd.exe /d /v:on /c npx -y acme-mcp", "Acme"],
+    ['CMD /C "npx -y acme-mcp"', ""],
+    ["powershell -NoProfile -File C:/tools/acme.ps1", "Acme"],
+    ['powershell.exe -File "C:\\My Files\\acme.ps1"', ""],
+    ["pwsh -Command acme-mcp", "Acme"],
+    ['"C:\\Program Files\\Acme\\acme.exe" --stdio', ""],
+  ])("takes a Windows command: %s", (line, name) => {
+    for (const form of [pasted(line), typed(openAddForm(SERVICES), line)]) {
+      expect(form.target).toEqual({ kind: "command" });
+      expect(form.name).toBe(name);
+      // Pasted backslashes are shown in single quotes: the same words.
+      expect(commandWords(form.box)).toEqual(commandWords(line));
+      expect(submit(typeName(form, "Acme")).step).toBe("save");
+    }
+  });
+
+  it.each([
+    "PowerShell is a useful tool",
+    "PowerShell cannot run scripts.ps1",
+    "cmd is the command prompt",
+    "cmd uses /c to execute a command",
+  ])("takes no sentence for a Windows command: %s", (text) => {
+    for (const form of [pasted(text), typed(openAddForm(SERVICES), text)])
+      expect(form.target).toBeNull();
+  });
+
   it("allows an operator inside quotes", () => {
     expect(submit(pasted('npx -y acme-mcp --filter "a|b"')).step).toBe("save");
   });
@@ -1228,6 +1257,39 @@ describe("a command's password, in the list and in Edit", () => {
     [["--call=acme-mcp -p hunter2"], 'npx "--call=acme-mcp -p ••••"'],
   ])("is hidden in the script of npx %j", (args, line) => {
     expect(shownIn("npx", args)).toEqual([line, line]);
+  });
+
+  it("is hidden in the script of PowerShell -C", () => {
+    const line = 'PowerShell -C "acme -p ••••"';
+    expect(shownIn("PowerShell", ["-C", "acme -p hunter2"])).toEqual([
+      line,
+      line,
+    ]);
+  });
+
+  it.each(["sh -c", "pwsh -Command", "cmd /c"])(
+    "is hidden between a script's own quotes, typed after %s",
+    (shell) => {
+      const line = `${shell} "acme --token \\"hunter'2 x\\" --stdio"`;
+      const { box } = typed(openAddForm(SERVICES), line);
+      expect(box).toBe(`${shell} "acme --token \\"••••\\" --stdio"`);
+    },
+  );
+
+  it("is hidden in JSON inside quotes, as it is typed", () => {
+    const line =
+      'npx acme --config "{\\"token\\":\\"hunter2\\",\\"mode\\":\\"on\\"}"';
+    expect(typed(openAddForm(SERVICES), line).box).toBe(
+      line.replace("hunter2", "••••"),
+    );
+  });
+
+  it("leaves the folder after git -C readable", () => {
+    const line = 'git -C "/tmp/demo -p backup" status';
+    expect(shownIn("git", ["-C", "/tmp/demo -p backup", "status"])).toEqual([
+      line,
+      line,
+    ]);
   });
 
   it("is hidden in the script of cmd /c", () => {

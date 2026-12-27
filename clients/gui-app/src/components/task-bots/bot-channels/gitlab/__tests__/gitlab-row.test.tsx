@@ -1,3 +1,4 @@
+import { linearApp } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -343,6 +344,7 @@ describe("GitLab's row", () => {
     });
     const server = createServer({
       channels: [ENABLED_SLACK],
+      linearApp: linearApp("Reviewer"),
       descriptors: [mentioned("linear"), GITLAB_EVENTS, mentioned("github")],
       mentions: [
         { provider: "linear", state: "everywhere", scopes: [] },
