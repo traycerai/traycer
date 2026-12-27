@@ -181,6 +181,11 @@ describe("the list of the skills attached to a message", () => {
       await within(deploy).findByRole("heading", { name: "Deploying" }),
     ).toBeTruthy();
     expect(within(deploy).getByText("Why: Tightened the steps.")).toBeTruthy();
+    expect(
+      within(deploy).getByText(
+        "Agents in Acme already use it. Declining takes it away from them.",
+      ),
+    ).toBeTruthy();
     expect(within(deploy).queryByTestId("diff-patch")).toBeNull();
     await user.click(within(deploy).getByRole("button", { expanded: true }));
     expect(within(deploy).queryByText("Why: Tightened the steps.")).toBeNull();

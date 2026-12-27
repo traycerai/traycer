@@ -9,7 +9,7 @@ import {
   changeReviewCompareContext,
   competingHeadings,
 } from "./change-review-context";
-import { ChangeSummary } from "./change-summary";
+import { ChangeSummary, DecisionNotes } from "./change-summary";
 import { READ_CHANGE_FAILED, whyLine } from "./skill-dialog-words";
 import { RowAge } from "./row-age";
 import { SkillFilesTab } from "./skill-files-tab";
@@ -122,14 +122,24 @@ function NewSkill(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }): ReactNode {
-  const { environmentId, change } = props;
-  const { skillId } = props.skill;
+  const { environmentId, skill, change } = props;
+  const { skillId } = skill;
   const version = useSkillVersionQuery(environmentId, skillId, change.version);
   return (
     <>
       <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
         {whyLine(change.reason)}
       </p>
+      {skill.reviewer ? (
+        <DecisionNotes
+          skill={skill}
+          change={change}
+          inUseWhereMade={skill.mode === "self_evolving"}
+          restores={false}
+          stopsFollowing={false}
+          personal={skill.owner.kind === "user"}
+        />
+      ) : null}
       <div className="overflow-hidden rounded-md border border-border/60">
         <SkillFilesTab
           environmentId={environmentId}
