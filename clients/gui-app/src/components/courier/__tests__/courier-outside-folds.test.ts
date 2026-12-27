@@ -836,6 +836,30 @@ describe("outside activity intervals", () => {
     },
   );
 
+  it.each([
+    [1, "Sent to GitLab"],
+    [3, "Sent 3 messages to GitLab"],
+  ] as const)(
+    "keeps the send heading without a place name (confirmed posts %i)",
+    (count, expected) => {
+      const posts = Array.from({ length: count }, (_, i): ContentBlock => {
+        const block = posted(String(i), DAY_ONE + i, null);
+        if (!block.connectorPost) throw new Error("expected a post");
+        return {
+          ...block,
+          connectorPost: {
+            ...block.connectorPost,
+            provider: "gitlab",
+            place: { id: "42", name: "", kind: "project" },
+          },
+        };
+      });
+      expect(lineAt(draw([turn("sent", DAY_ONE, posts)]), 0).name).toBe(
+        expected,
+      );
+    },
+  );
+
   it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {
       const id = `conversation-${String(index + 1)}`;

@@ -129,11 +129,11 @@ function lineName(
       ? `${formatCount(known)} ${placeNoun(first.provider)}`
       : connectorProviderLabel(first.provider);
   }
-  if (!first.name) return connectorProviderLabel(first.provider);
-  if (!complete || posted === 0) return first.name;
+  const name = first.name || connectorProviderLabel(first.provider);
+  if (!complete || posted === 0) return name;
   return posted === 1
-    ? `Sent to ${first.name}`
-    : `Sent ${formatCount(posted)} messages to ${first.name}`;
+    ? `Sent to ${name}`
+    : `Sent ${formatCount(posted)} messages to ${name}`;
 }
 
 function noun(
