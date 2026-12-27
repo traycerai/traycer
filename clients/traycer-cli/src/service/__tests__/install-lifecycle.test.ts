@@ -85,7 +85,7 @@ it("refuses the Windows update lifecycle before stop when the task file is hidde
     });
     await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
-      details: { reason: "other-owner" },
+      details: { reason: "unconfirmed" },
     });
     expect(queryTaskXml).toHaveBeenCalledTimes(1);
     expect(hiddenTaskFile).toHaveBeenCalledTimes(1);

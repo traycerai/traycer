@@ -755,8 +755,11 @@ async function prepareUnattendedHostSwap(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<(() => Promise<void>) | null> {
-  const mode = await retryWindowsRegistrationMode(label, "host-swap");
+  const mode = await retryWindowsRegistrationMode(label);
   if (mode === "absent" || mode === "logon") return null;
+  if (mode === "hidden") {
+    throw serviceTaskNotOwnedError(label, "create", "unconfirmed");
+  }
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${windowsTaskName(label)}'`,
@@ -795,13 +798,11 @@ type WindowsRegistrationMode =
   | "absent"
   | "logon"
   | "unattended"
+  | "hidden"
   | "unavailable";
-
-type RegistrationPurpose = "host-swap" | "cli-publication";
 
 async function readWindowsRegistrationMode(
   label: ServiceLabel,
-  purpose: RegistrationPurpose,
 ): Promise<WindowsRegistrationMode> {
   const taskName = windowsTaskName(label);
   const task = await readWindowsTaskOwnership(
@@ -811,26 +812,24 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
-  if (task.kind === "not-owned" && task.reason === "other-owner") {
-    if (purpose === "host-swap") {
-      throw serviceTaskNotOwnedError(label, "create", task.reason);
-    }
-    // CLI publication still needs to rule out a hidden boot task.
-    return task.xml === null ? "unavailable" : "absent";
+  // A hidden task could start at boot. We cannot establish either its
+  // principal or its mode. Only an ordinary failed read gets a retry.
+  if (task.kind === "not-owned" && task.probe === "hidden-from-caller") {
+    return "hidden";
   }
   if (task.xml === null) return "unavailable";
+  if (task.kind === "not-owned" && task.reason === "other-owner") {
+    return "absent";
+  }
   if (taskUsesUnattendedRegistration(task.xml)) return "unattended";
   return taskUsesInteractiveLogon(task.xml) ? "logon" : "unavailable";
 }
 
 export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
-  purpose: RegistrationPurpose,
 ): Promise<WindowsRegistrationMode> {
-  const mode = await readWindowsRegistrationMode(label, purpose);
-  return mode === "unavailable"
-    ? readWindowsRegistrationMode(label, purpose)
-    : mode;
+  const mode = await readWindowsRegistrationMode(label);
+  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
 }
 
 function taskRegistrationFailed(

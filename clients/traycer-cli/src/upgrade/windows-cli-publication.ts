@@ -43,11 +43,8 @@ export async function admitWindowsCliPublication(opts: {
   const { candidate, stagedBinaryPath } = opts;
   const { retryWindowsRegistrationMode } =
     await import("../service/platforms/windows");
-  const mode = await retryWindowsRegistrationMode(
-    opts.label,
-    "cli-publication",
-  );
-  if (mode === "unavailable") {
+  const mode = await retryWindowsRegistrationMode(opts.label);
+  if (mode === "unavailable" || mode === "hidden") {
     throw cliError({
       code: CLI_ERROR_CODES.CLI_UPGRADE_BOOT_TASK_UNSUPPORTED,
       message: WINDOWS_TASK_UNAVAILABLE_MESSAGE,

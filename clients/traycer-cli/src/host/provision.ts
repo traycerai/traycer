@@ -26,12 +26,12 @@ import {
   serviceRegistrationDisabledError,
   type ServiceRegistrationDisabled,
 } from "../service/registration-disabled";
-import {
-  readServiceRegistrationOwnership,
-  serviceTaskNotOwnedError,
-} from "../service/registration-owner";
+import { readWindowsServiceTaskOwnership } from "../service/platforms/windows";
 import { withServiceInstallReport } from "../service/registration-repair";
-import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
+import {
+  isServiceTaskNotOwnedError,
+  serviceTaskNotOwnedError,
+} from "../service/platforms/windows-task-gate";
 import {
   releasedHostUpdateShutdown,
   updateShutdownDeferred,
@@ -378,16 +378,21 @@ export async function provisionHost(
     });
     return noopResult(fast);
   }
-  // Windows reports another account's task as not installed for this user.
-  // Refuse before staging a host we cannot register. Swap preparation still
-  // checks again in case the registration changes during the download.
-  if (opts.registerService && !fast.registered) {
-    const owner = await readServiceRegistrationOwnership(
-      label,
-      process.platform,
-    );
+  // Only provisioning requires registration to succeed. A plain install
+  // can keep the new files and warn. Registration checks again at the write.
+  if (
+    opts.registerService &&
+    !fast.registered &&
+    process.platform === "win32"
+  ) {
+    const owner = await readWindowsServiceTaskOwnership(label);
     if (owner.kind === "not-owned" && owner.reason === "other-owner") {
-      throw serviceTaskNotOwnedError(label, "create", owner.reason);
+      // Denied access to the definition does not identify its principal.
+      throw serviceTaskNotOwnedError(
+        label,
+        "create",
+        owner.probe === "hidden-from-caller" ? "unconfirmed" : owner.reason,
+      );
     }
   }
   const contenderOptions = {
