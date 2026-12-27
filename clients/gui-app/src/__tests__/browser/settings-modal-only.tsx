@@ -151,49 +151,21 @@ queryClient.setQueryData(
 );
 
 const cursor = providerState("cursor", ["global"]);
-const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
-  providers:
-    VARIANT.active.section === "providers"
-      ? [
-          {
-            ...cursor,
-            apiKey: { supported: true, configured: true, source: "stored" },
-            nativeCapabilities: {
-              ...cursor.nativeCapabilities,
-              supportedTabs: [
-                "usage",
-                "general",
-                "env",
-                "mcp",
-                "plugins",
-                "skills",
-              ],
-            },
-          },
-        ]
-      : [],
-  native: null,
-});
-
-// The fixture has no live handshake. Supply the computer's catalog so the
-// Providers panel can read the same answer before the host reports ready.
-if (VARIANT.active.section === "providers") {
-  recordNegotiatedHostManifest(
-    FIXTURE_LOCAL_HOST.hostId,
-    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
-  );
-  queryClient.setQueryData(
-    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
-      native: null,
-    }),
-    FIXTURE_PROVIDERS,
-  );
-}
-
 const claude = providerState("claude-code", null);
-/** A provider that lists the skills in folders, as Installed asks for them. */
-const SKILLS_PROVIDERS = providersListResponseSchema.parse({
+/** What a section reads; the other sections have no provider. */
+const SECTION_PROVIDERS = {
   providers: [
+    {
+      ...cursor,
+      apiKey: { supported: true, configured: true, source: "stored" },
+      nativeCapabilities: {
+        ...cursor.nativeCapabilities,
+        supportedTabs: ["usage", "general", "env", "mcp", "plugins", "skills"],
+      },
+    },
+  ],
+  // One that lists the skills in folders, as Installed asks for them.
+  skills: [
     {
       ...claude,
       nativeCapabilities: {
@@ -210,8 +182,35 @@ const SKILLS_PROVIDERS = providersListResponseSchema.parse({
       },
     },
   ],
+};
+const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
+  providers:
+    VARIANT.active.section === "providers" ||
+    VARIANT.active.section === "skills"
+      ? SECTION_PROVIDERS[VARIANT.active.section]
+      : [],
   native: null,
 });
+
+// The fixture has no live handshake. Supply the computer's catalog so the
+// Providers panel and Installed can read the same answer before the host
+// reports ready.
+if (
+  VARIANT.active.section === "providers" ||
+  VARIANT.active.section === "skills"
+) {
+  recordNegotiatedHostManifest(
+    FIXTURE_LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
+      native: null,
+    }),
+    FIXTURE_PROVIDERS,
+  );
+}
+
 const SKILL_FOLDERS = ["changelog", "deploy", "release-notes"].map((name) => ({
   name,
   description: null,
@@ -253,8 +252,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "providers.list": ({ native }) => {
-        if (VARIANT.active.section !== "skills") return FIXTURE_PROVIDERS;
-        if (native === null) return SKILLS_PROVIDERS;
+        if (native === null || VARIANT.active.section !== "skills")
+          return FIXTURE_PROVIDERS;
         return {
           providers: [],
           native: { ok: true, kind: "skills", skills: SKILL_FOLDERS },

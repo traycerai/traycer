@@ -61,6 +61,21 @@ const RELEASE_BOT_IN_TASK: Place = {
   taskName: "Release 2.1",
 };
 
+/** A task, and a bot of another, that the person may not open. */
+const PRIVATE_TASK: Place = {
+  kind: "factory",
+  taskId: "task-x",
+  name: null,
+  taskKind: "factory",
+  appearance: null,
+};
+const PRIVATE_BOT = {
+  kind: "bot",
+  taskId: "task-y",
+  chatId: "chat-x",
+  name: null,
+} as const;
+
 describe("the list's rows", () => {
   it("are one per skill, Traycer's among them and none for one that only waits, each with its name, one line of description, its source and its mode", async () => {
     const shell = new SkillStoreShell();
@@ -146,22 +161,8 @@ describe("the list's rows", () => {
   });
 
   it("show a task or a bot the person may not open as A task and A bot, never a name, in the cell, on hover, in the filter and as a heading", async () => {
-    const task: Place = {
-      kind: "factory",
-      taskId: "task-x",
-      name: null,
-      taskKind: "factory",
-      appearance: null,
-    };
-    const hidden: Place = {
-      kind: "bot",
-      taskId: "task-y",
-      chatId: "chat-x",
-      name: null,
-    };
     mountListOf([
-      skillOn(TEAM_OWNER, "private-notes", [task, hidden]),
-      skillOn(TEAM_OWNER, "bot-notes", [hidden]),
+      skillOn(TEAM_OWNER, "private-notes", [PRIVATE_TASK, PRIVATE_BOT]),
     ]);
     const user = userEvent.setup();
     const row = await findListRow("private-notes");
@@ -170,11 +171,6 @@ describe("the list's rows", () => {
     expect(await tooltipOf(within(row).getByText("A task"))).toBe(
       "A task\nA bot",
     );
-    const alone = await findListRow("bot-notes");
-    expect(within(alone).getByText("A bot")).toBeTruthy();
-    // A bot the person may not open has the plain sign, and no picture.
-    expect(alone.querySelector(".lucide-bot")).not.toBeNull();
-    expect(botPictureIn(alone, "chat-x")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     const filter = await screen.findByRole("dialog", { name: "Filter" });
     await user.click(within(filter).getByRole("button", { name: "Its bots" }));
@@ -196,6 +192,16 @@ describe("the list's rows", () => {
         expanded: true,
       }),
     ).toBeTruthy();
+  });
+
+  it("give a bot the person may not open the plain sign and no picture, as A bot", async () => {
+    mountListOf([skillOn(TEAM_OWNER, "private-notes", [PRIVATE_BOT])]);
+
+    const row = await findListRow("private-notes");
+
+    expect(drawnIn(row, "A bot")).toBeTruthy();
+    expect(row.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(row, PRIVATE_BOT.chatId)).toBeNull();
   });
 
   it("say where a skill comes from, followed and imported alike, and in Personal name the team of a skill that reaches it", async () => {

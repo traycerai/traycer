@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, nextFrames } from "./support/fixtures.ts";
+import { boxOf, nextFrames, type Box } from "./support/fixtures.ts";
 import {
   openSkillsSettings,
   PERSONAL_ENVIRONMENT,
@@ -197,13 +197,6 @@ function openInWindow(page: Page): Promise<void> {
 
 function openOnPhone(page: Page): Promise<void> {
   return openSkills(page, PHONE, "&phone=1&path=/settings/skills");
-}
-
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
 }
 
 function middleOf(box: Box): number {
@@ -482,6 +475,10 @@ async function openedHead(page: Page) {
   await page.getByRole("button", { name: LONG_NAME, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: LONG_NAME });
   await expect(dialog).toBeVisible();
+  // Its boxes move until it has grown to its size.
+  await dialog.evaluate((element) =>
+    Promise.all(element.getAnimations().map((run) => run.finished)),
+  );
   return {
     name: dialog.getByRole("heading", { name: LONG_NAME }),
     close: dialog.getByRole("button", { name: "Close" }),
