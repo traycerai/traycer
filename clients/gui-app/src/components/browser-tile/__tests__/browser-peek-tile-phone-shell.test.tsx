@@ -1,16 +1,18 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearScreencastOwner,
   FakeStreamClient,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
   PEEK_NODE,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";

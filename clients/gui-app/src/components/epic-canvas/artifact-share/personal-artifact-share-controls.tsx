@@ -70,9 +70,9 @@ export function PersonalArtifactShareControls(props: {
   return (
     <>
       <p className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-xs text-warning-foreground">
-        Anyone you share with can read all available versions and comments,
-        including older text you&apos;ve since removed. Future changes appear
-        automatically.
+        {target?.kind === "canvas"
+          ? "Anyone you share with can see every page of this canvas and read its comments. Future changes appear automatically."
+          : "Anyone you share with can read all available versions and comments, including older text you've since removed. Future changes appear automatically."}
       </p>
       {share.publicLinkAvailable ? (
         <PublicLinkControls

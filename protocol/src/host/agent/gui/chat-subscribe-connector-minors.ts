@@ -112,3 +112,6 @@ export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;
  * an `openingTranscriptState` frame ends it before.
  */
 export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
+
+/** Outside activity on both indexes and the reading mark on accepted replies. */
+export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;

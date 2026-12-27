@@ -8,6 +8,7 @@ import type {
   CloudChatSummaryV17,
   ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 
@@ -30,10 +31,24 @@ function sameCloudChatIdentity(
 function upsertCloudChat(
   chats: readonly CloudChatSummaryV17[],
   chat: CloudChatSummaryV16,
+  taskId: string,
 ): CloudChatSummaryV17[] {
   const index = chats.findIndex((row) => sameCloudChatIdentity(row, chat));
-  // A flip's answer states no public id.
-  if (index === -1) return [...chats, { ...chat, publicId: null }];
+  if (index === -1) {
+    const publicId =
+      chat.identity.taskId === taskId
+        ? publicIdOfHeldChat(
+            {
+              taskId,
+              ownerUserId: chat.identity.ownerUserId,
+              ownerHostId: chat.ownerHostId,
+              chatId: chat.identity.chatId,
+            },
+            undefined,
+          )
+        : null;
+    return [...chats, { ...chat, publicId }];
+  }
   return chats.map((row, rowIndex) =>
     rowIndex === index ? { ...row, ...chat } : row,
   );
@@ -65,9 +80,10 @@ export function reconcileCloudChatSummary(
       if (previous === undefined) return previous;
       return {
         ...previous,
-        chats: args.chats.reduce<CloudChatSummaryV17[]>(upsertCloudChat, [
-          ...previous.chats,
-        ]),
+        chats: args.chats.reduce(
+          (chats, chat) => upsertCloudChat(chats, chat, args.taskId),
+          previous.chats,
+        ),
       };
     },
   );

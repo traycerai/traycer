@@ -110,7 +110,7 @@ function openTab(node: EpicArtifactRef): string {
   return tabId;
 }
 
-export function tileRef(type: "file" | "html"): EpicArtifactRef {
+export function tileRef(type: "file" | "html" | "canvas"): EpicArtifactRef {
   return {
     id: ARTIFACT_ID,
     instanceId: INSTANCE_ID,

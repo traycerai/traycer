@@ -134,6 +134,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
+
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -399,6 +400,7 @@ function applyTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
+
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

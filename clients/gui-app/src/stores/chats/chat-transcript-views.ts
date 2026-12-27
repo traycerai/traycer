@@ -136,6 +136,7 @@ type TranscriptSlice = Pick<
   | "holdReaderTranscriptOrdinal"
   | "reportVisibleTranscriptRange"
   | "askAgainForMissingRows"
+  | "watchActivityReplies"
   | "readOlderFocusedRows"
   | "transcriptReadsSettled"
 >;
@@ -164,6 +165,7 @@ function transcriptSliceOf(state: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: state.holdReaderTranscriptOrdinal,
     reportVisibleTranscriptRange: state.reportVisibleTranscriptRange,
     askAgainForMissingRows: state.askAgainForMissingRows,
+    watchActivityReplies: state.watchActivityReplies,
     readOlderFocusedRows: state.readOlderFocusedRows,
     transcriptReadsSettled: state.transcriptReadsSettled,
   };
@@ -195,6 +197,7 @@ function unopenedSliceOf(session: ChatSessionState): TranscriptSlice {
     holdReaderTranscriptOrdinal: () => nothingToRelease,
     reportVisibleTranscriptRange: nothingToRelease,
     askAgainForMissingRows: nothingToRelease,
+    watchActivityReplies: () => nothingToRelease,
     readOlderFocusedRows: () => "done",
     transcriptReadsSettled: false,
   };

@@ -1,3 +1,4 @@
+import { publicIdsEqual } from "@/stores/epics/canvas/types";
 import type {
   ReferencedAgent,
   ResolveAgentReferenceResponse,
@@ -7,10 +8,7 @@ import {
   type ChatOpenExpectation,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
-import {
-  openAgreesWithHeldExpectation,
-  publicIdsEqual,
-} from "@/lib/chats/chat-open-expectations";
+import { openAgreesWithHeldExpectation } from "@/lib/chats/chat-open-expectations";
 import type { ArtifactRecord } from "@/stores/epics/open-epic/artifact-record";
 import type {
   OpenEpicState,

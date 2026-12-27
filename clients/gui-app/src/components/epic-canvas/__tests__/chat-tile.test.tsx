@@ -1791,6 +1791,8 @@ import {
   completeChatLiveMoveRequest,
   failChatLiveMove,
   getChatLiveMove,
+  recordNumberedChatAnswer,
+  readNumberedChatMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -26536,6 +26538,87 @@ describe("<ChatTile />", () => {
 
       await waitFor(() => {
         expect(useAppLocalNotificationsStore.getState().byId).toEqual({});
+      });
+    });
+
+    it("keeps the numbered stays through a reconnecting stream and drops only pending on a terminal close", async () => {
+      chatHarness.installDeferred();
+      const sourceHostId = "host-source";
+      const address = move(sourceHostId, HOST_ID);
+      const firstOperationId = "first-move";
+      const firstPress = beginChatLiveMove({
+        ...address,
+        operationId: firstOperationId,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      const sourceStay = {
+        ownerHostId: sourceHostId,
+        ownerUserId: "owner-1",
+        ownerEpoch: 3,
+      };
+      recordNumberedChatAnswer({
+        ...address,
+        operationId: firstOperationId,
+        press: firstPress,
+        stay: sourceStay,
+        confirmed: true,
+      });
+      const operationId = "second-move";
+      const press = beginChatLiveMove({
+        ...address,
+        operationId,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      const pending = { ...sourceStay, ownerHostId: HOST_ID, ownerEpoch: 4 };
+      recordNumberedChatAnswer({
+        ...address,
+        operationId,
+        press,
+        stay: pending,
+        confirmed: false,
+      });
+      completeChatLiveMoveRequest({
+        ...address,
+        operationId,
+        ownerHostId: HOST_ID,
+      });
+      renderChatTile();
+      await screen.findByTestId("chat-live-move-status");
+
+      act(() =>
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null),
+      );
+      expect(readNumberedChatMove(EPIC_ID, CHAT_ARTIFACT.id)).toMatchObject({
+        confirmed: sourceStay,
+        pending,
+      });
+
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_MOVE_FAILED",
+              reason: "The move did not finish.",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        ),
+      );
+      expect(readNumberedChatMove(EPIC_ID, CHAT_ARTIFACT.id)).toMatchObject({
+        confirmed: sourceStay,
+        pending: null,
       });
     });
 

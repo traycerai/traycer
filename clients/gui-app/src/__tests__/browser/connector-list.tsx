@@ -296,7 +296,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });
-    world.connect("slack", "Acme", 3);
+    world.connect("slack", query.get("slackAccount") ?? "Acme", 3);
     world.accounts = [githubAccount(1, "acme", {})];
     world.setBots("github", 2);
     world.connect("sentry", "Acme", 1);

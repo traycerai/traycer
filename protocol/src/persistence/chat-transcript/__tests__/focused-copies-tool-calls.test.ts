@@ -72,6 +72,7 @@ const TRIGGER_PROPOSAL_STAMP = {
   eventKind: "issue.created",
   filters: { levels: ["fatal", "error"] },
   reason: "PRIVATE-TRIGGER-REASON",
+  instruction: "Label it.",
   installSnapshot: {
     state: "connected",
     installKeys: ["install-a", "install-b"],

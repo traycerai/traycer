@@ -360,6 +360,33 @@ describe("WhatsNewPage", () => {
     expect(heading()).toBe("Give a bot a task.");
   });
 
+  it("leaves out the press of a double click that lands on another floor's button", () => {
+    openTour("from-v1");
+    fireEvent.click(screen.getByRole("button", { name: "Show me around" }), {
+      detail: 1,
+    });
+    const first = heading();
+    const factories = screen.getByRole("button", { name: /Floor 4/ });
+    fireEvent.click(factories, { detail: 2 });
+    expect(heading()).toBe(first);
+    fireEvent.click(factories, { detail: 1 });
+    expect(heading()).not.toBe(first);
+  });
+
+  it("takes two quick presses on one screen as two", () => {
+    openTour("new");
+    press("Show me around");
+    lightUp();
+    press("Next floor");
+    press("Floor 1, Bots");
+    for (const detail of [1, 2]) {
+      fireEvent.click(screen.getByRole("button", { name: "Play again" }), {
+        detail,
+      });
+    }
+    expect(scenes.at(-1)).toMatchObject({ step: 0, round: 2 });
+  });
+
   it("keeps a bot that was dressed for the next task of whoever looks around first", () => {
     openTour("new");
     press("Show me around");

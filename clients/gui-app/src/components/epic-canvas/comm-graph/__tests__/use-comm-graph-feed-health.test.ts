@@ -5,7 +5,7 @@
  * status instead of captioning it onto every agent node.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   deriveCommGraphFeedHealth,
   useCommGraphFeedHealth,
@@ -19,12 +19,30 @@ import {
   acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
+  useCommGraphCloudTask,
+  type CommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
   CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+/** The task as whoever is signed in now reads it. */
+function taskOf(epicId: string): CommGraphCloudTask {
+  return renderHook(() => useCommGraphCloudTask(epicId)).result.current;
+}
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "U", email: `${userId}@example.com` },
+      { userId, username: "U" },
+      [],
+    );
+}
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
   return { hostId, status, cursor: null, snapshotBoundary: null };
@@ -108,6 +126,8 @@ describe("useCommGraphFeedHealth", () => {
   });
 
   afterEach(() => {
+    cleanup();
+    useAuthStore.getState().setSignedOut();
     __resetCommGraphCloudRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
   });
@@ -120,6 +140,7 @@ describe("useCommGraphFeedHealth", () => {
       return { close: () => undefined };
     };
     const claim = {};
+    const task = taskOf(epicId);
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 
@@ -127,7 +148,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      acquireCommGraphCloudSubscription(epicId, claim, opener, ["host-a"]);
+      acquireCommGraphCloudSubscription(task, claim, opener, ["host-a"]);
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -154,9 +175,53 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).not.toBeNull();
 
     act(() => {
-      releaseCommGraphCloudSubscription(epicId, claim);
+      releaseCommGraphCloudSubscription(task, claim);
     });
     expect(result.current).toBeNull();
+  });
+
+  it("drops the warning about A's feed once B signs in, and warns about B's own", () => {
+    const epicId = "epic-feed-health-account";
+    let handlers: CommGraphCloudSubscriptionHandlers | null = null;
+    signIn("user-a");
+    const task = taskOf(epicId);
+    const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
+    act(() => {
+      acquireCommGraphCloudSubscription(
+        task,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        ["host-a"],
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
+
+    act(() => signIn("user-b"));
+
+    expect(result.current).toBeNull();
+
+    const taskOfB = taskOf(epicId);
+    act(() => {
+      acquireCommGraphCloudSubscription(
+        taskOfB,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        ["host-b"],
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
   });
 
   it("leaves no registry entry for an epic whose graph was never opened, once the hook unmounts", () => {
@@ -166,14 +231,14 @@ describe("useCommGraphFeedHealth", () => {
     // manager fetched after unmount for the same epic id must be a
     // DIFFERENT instance, and the original must report itself disposed.
     const epicId = "epic-feed-health-unmount-only";
-    const before = getCommGraphCloudSubscriptionManager(epicId);
+    const before = getCommGraphCloudSubscriptionManager(taskOf(epicId));
 
     const { unmount } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       unmount();
     });
 
-    const after = getCommGraphCloudSubscriptionManager(epicId);
+    const after = getCommGraphCloudSubscriptionManager(taskOf(epicId));
     expect(after).not.toBe(before);
     expect(before.isDisposed()).toBe(true);
   });

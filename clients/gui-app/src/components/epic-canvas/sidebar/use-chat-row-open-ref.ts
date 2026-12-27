@@ -1,7 +1,10 @@
-import { useCallback } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -54,11 +57,24 @@ export function useChatRowOpenRef(args: {
   const ownerPoolState = useChatOwnerPoolState(
     publishedOwner === null ? null : ownerHostId,
   );
+  const registry = getOpenEpicRegistry();
+  const publicId = useSyncExternalStore(
+    (listener) => subscribeToRegisteredEpics(registry, [epicId], listener),
+    () =>
+      knownChatPublicId({
+        taskId: epicId,
+        chatId: nodeId,
+        ownerHostId,
+        ownerUserId,
+      }),
+    () => null,
+  );
   return useCallback(
     () =>
       makeChatOpenTileRef({
         taskId: epicId,
         chatId: nodeId,
+        publicId,
         ownerHostId,
         ownerUserId,
         ownerIsUnreachable,
@@ -68,6 +84,7 @@ export function useChatRowOpenRef(args: {
         sessionHostId: readingHostId,
       }),
     [
+      publicId,
       ownerHostId,
       ownerUserId,
       ownerIsUnreachable,

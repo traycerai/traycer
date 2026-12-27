@@ -75,16 +75,25 @@ for (const width of [1280, 1440, 700, 390]) {
         const { dialog, invitation } = await openTogether(page, view, first);
         const footer = dialog.locator('[data-slot="dialog-footer"]');
         const top = (await boxOf(footer)).y;
+        // Below 768 px notices stand under the header and never move.
+        const underHeader = width < 768;
+        const start = (await boxOf(invitation)).y;
         const bottom = async () => {
           const box = await boxOf(invitation);
           return box.y + box.height;
         };
-        // The opening zoom is on the parent. Check the gap after it ends.
-        await expect
-          .poll(async () => Math.round(top - (await bottom())), {
-            timeout: 2000,
-          })
-          .toBe(8);
+        if (underHeader) {
+          expect(start).toBeGreaterThanOrEqual(40);
+          expect(start).toBeLessThan(100);
+          expect(await bottom()).toBeLessThanOrEqual(top - 8);
+        } else {
+          // The opening zoom is on the parent. Check the gap after it ends.
+          await expect
+            .poll(async () => Math.round(top - (await bottom())), {
+              timeout: 2000,
+            })
+            .toBe(8);
+        }
         const move = invitation.getByText("Move to Personal", { exact: true });
         const later = invitation.getByText("Later", { exact: true });
         await expectHit(move);
@@ -106,7 +115,8 @@ for (const width of [1280, 1440, 700, 390]) {
         await expectHit(finish);
         await finish.click();
         await expect(dialog).toBeHidden();
-        await expect.poll(bottom).toBe(height - (width <= 600 ? 16 : 24));
+        if (underHeader) expect((await boxOf(invitation)).y).toBe(start);
+        else await expect.poll(bottom).toBe(height - 24);
       });
     }
   }

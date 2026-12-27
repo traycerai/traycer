@@ -34,9 +34,11 @@ import {
 import {
   findCachedCloudChatRowForHost,
   isConcreteChatHostId,
+} from "@/lib/chats/chat-tab-ownership";
+import {
   matchesCloudChatTaskQueryKey,
   readCachedCloudChatsForTask,
-} from "@/lib/chats/chat-tab-ownership";
+} from "@/lib/chats/cloud-chat-list-cache";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import {
   EpicSessionContext,
