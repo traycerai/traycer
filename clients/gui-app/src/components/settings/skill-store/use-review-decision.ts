@@ -28,11 +28,14 @@ export function useReviewDecision(input: {
   readonly choose: (settlement: SkillSettlement) => void;
   /** The choice that is on its way; null for none. */
   readonly pending: SkillSettlement["choice"] | null;
-  /** Why the last one failed. */
+  /** Why the last one failed that was made in this opening. */
   readonly failure: string | null;
 } {
   const { opening, onDecided, onUndecided } = input;
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    readonly opening: number;
+    readonly words: string | null;
+  } | null>(null);
   const isOpen = useRef(false);
   const pressedIn = useRef(opening);
   const latest = useRef(opening);
@@ -56,7 +59,10 @@ export function useReviewDecision(input: {
         latest.current === pressedIn.current &&
         !(error instanceof SkillWriteUnknownError)
       )
-        setFailure(refusalWords(error, said));
+        setFailure({
+          opening: pressedIn.current,
+          words: refusalWords(error, said),
+        });
       else toastFromAuthError(error, said);
     },
     showDone: (said) => {
@@ -81,6 +87,6 @@ export function useReviewDecision(input: {
       });
     },
     pending: settle.isPending ? settle.variables.choice : null,
-    failure,
+    failure: failure?.opening === opening ? failure.words : null,
   };
 }
