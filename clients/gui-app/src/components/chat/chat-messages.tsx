@@ -3814,8 +3814,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openStore: activityGroupOpenStore,
   });
   const followActivity = useMemo(
-    () => ({ targets: activityTargets, lines: activityLines }),
-    [activityTargets, activityLines],
+    () => ({
+      targets: activityTargets,
+      lines: activityLines,
+      pieces: activityPieces,
+    }),
+    [activityTargets, activityLines, activityPieces],
   );
   usePublishActivityLines(instanceId, activityLines);
   const foldsActivity = activityView !== undefined;

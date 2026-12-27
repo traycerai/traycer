@@ -160,6 +160,7 @@ function piece(
   return {
     ...row,
     key,
+    activityPieceOf: row.key,
     part: null,
     model: {
       ...row.model,
@@ -487,6 +488,7 @@ function assistant(
     const stop = {
       ...row,
       key: JSON.stringify([row.key, "stopped"]),
+      activityPieceOf: row.key,
       part: null,
       model: { ...model, segments: [] },
     };

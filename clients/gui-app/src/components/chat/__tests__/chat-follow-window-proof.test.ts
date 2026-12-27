@@ -1,5 +1,11 @@
+import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { renderedTailIsCurrent } from "../chat-rendered-tail-proof";
 import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
 import {
+  posted,
+  renderRows,
+  reply,
+  turn,
   outsideRow,
   ownerRow,
   priya,
@@ -9,11 +15,13 @@ import {
   windowOf,
   span,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
+  OLD_HISTORY_FOLD_KEY,
+  type TranscriptListRow,
   omitsReactionPlaceholder,
   transcriptListRows,
 } from "@/stores/chats/transcript-list-rows";
@@ -584,6 +592,27 @@ describe("current follow window proof", () => {
   });
 });
 
+function mountedSuffix(rows: TranscriptListRow[]) {
+  const node = document.createElement("div");
+  document.body.appendChild(node);
+  onTestFinished(() => node.remove());
+  const element = document.createElement("div");
+  node.appendChild(element);
+  vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 400, 100),
+  );
+  return {
+    getScrollableNode: () => node,
+    getState: () => ({
+      data: rows,
+      indexByKey: (key: string) => rows.findIndex((row) => row.key === key),
+      keyAtIndex: (index: number) => rows[index]?.key ?? "",
+      elementAtIndex: () => element,
+      sizeAtIndex: () => 100,
+    }),
+  };
+}
+
 it.each([true, false])(
   "proves a closed activity tail from current sources only (loaded: %s)",
   (loaded) => {
@@ -636,6 +665,46 @@ it.each([true, false])(
       throw Error("missing line");
     expect(tail.activity.line.count).toBe(400);
     const display = { ...tail, folded };
+    const earlier: TranscriptListRow = {
+      kind: "fold",
+      key: OLD_HISTORY_FOLD_KEY,
+      ordinal: null,
+      open: false,
+      ordinalEnd: 1,
+      messageCount: 1,
+    };
+    const cards = foldOutsideActivity({
+      rows,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set([tail.key]),
+    });
+    const preview = cards.rows.at(-1);
+    if (
+      preview?.kind !== "hydrated" ||
+      preview.activity?.content.kind !== "preview"
+    )
+      throw Error("missing cards");
+    for (const marker of [tail, preview]) {
+      for (const shown of [[marker], [earlier, marker]]) {
+        const list = mountedSuffix(shown);
+        const proof = (missing: number, count: number) =>
+          renderedTailIsCurrent(list, shown, marker.key, {
+            indexedRowCount: count,
+            isIndexedGapOmitted: (ordinal) =>
+              ordinal !== missing &&
+              currentFoldedOrdinal(window, ordinal, folded),
+            isCurrent: () =>
+              currentWindowCanProveRow(window, window, {
+                ...marker,
+                folded: marker === tail ? folded : cards,
+              }),
+          });
+        expect(proof(-1, 401)).toBe(true);
+        expect(proof(201, 401)).toBe(false);
+        expect(proof(-1, 402)).toBe(false);
+      }
+    }
     expect(currentWindowCanProveRow(window, window, display)).toBe(true);
     expect(
       currentRestoreDestination(window, folded.rows, folded, undefined),
@@ -708,3 +777,96 @@ it("allows a live arrival at the end only after the host confirms it", () => {
     currentRestoreDestination(freshWindow(), folded.rows, folded, undefined),
   ).toBe(false);
 });
+
+it.each([true, false])(
+  "proves revealed posts and the visible reply in a split turn (splitLongTurns: %s)",
+  (splitLongTurns) => {
+    for (const ending of ["p2", "must", "stopped"]) {
+      const end = ending === "must" ? [reply("must", 5, "x")] : [];
+      const events =
+        ending === "stopped"
+          ? [
+              event("turn.started", "t", "x", 2),
+              event("turn.stopped", "t", null, 6),
+            ]
+          : [];
+      const messages = [
+        outsideRow(priya("x", 1)),
+        turn("t", 2, [posted("p1", 3, "x"), posted("p2", 4, "x"), ...end]),
+      ];
+      const skeleton = buildRowSkeleton(
+        { messages, events, activeTurnId: null, chatId: "chat" },
+        () => "",
+        null,
+      );
+      const window = {
+        ...windowOf({
+          rowCount: 2,
+          spans: [
+            span(
+              0,
+              skeleton.map((e) => e.rowId),
+            ),
+          ],
+          skeleton,
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        skeletonStreamCoveredThrough: 2,
+      };
+      const rendered = renderRows(messages, { events, activeTurn: null });
+      const rows = transcriptListRows({
+        window,
+        rendered,
+        projected: rendered,
+        splitLongTurns,
+        oldHistory: null,
+      });
+      const project = (opened: ReadonlySet<string>) =>
+        foldOutsideActivity({ rows, skeleton, turnEvents: new Map(), opened });
+      const closed = project(new Set());
+      const target = closed.targets.get("p2");
+      if (!target) throw Error("missing second post");
+      const opened = project(new Set([target.line, target.conversation]));
+      expect(
+        currentRestoreDestination(window, closed.rows, closed, undefined),
+      ).toBe(true);
+      expect(
+        currentRestoreDestination(window, opened.rows, opened, undefined),
+      ).toBe(true);
+      const last = opened.rows.at(-1);
+      if (last?.kind !== "hydrated" || last.ordinal !== 1)
+        throw Error("missing visible piece");
+      if (ending === "stopped") expect(last.model.stopped).toBeTruthy();
+      else expect(last.model.segments[0].id).toBe(ending);
+      expect(
+        currentWindowCanProveRow(window, window, {
+          ...last,
+          folded: opened,
+          key: "unrelated",
+        }),
+      ).toBe(false);
+      expect(
+        currentWindowCanProveRow(window, window, {
+          ...last,
+          folded: opened,
+          model: { id: "other" },
+        }),
+      ).toBe(false);
+      expect(
+        currentWindowCanProveRow(window, window, {
+          ...last,
+          folded: opened,
+          ordinal: 0,
+        }),
+      ).toBe(false);
+      const fenced = {
+        ...window,
+        passiveFollowBodyFences: new Map([[1, skeleton[1].rowId]]),
+      };
+      expect(
+        currentRestoreDestination(fenced, opened.rows, opened, undefined),
+      ).toBe(false);
+    }
+  },
+);

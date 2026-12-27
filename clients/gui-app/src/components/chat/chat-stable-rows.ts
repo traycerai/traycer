@@ -1,3 +1,4 @@
+import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import type {
   BackgroundEventEnding,
   ChatMessage,
@@ -325,6 +326,14 @@ export function didTranscriptListKeySequenceChange(
   );
 }
 
+function sameTurnPart(
+  a: TranscriptRowPart | null,
+  b: TranscriptRowPart | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.index === b.index && a.count === b.count;
+}
+
 /**
  * Whether two rows under the same key describe the same thing.
  *
@@ -343,16 +352,9 @@ export function isTranscriptListRowUnchanged(
   if (a.ordinal !== b.ordinal) return false;
   if (a.kind === "hydrated") {
     if (b.kind !== "hydrated") return false;
-    if (a.activity !== b.activity) return false;
-    if (a.part === null || b.part === null) {
-      // One side splits and the other does not: the row changed shape, so it
-      // is never unchanged however its fields compare.
-      if (a.part !== b.part) return false;
-      return isChatMessageUnchanged(a.model, b.model);
-    }
-    if (a.part.index !== b.part.index || a.part.count !== b.part.count) {
+    if (a.activity !== b.activity || a.activityPieceOf !== b.activityPieceOf)
       return false;
-    }
+    if (!sameTurnPart(a.part, b.part)) return false;
     // A part is compared on the WHOLE turn, not on its own slice of segments.
     // `buildChatActivityTimeline` has whole-turn inputs - the question tools an
     // interview later in the turn suppresses, the trailing group it marks

@@ -186,6 +186,7 @@ export type TranscriptListRow =
        */
       readonly part: TranscriptRowPart | null;
       readonly activity?: ActivityItem;
+      readonly activityPieceOf?: string;
       readonly heldStart?: HeldRowStart;
     }
   | {

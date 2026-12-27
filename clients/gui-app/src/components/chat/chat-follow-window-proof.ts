@@ -21,10 +21,14 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 
 type IndexedRowOmission = (entry: RowSkeletonEntry) => boolean;
 
-export type FollowActivity = Pick<FoldedOutsideRows, "targets" | "lines">;
+export type FollowActivity = Pick<
+  FoldedOutsideRows,
+  "targets" | "lines" | "pieces"
+>;
 
 interface FollowWindowRow {
   readonly activity?: ActivityItem;
+  readonly activityPieceOf?: string;
   readonly folded?: FollowActivity | undefined;
   readonly key: string;
   readonly ordinal: number | null;
@@ -239,6 +243,19 @@ export function currentWindowCanProveUnavailable(
   );
 }
 
+function isProjectedPiece(row: FollowWindowRow, sourceKey: string): boolean {
+  return (
+    row.folded?.pieces
+      .get(sourceKey)
+      ?.some(
+        (piece) =>
+          piece.key === row.key &&
+          piece.ordinal === row.ordinal &&
+          activitySourceId(piece) === row.model.id,
+      ) === true
+  );
+}
+
 /** A retained body or an old stream cannot prove the current tail. */
 export function currentWindowCanProveRow(
   window: TranscriptWindow,
@@ -260,6 +277,11 @@ export function currentWindowCanProveRow(
       )
     );
   }
+  if (
+    row.activityPieceOf !== undefined &&
+    !isProjectedPiece(row, row.activityPieceOf)
+  )
+    return false;
   if (row.ordinal === null) {
     return currentLiveRow(window, row.model.id);
   }
@@ -267,7 +289,9 @@ export function currentWindowCanProveRow(
   const entry = window.skeleton[ordinal];
   if (
     !entry ||
-    !(row.key === entry.rowId || row.key.startsWith(`${entry.rowId}#`))
+    (row.activityPieceOf !== undefined
+      ? row.model.id !== entry.rowId
+      : row.key !== entry.rowId && !row.key.startsWith(`${entry.rowId}#`))
   )
     return false;
   return freshSpanNamesRow(window, ordinal, entry.rowId);
