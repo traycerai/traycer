@@ -1,3 +1,4 @@
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { createContext, useMemo } from "react";
 import {
   HOST_OVERRIDE_KINDS,
@@ -347,11 +348,6 @@ export function connectorDifferencesByServer(
   return differences;
 }
 
-/** A trailing status after a host's name, never its name. */
-export function thisComputerLabel(mac: boolean): string {
-  return mac ? "This Mac" : "This computer";
-}
-
 function hostStatusLabel(args: {
   readonly os: HostOs | null;
   readonly isThisComputer: boolean;
@@ -360,7 +356,7 @@ function hostStatusLabel(args: {
   readonly sandboxState: string | null;
 }): string {
   if (args.isThisComputer) {
-    return thisComputerLabel(args.os === "macos");
+    return thisComputerLabel(args.os);
   }
   if (args.kind === "sandbox") {
     if (args.sandboxState === null || args.sandboxState === "awake") return "";
