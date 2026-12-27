@@ -297,6 +297,7 @@ describe("what a chat's tile does while it is on screen", () => {
   });
 
   it("asks for no commands as the unfocused half of a split", async () => {
+    keptChatsHost.offerAgentSkills();
     renderTile(BESIDE, CHAT);
     expect(await asked()).toEqual([ACCOUNTS_READ, FOLDERS_READ]);
   });
