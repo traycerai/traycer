@@ -29,7 +29,12 @@ import {
 
 const VIEWPORT_WIDTH_PX = 800;
 const VIEWPORT_HEIGHT_PX = 700;
-const IDLE_SPACERS_PX = 80;
+/** The list's header and footer, one each. */
+const SPACER_PX = 40;
+/** The composer overlay these scenes mount, which the list adds as end inset. */
+const COMPOSER_INSET_PX = 80;
+/** Everything in the scroll height that is not a row. */
+const NON_ROW_PX = 2 * SPACER_PX + COMPOSER_INSET_PX;
 const TURN_COUNT = 5;
 
 interface ObservedResizeObserver extends ResizeObserver {
@@ -37,7 +42,9 @@ interface ObservedResizeObserver extends ResizeObserver {
   readonly observed: Set<Element>;
 }
 
-let resizeObservers: ObservedResizeObserver[] = [];
+// Never emptied between tests: the list constructs one ResizeObserver for its
+// module's lifetime, so a later test reaches it only through this record of it.
+const resizeObservers: ObservedResizeObserver[] = [];
 
 class ControllableResizeObserver implements ObservedResizeObserver {
   readonly callback: ResizeObserverCallback;
@@ -79,6 +86,18 @@ function fireObservedResize(): void {
     }
     observer.callback(entries, observer);
   }
+}
+
+/** The list learns its header, footer and row sizes only from these reports. */
+function expectListSizesObserved(): void {
+  const heights = resizeObservers.flatMap((observer) =>
+    Array.from(
+      observer.observed,
+      (target) => target.getBoundingClientRect().height,
+    ),
+  );
+  expect(heights).toContain(SPACER_PX);
+  expect(heights).toContain(ITEM_HEIGHT_PX);
 }
 
 function clampDomScrollTop(scrollNode: HTMLElement): void {
@@ -129,7 +148,6 @@ function pickLastTurnInRail(): void {
 }
 
 beforeEach(() => {
-  resizeObservers = [];
   vi.stubGlobal("ResizeObserver", ControllableResizeObserver);
   installOldHistoryEnvironment();
 });
@@ -137,7 +155,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
-  resizeObservers = [];
   useTileMinimapStore.setState({ targetsByTileInstanceId: {} });
 });
 
@@ -153,7 +170,7 @@ describe("picking a short last turn at the tail before or during streaming", () 
         new Map([[lastMessageId, height]]),
       );
       setLegendListScrollContainerScrollHeightOverride(
-        IDLE_SPACERS_PX + baseOtherRowsPx + height,
+        NON_ROW_PX + baseOtherRowsPx + height,
       );
     };
     applyHeight(ITEM_HEIGHT_PX);
@@ -166,6 +183,7 @@ describe("picking a short last turn at the tail before or during streaming", () 
       fireObservedResize();
     });
     await settle();
+    expectListSizesObserved();
 
     const scrollNode = screen.getByTestId("chat-messages-scroll");
     expect(scrollNode.dataset.scrollMode).toBe("following-end");
@@ -216,7 +234,7 @@ describe("picking a short last turn at the tail before or during streaming", () 
     );
   });
 
-  it("never counts the app's follow-up end-clamped correction as a reader departure when picking the short last turn mid-stream", async () => {
+  it("keeps following when the short last turn is picked mid-stream with nothing to scroll", async () => {
     setLegendListSyntheticScrollEventsEnabled(false);
     enableLegendListBrowserScrollEvents();
 
@@ -227,7 +245,7 @@ describe("picking a short last turn at the tail before or during streaming", () 
         new Map([[lastMessageId, height]]),
       );
       setLegendListScrollContainerScrollHeightOverride(
-        IDLE_SPACERS_PX + baseOtherRowsPx + height,
+        NON_ROW_PX + baseOtherRowsPx + height,
       );
     };
     applyHeight(ITEM_HEIGHT_PX);
@@ -240,6 +258,7 @@ describe("picking a short last turn at the tail before or during streaming", () 
       fireObservedResize();
     });
     await settle();
+    expectListSizesObserved();
 
     const scrollNode = screen.getByTestId("chat-messages-scroll");
     expect(scrollNode.dataset.scrollMode).toBe("following-end");
@@ -269,7 +288,6 @@ describe("picking a short last turn at the tail before or during streaming", () 
       clampDomScrollTop(scrollNode);
     });
     await settle();
-
     const finalMaxScroll = scrollNode.scrollHeight - VIEWPORT_HEIGHT_PX;
     expect(scrollNode.dataset.scrollMode).toBe("following-end");
     expect(screen.queryByRole("button", { name: "Scroll to end" })).toBeNull();
