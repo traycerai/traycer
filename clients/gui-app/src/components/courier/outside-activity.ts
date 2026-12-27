@@ -206,7 +206,11 @@ function countMessage(
 ): void {
   const { messageId, activity, replyable, count } = arrival;
   const answered = index.posted.has(messageId);
-  const active = activity === "active" || index.checking.has(messageId);
+  // Older indexes marked every trigger delivery active, even after its turn.
+  const active =
+    (activity === "active" &&
+      (arrival.category === "message" || arrival.category === "comment")) ||
+    index.checking.has(messageId);
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
@@ -229,7 +233,6 @@ interface Interval {
 interface Incident {
   at: number;
   resolved: boolean;
-  active: boolean;
   group: Conversation;
 }
 
@@ -247,7 +250,6 @@ function countIncidents(
       incidents.set(key, {
         ...incident,
         group,
-        active: arrival.activity === "active",
       });
   }
   return known.length >= arrival.count;
@@ -274,7 +276,6 @@ function countIncidentStates(
   knownResolution: boolean,
 ): void {
   for (const incident of incidents) {
-    if (incident.active) incident.group.active++;
     if (knownResolution && incident.resolved) incident.group.resolved++;
   }
 }
@@ -301,6 +302,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
     if (arrival.category === "incident") {
+      if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
   }

@@ -690,6 +690,73 @@ describe("outside activity intervals", () => {
     ]);
   });
 
+  it.each(["issue", "event", "request", "incident"] as const)(
+    "ignores a saved active stamp on a trigger %s",
+    (category) => {
+      const messages = [
+        eventRow("delivery", DAY_ONE, { title: "Checkout", reference: "42" }),
+      ];
+      const [row] = buildRowSkeleton(
+        { messages, events: [], activeTurnId: null, chatId: "chat" },
+        transcriptPreviewProjection,
+        null,
+      );
+      if (row.outside?.kind !== "arrival") throw new Error("expected arrival");
+      const entry = {
+        ...row,
+        outside: {
+          ...row.outside,
+          category,
+          activity: "active" as const,
+          ...(category === "incident" && {
+            incidents: [{ id: "42", resolved: true, at: DAY_ONE }],
+          }),
+        },
+      };
+      const { lines } = foldOutsideActivity({
+        rows: [
+          {
+            kind: "placeholder",
+            key: row.rowId,
+            ordinal: 0,
+            entry,
+            provenance: "index",
+          },
+        ],
+        skeleton: [entry],
+        turnEvents: new Map(),
+        opened: new Set(),
+      });
+      expect([...lines.values()]).toMatchObject([
+        {
+          active: 0,
+          answered: 0,
+          unanswered: 0,
+          conversations: [
+            { active: 0, resolved: category === "incident" ? 1 : 0 },
+          ],
+        },
+      ]);
+    },
+  );
+
+  it("keeps a pending post in progress when it answers a trigger", () => {
+    const trigger = eventRow("ask", DAY_ONE, {
+      title: "Checkout",
+      reference: "42",
+    });
+    const pending = post("pending", DAY_ONE + 1, "ask", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    });
+    const line = lineAt(
+      draw([trigger, turn("answer", DAY_ONE + 1, [pending])]),
+      0,
+    );
+    expect(line).toMatchObject({ active: 1, answered: 0, unanswered: 0 });
+  });
+
   it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {
       const id = `conversation-${String(index + 1)}`;
