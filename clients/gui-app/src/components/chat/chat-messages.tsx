@@ -2094,16 +2094,13 @@ function chatKeyboardScrollAction(
   return homeEndBoundaryScrollAction(event);
 }
 
-/** The relative steps - `top`/`bottom` are absolute and carry no delta. */
-type ChatKeyboardScrollStep = Exclude<
-  ChatKeyboardScrollAction,
-  "top" | "bottom"
->;
-
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
-  action: ChatKeyboardScrollStep,
+  action: ChatKeyboardScrollAction,
 ): number {
+  if (action === "top") return -scroller.scrollTop;
+  if (action === "bottom")
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -6070,6 +6067,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // `scroll` event, via the latch's geometry observer.
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
+          stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });

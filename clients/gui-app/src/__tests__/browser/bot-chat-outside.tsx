@@ -798,7 +798,30 @@ function allowTranscript(): ChatMessage[] {
   ];
 }
 
+function linksTranscript(): ChatMessage[] {
+  const text =
+    "رابط https://example.org/ar שלום https://example.org/he\n\u202ehttps://example.org/chat";
+  return [
+    {
+      ...outside(0, said(WRITER, text)),
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    },
+    turn(1, [
+      {
+        id: "reply",
+        kind: "text",
+        markdown: "\u202e<https://example.org/reply>",
+        isStreaming: false,
+      },
+    ]),
+  ];
+}
+
 function transcript(): ChatMessage[] {
+  if (VIEW === "links") return linksTranscript();
   if (VIEW === "lists")
     return Array.from({ length: 46 }, (_, i) => {
       const row = outside(i, said(WRITER, "Is the build green?"));
@@ -830,8 +853,8 @@ function transcript(): ChatMessage[] {
     ];
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "github") return githubTranscript();
-  if (VIEW === "m-mention") return gitlabTranscript(false);
-  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
+  if (["m-mention", "m-mention-fold"].includes(VIEW))
+    return gitlabTranscript(VIEW === "m-mention-fold");
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
   if (VIEW === "notes") return notesTranscript();
