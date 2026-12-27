@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
-import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
+import {
+  NOTHING_LIT_OR_OPEN,
+  type BeforeNowSide,
+} from "@/components/migration-lesson/before-now-state";
 import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import {
@@ -56,8 +59,10 @@ export function MigrationLessonExample(props: {
 
 function ExampleList(): ReactNode {
   const [state, setState] = useState(NOTHING_LIT_OR_OPEN);
+  const [side, setSide] = useState<BeforeNowSide>("now");
   return (
     <BeforeNowView
+      shown={{ side, onSideChange: setSide }}
       pairs={EXAMPLE_PAIRS}
       state={state}
       onStateChange={setState}

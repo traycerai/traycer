@@ -1,7 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
-import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
+import { RoleChangeLine } from "@/components/chat-role-change/role-change-line";
 import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import {
   archivedChats,
@@ -9,7 +9,11 @@ import {
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
-import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
+import {
+  BeforeNowView,
+  type PhoneRow,
+  type ShownSide,
+} from "@/components/migration-lesson/before-now-view";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import { changeLesson } from "@/components/migration-lesson/lesson-visits";
@@ -25,6 +29,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 
 /** What the migration made of the person's own chats of the task around. */
 export function MigrationLessonContent(props: {
+  readonly shown: ShownSide;
   readonly lesson: MigrationLessonWindow;
 }): ReactNode {
   const { visit, proceed, close } = props.lesson;
@@ -55,10 +60,11 @@ export function MigrationLessonContent(props: {
         </DialogDescription>
       </DialogHeader>
       <BeforeNowView
+        shown={props.shown}
         pairs={pairs}
         state={visit.view}
         onStateChange={changeView}
-        nowSlot={<RoleChangeHeading epicId={epicId} />}
+        nowSlot={<RoleChangeLine epicId={epicId} />}
         showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
@@ -84,6 +90,6 @@ function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
 }
 
-function nowRowEnd(chat: BeforeNowChat): ReactNode {
-  return <ChatChangeRowEnd chatId={chat.id} />;
+function nowRowEnd(chat: BeforeNowChat, phone: PhoneRow | null): ReactNode {
+  return <ChatChangeRowEnd chatId={chat.id} phone={phone} />;
 }

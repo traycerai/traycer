@@ -5,6 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useOpenLink } from "@/lib/links/open-link";
 
 const LEARN_MORE_URL = "https://docs.traycer.ai/panels/agents";
@@ -30,13 +31,23 @@ function keepMigrationButtonsClear(footer: HTMLDivElement | null) {
 export function MigrationFooter(props: {
   readonly children: ReactNode;
 }): ReactNode {
+  const isPhone = useIsMobileViewport();
   return (
-    <DialogFooter
-      ref={keepMigrationButtonsClear}
-      className="flex-row flex-wrap items-center justify-end"
+    // On a phone the window scrolls as a whole, under this line.
+    <div
+      className={
+        isPhone
+          ? "sticky bottom-0 z-10 mt-auto shrink-0 bg-popover"
+          : "contents"
+      }
     >
-      {props.children}
-    </DialogFooter>
+      <DialogFooter
+        ref={keepMigrationButtonsClear}
+        className="flex-row flex-wrap items-center justify-end"
+      >
+        {props.children}
+      </DialogFooter>
+    </div>
   );
 }
 
@@ -53,6 +64,7 @@ export function LessonBottomLine(props: {
   readonly onClose: (() => void) | null;
 }): ReactNode {
   const openLink = useOpenLink();
+  const isPhone = useIsMobileViewport();
   const boxId = useId();
   return (
     <MigrationFooter>
@@ -90,7 +102,11 @@ export function LessonBottomLine(props: {
           Close
         </Button>
       )}
-      <Button disabled={props.saving} onClick={props.onPress}>
+      <Button
+        disabled={props.saving}
+        onClick={props.onPress}
+        className={isPhone ? "grow" : undefined}
+      >
         {props.saving ? (
           <AgentSpinningDots
             className={undefined}

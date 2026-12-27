@@ -6,6 +6,8 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ChangeWhenDone } from "@/components/chat-role-change/change-when-done";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import type { BeforeNowSide } from "@/components/migration-lesson/before-now-state";
+import type { ShownSide } from "@/components/migration-lesson/before-now-view";
 import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
 import {
   MigrationProgress,
@@ -29,6 +31,7 @@ import {
   useEpicRetryMigration,
 } from "@/lib/epic-selectors";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
@@ -89,6 +92,10 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
   const migration = useEpicMigrationState();
   const big = useMigrationLessonWindow(tabId, migration);
   const wait = big?.shows === "wait" ? big : null;
+  const isPhone = useIsMobileViewport();
+  // Held here, so that it stays from the wait to the lesson.
+  const [side, setSide] = useState<BeforeNowSide>("now");
+  const shown: ShownSide = { side, onSideChange: setSide };
   const line = useWaitLine(
     big === null ? migration.status === "running" : wait !== null,
     wait?.connectionIsLost ?? migration.waitingForConnection === true,
@@ -116,12 +123,20 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
       view={big.shows}
       onEscape={isLesson ? big.dismiss : null}
       data-layout="banded"
-      className="group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground"
+      data-fills-screen={isPhone || undefined}
+      data-mobile-shell-touch-scope={isPhone ? "" : undefined}
+      className={cn(
+        "group/dialog-content overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground",
+        isPhone
+          ? "inset-0 size-full translate-none overscroll-contain rounded-none shadow-none ring-0"
+          : "h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))]",
+      )}
     >
       {isLesson ? (
-        <MigrationLessonContent lesson={big} />
+        <MigrationLessonContent shown={shown} lesson={big} />
       ) : (
         <BigMigration
+          shown={shown}
           tabId={tabId}
           migration={migration}
           line={line}
@@ -174,9 +189,13 @@ function SmallMigration(props: MigrationProps): ReactNode {
 
 /** The wait that becomes the lesson, or its failure where `wait` is `null`. */
 function BigMigration(
-  props: MigrationProps & { readonly wait: MigrationWaitWindow | null },
+  props: MigrationProps & {
+    readonly shown: ShownSide;
+    readonly wait: MigrationWaitWindow | null;
+  },
 ): ReactNode {
   const { migration, wait } = props;
+  const isPhone = useIsMobileViewport();
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
@@ -188,6 +207,7 @@ function BigMigration(
   if (wait !== null) {
     return (
       <MigrationWaitContent
+        shown={props.shown}
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
         nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
@@ -202,6 +222,7 @@ function BigMigration(
   const failure = failureOf(migration.failureCode);
   return (
     <MigrationWaitContent
+      shown={props.shown}
       title={TITLE_ERROR}
       description={failure.reason}
       nowSlot={null}
@@ -211,7 +232,11 @@ function BigMigration(
       {closeButton}
       <ReportFailure message={failure.message} />
       {failure.isFinal ? null : (
-        <Button type="button" onClick={retry}>
+        <Button
+          type="button"
+          onClick={retry}
+          className={isPhone ? "grow" : undefined}
+        >
           Retry
         </Button>
       )}

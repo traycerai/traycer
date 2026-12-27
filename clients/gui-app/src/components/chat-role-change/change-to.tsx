@@ -1,4 +1,9 @@
-import { useState, type ReactNode } from "react";
+import {
+  useImperativeHandle,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Bot } from "lucide-react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
@@ -9,11 +14,19 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { displayTitle } from "@/lib/display-title";
+import { cn } from "@/lib/utils";
+import { useResolvedTheme } from "@/providers/use-resolved-theme";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** A button and its list of what the chat can become. */
@@ -44,29 +57,104 @@ export function ChangeTo(props: {
         className="w-[min(90vw,20rem)]"
         onOpenAutoFocus={focusList}
       >
-        <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
-          <span className="shrink-0">Change </span>
-          <TruncatedTextWithTooltip text={name} className="truncate" />
-          <span className="shrink-0"> to</span>
+        <p className="px-3 pt-2.5 font-semibold">
+          <ChangeNameTo name={name} />
         </p>
-        <Command variant="embedded" selection="flat">
-          <CommandList label="Change to">
-            <CommandGroup>
-              <CommandItem
-                value="own"
-                onSelect={() => {
-                  setOpen(false);
-                  props.onChoose({ kind: "bot" });
-                }}
-              >
-                <Bot aria-hidden className="text-muted-foreground" />A bot of
-                its own
-              </CommandItem>
-            </CommandGroup>
-          </CommandList>
-        </Command>
+        <Places
+          onChoose={(place) => {
+            setOpen(false);
+            props.onChoose(place);
+          }}
+        />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The same list on a phone: a tap on the chat's row brings it up from below. */
+export function ChangeToSheet(props: {
+  readonly chat: ChatProjection;
+  /** What a tap on the row does. */
+  readonly tap: RefObject<(() => void) | null>;
+  /** `false` while the chat is being changed. */
+  readonly canOpen: boolean;
+  readonly onChoose: (place: ChatRolePlace) => void;
+  /** Takes the tap instead of the list, `null` when the list opens. */
+  readonly onPressInstead: (() => void) | null;
+}): ReactNode {
+  const { canOpen, onPressInstead } = props;
+  const [open, setOpen] = useState(false);
+  // It is drawn at the end of the page, which can have another theme.
+  const { resolvedTheme, themePreset } = useResolvedTheme();
+  useImperativeHandle<(() => void) | null, (() => void) | null>(
+    props.tap,
+    () => {
+      if (!canOpen) return null;
+      return onPressInstead ?? (() => setOpen(true));
+    },
+    [canOpen, onPressInstead],
+  );
+  const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
+  return (
+    <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
+      <DrawerContent
+        data-mobile-shell-touch-scope=""
+        data-theme={themePreset}
+        className={cn(
+          resolvedTheme === "dark" && "dark",
+          "max-h-[85dvh] pb-safe-bottom",
+        )}
+        aria-describedby={undefined}
+        onOpenAutoFocus={focusList}
+      >
+        <DrawerHeader>
+          <DrawerTitle>
+            <ChangeNameTo name={name} />
+          </DrawerTitle>
+        </DrawerHeader>
+        <div className="min-h-0 overflow-y-auto px-1 pb-3">
+          <Places
+            onChoose={(place) => {
+              setOpen(false);
+              props.onChoose(place);
+            }}
+          />
+        </div>
+      </DrawerContent>
+    </Drawer>
+  );
+}
+
+/** Only the name is cut. */
+function ChangeNameTo({ name }: { readonly name: string }): ReactNode {
+  return (
+    <span className="flex min-w-0 whitespace-pre">
+      <span className="shrink-0">Change </span>
+      <TruncatedTextWithTooltip text={name} className="truncate" />
+      <span className="shrink-0"> to</span>
+    </span>
+  );
+}
+
+function Places(props: {
+  readonly onChoose: (place: ChatRolePlace) => void;
+}): ReactNode {
+  return (
+    <Command variant="embedded" selection="flat">
+      <CommandList label="Change to">
+        <CommandGroup>
+          <CommandItem
+            value="own"
+            onSelect={() => {
+              props.onChoose({ kind: "bot" });
+            }}
+          >
+            <Bot aria-hidden className="text-muted-foreground" />A bot of its
+            own
+          </CommandItem>
+        </CommandGroup>
+      </CommandList>
+    </Command>
   );
 }
 

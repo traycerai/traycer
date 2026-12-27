@@ -1,4 +1,4 @@
-import { Fragment, useId, type ReactNode } from "react";
+import { Fragment, useId, useRef, type ReactNode, type RefObject } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
@@ -15,10 +15,12 @@ import type {
   BeforeNowSide,
   BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
+import { BeforeNowTabs } from "@/components/migration-lesson/before-now-tabs";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import { cn } from "@/lib/utils";
 
@@ -28,20 +30,45 @@ const LINE = "pointer-events-none absolute border-foreground/18";
 const PAIR =
   "grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t";
 const HALF = "min-w-0 px-1 py-1.5 @2xl:px-3";
+const PHONE_PAIR = cn(HALF, "border-border/60 not-first:border-t");
 const ROW =
   "relative flex min-w-0 items-center gap-2 rounded-md pr-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 const POINTED_ROW = "hover:bg-foreground/5";
 const TOP_ROW = "min-h-9";
 const LOWER_ROW = "min-h-7";
+/** In rem. */
+const LOWER_ROW_HEIGHT = 1.75;
+// As high as a finger needs. Scrolled into sight it is clear of the tabs above
+// and the buttons below.
+const PHONE_ROW = "min-h-10 scroll-mt-24 scroll-mb-32";
+const PHONE_ROW_HEIGHT = 2.5;
 const WORKERS_ROW = "pl-10.5 text-muted-foreground";
 const GREY_ROW = "flex min-w-0 items-center gap-2 pr-2";
 
+/** A chat's row on a phone, for what the caller puts at its end. */
+export interface PhoneRow {
+  /** Where the chat's name starts, for what is said under it. */
+  readonly nameStart: string;
+  /** What a tap on the row opens, `null` where it only lights the row. */
+  readonly opens: RefObject<(() => void) | null>;
+}
+
+type NowRowEnd = (chat: BeforeNowChat, phone: PhoneRow | null) => ReactNode;
+
+/** Which side a phone shows, where there is room for one. */
+export interface ShownSide {
+  readonly side: BeforeNowSide;
+  readonly onSideChange: (side: BeforeNowSide) => void;
+}
+
 /**
  * A task's chats as they stood before on the left, and as bots with their
- * threads and workers on the right. It draws the pairs it is given. Only a face
- * with an icon of a sheet reads something: `BotMascot` loads that sheet.
+ * threads and workers on the right. On a phone the two are tabs. It draws the
+ * pairs it is given. Only a face with an icon of a sheet reads something:
+ * `BotMascot` loads that sheet.
  */
 export function BeforeNowView(props: {
+  readonly shown: ShownSide;
   readonly pairs: readonly BeforeNowPair[];
   readonly state: BeforeNowState;
   readonly onStateChange: (state: BeforeNowState) => void;
@@ -54,18 +81,73 @@ export function BeforeNowView(props: {
   /** What stands under the name of a chat not known yet, on the right. */
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   /** What stands at the end of a chat's row, on the right. */
-  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly nowRowEnd: NowRowEnd | null;
 }): ReactNode {
-  const { archived, showsNumbers } = props;
+  const { archived, shown, showsNumbers } = props;
+  const isPhone = useIsMobileViewport();
   const groups = props.pairs.flatMap((pair) => pair.now);
+  const actions = listActions(groups, props.state, props.onStateChange);
   const list: List = {
-    ...listActions(groups, props.state, props.onStateChange),
+    ...actions,
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
     showsNumbers,
     isSearched: false,
+    isPhone,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
+  if (isPhone) {
+    const oldList: List = {
+      ...list,
+      press: (chatId, from) => {
+        actions.light(chatId, from);
+        shown.onSideChange("now");
+      },
+    };
+    const bots = groups.flatMap(({ top }) => (top.kind === "bot" ? [top] : []));
+    return (
+      <PhoneSides
+        spoken={changeOf(groups, props.state)}
+        shown={shown}
+        beforeCount={showsNumbers ? countOf(chatCount, "chat") : null}
+        beforeRows={
+          <>
+            {props.pairs.map(({ id, before }) =>
+              before.length === 0 ? null : (
+                <div key={id} className={PHONE_PAIR}>
+                  {before.map((row) => (
+                    <OldRow key={row.chat.id} row={row} list={oldList} />
+                  ))}
+                </div>
+              ),
+            )}
+            {showsNumbers && archived !== null && archived.before > 0 ? (
+              <ArchivedLine count={archived.before} />
+            ) : null}
+          </>
+        }
+        nowTitle="Now"
+        nowCount={showsNumbers && bots.length > 0 ? countsByKind(bots) : null}
+        nowRows={
+          <>
+            {props.pairs.map(({ id, now }) =>
+              now.length === 0 ? null : (
+                <div key={id} className={PHONE_PAIR}>
+                  {now.map((group) => (
+                    <GroupRows key={group.top.id} group={group} list={list} />
+                  ))}
+                </div>
+              ),
+            )}
+            {showsNumbers && archived !== null && archived.now > 0 ? (
+              <ArchivedLine count={archived.now} />
+            ) : null}
+          </>
+        }
+        nowSlot={props.nowSlot}
+      />
+    );
+  }
   return (
     <BeforeNowHalves
       spoken={changeOf(groups, props.state)}
@@ -116,29 +198,48 @@ export function NowView(props: {
   /** What stands at the end of the heading. */
   readonly slot: ReactNode;
   readonly notKnownLine: (chat: BeforeNowChat) => ReactNode;
-  readonly nowRowEnd: (chat: BeforeNowChat) => ReactNode;
+  readonly nowRowEnd: NowRowEnd;
   /** What stands under the last chat. */
   readonly children: ReactNode;
 }): ReactNode {
   const { groups, state } = props;
+  const isPhone = useIsMobileViewport();
   const list: List = {
     ...listActions(groups, state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
     showsNumbers: props.count !== null,
     isSearched: props.isSearched,
+    isPhone,
   };
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col">
+    <div
+      className={cn(
+        "@container flex min-h-0 flex-1 flex-col",
+        // With the keyboard open a phone on its side has room for the list alone.
+        isPhone && "short-landscape:overflow-y-auto",
+      )}
+    >
       <p role="status" className="sr-only">
         {changeOf(groups, state)}
       </p>
-      <div className="shrink-0 border-b border-border/60">
+      <div
+        className={cn(
+          "shrink-0 border-b border-border/60",
+          isPhone && "px-2 @2xl:px-0",
+        )}
+      >
         <Heading title={null} count={props.count}>
-          <HeadingEnd>{props.slot}</HeadingEnd>
+          <HeadingEnd isPhone={isPhone}>{props.slot}</HeadingEnd>
         </Heading>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain",
+          isPhone &&
+            "short-landscape:flex-none short-landscape:overflow-visible",
+        )}
+      >
         <div className={HALF}>
           {groups.map((group) => (
             <GroupRows key={group.top.id} group={group} list={list} />
@@ -181,13 +282,49 @@ function BeforeNowHalves(props: {
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
           <Heading title="Before" count={props.beforeCount} />
           <Heading title={props.nowTitle} count={props.nowCount}>
-            <HeadingEnd>{props.nowSlot}</HeadingEnd>
+            <HeadingEnd isPhone={false}>{props.nowSlot}</HeadingEnd>
           </Heading>
         </div>
         <div className="relative min-h-0 flex-1 overflow-y-auto">
           {props.children}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The three words, and under them the two sides as tabs. */
+function PhoneSides(props: {
+  readonly spoken: string | null;
+  readonly shown: ShownSide;
+  readonly beforeCount: string | null;
+  readonly beforeRows: ReactNode;
+  readonly nowTitle: "After" | "Now";
+  readonly nowCount: string | null;
+  readonly nowRows: ReactNode;
+  readonly nowSlot: ReactNode;
+}): ReactNode {
+  return (
+    <div className="@container flex shrink-0 grow flex-col">
+      <p role="status" className="sr-only">
+        {props.spoken}
+      </p>
+      <ThreeWords />
+      <BeforeNowTabs
+        side={props.shown.side}
+        onSideChange={props.shown.onSideChange}
+        before={{
+          title: "Before",
+          count: props.beforeCount,
+          rows: props.beforeRows,
+        }}
+        now={{
+          title: props.nowTitle,
+          count: props.nowCount,
+          rows: props.nowRows,
+        }}
+        nowSlot={props.nowSlot}
+      />
     </div>
   );
 }
@@ -223,12 +360,37 @@ const SHAPES = [
   },
 ];
 
+type Shapes = (typeof SHAPES)[number];
+
 /** The same view before anything is known of the chats: grey shapes. */
 export function BeforeNowShapes(props: {
+  readonly shown: ShownSide;
   /** What stands at the end of the heading of After. */
   readonly nowSlot: ReactNode;
   readonly spoken: string | null;
 }): ReactNode {
+  const isPhone = useIsMobileViewport();
+  if (isPhone)
+    return (
+      <PhoneSides
+        spoken={props.spoken}
+        shown={props.shown}
+        beforeCount={null}
+        beforeRows={SHAPES.map(({ id, before }) => (
+          <div key={id} aria-hidden className={PHONE_PAIR}>
+            <OldShapes rows={before} isPhone />
+          </div>
+        ))}
+        nowTitle="After"
+        nowCount={null}
+        nowRows={SHAPES.map(({ id, after }) => (
+          <div key={id} aria-hidden className={PHONE_PAIR}>
+            <NewShapes groups={after} isPhone />
+          </div>
+        ))}
+        nowSlot={props.nowSlot}
+      />
+    );
   return (
     <BeforeNowHalves
       spoken={props.spoken}
@@ -241,33 +403,10 @@ export function BeforeNowShapes(props: {
         {SHAPES.map(({ id, before, after }) => (
           <div key={id} className={PAIR}>
             <div className={HALF}>
-              {before.map(({ depth, name }) => (
-                <div
-                  key={name}
-                  style={{ paddingLeft: rowStart(0.5, 1.25, depth) }}
-                  className={cn(GREY_ROW, depth === 0 ? TOP_ROW : LOWER_ROW)}
-                >
-                  <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-                  <GreyBar rem={name} />
-                </div>
-              ))}
+              <OldShapes rows={before} isPhone={false} />
             </div>
             <div className={HALF}>
-              {after.map(({ name, workers }) => (
-                <Fragment key={name}>
-                  <div className={cn(GREY_ROW, TOP_ROW, "pl-2")}>
-                    <GreySquare />
-                    <GreyBar rem={name} />
-                  </div>
-                  {workers === null ? null : (
-                    <div className={cn(GREY_ROW, LOWER_ROW, WORKERS_ROW)}>
-                      <ChevronRight className="size-3 shrink-0" />
-                      <WorkerMark className="size-3.5" />
-                      <GreyBar rem={workers} />
-                    </div>
-                  )}
-                </Fragment>
-              ))}
+              <NewShapes groups={after} isPhone={false} />
             </div>
           </div>
         ))}
@@ -276,17 +415,63 @@ export function BeforeNowShapes(props: {
   );
 }
 
+function OldShapes(props: {
+  readonly rows: Shapes["before"];
+  readonly isPhone: boolean;
+}): ReactNode {
+  return props.rows.map(({ depth, name }) => (
+    <div
+      key={name}
+      style={{ paddingLeft: rowStart(0.5, 1.25, depth) }}
+      className={cn(GREY_ROW, rowHeight(props.isPhone, depth === 0))}
+    >
+      <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+      <GreyBar rem={name} />
+    </div>
+  ));
+}
+
+function NewShapes(props: {
+  readonly groups: Shapes["after"];
+  readonly isPhone: boolean;
+}): ReactNode {
+  const { isPhone } = props;
+  return props.groups.map(({ name, workers }) => (
+    <Fragment key={name}>
+      <div className={cn(GREY_ROW, rowHeight(isPhone, true), "pl-2")}>
+        <GreySquare />
+        <GreyBar rem={name} />
+      </div>
+      {workers === null ? null : (
+        <div className={cn(GREY_ROW, rowHeight(isPhone, false), WORKERS_ROW)}>
+          <ChevronRight className="size-3 shrink-0" />
+          <WorkerMark className="size-3.5" />
+          <GreyBar rem={workers} />
+        </div>
+      )}
+    </Fragment>
+  ));
+}
+
+function rowHeight(isPhone: boolean, isTop: boolean): string {
+  if (isPhone) return PHONE_ROW;
+  return isTop ? TOP_ROW : LOWER_ROW;
+}
+
 interface ListActions extends BeforeNowState {
+  readonly light: (chatId: string, from: BeforeNowSide) => void;
+  /** Lights the chat, or puts it out again. */
   readonly press: (chatId: string, from: BeforeNowSide) => void;
   readonly toggle: (topId: string) => void;
 }
 
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
-  readonly nowRowEnd: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly nowRowEnd: NowRowEnd | null;
   readonly showsNumbers: boolean;
   /** It holds what was searched for, and shows all of it. */
   readonly isSearched: boolean;
+  readonly isPhone: boolean;
 }
 
 function listActions(
@@ -295,21 +480,22 @@ function listActions(
   onStateChange: (state: BeforeNowState) => void,
 ): ListActions {
   const { lit, open } = state;
+  const light = (chatId: string, from: BeforeNowSide): void => {
+    const above = groups.find(({ workers }) =>
+      workers.some(({ chat }) => chat.id === chatId),
+    );
+    onStateChange({
+      lit: { chatId, from },
+      open: above === undefined ? open : new Set(open).add(above.top.id),
+    });
+  };
   return {
     lit,
     open,
+    light,
     press: (chatId, from) => {
-      if (lit?.chatId === chatId) {
-        onStateChange({ lit: null, open });
-        return;
-      }
-      const above = groups.find(({ workers }) =>
-        workers.some(({ chat }) => chat.id === chatId),
-      );
-      onStateChange({
-        lit: { chatId, from },
-        open: above === undefined ? open : new Set(open).add(above.top.id),
-      });
+      if (lit?.chatId === chatId) onStateChange({ lit: null, open });
+      else light(chatId, from);
     },
     toggle: (topId) => {
       const next = new Set(open);
@@ -367,7 +553,15 @@ function ChatRow(props: {
 }): ReactNode {
   const { chat, side, list } = props;
   const descriptionId = useId();
+  const opens = useRef<(() => void) | null>(null);
   const lit = list.lit?.chatId === chat.id;
+  const phone: PhoneRow | null = list.isPhone
+    ? {
+        // After the small mark and its gap: only such a chat says something.
+        nameStart: `calc(${props.paddingLeft} + 1.375rem)`,
+        opens,
+      }
+    : null;
   return (
     <div
       data-lit={lit || undefined}
@@ -385,7 +579,13 @@ function ChatRow(props: {
           props.description === null ? undefined : descriptionId
         }
         onClick={() => {
-          list.press(chat.id, side);
+          const open = opens.current;
+          if (open === null) {
+            list.press(chat.id, side);
+            return;
+          }
+          list.light(chat.id, side);
+          open();
         }}
         style={{ paddingLeft: props.paddingLeft }}
         className={cn(
@@ -409,7 +609,7 @@ function ChatRow(props: {
           </span>
         )}
       </button>
-      {side === "now" ? list.nowRowEnd?.(chat) : null}
+      {side === "now" ? list.nowRowEnd?.(chat, phone) : null}
     </div>
   );
 }
@@ -435,7 +635,10 @@ function OldRow(props: {
       side="before"
       list={props.list}
       description={null}
-      className={cn("text-foreground/75", depth === 0 ? TOP_ROW : LOWER_ROW)}
+      className={cn(
+        "text-foreground/75",
+        rowHeight(props.list.isPhone, depth === 0),
+      )}
       paddingLeft={start}
     >
       <span
@@ -506,6 +709,8 @@ function GroupRows(props: {
   const { list } = props;
   const { top, threads, workers } = props.group;
   const open = list.isSearched || list.open.has(top.id);
+  const lowerRow = rowHeight(list.isPhone, false);
+  const lowerRowHeight = list.isPhone ? PHONE_ROW_HEIGHT : LOWER_ROW_HEIGHT;
   return (
     <>
       <ChatRow
@@ -514,7 +719,7 @@ function GroupRows(props: {
         list={list}
         description={roleNow(top, top)}
         className={cn(
-          TOP_ROW,
+          rowHeight(list.isPhone, true),
           top.kind === "not-known" ? "text-muted-foreground" : "font-medium",
         )}
         paddingLeft="0.5rem"
@@ -528,10 +733,15 @@ function GroupRows(props: {
           side="now"
           list={list}
           description={roleNow(chat, top)}
-          className={LOWER_ROW}
+          className={lowerRow}
           paddingLeft={threadStart(depth)}
         >
-          <Elbow threads={threads} index={index} depth={depth} />
+          <Elbow
+            threads={threads}
+            index={index}
+            depth={depth}
+            rowHeight={lowerRowHeight}
+          />
           <ChatMark chat={chat} />
         </ChatRow>
       ))}
@@ -545,12 +755,17 @@ function GroupRows(props: {
           className={cn(
             ROW,
             POINTED_ROW,
-            LOWER_ROW,
+            lowerRow,
             WORKERS_ROW,
             "w-full hover:text-foreground",
           )}
         >
-          <Elbow threads={threads} index={threads.length} depth={0} />
+          <Elbow
+            threads={threads}
+            index={threads.length}
+            depth={0}
+            rowHeight={lowerRowHeight}
+          />
           <ChevronRight
             aria-hidden
             className={cn(
@@ -574,7 +789,7 @@ function GroupRows(props: {
               side="now"
               list={list}
               description={roleNow(chat, top)}
-              className={cn(LOWER_ROW, "text-foreground/75")}
+              className={cn(lowerRow, "text-foreground/75")}
               paddingLeft={rowStart(3.75, 1.375, depth)}
             >
               <ChatMark chat={chat} />
@@ -590,6 +805,8 @@ function Elbow(props: {
   readonly threads: readonly BeforeNowRow[];
   readonly index: number;
   readonly depth: number;
+  /** In rem. */
+  readonly rowHeight: number;
 }): ReactNode {
   const { threads, index, depth } = props;
   // It goes on from the bend of the row before it on the same step. The first
@@ -597,7 +814,7 @@ function Elbow(props: {
   let up = 0.25;
   for (let at = index - 1; at >= 0 && threads[at].depth >= depth; at--) {
     if (threads[at].depth > depth) continue;
-    up = (index - at) * 1.75 - 0.5;
+    up = (index - at) * props.rowHeight - 0.5;
     break;
   }
   return (
@@ -667,9 +884,17 @@ function Heading(props: {
   );
 }
 
-function HeadingEnd(props: { readonly children: ReactNode }): ReactNode {
+function HeadingEnd(props: {
+  readonly isPhone: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
   return (
-    <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
+    <div
+      className={cn(
+        "min-w-0 text-muted-foreground",
+        props.isPhone ? "basis-full empty:hidden" : "@2xl:ml-auto",
+      )}
+    >
       {props.children}
     </div>
   );
