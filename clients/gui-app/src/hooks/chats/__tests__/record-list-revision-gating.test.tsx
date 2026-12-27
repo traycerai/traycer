@@ -19,6 +19,7 @@
  * It drives a real push delta into the store from inside the RPC handler, which
  * is the only place a write genuinely lands mid-flight.
  */
+import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
 import {
   afterEach,
   beforeEach,
@@ -2629,6 +2630,48 @@ describe("publication targets follow the real chat-record revision", () => {
     return view;
   }
 
+  it("completes the pool bot list from the task snapshot without a computer", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: [
+        chatRow({ chatId: "mine", chatKind: "bot" }),
+        chatRow({
+          chatId: "shared",
+          chatKind: "bot",
+          visibility: "task",
+          ownerUserId: "teammate",
+          origin: "foreign",
+        }),
+      ],
+    });
+    const { result } = renderHook(
+      () => {
+        const records = useEpicSyncChatRecords(EPIC_ID);
+        const team = useRailTeammates(EPIC_ID, undefined);
+        return { records, team };
+      },
+      { wrapper: fixture.Wrapper },
+    );
+    await vi.waitFor(() => {
+      expect(result.current.records).toHaveLength(2);
+      expect(result.current.team.status).not.toBe("pending");
+    });
+    expect(
+      fixture.messenger.calls.filter((c) => c.method === "epic.listCloudChats"),
+    ).toHaveLength(0);
+    expect(result.current.team.status).toBe("complete");
+    expect(
+      result.current.team.bots.map((bot) => bot.chat.identity.chatId),
+    ).toEqual(["shared"]);
+  });
+
   it("withholds the cached pool rows after a viewer change and failed refresh", async () => {
     const pool = poolHostDirectoryEntry("wss://pool.example.test");
     if (pool === null) throw new Error("expected the pool requester");
@@ -2664,6 +2707,7 @@ describe("publication targets follow the real chat-record revision", () => {
       viewChangesTo("viewer-b");
       viewChangesTo(VIEWER_ID);
     });
+    expect(store.getState().poolChatList).toBeNull();
     expect(view.result.current).toBeNull();
     await waitForRecordEvent(() => {
       expect(store.getState().chatRecordListFailed).toBe(true);
