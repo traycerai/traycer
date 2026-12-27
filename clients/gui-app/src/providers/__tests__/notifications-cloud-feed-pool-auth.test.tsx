@@ -253,6 +253,11 @@ vi.mock("@/lib/notifications/notification-display", async (importActual) => {
   };
 });
 
+import {
+  __resetAgentActivityStoreForTests,
+  getEpicAgentActivity,
+  useAgentActivityStore,
+} from "@/stores/agent-activity-store";
 import { NotificationsSessionProvider } from "@/providers/notifications-session-provider";
 import { useNotificationIndicators } from "@/hooks/notifications/use-notification-indicators-query";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
@@ -533,6 +538,30 @@ function sessionFor(
   return client.sessions[index];
 }
 
+function openMethods(client: FakeStreamClient) {
+  return client.subscribes
+    .filter((_, index) => !client.sessions[index].closed)
+    .map(({ method }) => method);
+}
+
+function emitWorking(client: FakeStreamClient, chatId: string) {
+  act(() =>
+    sessionFor(client, "agent.activity.subscribe").emit(
+      {
+        kind: "state",
+        servedBy: "local",
+        byEpic: { "epic-cloud": { working: [chatId], turn: [chatId] } },
+        hasBinaryPayload: false,
+      },
+      null,
+    ),
+  );
+  expect([...getEpicAgentActivity("epic-cloud").working]).toEqual([chatId]);
+  expect(
+    useAgentActivityStore.getState().byHost.has(mockLocalHostEntry.hostId),
+  ).toBe(true);
+}
+
 function emitCloudSnapshot(
   session: FakeStreamSession,
   version: number,
@@ -669,6 +698,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     stageNotificationPartitionFloors([mockLocalHostEntry.hostId]);
     mockAuth.onChange.mockClear();
     mockAuth.revalidateCurrentContext.mockClear();
+    __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -685,6 +715,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     harness.localCloudFeedMinor = 2;
     harness.cloudFeedUnavailable = false;
     harness.streams.clear();
+    __resetAgentActivityStoreForTests();
     __resetHostNotificationsStoreForTests();
     useCloudNotificationsStore.getState().reset();
     useAppLocalNotificationsStore.getState().resetForTests();
@@ -1113,6 +1144,57 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     );
   });
 
+  it("keeps the pool bell live while the team activity connection is replaced", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: true,
+      servingPeer: "computer",
+      child: <BellAndDots />,
+    });
+    const bell = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+    act(() => emitCloudSnapshot(bell, 1, [cloudRow("answer", 1)]));
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    emitWorking(serving, "first");
+    act(() => {
+      harness.streams.delete(mockLocalHostEntry.hostId);
+      publishServingPeer("pool", 2);
+    });
+    expect(openMethods(serving)).toEqual([]);
+    expect(bell.closed).toBe(false);
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    const replacement = new FakeStreamClient(true);
+    act(() => {
+      harness.streams.set(mockLocalHostEntry.hostId, replacement);
+      publishServingPeer("computer", 3);
+    });
+    expect(openMethods(replacement)).toEqual(["agent.activity.subscribe"]);
+    emitWorking(replacement, "second");
+    expect(pool.subscribes).toHaveLength(1);
+    expect(bell.closed).toBe(false);
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+  });
+
+  it("keeps team activity local during sign-in loss and resumes both streams on regain", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: true,
+      servingPeer: "computer",
+      child: <NotificationsBell />,
+    });
+    emitWorking(serving, "first");
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(openMethods(pool)).toEqual([]);
+    expect(getEpicAgentActivity("epic-cloud").working.size).toBe(0);
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    expect(serving.subscribes.at(-1)?.params).toEqual({ plane: "local-only" });
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    expect(openMethods(pool)).toEqual([
+      "host.notifications.cloudFeed.subscribe",
+    ]);
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
+    expect(serving.subscribes.at(-1)?.params).toEqual({});
+  });
+
   it("does not ask the team computer for indicators while the cloud feed is unavailable", async () => {
     const { messenger, serving } = await renderPoolNotificationsProvider({
       noComputer: false,
@@ -1130,7 +1212,9 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         call.method.startsWith("host.notifications."),
       ),
     ).toEqual([]);
-    expect(serving.subscribes).toEqual([]);
+    expect(serving.subscribes.map(({ method }) => method)).toEqual([
+      "agent.activity.subscribe",
+    ]);
   });
 
   it("keeps the personal bell working offline without a registry owner", async () => {
@@ -1198,7 +1282,9 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         servingPeer: "remote",
         child: <BellAndDots />,
       });
-    expect(serving.subscribes).toEqual([]);
+    expect(serving.subscribes.map(({ method }) => method)).toEqual([
+      "agent.activity.subscribe",
+    ]);
     expect(remote.subscribes).toEqual([]);
     expect(pool.subscribes).toHaveLength(1);
     const session = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
@@ -1228,13 +1314,18 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     });
     const method = "host.notifications.cloudFeed.subscribe";
     const original = sessionFor(serving, method);
+    expect(
+      openMethods(serving).filter(
+        (method) => method === "agent.activity.subscribe",
+      ),
+    ).toHaveLength(1);
     act(() => emitCloudSnapshot(original, 1, [cloudRow("first", 1)]));
     expect(screen.getByLabelText("Unread").textContent).toBe("1");
     act(() => {
       harness.teamServing = true;
       for (const listener of directoryListeners) listener();
     });
-    expect(serving.sessions.every((session) => session.closed)).toBe(true);
+    expect(openMethods(serving)).toEqual(["agent.activity.subscribe"]);
     const pooled = sessionFor(pool, method);
     act(() => emitCloudSnapshot(pooled, 2, [cloudRow("second", 2)]));
     expect(screen.getByLabelText("Unread").textContent).toBe("1");
@@ -1246,6 +1337,11 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
       for (const listener of directoryListeners) listener();
     });
     expect(pooled.closed).toBe(true);
+    expect(
+      openMethods(serving).filter(
+        (method) => method === "agent.activity.subscribe",
+      ),
+    ).toHaveLength(1);
     const reopened = serving.subscribes.findLastIndex(
       (subscription) => subscription.method === method,
     );
@@ -1272,7 +1368,9 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
           waitForInitialOpen: false,
           child: <BellAndDots />,
         });
-      expect(serving.subscribes).toEqual([]);
+      expect(serving.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
       expect(pool.subscribes.map(({ method }) => method)).toEqual([
         "host.notifications.cloudFeed.subscribe",
       ]);

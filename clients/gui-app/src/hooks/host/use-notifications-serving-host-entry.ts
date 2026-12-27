@@ -24,6 +24,7 @@ export function useNotificationsServingHost() {
   const computer = localEntry ?? (takesFallback ? boundEntry : null);
   const cloudOnly = !canServePersonalNotifications(computer);
   return {
+    computer,
     entry: cloudOnly ? null : computer,
     cloudOnly,
     local: localEntry !== null,
@@ -37,4 +38,9 @@ export function useNotificationsServingHostEntry(): HostDirectoryEntry | null {
 // Both directory hooks tolerate an absent runtime in ordinary chrome.
 export function useNotificationsServingHostId(): string | null {
   return useNotificationsServingHostEntry()?.hostId ?? null;
+}
+
+// A team computer still carries agent activity for the app.
+export function useActivityServingHostId(): string | null {
+  return useNotificationsServingHost().computer?.hostId ?? null;
 }
