@@ -1,6 +1,7 @@
 import {
   connectorHeaderLabel,
   connectorProviderLabel,
+  savedWriterName,
 } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   externalSenderOwnName,
@@ -87,8 +88,10 @@ function openerOfMessage(message: ChatMessage): ThreadOpener | null {
     };
   }
   if (message.slackMessage !== undefined) {
-    const name = message.slackMessage.author.displayName?.trim() ?? "";
-    return { kind: "outside", value: name.length === 0 ? null : name };
+    return {
+      kind: "outside",
+      value: savedWriterName(message.slackMessage.author),
+    };
   }
   if (message.senderUserId !== undefined) {
     return { kind: "member", value: message.senderUserId };

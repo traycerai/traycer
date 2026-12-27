@@ -8,6 +8,7 @@ import type {
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { withKnownWriters } from "@/lib/chat-search/legacy-search-writer";
 import { useChatSearchServesOneList } from "@/hooks/chats/use-chat-search-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
@@ -203,7 +204,7 @@ export function useChatSearchResults(args: {
     combine: (results) =>
       base === null
         ? { status: { kind: "idle" }, nextSteps: null }
-        : answerOf(results, steps, client),
+        : answerOf(results, steps, client, hostId),
   });
   // React's "adjust state during render" idiom: the next page is asked for in
   // the same pass as the empty one that named it.
@@ -247,6 +248,7 @@ function answerOf(
   results: ReadonlyArray<ChatSearchPageResult>,
   steps: ReadonlyArray<ChatSearchStep>,
   client: HostClient<HostRpcRegistry> | null,
+  hostId: string | null,
 ): ChatSearchAnswer {
   const [first, ...rest] = results;
   // Only the first page decides the whole surface: a later page the host
@@ -292,7 +294,12 @@ function answerOf(
   return {
     status: {
       kind: "ready",
-      results: merged,
+      results: {
+        ...merged,
+        messageMatches: merged.messageMatches.map((match) =>
+          withKnownWriters(match, hostId),
+        ),
+      },
       loadingMore,
       loadMoreError,
       recheck:
@@ -450,7 +457,18 @@ export function useChatSearchMessageRows(args: {
       }
       if (first.data === undefined) return { kind: "loading" };
       const pages = results.map((result) => result.data);
-      const merged = mergeChatSearchExpansionPages(pages);
+      const hostId = client?.getActiveHostId() ?? null;
+      const merged = mergeChatSearchExpansionPages(
+        pages.map(
+          (page) =>
+            page && {
+              ...page,
+              messageMatches: page.messageMatches.map((match) =>
+                withKnownWriters(match, hostId),
+              ),
+            },
+        ),
+      );
       const failedIndex = rest.findIndex((result) => result.isError);
       const failed = failedIndex === -1 ? undefined : rest[failedIndex];
       return {

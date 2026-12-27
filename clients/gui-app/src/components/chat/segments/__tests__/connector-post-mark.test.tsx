@@ -118,6 +118,11 @@ describe("ConnectorPostMark", () => {
       words: "Checking that acme/web #42 got this",
     },
     {
+      what: "a Slack direct message with only a saved account id",
+      post: { place: { id: "D1", name: "U023ABCDE45", kind: "direct" } },
+      words: "Sent to Slack",
+    },
+    {
       what: "a Slack thread, without its id",
       post: { thread: "1700000000.000100" },
       words: "Sent to #eng",

@@ -163,6 +163,54 @@ describe("TaskPanelBotsTab task search", () => {
     expect(heard).toHaveBeenCalledWith("Escape");
   });
 
+  it("names the outside writer and channel on the first and expanded hits", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 4 },
+    });
+    const match = messageMatch(BOT_ID, "user", "Orchid-Delta-9472");
+    const writer = {
+      kind: "external",
+      provider: "slack",
+      displayName: "Mia Chen",
+      place: {
+        kind: "public",
+        name: "#support",
+        thread: null,
+        threadTitle: null,
+      },
+    } satisfies NonNullable<typeof match.best.writer>;
+    const best = { ...match.best, writer };
+    const other = {
+      ...best,
+      messageId: "other",
+      writer: { ...writer, displayName: "Ari" },
+    };
+    panel.searchHandler = (params) =>
+      answer([
+        {
+          ...match,
+          best,
+          matchCount: 2,
+          messages: params.scope.kind === "chat" ? [best, other] : [],
+        },
+      ]);
+    render(<SearchPanel />);
+    await user.type(searchInput(), "Orchid");
+    expect(
+      await screen.findByRole("button", { name: /^Mia Chen · #support:/ }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { expanded: false, name: /2/ }),
+    );
+    expect(
+      await screen.findByRole("button", { name: /^Ari · #support,/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /^Mia Chen · #support,/ }),
+    ).toBeTruthy();
+  });
+
   it("opens a message hit and stores its transcript jump under the session host and chat", async () => {
     const user = userEvent.setup();
     setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);

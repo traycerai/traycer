@@ -113,8 +113,47 @@ describe("collapseIdenticalSnippets", () => {
 });
 
 describe("chatSearchRoleLabels", () => {
+  it("keeps different outside writers apart even on identical text", () => {
+    const incoming = hit({
+      messageId: "one",
+      tier: "user",
+      interAgent: false,
+      text: "Orchid-Delta-9472",
+    });
+    const writer = {
+      kind: "external",
+      provider: "slack",
+      displayName: "Mia Chen",
+      place: {
+        kind: "public",
+        name: "#support",
+        thread: null,
+        threadTitle: null,
+      },
+    } satisfies NonNullable<ChatSearchMessageHit["writer"]>;
+    const mia = { ...incoming, writer };
+    const anonymous = {
+      ...incoming,
+      messageId: "two",
+      writer: { ...writer, displayName: null },
+    };
+    expect(chatSearchRoleLabels(mia)).toEqual({
+      short: "Mia Chen · #support",
+      full: "Mia Chen · #support",
+    });
+    expect(chatSearchRoleLabels(anonymous).short).toBe("Slack · #support");
+    expect(chatSearchRoleLabels(incoming).short).toBe("Message");
+    expect(collapseIdenticalSnippets([mia, anonymous])).toHaveLength(2);
+  });
+
   it("labels each role", () => {
-    expect(chatSearchRoleLabels({ tier: "user", interAgent: false })).toEqual({
+    expect(
+      chatSearchRoleLabels({
+        tier: "user",
+        interAgent: false,
+        writer: { kind: "self" },
+      }),
+    ).toEqual({
       short: "You",
       full: "You",
     });

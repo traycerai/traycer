@@ -28,6 +28,7 @@ import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-exp
 import { ChatSearchWaitNote } from "@/components/chat-search/chat-search-wait-note";
 import {
   ChatSearchCenteredSnippet,
+  ChatSearchWriterLabel,
   ChatSearchResultTime,
   SectionContinuation,
 } from "@/components/chat-search/chat-search-results-view";
@@ -1381,7 +1382,7 @@ function BestMessageLine(props: {
         onOpen?.();
       }}
     >
-      <span className="shrink-0 text-muted-foreground">{role.short}</span>
+      <ChatSearchWriterLabel role={role} />
       <ChatSearchCenteredSnippet hit={hit} />
       <ChatSearchResultTime at={hit.createdAt} />
     </button>
