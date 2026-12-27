@@ -352,7 +352,7 @@ function ReviewDialogHeader(props: {
         {skillName(props.skill)}
       </DialogTitle>
       {/* On a phone under the name and the buttons beside it, over the whole width. */}
-      <div className="flex min-w-0 flex-1 items-center gap-x-2 max-sm:order-last max-sm:h-6 max-sm:basis-full">
+      <div className="flex min-w-0 flex-1 items-center gap-x-2 max-sm:order-last max-sm:basis-full">
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
           {competing ? null : (

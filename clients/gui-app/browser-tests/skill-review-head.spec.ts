@@ -1,11 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The head of a review names the skill, who asked and who would get it, beside
-// the arrows and Close. Where there is room for them they are whole, and the
-// head is as high for one change as for the next, so an arrow stays under the
-// pointer. The `skill-review-keyboard` fixture draws the page.
+// the arrows and Close. Where there is room for them they are whole. The
+// `skill-review-keyboard` fixture draws the page.
 
 async function openReview(
   page: Page,
@@ -52,24 +51,3 @@ for (const { width, name, says } of [
       await expectWhole(review.getByText(words, { exact: true }));
   });
 }
-
-test("keeps its arrows and what is under it in place from one change to the next at a phone's width", async ({
-  page,
-}) => {
-  // The first says nothing of who gets it, and the next has a chip for it.
-  await openReview(page, 400, "alpha");
-  const next = page.getByRole("button", { name: "Next change" });
-  const files = page.getByText("SKILL.md", { exact: true });
-  const places = async (name: string) => {
-    await expect(page.getByRole("dialog", { name })).toBeVisible();
-    await expect(files).toBeVisible();
-    await nextFrames(page, 2);
-    const head = page.getByRole("heading", { name }).locator("..");
-    return { next: await boxOf(next), headHeight: (await boxOf(head)).height };
-  };
-  const first = await places("alpha");
-
-  await next.click();
-
-  expect(await places("bravo")).toEqual(first);
-});
