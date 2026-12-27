@@ -459,32 +459,42 @@ describe("the review of a new skill waiting for approval", () => {
     ).toBeNull();
   });
 
-  it("keeps 'Change from' and the plain notice for a change to a skill in use here that is not shared yet", async () => {
-    const shell = new SkillStoreShell();
+  it("reads as new also when the team's agents use it already, on its own mode, and says what declining takes away", async () => {
+    const shell = shellWithNewSkillWaiting(true);
+    const [waits] = shell.skills;
+    shell.newSkillsMode = "supervised";
     shell.skills = [
-      listedSkill({
-        skillId: "notes",
-        shared: null,
-        waiting: [
-          waitingChange({
-            version: "w1",
-            name: "notes",
-            by: byBot("Scribe"),
-            at: minutesAgo(45),
-          }),
-        ],
-      }),
+      {
+        ...waits,
+        mode: "self_evolving",
+        inUse: {
+          version: "w-new",
+          name: "pr-review",
+          description: null,
+          places: [{ kind: "all_users" }],
+          changedAt: minutesAgo(45),
+        },
+      },
     ];
-    shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const review = await openReview(user);
 
-    expect(within(review).getByText("Change from Scribe")).toBeTruthy();
-    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
-    expect(within(review).queryByText(/^New skill from/)).toBeNull();
+    expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
+    expect(
+      await within(review).findByText(
+        "Agents in Acme already use it. Declining takes it away from them.",
+      ),
+    ).toBeTruthy();
+    expect(within(review).queryByText("Now")).toBeNull();
+    expect(
+      within(review).getByRole("combobox", { name: "Mode" }).textContent,
+    ).toBe("Self-evolving");
     await accept(user, review);
     await findNotice("Approved");
+    expect(shell.writes()).toMatchObject([
+      { kind: "reconcile", mode: "self_evolving" },
+    ]);
   });
 });

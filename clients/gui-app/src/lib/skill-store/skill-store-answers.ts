@@ -371,13 +371,16 @@ export function skillSourceOf(skill: ListedSkill): SkillSource | null {
 
 /**
  * The mode the review of a new skill starts on: how new skills start here, or
- * Frozen for one that was added so, as one taken at a commit or tag is.
+ * its own where agents use it already or it was added as Frozen, as one taken
+ * at a commit or tag is.
  */
 export function modeOnceAccepted(
   skill: ListedSkill,
   newSkillsMode: NewSkillsMode,
 ): SkillMode {
-  return skill.mode === "frozen" ? "frozen" : newSkillsMode;
+  return skill.mode === "frozen" || skill.inUse !== null
+    ? skill.mode
+    : newSkillsMode;
 }
 
 /** Whether a sourced skill carries local edits distinct from its update source. */
@@ -896,11 +899,12 @@ export function skillName(skill: ListedSkill): string {
 }
 
 /**
- * A skill that waits to be added: nothing of it is shared or in use here. A
- * waiting restore has the removed version shared, so it is not new.
+ * A skill that waits to be added: nothing of it is shared. The team it was made
+ * in can use it already, while it waits for everyone's Personal. A waiting
+ * restore has the removed version shared, so it is not new.
  */
 export function isNewSkill(skill: ListedSkill): boolean {
-  return skill.shared === null && skill.inUse === null;
+  return skill.shared === null;
 }
 
 /**

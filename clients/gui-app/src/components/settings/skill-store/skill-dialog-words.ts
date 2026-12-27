@@ -22,7 +22,8 @@ import {
   authorNames,
   DECIDE_FIRST,
   formatNaturalList,
-  NAME_ALREADY_HERE,
+  NAME_IN_USE,
+  RENAME_IT,
   nameFormLine,
   needsApproval,
   ownerEnvironmentName,
@@ -119,19 +120,29 @@ export function tooLargeLine(label: string): string {
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */
-const NAME_IS_TRAYCERS =
-  "Names that start with traycer- are Traycer's. Rename it in the file.";
+const NAME_IS_TRAYCERS = "Names that start with traycer- are Traycer's.";
 
 /** Why a skill cannot have `name` beside those of `list`, null until read; null when it can. */
-export function whyNameRefused(
+export function whyNameUnusable(
   name: string,
   list: { readonly skills: readonly ListedSkill[] } | null,
 ): string | null {
   if (!SKILL_NAME_PATTERN.test(name)) return nameFormLine(name);
   if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
   return list?.skills.some((skill) => skillName(skill) === name) === true
-    ? NAME_ALREADY_HERE
+    ? NAME_IN_USE
     : null;
+}
+
+/** The same with what to do, where the name stands in a file that the person can change. */
+export function whyNameRefused(
+  name: string,
+  list: { readonly skills: readonly ListedSkill[] } | null,
+): string | null {
+  const why = whyNameUnusable(name, list);
+  return why === null || !SKILL_NAME_PATTERN.test(name)
+    ? why
+    : `${why} ${RENAME_IT}`;
 }
 
 /** The tooltip on what a member sees and only an admin changes. */
@@ -661,17 +672,22 @@ export function historyEventLine(
 }
 
 /** Of an opened skill: what waits on it. */
-export function waitingLine(waiting: readonly WaitingChange[]): string {
+export function waitingLine(skill: ListedSkill): string {
+  const { waiting } = skill;
   if (waiting.length > 1) return needsApproval(waiting.length);
   const [change] = waiting;
   const publisher = sourceUpdateName(change);
   return publisher === null
-    ? `${authorName(change.by)} wants to ${whatIsWanted(change)}.`
+    ? `${authorName(change.by)} wants to ${whatIsWanted(skill, change)}.`
     : `${publisher} has an update.`;
 }
 
-function whatIsWanted({ gone, changes }: WaitingChange): string {
+function whatIsWanted(
+  skill: ListedSkill,
+  { gone, changes }: WaitingChange,
+): string {
   if (gone) return "delete this";
+  if (isNewSkill(skill)) return "add this";
   return changes.places && !changes.text ? "change who gets it" : "edit this";
 }
 

@@ -240,6 +240,7 @@ export function SkillDialog(props: {
           <SkillHistoryTab
             environmentId={environmentId}
             skill={skill}
+            listed={props.listed}
             // Where the change is missing the window goes, and what was typed would go with it.
             openedAt={unsaved ? null : props.historyAt}
             onMissing={props.onHistoryMissing}
@@ -581,7 +582,7 @@ function SkillOpenChanges(props: {
             </Button>
           }
         >
-          {waitingLine(skill.waiting)}
+          {waitingLine(skill)}
         </SkillDialogStrip>
       )}
       {pullRequests.map((pullRequest) => (

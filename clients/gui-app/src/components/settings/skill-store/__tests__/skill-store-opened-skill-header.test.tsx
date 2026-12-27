@@ -151,18 +151,27 @@ describe("the line under an opened skill's name when a change waits", () => {
       changed: "only who gets it",
       changes: { text: false, places: true },
       line: "Scribe wants to change who gets it.",
+      isNew: false,
     },
     {
       changed: "its text and who gets it",
       changes: { text: true, places: true },
       line: "Scribe wants to edit this.",
+      isNew: false,
+    },
+    {
+      changed: "nothing here, where a new skill is used already,",
+      changes: { text: true, places: true },
+      line: "Scribe wants to add this.",
+      isNew: true,
     },
   ])(
     "says what is wanted where $changed changes",
-    async ({ changes, line }) => {
+    async ({ changes, line, isNew }) => {
       const shell = shellOf(
         skill("notes", {
           mode: "supervised",
+          ...(isNew ? { shared: null } : {}),
           waiting: [
             waitingChange({
               version: "w1",
