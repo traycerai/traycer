@@ -13189,4 +13189,126 @@ describe("useChatTimelineFollowLatch", () => {
       expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("owned free navigation aimed at the end", () => {
+    it("does not count an end-aimed follow-up correction as a reader departure when streaming grows the tail before its report", () => {
+      const node = shim.makeNode({
+        scrollTop: 1000,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const listRef = makeFakeListRef(node);
+      const onFollowIntentChange = vi.fn();
+      const { result } = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, true, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+
+      result.current.beginOwnedFreeNavigation();
+
+      // Passive -4 px shrink clamp at the strict bottom when streaming begins.
+      shim.setGeometry(node, { scrollHeight: 1496, scrollTop: 996 });
+      fireNativeScroll(node);
+
+      // Stream grows to 1524 (maxScroll = 1024), and the navigation's follow-up
+      // reissue writes 1024 aimed at the strict end.
+      shim.setGeometry(node, { scrollHeight: 1524, scrollTop: 1024 });
+      node.dispatchEvent(
+        new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+          detail: {
+            from: 996,
+            fromEnd: 1024,
+            to: 1024,
+            intended: 1024,
+            cause: "offset",
+          },
+        }),
+      );
+
+      // Stream grows another line (scrollHeight = 1552, maxScroll = 1052)
+      // before the browser's coalesced scroll report for 1024 fires.
+      shim.setGeometry(node, { scrollHeight: 1552 });
+      fireNativeScroll(node);
+
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+      expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+
+      // Completing the navigation keeps follow and catches up to the grown end.
+      result.current.completeOwnedFreeNavigation(undefined);
+
+      expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("grants follow and corrects when a detached reader's end-aimed free navigation settles after the tail grew past its landing", () => {
+      const node = shim.makeNode({
+        scrollTop: 300,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const listRef = makeFakeListRef(node);
+      const onFollowIntentChange = vi.fn();
+      const { result } = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, false, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+
+      result.current.beginOwnedFreeNavigation();
+      node.dispatchEvent(
+        new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+          detail: {
+            from: 300,
+            fromEnd: 1000,
+            to: 300,
+            intended: 1000,
+            cause: "offset",
+          },
+        }),
+      );
+      shim.setGeometry(node, { scrollTop: 1000, scrollHeight: 1556 });
+      fireNativeScroll(node);
+
+      result.current.completeOwnedFreeNavigation(undefined);
+
+      expect(onFollowIntentChange).toHaveBeenCalledWith(true);
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it("still departs on an upward owned free navigation report", () => {
+      const node = shim.makeNode({
+        scrollTop: 1000,
+        scrollHeight: 1500,
+        clientHeight: 500,
+      });
+      const listRef = makeFakeListRef(node);
+      const onFollowIntentChange = vi.fn();
+      const { result } = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, true, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+
+      result.current.beginOwnedFreeNavigation();
+      node.dispatchEvent(
+        new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, {
+          detail: {
+            from: 1000,
+            fromEnd: 1000,
+            to: 400,
+            intended: 400,
+            cause: "offset",
+          },
+        }),
+      );
+      shim.setGeometry(node, { scrollTop: 400 });
+      fireNativeScroll(node);
+
+      expect(onFollowIntentChange).toHaveBeenCalledWith(false);
+    });
+  });
 });
