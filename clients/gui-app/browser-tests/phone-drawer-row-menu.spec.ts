@@ -509,7 +509,7 @@ test.describe("phone drawer task row menu", () => {
         await expect(divider).toBeVisible();
         await expect(
           divider.locator("xpath=following-sibling::*[1]"),
-        ).toHaveAttribute("data-testid", "epics-list-row-sweep-menu");
+        ).toHaveAttribute("data-testid", "epics-list-row-delete-menu");
         await expect(
           divider.locator("xpath=preceding-sibling::*[1]"),
         ).not.toHaveRole("separator");

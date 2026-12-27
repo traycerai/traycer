@@ -2963,7 +2963,6 @@ describe("MobileNavDrawer", () => {
       });
 
       await openTaskMenu("pending");
-      expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
       expect(
         screen
           .getByRole("menuitem", { name: "Pin" })
@@ -3097,7 +3096,6 @@ describe("MobileNavDrawer", () => {
       await closeTaskMenu();
 
       await openTaskMenu("no-access");
-      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
       const rename = screen.getByRole("menuitem", { name: "Rename" });
       const deleteItem = screen.getByRole("menuitem", { name: /Delete/ });
       expect(rename.getAttribute("aria-disabled")).toBe("true");
