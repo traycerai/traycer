@@ -125,7 +125,10 @@ import {
   ADDABLE_TYPES,
   ARTIFACT_PANEL_EXCLUDED_TYPES,
 } from "@/components/epic-canvas/add-node-options";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import {
   botDeleteBlock,
   describeBotDeleteBlock,
@@ -1317,6 +1320,24 @@ function LeftPanelSectionContent(props: SectionProps) {
   return <PanelSection {...props} />;
 }
 
+function useNewTaskAwaitingArtifactSource(
+  opening: { readonly hostId: string | null } | null,
+): boolean {
+  const handle = useMaybeOpenEpicHandle();
+  const awaitingFirstSource = useMaybeEpicStore(
+    (state) =>
+      state.artifactRecordMode === null &&
+      state.artifactRecordDisplayMode === null &&
+      state.poolTaskStatus !== "replace" &&
+      !state.accessLost &&
+      state.epicDeleted === null,
+    false,
+  );
+  return (
+    awaitingFirstSource && opening !== null && handle?.hostId === opening.hostId
+  );
+}
+
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
@@ -1327,6 +1348,7 @@ function ArtifactSection(props: SectionProps) {
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
   const opening = useNewTaskHandoff(props.epicId);
+  const waitingForNewTaskSource = useNewTaskAwaitingArtifactSource(opening);
   const [presented, setPresented] = useState<
     NonNullable<typeof index>["session"] | null
   >(null);
@@ -1342,6 +1364,22 @@ function ArtifactSection(props: SectionProps) {
       <FirstArtifactPageContext value={waiting ? setPresented : null}>
         <PanelSection {...props} waiting={chatPending || waiting} measure />
       </FirstArtifactPageContext>
+    );
+  }
+  // The new task already drew its empty panel before it acquired a handle.
+  // Hold that picture until this computer's first artifact source answers.
+  if (!chatPending && snapshotFetchError === null && waitingForNewTaskSource) {
+    return (
+      <SidebarBulkSelectionProvider panelId="artifacts">
+        <PanelSection
+          {...props}
+          panel={{
+            ...props.panel,
+            Body: EmptyArtifacts,
+            Actions: LegacyArtifactsPanelActions,
+          }}
+        />
+      </SidebarBulkSelectionProvider>
     );
   }
   const waiting =
@@ -2307,13 +2345,18 @@ function useCollapseAllPanelAction(
 export function TreePanelActions(props: TreePanelActionsProps) {
   const index = useSidebarArtifactIndexTree();
   const usesArtifactIndex = index !== null;
+  const hasWholeList = useEpicStore(projectionDisplaysArtifactRecords);
   const activeIndex = useArtifactIndexSession();
   const indexHeld = usesArtifactIndex && activeIndex !== index.session;
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
   const isDisconnected = connectionStatus === "closed";
   const canEdit = isEditableRole(permissionRole);
-  const canMutate = canEdit && !isDisconnected && !indexHeld;
+  const canMutate =
+    canEdit &&
+    !isDisconnected &&
+    !indexHeld &&
+    (usesArtifactIndex || hasWholeList);
   const epicHandle = useOpenEpicHandle();
   // The SESSION's host, because this id becomes the created artifact's
   // `fallbackHostId` and an ordinary artifact carries no intrinsic host - so it

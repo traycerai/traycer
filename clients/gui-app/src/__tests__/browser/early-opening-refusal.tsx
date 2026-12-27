@@ -60,6 +60,7 @@ import { DraftNewRoute } from "@/routes/draft-new-route-components";
 import { DraftRoute } from "@/routes/draft-route-components";
 import { EpicRoute } from "@/routes/epic-tab-route-components";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { __setHostAgentActivityHealthForTests } from "@/stores/agent-activity-store";
 import {
   emitOpeningState,
   emitOpeningText,
@@ -71,11 +72,13 @@ import {
   type PagedChat,
 } from "@/stores/chats/__tests__/paged-chat-frames";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
   chatRowAhead,
+  createLaneSessionDriver,
+  laneTask,
   listChatRecords,
   listedChatRecord,
-  silentLaneFactories,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -312,6 +315,14 @@ transportEvidenceRelay.sessionEstablished(
   "local-ws",
   null,
 );
+// The task can lose access without the computer's activity feed going down.
+__setHostAgentActivityHealthForTests(localHost.hostId, {
+  connectionStatus: "open",
+  servedBy: "local",
+  cloudSyncStatus: null,
+  stateFrameSeenThisEpoch: true,
+  settled: true,
+});
 
 useAuthStore
   .getState()
@@ -330,11 +341,15 @@ setDesktopEpicOwnershipBridge(
 );
 
 for (const task of TASKS) {
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
   const handle = openStoreForTestAtHost(
     {
       epicId: task.epicId,
       userId: USER_ID,
-      factories: silentLaneFactories(),
+      factories: lanes.factories,
       writeCommand: null,
     },
     localHost.hostId,
@@ -343,7 +358,7 @@ for (const task of TASKS) {
   getOpenEpicRegistry().acquire(task.epicId, () => handle);
   // The computer's own records of a task are in at once; who its bots are
   // comes with the cloud's answer.
-  handle.store.setState({ snapshotLoaded: true });
+  lanes.serve(laneTask({ title: task.title }));
   if (task === NEIGHBOUR) listChatRecords(handle, [recordOf(task)]);
   useEpicCanvasStore
     .getState()
