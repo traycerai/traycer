@@ -1,0 +1,220 @@
+import { QueryClient } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  chatChoicesResponseSchema,
+  type ChatChoicePlace,
+  type ChatChoicesResponse,
+} from "@traycer/protocol/host/epic/chat-choices";
+import {
+  listChatsDuringMigrationResponseSchema,
+  type ChatDuringMigration,
+} from "@traycer/protocol/host/epic/chats-during-migration";
+import { useChatChoicesStore } from "@/lib/chat-choices/chat-choices-store";
+import { watchConnection } from "@/lib/chat-role-change/supported-changes";
+import {
+  CHOICES_METHOD,
+  type ChoicesWay,
+} from "@/lib/chat-choices/choose-chats";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
+
+export const HOST_ID = mockRemoteHostEntry.hostId;
+export const PERSON_ID = "choices-person";
+
+export function chat(
+  chatId: string,
+  fields: Partial<ChatDuringMigration>,
+): ChatDuringMigration {
+  return {
+    chatId,
+    title: chatId,
+    parentChatId: null,
+    createdAt: 1,
+    archived: false,
+    role: null,
+    canChoose: true,
+    ...fields,
+  };
+}
+
+export function chatsOf(
+  chats: readonly ChatDuringMigration[],
+): ReadonlyMap<string, ChatDuringMigration> {
+  listChatsDuringMigrationResponseSchema.parse({
+    kind: "chats",
+    epicId: "validated-fixture",
+    ownerUserId: PERSON_ID,
+    chats,
+  });
+  return new Map(chats.map((entry) => [entry.chatId, entry]));
+}
+
+export function choicesAnswer(
+  mark: string,
+  choices: readonly {
+    readonly chatId: string;
+    readonly place: ChatChoicePlace;
+    readonly parentChatId: string | null;
+    readonly status: "waiting" | "changed";
+  }[],
+  open: boolean,
+): ChatChoicesResponse {
+  return chatChoicesResponseSchema.parse({
+    kind: "choices",
+    mark,
+    open,
+    choices,
+    refused: [],
+  });
+}
+
+export function choicesRefusalAnswer(
+  mark: string,
+  choices: readonly {
+    readonly chatId: string;
+    readonly place: ChatChoicePlace;
+    readonly parentChatId: string | null;
+    readonly status: "waiting" | "changed";
+  }[],
+  open: boolean,
+  refused: readonly {
+    readonly chatId: string;
+    readonly reason: string;
+    readonly connections: readonly {
+      readonly provider: string;
+      readonly kind: "channel" | "trigger" | "conversation";
+    }[];
+  }[],
+): ChatChoicesResponse {
+  return chatChoicesResponseSchema.parse({
+    kind: "choices",
+    mark,
+    open,
+    choices,
+    refused,
+  });
+}
+
+export type ChoicesRequest = RequestOfMethod<
+  HostRpcRegistry,
+  typeof CHOICES_METHOD
+>;
+
+type Pending = {
+  readonly request: ChoicesRequest;
+  readonly resolve: (answer: ChatChoicesResponse) => void;
+  readonly reject: (error: Error) => void;
+};
+
+export interface ChatChoicesRig {
+  readonly way: ChoicesWay;
+  readonly requests: ChoicesRequest[];
+  readonly pending: Pending[];
+  respond(index: number, answer: ChatChoicesResponse): void;
+  fail(index: number): void;
+  connect(): void;
+  reconnect(): void;
+  disconnect(): void;
+}
+
+export function makeRig(epicId: string): ChatChoicesRig {
+  resetStores();
+  const requests: ChoicesRequest[] = [];
+  const pending: Pending[] = [];
+  const queryClient = new QueryClient();
+  let listener: ((kind: "reconnect") => void) | null = null;
+  let stopWatching: (() => void) | null = null;
+  const streamClient = {
+    subscribeAvailabilityRecovered: (next: (kind: "reconnect") => void) => {
+      listener = next;
+      return () => {
+        listener = null;
+      };
+    },
+  };
+  const binding = {
+    client: streamClient,
+    pin: () => undefined,
+    unpin: () => undefined,
+  };
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: (() => {
+      let sequence = 0;
+      return () => `choices-${String(++sequence)}`;
+    })(),
+    handlers: {
+      [CHOICES_METHOD]: (request) => {
+        requests.push(request);
+        return new Promise<ChatChoicesResponse>((resolve, reject) => {
+          pending.push({ request, resolve, reject });
+        });
+      },
+    },
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_ID ? mockRemoteHostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "choices-token",
+    }),
+  );
+  const client = spine.createRequester(mockRemoteHostEntry);
+  return {
+    way: { epicId, hostId: HOST_ID, client },
+    requests,
+    pending,
+    respond: (index, answer) => {
+      const request = pending.slice(index, index + 1).at(0);
+      if (request === undefined) throw new Error(`no request ${String(index)}`);
+      request.resolve(chatChoicesResponseSchema.parse(answer));
+    },
+    fail: (index) => {
+      const request = pending.slice(index, index + 1).at(0);
+      if (request === undefined) throw new Error(`no request ${String(index)}`);
+      request.reject(new Error("scripted failure"));
+    },
+    connect: () => {
+      stopWatching ??= watchConnection(HOST_ID, binding, queryClient);
+      listener?.("reconnect");
+    },
+    reconnect: () => listener?.("reconnect"),
+    disconnect: () => {
+      stopWatching?.();
+      stopWatching = null;
+    },
+  };
+}
+
+export function resetStores(): void {
+  useChatChoicesStore.setState({ tasks: new Map() });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: PERSON_ID,
+      userName: PERSON_ID,
+      email: "choices@example.test",
+    },
+    contextMetadata: { userId: PERSON_ID, username: PERSON_ID },
+    subscriptionStatus: "FREE",
+    cloudVerdictLoss: "unreachable",
+    hostRefusedHeldBearer: false,
+  });
+  useCloudEpicTasksPagesStore.setState({
+    pagesByIdentity: {},
+    generationByIdentity: {},
+    identitiesWithDisplacedRowsPage: new Set(),
+    deletedEpicIdsByScope: {},
+  });
+}
