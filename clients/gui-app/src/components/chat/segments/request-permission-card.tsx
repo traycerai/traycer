@@ -1,4 +1,11 @@
 import {
+  type ConnectorApproval,
+  connectorApproval,
+  denial,
+  hasJudgeReason,
+} from "./connector-approval";
+import { ConnectorApprovalBody } from "./connector-approval-body";
+import {
   useCallback,
   useId,
   useRef,
@@ -546,6 +553,25 @@ function ToolPermissionBody(props: {
   const { approval, detailed } = props;
   const card = approval?.kind === "tool" ? approval.card : null;
   const displayFacts = card?.displayFacts ?? [];
+  const connector = card === null ? null : connectorApproval(card);
+  const facts =
+    displayFacts.length > 0 ? (
+      <ApprovalDisplayFacts facts={displayFacts} />
+    ) : null;
+  const judge =
+    card?.reason && hasJudgeReason(card.reason.text) ? (
+      <PermissionJudgeReason
+        reason={card.reason}
+        detailed={detailed || connector !== null}
+      />
+    ) : null;
+  if (card && connector)
+    return (
+      <ConnectorApprovalBody key={card.approvalId} card={card} call={connector}>
+        {facts}
+        {judge}
+      </ConnectorApprovalBody>
+    );
   return (
     <>
       <ToolPermissionAsk
@@ -555,12 +581,8 @@ function ToolPermissionBody(props: {
           approval?.card.toolName ?? null,
         )}
       />
-      {detailed && displayFacts.length > 0 ? (
-        <ApprovalDisplayFacts facts={displayFacts} />
-      ) : null}
-      {card === null || card.reason === null ? null : (
-        <PermissionJudgeReason reason={card.reason} detailed={detailed} />
-      )}
+      {detailed ? facts : null}
+      {judge}
     </>
   );
 }
@@ -755,6 +777,9 @@ function PermissionActions(props: {
     setStep("choose");
   };
   const scopes = request.payload.allowScopes;
+  const target = request.payload.approval;
+  const connector =
+    target.kind === "tool" ? connectorApproval(target.card) : null;
   const decide = (decision: RequestDecision, withNote: string | null): void => {
     setPressed(decision);
     session.decideRequest(requestId, decision, withNote);
@@ -876,7 +901,7 @@ function PermissionActions(props: {
             className={REQUEST_PRIMARY_TARGET}
             disabled={session.busy}
           >
-            Deny
+            {connector === null ? "Deny" : denial(connector.action)}
             {spinner("deny")}
           </Button>
           <Button
@@ -896,6 +921,7 @@ function PermissionActions(props: {
   return (
     <PermissionChoices
       scopes={scopes}
+      connector={connector}
       chosen={null}
       actions={{
         busy: session.busy,
@@ -1033,12 +1059,14 @@ interface PermissionChoiceActions {
  * its full weight with a check, a denial reading "Denied".
  */
 function PermissionChoices(props: {
+  readonly connector?: ConnectorApproval | null;
   readonly scopes: ReadonlyArray<AllowScope>;
   readonly actions: PermissionChoiceActions | null;
   readonly chosen: RequestDecision | null;
 }): ReactNode {
   const { scopes, actions, chosen } = props;
   const disabled = actions === null || actions.busy;
+  const denyLabel = props.connector ? denial(props.connector.action) : "Deny…";
   const allows = ALLOW_CHOICES.filter(
     (choice) => scopes.includes(choice.scope) || chosen === choice.decision,
   );
@@ -1048,7 +1076,11 @@ function PermissionChoices(props: {
         <PermissionChoice
           key={choice.scope}
           decision={choice.decision}
-          label={choice.label}
+          label={
+            choice.decision === "allowOnce" && props.connector
+              ? props.connector.action
+              : choice.label
+          }
           chosen={chosen}
           disabled={disabled}
           actions={actions}
@@ -1057,7 +1089,7 @@ function PermissionChoices(props: {
       <OpenChildButton forChild={actions?.forChild ?? null} />
       <PermissionChoice
         decision="deny"
-        label={chosen === "deny" ? "Denied" : "Deny…"}
+        label={chosen === "deny" ? "Denied" : denyLabel}
         chosen={chosen}
         disabled={disabled}
         actions={actions}

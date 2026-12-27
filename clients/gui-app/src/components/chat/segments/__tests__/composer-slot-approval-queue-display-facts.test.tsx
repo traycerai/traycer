@@ -1,4 +1,10 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -64,6 +70,139 @@ function threeRows(): ChatApprovalState[] {
 }
 
 describe("approval display facts", () => {
+  it("shows the GitHub comment before opening Details and settles the original approval", () => {
+    const onDecision = vi.fn();
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp:gh_d64ad8f98eae",
+          description:
+            'Allow the gh_d64ad8f98eae MCP server to run tool "add_issue_comment"?',
+          input: {
+            serverName: "gh_d64ad8f98eae",
+            message:
+              'Allow the gh_d64ad8f98eae MCP server to run tool "add_issue_comment"?',
+            _meta: {
+              codex_approval_kind: "mcp_tool_call",
+              tool_name: "add_issue_comment",
+              tool_params: {
+                repo: "web",
+                issue_number: 13,
+                body: "The complete comment text stays visible in Details.",
+              },
+            },
+          },
+          displayFacts: [{ label: "MCP server", value: "GitHub" }],
+          reason: {
+            rule: "",
+            text: "The judge blocked this action and gave no reason.",
+            tier: null,
+          },
+        }),
+      ],
+      onDecision,
+    );
+
+    const row = rowFor("approval-1");
+    expect(within(row).getByText("Post this comment on web #13?")).toBeTruthy();
+    expect(row.textContent).toContain(
+      "The complete comment text stays visible in Details.",
+    );
+    const details = within(row).getByRole("button", { name: "Details" });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    expect(row.textContent).not.toContain(
+      'Allow the gh_d64ad8f98eae MCP server to run tool "add_issue_comment"?',
+    );
+    fireEvent.click(details);
+    expect(row.textContent).toContain(
+      "The complete comment text stays visible in Details.",
+    );
+    expect(within(row).getAllByText("GitHub")).toHaveLength(2);
+    expect(row.textContent).toContain(
+      '"message": "Allow the gh_d64ad8f98eae MCP server to run tool \\"add_issue_comment\\"?"',
+    );
+    expect(
+      within(row).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+
+    within(row).getByRole("button", { name: "Post" }).click();
+    expect(onDecision).toHaveBeenCalledWith("approval-1", true);
+  });
+
+  it.each([
+    {
+      name: "Slack post",
+      toolName: "mcp__slack__post_message",
+      description: "Allow tool mcp__slack__post_message?",
+      question: "Post this message in #general?",
+      input: { channel: "#general", text: "Deployment is complete." },
+      service: "Slack",
+    },
+    {
+      name: "Linear issue",
+      toolName: "mcp__linear__create_issue",
+      description: "Allow tool mcp__linear__create_issue?",
+      question: "Create this issue in Platform?",
+      input: {
+        title: "Ship approval cards",
+        description: "Keep the complete issue description.",
+        team: "Platform",
+      },
+      service: "Linear",
+    },
+  ])(
+    "shows the verified $service service for a $name",
+    ({ toolName, description, question, input, service }) => {
+      renderQueue(
+        [
+          approval({
+            toolName,
+            description,
+            input,
+            displayFacts: [{ label: "Connected service", value: service }],
+          }),
+        ],
+        vi.fn(),
+      );
+
+      const row = rowFor("approval-1");
+      expect(within(row).getByText(service)).toBeTruthy();
+      expect(within(row).getByText(question)).toBeTruthy();
+      for (const value of Object.values(input)) {
+        expect(row.textContent).toContain(String(value));
+      }
+      const action = service === "Slack" ? "Post" : "Create";
+      expect(within(row).getByRole("button", { name: action })).toBeTruthy();
+      expect(
+        within(row).getByRole("button", {
+          name: `Don't ${action.toLowerCase()}`,
+        }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("uses the safe Acme Tools fallback for an unverified custom MCP server", () => {
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp__acme_tools__sync_contacts",
+          description: "sync contacts",
+          input: { list: "Customers", overwrite: false },
+        }),
+      ],
+      vi.fn(),
+    );
+
+    const row = rowFor("approval-1");
+    expect(
+      within(row).getByText("Use Acme Tools: sync contacts?"),
+    ).toBeTruthy();
+    expect(row.textContent).toContain("Customers");
+    expect(row.textContent).toContain("No");
+  });
+
   it("shows Reason, Path and Rule on a Bash card whose input panel shows only the command", () => {
     renderQueue(
       [

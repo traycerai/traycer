@@ -1,3 +1,9 @@
+import {
+  connectorApproval,
+  denial,
+  hasJudgeReason,
+} from "./connector-approval";
+import { ConnectorApprovalBody } from "./connector-approval-body";
 import { useRef } from "react";
 import { Check, ChevronRight, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -270,6 +276,32 @@ interface ApprovalRowProps {
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
 
+function approvalContext(
+  props: ApprovalRowProps,
+  derivedSummary: string | null,
+) {
+  const { approval } = props;
+  const facts =
+    approval.displayFacts !== undefined && approval.displayFacts.length > 0 ? (
+      <ApprovalDisplayFacts facts={approval.displayFacts} />
+    ) : null;
+  const judge =
+    approval.reason !== null && hasJudgeReason(approval.reason.text) ? (
+      <JudgeReason
+        reason={approval.reason}
+        ruleDraftAction={autoModeRuleDraftAction({
+          inputSummary: derivedSummary,
+          toolName: approval.toolName,
+        })}
+        ruleDraftWorkspace={props.ruleDraftWorkspace}
+        canDraftRule={props.canDraftRule}
+        canOpenJudge={props.canOpenJudge}
+        onOpenSettings={props.onOpenSettings}
+      />
+    ) : null;
+  return { facts, judge };
+}
+
 function ApprovalRow(props: ApprovalRowProps) {
   const { approval, canAct, onDecision } = props;
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -287,11 +319,32 @@ function ApprovalRow(props: ApprovalRowProps) {
   );
   const input = deriveToolInputDetail(approval.toolName, approval.input);
   const post = askedPost(approval.toolName, approval.description);
+  const connector = connectorApproval(approval);
   const reviewing = approval.reviewing;
   const askedIn = useRunningTurnMessage(approval.approvalId);
   // The stage line this row shows itself: none while the card's header is
   // already showing it, and none once the judge has handed the row over.
   const rowStage = props.stageInHeader ? null : reviewing;
+  const { facts, judge } = approvalContext(props, derivedSummary);
+  const regularCall =
+    post === null ? (
+      <ApprovalCallDetails
+        toolName={approval.toolName}
+        text={approvalCardText(
+          approval.toolName,
+          derivedSummary,
+          approval.description,
+          input,
+        )}
+      />
+    ) : (
+      <>
+        <p className="m-0 min-w-0 break-words text-foreground/85">
+          {post.question}
+        </p>
+        <PostApprovalDetails post={post} input={input} />
+      </>
+    );
   return (
     <div
       ref={rowRef}
@@ -313,28 +366,19 @@ function ApprovalRow(props: ApprovalRowProps) {
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      {post === null ? (
-        <ApprovalCallDetails
-          toolName={approval.toolName}
-          text={approvalCardText(
-            approval.toolName,
-            derivedSummary,
-            approval.description,
-            input,
-          )}
-        />
+      {connector !== null ? (
+        <ConnectorApprovalBody
+          key={approval.approvalId}
+          card={approval}
+          call={connector}
+        >
+          {facts}
+          {judge}
+        </ConnectorApprovalBody>
       ) : (
-        <>
-          <p className="m-0 min-w-0 break-words text-foreground/85">
-            {post.question}
-          </p>
-          <PostApprovalDetails post={post} input={input} />
-        </>
+        regularCall
       )}
-      {approval.displayFacts !== undefined &&
-      approval.displayFacts.length > 0 ? (
-        <ApprovalDisplayFacts facts={approval.displayFacts} />
-      ) : null}
+      {connector === null ? facts : null}
       <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
@@ -344,19 +388,7 @@ function ApprovalRow(props: ApprovalRowProps) {
           {INDIVIDUAL_APPROVAL_MARKER}
         </p>
       ) : null}
-      {approval.reason !== null ? (
-        <JudgeReason
-          reason={approval.reason}
-          ruleDraftAction={autoModeRuleDraftAction({
-            inputSummary: derivedSummary,
-            toolName: approval.toolName,
-          })}
-          ruleDraftWorkspace={props.ruleDraftWorkspace}
-          canDraftRule={props.canDraftRule}
-          canOpenJudge={props.canOpenJudge}
-          onOpenSettings={props.onOpenSettings}
-        />
-      ) : null}
+      {connector === null ? judge : null}
       {rowStage !== null ? (
         // No buttons and no override while a judge is deciding (plan decision
         // 19). The state rides the subscribe frame only, and the host retires
@@ -381,7 +413,7 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <X className="size-3.5" aria-hidden />
-            Deny
+            {connector === null ? "Deny" : denial(connector.action)}
           </Button>
           <Button
             type="button"
@@ -393,7 +425,7 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <Check className="size-3.5" aria-hidden />
-            Approve
+            {connector?.action ?? "Approve"}
           </Button>
         </div>
       ) : null}
