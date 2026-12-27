@@ -131,6 +131,7 @@ import {
   closeBotSettings,
   openBotView,
   requestUsage,
+  takeBotWebhookOpening,
   takeWaitingBotView,
   type BotViewRequest,
   settleUsageBotSettings,
@@ -888,15 +889,18 @@ function ConnectorSections(props: {
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
   const concealed = usePortalConcealed();
-  const localServices =
-    props.connectors.local && (tab === "channels" || tab === "triggers") ? (
-      <LocalBotServices
-        hostId={props.hostId}
-        taskId={channels.bot.taskId}
-        tab={tab}
-        busy={props.busy}
-      />
-    ) : null;
+  const localMove = props.connectors.local
+    ? {
+        hostId: props.hostId,
+        taskId: channels.bot.taskId,
+        disabled:
+          props.busy ||
+          !channels.canEdit ||
+          !mentions.canEdit ||
+          mentions.canEditUnread ||
+          channels.channels.isPending,
+      }
+    : null;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -913,13 +917,12 @@ function ConnectorSections(props: {
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
           takesConnectors={props.connectors.takesConnectors}
-          local={props.connectors.local}
+          localMove={localMove}
           form={channels}
           disabled={props.busy}
           onRename={props.onRename}
           onConnect={connect}
         />
-        {tab === "channels" ? localServices : null}
       </TabsContent>
       <TabsContent
         value="triggers"
@@ -933,7 +936,11 @@ function ConnectorSections(props: {
           {/* A trigger names who made it, on a team's task one of its members. */}
           <HostTeamPeopleProvider hostId={props.hostId}>
             <BotTriggersSection
-              localServices={tab === "triggers" ? localServices : null}
+              localServices={
+                tab === "triggers" && localMove !== null ? (
+                  <LocalBotServices {...localMove} tab="triggers" />
+                ) : null
+              }
               {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
               controller={{
                 ...triggers,
@@ -1020,6 +1027,11 @@ function BotSettingsFormWithConnectors(
     !sandboxRemoved,
   );
   const queries = useQueryClient();
+  // An Add link may wait for placement, but must never create a webhook
+  // as a side effect of moving a Local computer.
+  useEffect(() => {
+    if (local && webhook?.kind === "add") takeBotWebhookOpening(webhook);
+  }, [local, webhook]);
   const movingFrom = useRef<string | null>(null);
   useEffect(() => {
     if (local) movingFrom.current = props.hostId;

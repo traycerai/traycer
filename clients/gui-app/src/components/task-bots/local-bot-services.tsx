@@ -13,6 +13,7 @@ import { useMoveHost } from "@/hooks/environment/use-one-plan-move";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
+import type { ChannelService } from "./bot-channels/channel-row";
 import { LocalChannelTiles } from "./bot-channels/add-services";
 import { ServiceTitle } from "./bot-triggers/bot-trigger-service";
 import {
@@ -40,13 +41,23 @@ function MoveOwner(props: {
   );
 }
 
-/** The move is a separate decision. Nothing here starts a connection on its return. */
-export function LocalBotServices(props: {
+export interface LocalBotMove {
   readonly hostId: string;
   readonly taskId: string;
-  readonly tab: "channels" | "triggers";
-  readonly busy: boolean;
-}): ReactNode {
+  readonly disabled: boolean;
+}
+
+/** The move is a separate decision. Nothing here starts a connection on its return. */
+export function LocalBotServices(
+  props: LocalBotMove &
+    (
+      | {
+          readonly tab: "channels";
+          readonly listed: ReadonlySet<ChannelService>;
+        }
+      | { readonly tab: "triggers" }
+    ),
+): ReactNode {
   const { hostId, taskId } = props;
   const owner = useHostOwner(hostId);
   const viewer = useCloudChatViewerId();
@@ -55,7 +66,7 @@ export function LocalBotServices(props: {
   const { hostName } = useMoveHost(hostId);
   const progress = useMoveProgress(hostId, hostName, true);
   const environments = useEnvironmentListQuery(mayMove);
-  const disabled = props.busy || !mayMove || progress !== null;
+  const disabled = props.disabled || !mayMove || progress !== null;
   const move = (purpose: string): void => {
     const hasTeam = environments.data?.environments.some(
       (env) =>
@@ -74,6 +85,7 @@ export function LocalBotServices(props: {
         (mayMove ? null : <MoveOwner taskId={taskId} ownerId={ownerId} />)}
       {props.tab === "channels" ? (
         <LocalChannelTiles
+          listed={props.listed}
           disabled={disabled}
           onPress={(provider) =>
             move(`To add this bot to ${connectorProviderLabel(provider)}`)

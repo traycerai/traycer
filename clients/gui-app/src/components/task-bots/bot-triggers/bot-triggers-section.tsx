@@ -128,7 +128,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   );
   const listening = useListeningTriggers(bot, "slack");
   const empty = readNothing(props) && triggers.length === 0 && listening.none;
-  const offers = !props.localServices && offersTriggers(props);
+  const offers = offersTriggers(props);
   const right = triggerRight(props, listening, triggers.length);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
@@ -288,6 +288,7 @@ function askOverTyped({
 
 /** Whether the person can add a trigger here: a webhook, or another service's. */
 function offersTriggers(props: SectionProps): boolean {
+  if (props.localServices) return false;
   const { controller, webhooks } = props;
   return (
     props.sandboxRemoved !== true &&

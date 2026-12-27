@@ -23,13 +23,16 @@ const TILE_ORDER: readonly ChannelService[] = [
 ];
 
 export function LocalChannelTiles(props: {
+  readonly listed: ReadonlySet<ChannelService>;
   readonly disabled: boolean;
   readonly onPress: (provider: ChannelService) => void;
 }) {
   return (
     <AddServices
       inChatService={false}
-      services={TILE_ORDER.map((provider) => ({
+      services={TILE_ORDER.filter(
+        (provider) => !props.listed.has(provider),
+      ).map((provider) => ({
         provider,
         disabled: props.disabled,
         onPress: () => props.onPress(provider),
