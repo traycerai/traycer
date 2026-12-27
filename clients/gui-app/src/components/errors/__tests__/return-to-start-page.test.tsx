@@ -65,6 +65,11 @@ vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
 vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
   ConnectorLinkBridge: () => null,
 }));
+// The shell checks for a manually opened tour even when the tour is closed.
+// Its account service lives outside this router and error boundary fixture.
+vi.mock("@/hooks/whats-new/use-whats-new-by-hand", () => ({
+  useWhatsNewTold: () => false,
+}));
 vi.mock("@/components/connector-app-link-host", () => ({
   ConnectorAppLinkHost: () => null,
 }));
@@ -156,6 +161,7 @@ import {
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import {
   flattenLayoutRefs,
@@ -291,6 +297,8 @@ beforeEach(async () => {
   crashControl.rootRoute = false;
   useRootCrashGateStore.setState({ armed: false });
   useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+  // These windows have already reached the app, past the launch tour.
+  useWhatsNewStore.setState({ phase: "closed" });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useLandingDraftStore.setState({
     drafts: [],
@@ -331,6 +339,7 @@ afterEach(() => {
   });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useOnboardingStore.setState({ completedAt: null });
+  useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useAuthStore.getState().setSignedOut();
   __resetTabSyncCoordinatorForTesting();
   __resetTabNavigationControllerForTesting();
@@ -357,7 +366,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
     act(() => {
       useRootCrashGateStore.setState({ armed: true });
     });
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root boundary crash");
 
     useRootCrashGateStore.setState({ armed: false });
     fireEvent.click(
@@ -400,7 +411,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
       </RunnerHostProvider>,
     );
 
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("epic route crashed");
     await waitFor(() => {
       expect(tabNavigationController.hasHydrated()).toBe(true);
       expect(
@@ -459,7 +472,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
     act(() => {
       useRootCrashGateStore.setState({ armed: true });
     });
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root boundary crash");
 
     useRootCrashGateStore.setState({ armed: false });
     fireEvent.click(
@@ -503,7 +518,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
       queryClient,
     });
 
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root boundary crash");
     expect(tabNavigationController.hasHydrated()).toBe(false);
 
     useRootCrashGateStore.setState({ armed: false });
@@ -580,7 +597,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
       queryClient,
     });
 
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root boundary crash");
 
     useRootCrashGateStore.setState({ armed: false });
     fireEvent.click(
@@ -654,7 +673,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
       queryClient,
     });
 
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root boundary crash");
 
     useRootCrashGateStore.setState({ armed: false });
     fireEvent.click(
@@ -691,7 +712,9 @@ describe("Return to Start Page error recovery with open tabs", () => {
       </RunnerHostProvider>,
     );
 
-    expect(await screen.findByTestId("app-error-screen")).not.toBeNull();
+    expect(
+      (await screen.findByTestId("app-error-screen")).textContent,
+    ).toContain("root route crashed");
 
     crashControl.rootRoute = false;
     fireEvent.click(
