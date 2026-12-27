@@ -1067,6 +1067,16 @@ function CourierTextItem(props: CourierTextItemProps) {
   );
 }
 
+/** An opened conversation links to the service once, after its last message. */
+function bubblePostMark(
+  segment: CourierTextItemProps["segment"],
+  inConversation: boolean,
+): ReactNode {
+  const post = segment.connectorPost;
+  if (!post || (inConversation && post.status === "posted")) return null;
+  return <ConnectorPostMark blockId={segment.id} post={post} />;
+}
+
 /**
  * The bot's bubble with its time in its corner and its actions, the thread
  * opened from it, and the pull requests opened just before it.
@@ -1194,13 +1204,7 @@ function CourierTextBubble({
             <ExternalReplyStatus status={segment.externalReply.status} />
           </div>
         )}
-        {segment.connectorPost === undefined ||
-        (boxed && segment.connectorPost.status === "posted") ? null : (
-          <ConnectorPostMark
-            blockId={segment.id}
-            post={segment.connectorPost}
-          />
-        )}
+        {bubblePostMark(segment, boxed)}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip

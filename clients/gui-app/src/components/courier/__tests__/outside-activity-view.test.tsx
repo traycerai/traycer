@@ -1,3 +1,5 @@
+import type { ReactElement, ReactNode } from "react";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -137,9 +139,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function TabChoices({ children }: { readonly children: ReactNode }) {
+  return (
+    <ActivityGroupOpenStoreProvider store={null}>
+      {children}
+    </ActivityGroupOpenStoreProvider>
+  );
+}
+
+function renderView(view: ReactElement) {
+  return render(view, { wrapper: TabChoices });
+}
+
 describe("OutsideActivityView", () => {
   it("shows counts and conversations only for the place opened from its card", async () => {
-    render(
+    renderView(
       <OutsideActivityView
         node={{ ...NODE, place: UNANSWERED.place }}
         line={line([ANSWERED, UNANSWERED])}
@@ -157,7 +171,7 @@ describe("OutsideActivityView", () => {
     expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
   });
   it("explains when a restored line no longer exists", () => {
-    render(
+    renderView(
       <OutsideActivityView
         node={NODE}
         line={null}
@@ -249,7 +263,7 @@ describe("OutsideActivityView", () => {
       demands.push([...ordinals]);
       return release;
     });
-    const view = render(
+    const view = renderView(
       <OutsideActivityView
         node={{ ...NODE, filter: "all" }}
         line={activity}
@@ -312,12 +326,12 @@ describe("OutsideActivityView", () => {
     ).toEqual(["10", "30", "40", "50"]);
   });
 
-  it("filters live conversations and keeps an expanded row open as activity arrives", async () => {
+  it("keeps a conversation open when activity arrives and its source chat closes", async () => {
     const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
     const release = vi.fn();
     const onDemand = vi.fn(() => release);
     const initialLine = line([ANSWERED, UNANSWERED]);
-    const view = render(
+    const view = renderView(
       <OutsideActivityView
         node={{ ...NODE, filter: FILTER }}
         line={initialLine}
@@ -366,6 +380,7 @@ describe("OutsideActivityView", () => {
     view.rerender(
       <OutsideActivityView
         node={{ ...NODE, filter: "unanswered" }}
+        key="standalone"
         line={line([ANSWERED, UNANSWERED, incoming])}
         onFilter={onFilter}
         onDemand={onDemand}

@@ -6,12 +6,13 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import { useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
   courierRowView,
   useChatDrawing,
-} from "@/components/chat/chat-messages";
+} from "@/components/chat/use-chat-drawing";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
@@ -195,22 +196,26 @@ function ActivitySession(
         <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
           <TranscriptOnScreenContext value={store}>
             <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct && canEdit}>
+              <ProposalEditContext value={hostLetsAct ? canEdit : null}>
                 <CourierSkinContext value={courier}>
                   <CourierChatScopeContext value={courier ? scope : null}>
-                    {published ? (
-                      <OutsideActivityView
-                        key={node.filter}
-                        node={node}
-                        onDemand={store.getState().holdTranscriptOrdinals}
-                        onFilter={(filter) =>
-                          setFilter(viewTabId, node.instanceId, filter)
-                        }
-                        line={published}
-                      />
-                    ) : (
-                      <RestoredActivity {...props} store={store} />
-                    )}
+                    <ActivityGroupOpenStoreProvider
+                      key={node.filter}
+                      store={null}
+                    >
+                      {published ? (
+                        <OutsideActivityView
+                          node={node}
+                          onDemand={store.getState().holdTranscriptOrdinals}
+                          onFilter={(filter) =>
+                            setFilter(viewTabId, node.instanceId, filter)
+                          }
+                          line={published}
+                        />
+                      ) : (
+                        <RestoredActivity {...props} store={store} />
+                      )}
+                    </ActivityGroupOpenStoreProvider>
                   </CourierChatScopeContext>
                 </CourierSkinContext>
               </ProposalEditContext>
@@ -304,7 +309,8 @@ function RestoredActivity({
         window,
         projected: messages,
         splitLongTurns: true,
-        oldHistory: cut?.kind === "fold" ? { cut, open: false } : null,
+        // The selected line can be inside Earlier conversation.
+        oldHistory: cut?.kind === "fold" ? { cut, open: true } : null,
         rendered: renderedMessages,
       }),
       rowView,
@@ -326,7 +332,7 @@ function RestoredActivity({
       skeleton?.flatMap((entry, ordinal) =>
         entry?.outside?.kind === "mixed" ? [ordinal] : [],
       ) ?? [],
-    [skeleton, window?.skeletonRevision],
+    [skeleton],
   );
   useEffect(() => (mixed.length ? hold(mixed) : undefined), [hold, mixed]);
   const waitingForMixed = useMemo(
@@ -361,7 +367,6 @@ function RestoredActivity({
     return <ActivityLoading />;
   return (
     <OutsideActivityView
-      key={node.filter}
       node={node}
       line={line ?? null}
       onDemand={hold}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { use, useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import { ChatMessage } from "@/components/chat/chat-message";
@@ -7,7 +7,8 @@ import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
-import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
+import { useStore } from "zustand";
 import { ChatFindForceStoreProvider } from "@/stores/chats/chat-find-force-store";
 import { ChatOpenStoreScopeProvider } from "@/stores/chats/open-store-scope";
 import type {
@@ -162,7 +163,9 @@ export function OutsideActivityView(props: {
     [props.line, node.place],
   );
   const { filter, instanceId } = node;
-  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const choices = use(ActivityGroupOpenStoreContext);
+  if (choices === null) throw new Error("Missing activity tab choices");
+  const opened = useStore(choices, (state) => state.openIds);
   // Keep an open thread in sight when its pending reply arrives.
   const groups = useMemo(
     () =>
@@ -178,16 +181,10 @@ export function OutsideActivityView(props: {
   const severalPlaces = line.conversations.some(
     (group) => group.place !== line.conversations[0].place,
   );
-  const toggle = (id: string): void =>
-    setOpened((current) => {
-      const next = new Set(current);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col bg-canvas">
+    <div className="@container flex h-full min-h-0 min-w-0 flex-col bg-canvas">
       <ActivityTitle line={line} />
-      <div className="flex flex-wrap gap-1.5 px-4 py-3">
+      <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
         {FILTERS.map(([choice, label]) => {
           const count = choice === "all" ? line.count : line[choice];
           return (
@@ -203,7 +200,6 @@ export function OutsideActivityView(props: {
               )}
               onClick={() => {
                 if (filter === choice) return;
-                setOpened(new Set());
                 onFilter(choice);
               }}
             >
@@ -214,34 +210,34 @@ export function OutsideActivityView(props: {
       </div>
       <ChatOpenStoreScopeProvider value={instanceId}>
         <ChatFindForceStoreProvider tileInstanceId={instanceId}>
-          <ActivityGroupOpenStoreProvider store={null}>
-            <A2AOpenStoreProvider store={null}>
-              <div className="mx-4 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
-                <LegendList<Conversation>
-                  key={filter}
-                  data={groups}
-                  extraData={opened}
-                  keyExtractor={(group) => group.id}
-                  estimatedItemSize={52}
-                  maintainVisibleContentPosition={{ data: true, size: true }}
-                  renderItem={({ item, index }) => (
-                    <ConversationRow
-                      group={item}
-                      heading={
-                        severalPlaces &&
-                        !item.failed &&
-                        (groups[index - 1]?.failed > 0 ||
-                          item.place !== groups[index - 1]?.place)
-                      }
-                      expanded={opened.has(item.id)}
-                      toggle={() => toggle(item.id)}
-                      onDemand={onDemand}
-                    />
-                  )}
-                />
-              </div>
-            </A2AOpenStoreProvider>
-          </ActivityGroupOpenStoreProvider>
+          <A2AOpenStoreProvider store={null}>
+            <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
+              <LegendList<Conversation>
+                key={filter}
+                data={groups}
+                extraData={opened}
+                keyExtractor={(group) => group.id}
+                estimatedItemSize={52}
+                maintainVisibleContentPosition={{ data: true, size: true }}
+                renderItem={({ item, index }) => (
+                  <ConversationRow
+                    group={item}
+                    heading={
+                      severalPlaces && !item.failed
+                        ? groups[index - 1]?.failed > 0 ||
+                          item.place !== groups[index - 1]?.place
+                        : null
+                    }
+                    expanded={opened.has(item.id)}
+                    toggle={() =>
+                      choices.getState().setOpen(item.id, !opened.has(item.id))
+                    }
+                    onDemand={onDemand}
+                  />
+                )}
+              />
+            </div>
+          </A2AOpenStoreProvider>
         </ChatFindForceStoreProvider>
       </ChatOpenStoreScopeProvider>
     </div>
