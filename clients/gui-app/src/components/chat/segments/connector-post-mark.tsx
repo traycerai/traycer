@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -22,6 +23,7 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import {
+  activityFailureText,
   canRetryPost,
   postDeliveryText,
   postFindUnitId,
@@ -210,6 +212,7 @@ function FailedMark(props: {
 }): ReactNode {
   const { blockId, post } = props;
   const bot = useOutsideBot();
+  const inTab = use(ActivityTabContentContext);
   return (
     <div
       role="alert"
@@ -224,7 +227,9 @@ function FailedMark(props: {
           data-chat-find-unit={postFindUnitId(blockId, "delivery")}
           className="min-w-0 wrap-anywhere"
         >
-          {postDeliveryText(post, outsideBotName(bot))}
+          {inTab
+            ? activityFailureText(post, outsideBotName(bot))
+            : postDeliveryText(post, outsideBotName(bot))}
         </span>
       </span>
       <FailedPostActions blockId={blockId} post={post} />

@@ -22,6 +22,7 @@ import {
   type ActivityLine,
   type Conversation,
 } from "./outside-activity";
+import { ActivityTabContentContext } from "./outside-activity-context";
 import {
   ConversationPreview,
   OutsideConversationMessage,
@@ -31,6 +32,7 @@ const FILTERS: readonly [OutsideActivityFilter, string][] = [
   ["all", "All"],
   ["answered", "Answered"],
   ["unanswered", "Not answered"],
+  ["failed", "Not sent"],
 ];
 const NO_BACKGROUND_TOOLS: ReadonlySet<string> = new Set();
 
@@ -133,6 +135,7 @@ function atPlace(
   | "conversations"
   | "answered"
   | "unanswered"
+  | "failed"
   | "count"
 > | null {
   if (!line || place === null) return line;
@@ -141,7 +144,7 @@ function atPlace(
   );
   if (!conversations.length) return null;
   const [first] = conversations;
-  const sum = (key: "answered" | "unanswered" | "count") =>
+  const sum = (key: "answered" | "unanswered" | "failed" | "count") =>
     conversations.reduce((n, group) => n + group[key], 0);
   return {
     day: line.day,
@@ -152,6 +155,7 @@ function atPlace(
     count: sum("count"),
     answered: sum("answered"),
     unanswered: sum("unanswered"),
+    failed: sum("failed"),
   };
 }
 
@@ -166,7 +170,14 @@ export function OutsideActivityView(props: {
     () => atPlace(props.line, node.place),
     [props.line, node.place],
   );
-  const { filter, instanceId } = node;
+  const { instanceId } = node;
+  const filter =
+    node.filter === "failed" && line?.complete && !line.failed
+      ? "all"
+      : node.filter;
+  useEffect(() => {
+    if (filter !== node.filter) onFilter(filter);
+  }, [filter, node.filter, onFilter]);
   const choices = useActivityGroupStoreFromContext();
   const opened = useStore(choices, (state) => state.openIds);
   // Keep an open thread in sight when its pending reply arrives.
@@ -189,6 +200,7 @@ export function OutsideActivityView(props: {
       <ActivityTitle line={line} node={node} />
       <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
         {FILTERS.map(([choice, label]) => {
+          if (choice === "failed" && !line.failed) return null;
           const count = choice === "all" ? line.count : line[choice];
           return (
             <button
@@ -200,6 +212,7 @@ export function OutsideActivityView(props: {
                 filter === choice
                   ? "bg-foreground/8 text-foreground"
                   : "text-muted-foreground",
+                choice === "failed" && "text-destructive",
               )}
               onClick={() => {
                 if (filter === choice) return;
@@ -211,44 +224,46 @@ export function OutsideActivityView(props: {
           );
         })}
       </div>
-      <ChatOpenStoreScopeProvider value={instanceId}>
-        <ChatFindForceStoreProvider tileInstanceId={instanceId}>
-          <A2AOpenStoreProvider store={null}>
-            <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
-              <LegendList<Conversation>
-                key={filter}
-                data={groups}
-                extraData={opened}
-                keyExtractor={(group) => group.id}
-                estimatedItemSize={52}
-                maintainVisibleContentPosition={{ data: true, size: true }}
-                renderItem={({ item, index }) => {
-                  const previous = groups[index - 1];
-                  const heading =
-                    severalPlaces &&
-                    !item.failed &&
-                    (index === 0 ||
-                      previous.failed > 0 ||
-                      previous.place !== item.place);
-                  return (
-                    <ConversationRow
-                      group={item}
-                      heading={heading}
-                      expanded={opened.has(item.id)}
-                      toggle={() =>
-                        choices
-                          .getState()
-                          .setOpen(item.id, !opened.has(item.id))
-                      }
-                      onDemand={onDemand}
-                    />
-                  );
-                }}
-              />
-            </div>
-          </A2AOpenStoreProvider>
-        </ChatFindForceStoreProvider>
-      </ChatOpenStoreScopeProvider>
+      <ActivityTabContentContext value>
+        <ChatOpenStoreScopeProvider value={instanceId}>
+          <ChatFindForceStoreProvider tileInstanceId={instanceId}>
+            <A2AOpenStoreProvider store={null}>
+              <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2">
+                <LegendList<Conversation>
+                  key={filter}
+                  data={groups}
+                  extraData={opened}
+                  keyExtractor={(group) => group.id}
+                  estimatedItemSize={52}
+                  maintainVisibleContentPosition={{ data: true, size: true }}
+                  renderItem={({ item, index }) => {
+                    const previous = groups[index - 1];
+                    const heading =
+                      severalPlaces &&
+                      !item.failed &&
+                      (index === 0 ||
+                        previous.failed > 0 ||
+                        previous.place !== item.place);
+                    return (
+                      <ConversationRow
+                        group={item}
+                        heading={heading}
+                        expanded={opened.has(item.id)}
+                        toggle={() =>
+                          choices
+                            .getState()
+                            .setOpen(item.id, !opened.has(item.id))
+                        }
+                        onDemand={onDemand}
+                      />
+                    );
+                  }}
+                />
+              </div>
+            </A2AOpenStoreProvider>
+          </ChatFindForceStoreProvider>
+        </ChatOpenStoreScopeProvider>
+      </ActivityTabContentContext>
     </div>
   );
 }
