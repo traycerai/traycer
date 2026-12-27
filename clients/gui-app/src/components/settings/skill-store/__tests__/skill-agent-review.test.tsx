@@ -816,7 +816,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
   });
 
-  it("opens a folderless chat with the (2 changes) prompt from a competing dialog's Merge with an agent", async () => {
+  it("opens a folderless chat with the (2 changes) prompt and the skill's card from a competing dialog's Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -839,11 +839,13 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
-      null,
+      attachment("Skills to review in Acme: review-rules (2 changes).", [
+        REVIEW_RULES,
+      ]),
     );
   });
 
-  it("opens a folderless chat with the merge prompt for a repository's update from Merge with an agent", async () => {
+  it("opens a folderless chat with the merge prompt and the skill's card for a repository's update from Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -868,7 +870,10 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "acme/skills updated imported-notes, which we edited. Merge its update into ours and show me the result before you save it.",
-      null,
+      attachment(
+        "Skills to review in Acme: imported-notes (update from acme/skills).",
+        [IMPORTED_NOTES],
+      ),
     );
   });
 
