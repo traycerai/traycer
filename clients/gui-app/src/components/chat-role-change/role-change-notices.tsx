@@ -2,12 +2,14 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { toast } from "sonner";
+import { createStore, useStore, type StoreApi } from "zustand";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { Sentence } from "@/components/chat-role-change/role-change-heading";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
@@ -157,7 +159,11 @@ function Shown(
   const id = useId();
   const over = useEffectEvent(onOver);
   const again = useEffectEvent(() => tryAgain?.());
+  const [offer] = useState(() => createStore<boolean>()(() => false));
   const offersAgain = tryAgain !== null;
+  useLayoutEffect(() => {
+    offer.setState(offersAgain);
+  }, [offer, offersAgain]);
   useEffect(() => {
     const show = notice.end.kind === "done" ? toast.success : toast.warning;
     show(<NoticeBody notice={notice} cause={cause} onOver={() => over()} />, {
@@ -165,11 +171,9 @@ function Shown(
       // The body counts the time itself.
       duration: Infinity,
       onDismiss: () => over(),
-      action: offersAgain
-        ? { label: "Try again", onClick: () => again() }
-        : undefined,
+      action: <TryAgain offer={offer} onPress={() => again()} />,
     });
-  }, [id, notice, cause, offersAgain]);
+  }, [id, notice, cause, offer]);
   useEffect(
     () => () => {
       toast.dismiss(id);
@@ -177,6 +181,22 @@ function Shown(
     [id],
   );
   return null;
+}
+
+/**
+ * Asks for itself whether it is offered: the toaster draws a changed notice only
+ * on a later timer, and a press before that would send nothing.
+ */
+function TryAgain(props: {
+  readonly offer: StoreApi<boolean>;
+  readonly onPress: () => void;
+}): ReactNode {
+  const isOffered = useStore(props.offer);
+  return isOffered ? (
+    <button type="button" data-button onClick={props.onPress}>
+      Try again
+    </button>
+  ) : null;
 }
 
 /** Drawn among the app's notices, so outside the task. */

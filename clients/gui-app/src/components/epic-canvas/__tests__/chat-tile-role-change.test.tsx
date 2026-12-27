@@ -1,6 +1,10 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { screen } from "@testing-library/react";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "@/components/chat/__tests__/animation-double";
 import { assistantRecord } from "./chat-tile-courier-reactions-fixtures";
 import { textBlock } from "./chat-tile-focused-jump-scene";
 import {
@@ -34,13 +38,18 @@ const ORDERS: ReadonlyArray<
   ["history", "list", "role"],
 ];
 
+let animations: AnimationDoubles | null = null;
+
 beforeEach(() => {
+  animations = installAnimationDouble();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   setLegendListScrollContainerScrollHeightOverride(700);
 });
 
 afterEach(() => {
+  animations?.restore();
+  animations = null;
   cleanUpQueueEditTileTest();
 });
 

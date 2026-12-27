@@ -25,6 +25,7 @@ import {
   type SupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
 import { refuseWhileOff } from "@/lib/chat-role-change/change-chat-role";
+import { holdRoleChangeWindow } from "@/lib/chat-role-change/role-change-windows";
 import { RoleChangeNotices } from "../role-change-notices";
 import {
   asBot,
@@ -750,13 +751,13 @@ describe("role change notices", () => {
     await expectNotice("Couldn't change notice-mover: it is busy.");
     expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
 
-    act(() => useEpicCanvasStore.getState().closeTabsForEpics([rig.epicId]));
-    releaseOpenEpicSession(rig.epicId);
+    act(() => {
+      useEpicCanvasStore.getState().closeTabsForEpics([rig.epicId]);
+      releaseOpenEpicSession(rig.epicId);
+    });
     expect(getOpenEpicRegistry().peek(rig.epicId)).toBeNull();
     expect(noticeText()).toContain("Couldn't change notice-mover: it is busy.");
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
-    );
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 
@@ -788,14 +789,13 @@ describe("role change notices", () => {
       thirdBot,
     ]);
 
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
-    );
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(noticeText()).toContain("Couldn't change notice-mover: it is busy.");
     expect(rig.host.changeRequests).toHaveLength(1);
   });
 
   it("keeps a changed-since-asked retry through one late list move, then removes it on the next move", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await openNotices(movingWorkerTask);
     const changing = startAsWorker(rig, mover);
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
@@ -820,19 +820,52 @@ describe("role change notices", () => {
 
     const lateListRow = asWorkerOf(mover, parent.chatId);
     applyTaskList(rig, [lateListRow, secondMover, parent, secondBot, thirdBot]);
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull(),
-    );
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
 
     const movedAgain = asWorkerOf(lateListRow, thirdBot.chatId);
     applyTaskList(rig, [movedAgain, secondMover, parent, secondBot, thirdBot]);
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
-    );
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(noticeText()).toContain(
       "Couldn't change notice-mover: it was changed somewhere else.",
     );
     expect(rig.host.changeRequests).toHaveLength(0);
+  });
+
+  it("removes Try again from a busy notice when a newer refusal replaces it", async () => {
+    const rig = await openNotices(movingWorkerTask);
+    const { changing } = await startAndWaitForChange(rig, mover);
+    await closeMigrationWindow();
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: mover.chatId,
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await changing;
+    await expectNotice("Couldn't change notice-mover: it is busy.");
+    expect(screen.getByRole("button", { name: "Try again" })).not.toBeNull();
+
+    const releaseWindow = holdRoleChangeWindow(rig.epicId);
+    try {
+      const chat = rig.chatRecord(mover.chatId);
+      if (chat === undefined) throw new Error("expected the mover in the task");
+      act(() => refuseWhileOff(rig.epicId, ROLE_CHANGE_HOST_ID, chat));
+
+      expect(noticeText()).toContain(
+        "Couldn't change notice-mover: it is busy.",
+      );
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    } finally {
+      releaseWindow();
+    }
   });
 
   it("does not show a result when the task closes before the change ends", async () => {
