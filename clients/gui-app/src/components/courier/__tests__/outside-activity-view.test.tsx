@@ -79,6 +79,7 @@ function group(input: {
     count: input.answered + input.unanswered,
     answered: input.answered,
     unanswered: input.unanswered,
+    resolved: 0,
     active: 0,
     failed: 0,
   };
@@ -238,6 +239,7 @@ describe("OutsideActivityView", () => {
       answered: 1,
       unanswered: 2,
       active: 0,
+      resolved: 0,
       failed: 1,
     };
     const activity = line([conversation]);

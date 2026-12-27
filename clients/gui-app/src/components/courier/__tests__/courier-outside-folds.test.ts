@@ -176,7 +176,8 @@ describe("outside activity intervals", () => {
     expect(
       segments.filter(
         (segment) =>
-          segment.kind === "tool" && segment.connectorPost !== undefined,
+          (segment.kind === "tool" || segment.kind === "text") &&
+          segment.connectorPost !== undefined,
       ),
     ).toHaveLength(2);
   });

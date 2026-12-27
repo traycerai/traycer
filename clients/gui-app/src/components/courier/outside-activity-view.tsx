@@ -17,6 +17,7 @@ import type {
 import { courierDayLabel } from "./courier-time-label";
 import {
   conversationDemand,
+  orderedConversations,
   type ActivityLine,
   type Conversation,
 } from "./outside-activity";
@@ -162,11 +163,18 @@ export function OutsideActivityView(props: {
   );
   const { filter, instanceId } = node;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-  if (line === null) return <ActivityGone />;
   // Keep an open thread in sight when its pending reply arrives.
-  const groups = line.conversations.filter(
-    (group) => filter === "all" || group[filter] > 0 || opened.has(group.id),
+  const groups = useMemo(
+    () =>
+      orderedConversations(
+        line?.conversations.filter(
+          (group) =>
+            filter === "all" || group[filter] > 0 || opened.has(group.id),
+        ) ?? [],
+      ),
+    [filter, line, opened],
   );
+  if (line === null) return <ActivityGone />;
   const severalPlaces = line.conversations.some(
     (group) => group.place !== line.conversations[0].place,
   );
