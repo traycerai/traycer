@@ -518,16 +518,24 @@ export function legacySetupCardEventsBodyDigest(
   return finishContentFingerprint(digest);
 }
 
+// Scoped to one synchronous fold unit. Nothing survives into the next lookup.
+type SliceSuffix = {
+  events?: readonly string[];
+  messages?: readonly string[];
+  text: string;
+};
+
 function rowBodyFingerprint(
   source: TranscriptRowSource,
   context: TranscriptRowContext,
   lookup: TranscriptRecordLookup<OpenMessage, OpenChatEvent>,
   blocksById: ReadonlyMap<string, OpenContentBlock>,
   memo: RecordFingerprintMemo | null,
+  suffix: SliceSuffix | undefined,
 ): TranscriptRowBody {
   const digest = startRowBodyFingerprint(context, memo);
   let byteLength = 0;
-  const absorbContribution = (value: string): void =>
+  let absorbContribution = (value: string): void =>
     pushRowBodyContribution(digest, value);
 
   const absorbRecord = (
@@ -646,9 +654,31 @@ function rowBodyFingerprint(
       // are shared by every slice of the turn, and billing each slice for all
       // of them would over-estimate a steered turn's height several times over.
       // The digest has no such additivity to protect - it only has to move.
+      // Each slice starts with its own context and blocks. Only the text
+      // subsequently fed to the fingerprint is common, including separators.
+      if (
+        suffix &&
+        suffix.events === source.decoratingEventIds &&
+        suffix.messages === source.messageIds
+      ) {
+        pushContentFingerprint(digest, suffix.text);
+        break;
+      }
+      const parts: string[] | undefined = suffix ? [] : undefined;
+      if (parts) {
+        absorbContribution = (value) => {
+          parts.push(CONTRIBUTION_SEPARATOR, value);
+        };
+      }
       absorbEvents(source.decoratingEventIds);
       absorbImageResolutions(source.messageIds);
       absorbAssistantFields(source.messageIds);
+      if (suffix && parts) {
+        suffix.events = source.decoratingEventIds;
+        suffix.messages = source.messageIds;
+        suffix.text = parts.join("");
+        pushContentFingerprint(digest, suffix.text);
+      }
       break;
     case "steer":
       // BOTH, summed: `rowRecordIds` serves the turn's records and the steered
@@ -712,7 +742,14 @@ export function transcriptRowBodies(
   return new Map(
     rows.map((row) => [
       row.rowId,
-      rowBodyFingerprint(row.source, row.context, lookup, blocks, memo),
+      rowBodyFingerprint(
+        row.source,
+        row.context,
+        lookup,
+        blocks,
+        memo,
+        undefined,
+      ),
     ]),
   );
 }
@@ -848,6 +885,7 @@ export function buildRowSkeleton(
       blocksById,
       previewText,
       memo,
+      undefined,
     ),
   );
 }
@@ -876,6 +914,11 @@ export function transcriptFoldUnitSkeleton(
   const lastSlice = ordered.findLast(
     (row) => row.descriptor.source.kind === "assistant-slice",
   );
+  const suffix =
+    ordered.find((row) => row.descriptor.source.kind === "assistant-slice") !==
+    lastSlice
+      ? { text: "" }
+      : undefined;
   return unit.rows.map((row) =>
     skeletonEntryOf(
       row.descriptor,
@@ -884,6 +927,7 @@ export function transcriptFoldUnitSkeleton(
       blocksById,
       previewText,
       memo,
+      suffix,
     ),
   );
 }
@@ -895,6 +939,7 @@ function skeletonEntryOf(
   blocksById: ReadonlyMap<string, OpenContentBlock>,
   previewText: TranscriptPreviewProjection,
   memo: RecordFingerprintMemo | null,
+  suffix: SliceSuffix | undefined,
 ): RowSkeletonEntry {
   const { source } = row;
   const human = isHumanUserRecord(source, lookup, blocksById);
@@ -908,6 +953,7 @@ function skeletonEntryOf(
     lookup,
     blocksById,
     memo,
+    suffix,
   );
   const usage = rowUsage(source, lookup, isLastOfTurn);
   const reaction =
