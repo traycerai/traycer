@@ -186,11 +186,22 @@ interface Walk {
   uncertain: boolean;
 }
 
+// A single indexed row can become several list rows. A post keeps the
+// same identity across that split and across Focused and Detailed.
+function postKey(row: ActivitySource, blockId: string): string {
+  const source = row.kind === "hydrated" ? row.model.id : row.entry?.rowId;
+  return JSON.stringify([source ?? row.key, blockId]);
+}
+
 function addPart(walk: Walk, part: OutsidePart): void {
   const day = courierLocalDay(part.at);
   if (!walk.current || day !== walk.day) {
-    if (walk.current)
-      walk.after = walk.current.parts[walk.current.parts.length - 1].row.key;
+    if (walk.current) {
+      const previous = walk.current.parts[walk.current.parts.length - 1];
+      walk.after = previous.post
+        ? postKey(previous.row, previous.post.blockId)
+        : previous.row.key;
+    }
     walk.current = {
       id: activityId(day, walk.after),
       day,
@@ -244,14 +255,19 @@ function cold(
   };
   if (fact.kind === "arrival")
     return { row, kind: "activity", actions: [{ ...part, arrival: fact }] };
-  const actions = fact.posts?.length
-    ? fact.posts.map((post) => ({
-        ...part,
-        at: post.at,
-        post,
-        answers: post.answers,
-      }))
-    : [{ ...part, answers: fact.target }];
+  if (!fact.posts?.length)
+    return {
+      row,
+      kind: "activity",
+      actions: [{ ...part, answers: fact.target }],
+    };
+  const actions = fact.posts.map((post, index) => ({
+    ...part,
+    row: index === 0 ? row : { ...row, key: postKey(row, post.blockId) },
+    at: post.at,
+    post,
+    answers: post.answers,
+  }));
   return { row, kind: "activity", actions };
 }
 

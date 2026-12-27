@@ -20,7 +20,10 @@ import {
   turn,
   type ContentBlock,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
-import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import {
+  event,
+  steer,
+} from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
 import {
   DISPLAY,
@@ -473,4 +476,44 @@ describe("focused streaming and outside activity projection", () => {
     );
     expect(driver.result.current.folded).toEqual(fresh.result.current.folded);
   });
+
+  it.each(["excluded", "local"])(
+    "rechecks a skippable helper send when the steer becomes %s",
+    (kind) => {
+      const starter = outsideRow(priya("ask", AT));
+      const second = outsideRow(priya("second", AT + 1));
+      const local = ownerRow("second", AT + 1);
+      const replacement: Message =
+        kind === "excluded"
+          ? { ...second, providerHistory: "excluded" }
+          : {
+              ...local,
+              message: { ...local.message, content: second.message.content },
+            };
+      const assistant = turn("tx", AT + 2, [
+        steer("second", AT + 2),
+        { ...reply("send", AT + 3, null), reading: "skippable" },
+      ]);
+      const initialProps: ProjectionHarnessInput = {
+        messages: [starter, second, assistant],
+        events: [
+          event("turn.started", "tx", "ask", AT + 2),
+          event("turn.completed", "tx", null, AT + 9),
+        ],
+        focused: false,
+        skeleton: [],
+        live: null,
+      };
+      const driver = renderHook(useProjection, { initialProps });
+      expect(driver.result.current.folded.targets.has("send")).toBe(true);
+      const changed = {
+        ...initialProps,
+        messages: [starter, replacement, assistant],
+      };
+      driver.rerender(changed);
+      expect(driver.result.current.folded.targets.has("send")).toBe(false);
+      const fresh = renderHook(useProjection, { initialProps: changed });
+      expect(driver.result.current.folded).toEqual(fresh.result.current.folded);
+    },
+  );
 });

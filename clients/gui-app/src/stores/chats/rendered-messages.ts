@@ -986,6 +986,7 @@ function nestedSteeredUsersSignature(
       [
         message.messageId,
         message.timestamp,
+        outsideInputSignature(message),
         extractPlainTextFromComposerJSONContent(message.message.content),
       ].join(":"),
     ];
@@ -3396,25 +3397,27 @@ function legacyRowAnchorFor(
   return contextByTurnKey.get(turnKey)?.legacyRowAnchorAt ?? null;
 }
 
-function firstInput(timing: TurnLifecycleTiming | null): string | null {
-  return timing?.first ?? null;
+function outsideInputSignature(record: OpenUserMessage | undefined): string {
+  if (record?.message.kind !== "external") return "";
+  return JSON.stringify([
+    record.messageId,
+    record.providerHistory === "excluded",
+    record.message.webhook?.test,
+    record.message.note?.kind,
+  ]);
 }
 
-function inputSignature(
-  first: string | null,
+function turnStarter(
+  timing: TurnLifecycleTiming | null,
   users: ReadonlyMap<string, OpenUserMessage>,
-): string {
-  if (!first) return "";
-  const record = users.get(first);
-  const message = record?.message;
-  if (
-    !message ||
-    message.kind !== "external" ||
-    message.webhook?.test ||
-    record.providerHistory === "excluded"
-  )
-    return "";
-  return JSON.stringify([first, message.note?.kind]);
+) {
+  const first = timing?.first ?? null;
+  return {
+    first,
+    signature: outsideInputSignature(
+      first === null ? undefined : users.get(first),
+    ),
+  };
 }
 
 function renderPersistedAssistantMessageTurn(
@@ -3467,6 +3470,10 @@ function renderPersistedAssistantMessageTurn(
     notificationOnlyAutonomousResume,
     acc.timestamp,
   );
+  const { first, signature } = turnStarter(
+    lifecycleTiming,
+    args.userMessagesById,
+  );
   const cacheKey = [
     acc.messageId,
     turnBlocksSignature(acc),
@@ -3475,7 +3482,7 @@ function renderPersistedAssistantMessageTurn(
     completionToken,
     String(retryTurnEnded),
     timing.cacheToken,
-    inputSignature(firstInput(lifecycleTiming), args.userMessagesById),
+    signature,
     runState ?? "none",
     String(timing.rowAnchorAt),
     String(timing.elapsedStartedAt),
@@ -3497,7 +3504,7 @@ function renderPersistedAssistantMessageTurn(
     return cached.models;
   }
   const models = renderAssistantTurnRows({
-    first: firstInput(lifecycleTiming),
+    first,
     acc,
     turnKey,
     checkpointView,
