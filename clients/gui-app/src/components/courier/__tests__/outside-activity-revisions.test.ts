@@ -30,7 +30,10 @@ import {
   foldOutsideActivity,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
-import { activityTabOrdinals } from "@/components/courier/outside-activity";
+import {
+  activityTabOrdinals,
+  previewConversations,
+} from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import type { OutsideTurnEvents } from "@/components/courier/outside-events";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -164,6 +167,116 @@ describe("incremental outside activity revisions", () => {
     expect([...confirmed.lines.keys()]).toEqual([...checking.lines.keys()]);
     expect(original.rows.map((row) => row.key)).toEqual(originalRows);
     expect(counts(original)).toEqual(originalCounts);
+  });
+});
+
+function discordArrival(id: string, at: number) {
+  const row = outsideRow({ ...priya(id, at), provider: "discord" });
+  if (row.message.kind !== "external")
+    throw new Error("expected external message");
+  return { ...row, message: { ...row.message, replyable: false } };
+}
+
+it("counts actual Discord deliveries without treating silent messages as unanswered", () => {
+  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) =>
+    discordArrival(id, DAY_ONE + i),
+  );
+  const at = DAY_ONE + 5;
+  const blocks = [
+    posted("sent-post", at, "sent"),
+    post("failed-post", at, "failed", {
+      status: "failed",
+      cause: "no_answer",
+      dismissed: false,
+    }),
+    post("checking-post", at, "checking", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    }),
+  ].map((block) => {
+    if (!block.connectorPost) throw new Error("expected connector post");
+    return {
+      ...block,
+      connectorPost: { ...block.connectorPost, provider: "discord" },
+    };
+  });
+  const input = inputFor([
+    ...messages,
+    turn("delivery", at, blocks),
+    outsideRow(priya("slack", at + 1)),
+  ]);
+  const [line] = foldOutsideActivity(input).lines.values();
+  expect(line).toMatchObject({
+    count: 5,
+    answered: 1,
+    unanswered: 1,
+    failed: 1,
+    active: 1,
+  });
+  const card = previewConversations(line).find(
+    ({ group }) => group.provider === "discord",
+  );
+  expect(card?.counts).toEqual([
+    "4 messages",
+    "1 answered",
+    "1 in progress",
+    "1 not sent",
+  ]);
+  expect(
+    line.conversations
+      .filter((group) => group.answered)
+      .map((group) => group.provider),
+  ).toEqual(["discord"]);
+});
+
+it("looks for a later post to a Discord message even when it cannot be replied to directly", () => {
+  const messages = [
+    discordArrival("incoming", DAY_ONE),
+    ownerRow("human", DAY_ONE + 1),
+    turn("later", DAY_ONE + 2, [
+      posted("post", DAY_ONE + 2, "incoming"),
+      reply("send", DAY_ONE + 3, null),
+    ]),
+  ];
+  const skeleton = rowSkeletonOf("chat", messages);
+  const input = {
+    skeleton,
+    rows: skeleton.map((entry, ordinal) => ({
+      kind: "placeholder" as const,
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: "index" as const,
+    })),
+    turnEvents: new Map(),
+    opened: new Set<string>(),
+  };
+  const project = createActivityProjection();
+  const [pending] = project(input).lines.values();
+  expect(pending).toMatchObject({
+    answered: 0,
+    unanswered: 0,
+    replySearchAfter: 0,
+  });
+  const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
+  if (!mixed) throw new Error("expected a mixed row");
+  const credited = project({
+    ...input,
+    activityReplies: {
+      get: (id) =>
+        id === mixed.rowId
+          ? {
+              bodyDigest: mixed.bodyDigest,
+              credits: [{ answers: "incoming", status: "posted" }],
+            }
+          : undefined,
+    },
+  });
+  expect(credited.lines.get(pending.id)).toMatchObject({
+    answered: 1,
+    unanswered: 0,
+    replySearchAfter: null,
   });
 });
 

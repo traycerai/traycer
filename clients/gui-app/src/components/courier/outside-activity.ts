@@ -188,6 +188,11 @@ function priority(group: Conversation): number {
   return group.active ? 1 : 2;
 }
 
+// A channel post can answer a message even when direct replies are unavailable.
+export function canHaveActivityReply(arrival: OutsideArrival): boolean {
+  return arrival.replyable || arrival.category === "message";
+}
+
 function countMessage(
   group: Conversation,
   arrival: OutsideArrival,
@@ -197,9 +202,13 @@ function countMessage(
   const answered = index.posted.has(messageId);
   const active = activity === "active" || index.checking.has(messageId);
   if (active) group.active += count;
-  if (!replyable) return;
   if (answered) group.answered += count;
-  else if (!active && activity === "ended" && !index.failed.has(messageId))
+  else if (
+    replyable &&
+    !active &&
+    activity === "ended" &&
+    !index.failed.has(messageId)
+  )
     group.unanswered += count;
 }
 

@@ -37,6 +37,7 @@ import {
 } from "./outside-fold-open";
 import {
   activityLine,
+  canHaveActivityReply,
   deliveries,
   previewConversations,
   recordDelivery,
@@ -244,7 +245,11 @@ function addPart(walk: Walk, part: OutsidePart): void {
     walk.day = day;
     walk.order.push(walk.current);
   }
-  if (part.arrival?.replyable && walk.current.replySearchAfter === null)
+  if (
+    walk.current.replySearchAfter === null &&
+    part.arrival &&
+    canHaveActivityReply(part.arrival)
+  )
     walk.current.replySearchAfter = part.row.ordinal;
   walk.current.parts.push(part);
   if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);

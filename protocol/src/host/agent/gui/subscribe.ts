@@ -9643,6 +9643,23 @@ const indexSuffixFields = {
   compactIndexSuffix: lazySchema(() => compactIndexSuffixSchema.optional()),
 };
 
+const openingRowsSchema = lazySchema(() =>
+  z
+    .array(chatTranscriptWindowSchema)
+    .min(1)
+    .max(MAX_OPENING_ROWS)
+    .refine(orderedOpeningRows)
+    .optional(),
+);
+const openOpeningRowsSchema = lazySchema(() =>
+  z
+    .array(openChatTranscriptWindowSchema)
+    .min(1)
+    .max(MAX_OPENING_ROWS)
+    .refine(orderedOpeningRows)
+    .optional(),
+);
+
 function validOpeningSuffix(snapshot: {
   readonly rowCount: number;
   readonly indexSuffix?: unknown;
@@ -9807,14 +9824,7 @@ export const chatWindowedSnapshotSchema = lazySchema(() =>
       ...environmentSecretsFieldsV170,
       ...focusedIndexFieldsV172,
       ...indexSuffixFields,
-      openingRows: lazySchema(() =>
-        z
-          .array(chatTranscriptWindowSchema)
-          .min(1)
-          .max(MAX_OPENING_ROWS)
-          .refine(orderedOpeningRows)
-          .optional(),
-      ),
+      openingRows: openingRowsSchema,
     })
     .refine(validOpeningSuffix),
 );
@@ -9891,14 +9901,7 @@ export const openChatWindowedSnapshotSchema = lazySchema(() =>
       ...environmentSecretsFieldsV170,
       ...focusedIndexFieldsV172,
       ...indexSuffixFields,
-      openingRows: lazySchema(() =>
-        z
-          .array(openChatTranscriptWindowSchema)
-          .min(1)
-          .max(MAX_OPENING_ROWS)
-          .refine(orderedOpeningRows)
-          .optional(),
-      ),
+      openingRows: openOpeningRowsSchema,
     })
     .refine(validOpeningSuffix),
 );
@@ -11113,14 +11116,7 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
           ...environmentSecretsFieldsV170,
           ...focusedIndexFieldsV172,
           ...indexSuffixFields,
-          openingRows: lazySchema(() =>
-            z
-              .array(openChatTranscriptWindowSchema)
-              .min(1)
-              .max(MAX_OPENING_ROWS)
-              .refine(orderedOpeningRows)
-              .optional(),
-          ),
+          openingRows: openOpeningRowsSchema,
         })
         .refine(validOpeningSuffix),
       turnState:
