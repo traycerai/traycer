@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
@@ -46,10 +46,10 @@ export function useCommentTargetStands(
   target: CommentWriteTarget | null,
 ): boolean {
   const sessionHandle = useMaybeOpenEpicHandle();
-  const handle =
-    target === null
-      ? null
-      : (sessionHandle ?? getOpenEpicRegistry().peek(target.epicId));
+  const registered = useActiveEpicHandle(
+    sessionHandle === null ? (target?.epicId ?? null) : null,
+  );
+  const handle = target === null ? null : (sessionHandle ?? registered);
   const artifactId = target?.artifactId ?? null;
   const subscribe = useCallback(
     (listener: () => void) => {

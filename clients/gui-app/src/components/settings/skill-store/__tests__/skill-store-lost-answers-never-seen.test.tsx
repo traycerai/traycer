@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -87,17 +87,70 @@ async function giveDeployNotes(
 }
 
 describe("a write the list can't show, though the store made it", () => {
-  it("Add says it may have been made, and not Added", async () => {
+  it("Add says it may have been made, and not Added, in a window that stays with Add off and asks for no new name", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "taken" })];
+    shell.onWrite = () => {
+      shell.skills = [
+        ...shell.skills,
+        listedSkill({ skillId: "deploy-notes" }),
+      ];
+      return answered({ outcome: "live", skillId: "deploy-notes" });
+    };
+    const { user, dialog } = await giveDeployNotes(shell);
+    const add = () => within(dialog).getByRole("button", { name: "Add" });
+
+    await toldAsUnknown(shell, "write", "Added", () => user.click(add()));
+
+    expect(screen.getByRole("dialog", { name: "Add skill" })).toBe(dialog);
+    // Why Add is off, without asking to rename a file that may be the one added.
+    expect(
+      await within(dialog).findByText("This name is in use."),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Rename it in the file/)).toBeNull();
+    expect(add().hasAttribute("disabled")).toBe(true);
+    expect(within(dialog).getAllByRole("alert").at(-1)?.textContent).toContain(
+      MAY_BE_MADE,
+    );
+
+    // Another file of a name in use was not added by this press.
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    dropFiles(dialog, [
+      makeFile("SKILL.md", encoder.encode(skillMarkdown("taken", "Other."))),
+    ]);
+    await shownSkill(dialog, "taken");
+
+    expect(
+      within(dialog).getByText("This name is in use. Rename it in the file."),
+    ).toBeTruthy();
+  });
+
+  it("Add leaves the keyboard on Cancel, Add being off after it, and Escape gives it back to Add skill", async () => {
     const shell = new SkillStoreShell();
     shell.onWrite = () => {
       shell.skills = [listedSkill({ skillId: "deploy-notes" })];
       return answered({ outcome: "live", skillId: "deploy-notes" });
     };
+    loseAnswersOnly(shell, "write");
+    const release = shell.hold("write");
     const { user, dialog } = await giveDeployNotes(shell);
+    act(() => within(dialog).getByRole("button", { name: "Add" }).focus());
+    await user.keyboard("{Enter}");
+    // A browser takes the keyboard off a button that is turned off; jsdom does not.
+    act(() => dialog.focus());
 
-    await toldAsUnknown(shell, "write", "Added", () =>
-      user.click(within(dialog).getByRole("button", { name: "Add" })),
-    );
+    release();
+
+    await saysNotKnown();
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Add skill" }),
+      );
+    });
   });
 
   it("Add as a pull request says it may have been made, and not that one opened", async () => {

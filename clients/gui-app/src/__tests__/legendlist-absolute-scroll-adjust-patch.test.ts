@@ -3273,7 +3273,7 @@ recheckReaderAnchor(ctx);`,
       expect(run.reports).toEqual([]);
     });
 
-    it(`${file} leaves an inset adjustment to the ordinary writer without a candidate`, () => {
+    it(`${file} adds the inset at the live offset when no reader candidate owns the view`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const body = [
         "readerAnchorCandidateSurvives",
@@ -3288,6 +3288,7 @@ recheckReaderAnchor(ctx);`,
         const scheduleReaderAnchorRecheck = vi.fn();
         const anchor = { generation: 1, candidates: [{ key }] };
         const state = {
+          props: { horizontal: false },
           didFinishInitialScroll: true,
           indexByKey: new Map([["row", 0]]),
           scroll: 400,
@@ -3309,7 +3310,11 @@ recheckReaderAnchor(ctx);`,
         return { requestAdjust, scheduleReaderAnchorRecheck };
       };
       const absent = run("absent");
-      expect(absent.requestAdjust).toHaveBeenCalledWith(expect.anything(), 50);
+      expect(absent.requestAdjust).toHaveBeenCalledWith(
+        expect.anything(),
+        50,
+        true,
+      );
       expect(absent.scheduleReaderAnchorRecheck).not.toHaveBeenCalled();
       const present = run("row");
       expect(present.requestAdjust).not.toHaveBeenCalled();
@@ -7012,6 +7017,119 @@ recheckReaderAnchor(ctx);`,
       ]);
       expect(state.measurementsAwaitingData).toBeUndefined();
       expect(state.applyingMeasurementsAwaitingData).toBeUndefined();
+    });
+
+    it.each([
+      { name: "at the end", override: {}, offset: 5703, immediate: true },
+      {
+        name: "above the end before the scroll report",
+        override: {},
+        offset: 5670,
+        immediate: false,
+      },
+      {
+        name: "with a finger down",
+        override: { touchScroll: { touching: true } },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "during momentum",
+        override: { touchScroll: { momentum: true } },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "at the end with a shrink held under a finger",
+        override: { touchScroll: { touching: true }, totalSize: 6111 },
+        pending: -360,
+        offset: 5703,
+        immediate: true,
+      },
+      {
+        name: "at the end with a shrink held through momentum",
+        override: { touchScroll: { momentum: true }, totalSize: 6111 },
+        pending: -360,
+        offset: 5703,
+        immediate: true,
+      },
+      {
+        name: "during a pan away from the end with a held shrink",
+        override: { touchScroll: { touching: true }, totalSize: 6111 },
+        pending: -360,
+        offset: 5600,
+        immediate: false,
+      },
+      {
+        name: "when the held shrink already covers the measurement",
+        override: { touchScroll: { touching: true }, totalSize: 6143 },
+        pending: -360,
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "with a reader anchor awaiting its row",
+        override: { readerAnchorCommitted: {} },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "during a scroll command",
+        override: { scrollingTo: {} },
+        offset: 5703,
+        immediate: false,
+      },
+      {
+        name: "without a clamp",
+        override: { totalSize: 6503 },
+        offset: 5703,
+        immediate: false,
+      },
+    ])(`${file} schedules a locked measurement $name`, (scenario) => {
+      const { override, offset, immediate } = scenario;
+      const pending = "pending" in scenario ? scenario.pending : 0;
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const frame = vi.fn();
+      const layout = vi.fn();
+      const lock = { id: "question" };
+      const ctx = {
+        state: {
+          props: {},
+          scroll: 5703,
+          scrollLength: 800,
+          totalSize: 6471,
+          mvcpAnchorLock: lock,
+          scheduledWork: { has: () => false, frame },
+          ...override,
+        },
+      };
+      const run: unknown = runInNewContext(
+        `${sliceFunction(source, "readerAnchorHasOtherOwner")}
+        ${sliceFunction(source, "runOrScheduleMVCPRecalculate")}
+        runOrScheduleMVCPRecalculate`,
+        {
+          EDGE_POSITION_EPSILON: 1,
+          getReaderAnchor: () => undefined,
+          peek$: (_ctx: unknown, key: string) =>
+            key === "scrollAdjustPending" ? pending : key === "isAtEnd",
+          hasActiveInitialScroll: () => false,
+          getContentSize: () => ctx.state.totalSize,
+          getReaderAnchorScroller: () => ({
+            clientHeight: 800,
+            scrollHeight: 6503,
+            scrollTop: offset,
+          }),
+          calculateItemsInView: layout,
+          getDeferredSizePassBaseline: () => 0,
+        },
+      );
+      if (typeof run !== "function") throw new Error("no recalculation");
+      Reflect.apply(run, undefined, [ctx]);
+      expect(ctx.state.mvcpAnchorLock).toBe(immediate ? undefined : lock);
+      expect(layout.mock.calls).toEqual(
+        immediate ? [[ctx, { doMVCP: true }]] : [],
+      );
+      expect(frame).toHaveBeenCalledTimes(immediate ? 0 : 1);
     });
 
     it.each([true, false])(

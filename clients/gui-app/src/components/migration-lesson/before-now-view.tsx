@@ -2,6 +2,9 @@ import { useId, type ReactNode } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
+  countChats,
+  countsByKind,
+  firstCounted,
   nowCounts,
   type BeforeNowChat,
   type BeforeNowPair,
@@ -41,9 +44,20 @@ export function BeforeNowView(props: {
   readonly onStateChange: (state: BeforeNowState) => void;
   /** What stands at the end of the heading of Now. */
   readonly nowSlot: ReactNode;
+  /** Whether every chat is there, so that they can be counted. */
+  readonly showsNumbers: boolean;
+  /** How many archived chats each side leaves out. */
+  readonly archived: { readonly before: number; readonly now: number } | null;
+  /** What stands under the name of a chat not known yet, on the right. */
+  readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
 }): ReactNode {
-  const list = listActions(props.pairs, props.state, props.onStateChange);
-  const chatCount = props.pairs.reduce((n, pair) => n + pair.before.length, 0);
+  const { archived, showsNumbers } = props;
+  const list: List = {
+    ...listActions(props.pairs, props.state, props.onStateChange),
+    notKnownLine: props.notKnownLine,
+    showsNumbers,
+  };
+  const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
     <div className="@container flex min-h-40 flex-1 flex-col overflow-y-auto overscroll-contain">
       <p role="status" className="sr-only">
@@ -58,8 +72,14 @@ export function BeforeNowView(props: {
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
         />
         <div className="relative grid shrink-0 grid-cols-2 border-b border-border/60">
-          <Heading title="Before" count={countOf(chatCount, "chat")} />
-          <Heading title="Now" count={nowCounts(props.pairs)}>
+          <Heading
+            title="Before"
+            count={showsNumbers ? countOf(chatCount, "chat") : null}
+          />
+          <Heading
+            title="Now"
+            count={showsNumbers ? nowCounts(props.pairs) : null}
+          >
             <div className="min-w-0 text-muted-foreground @2xl:ml-auto">
               {props.nowSlot}
             </div>
@@ -86,22 +106,35 @@ export function BeforeNowView(props: {
               </div>
             </div>
           ))}
+          {showsNumbers &&
+          archived !== null &&
+          archived.before + archived.now > 0 ? (
+            <div className="grid grid-cols-[50cqw_minmax(0,1fr)] border-border/60 not-first:border-t">
+              <ArchivedLine count={archived.before} />
+              <ArchivedLine count={archived.now} />
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
   );
 }
 
-interface List extends BeforeNowState {
+interface ListActions extends BeforeNowState {
   readonly press: (chatId: string, from: BeforeNowSide) => void;
   readonly toggle: (topId: string) => void;
+}
+
+interface List extends ListActions {
+  readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly showsNumbers: boolean;
 }
 
 function listActions(
   pairs: readonly BeforeNowPair[],
   state: BeforeNowState,
   onStateChange: (state: BeforeNowState) => void,
-): List {
+): ListActions {
   const { lit, open } = state;
   return {
     lit,
@@ -127,8 +160,12 @@ function listActions(
   };
 }
 
-/** What a chat is now, in words: a row says it only with its mark and place. */
-function roleNow(chat: BeforeNowChat, top: BeforeNowChat): string {
+/**
+ * What a chat is now, in words: a row says it only with its mark and place.
+ * `null` for a chat not known yet, whose row says so itself.
+ */
+function roleNow(chat: BeforeNowChat, top: BeforeNowChat): string | null {
+  if (chat.kind === "not-known") return null;
   if (chat.id === top.id) return `a ${chat.kind}`;
   return chat.kind === "thread"
     ? `a thread of ${top.name}`
@@ -144,7 +181,11 @@ function changeOf(
     const chat = [top, ...[...threads, ...workers].map((row) => row.chat)].find(
       ({ id }) => id === chatId,
     );
-    if (chat !== undefined) return `${chat.name} is now ${roleNow(chat, top)}.`;
+    if (chat === undefined) continue;
+    const role = roleNow(chat, top);
+    return role === null
+      ? `${chat.name} is not updated yet.`
+      : `${chat.name} is now ${role}.`;
   }
   return null;
 }
@@ -180,11 +221,17 @@ function ChatRow(props: {
       className={cn(
         ROW,
         props.className,
+        chat.isArchived && "opacity-50 grayscale",
         lit && "bg-info/14 text-foreground hover:bg-info/14",
       )}
     >
       {props.children}
-      <TruncatedTextWithTooltip text={chat.name} className="truncate" />
+      <span className="flex min-w-0 flex-col">
+        <TruncatedTextWithTooltip text={chat.name} className="truncate" />
+        {side === "now" && chat.kind === "not-known"
+          ? list.notKnownLine?.(chat)
+          : null}
+      </span>
       {props.description === null ? null : (
         <span id={descriptionId} hidden>
           {props.description}
@@ -255,6 +302,13 @@ function ChatMark(props: { readonly chat: BeforeNowChat }): ReactNode {
       return <ThreadMark className="size-3.5" />;
     case "worker":
       return <WorkerMark className="size-3.5" />;
+    case "not-known":
+      return (
+        <span
+          aria-hidden
+          className="size-6 shrink-0 rounded-md bg-foreground/15"
+        />
+      );
   }
 }
 
@@ -269,9 +323,6 @@ function GroupRows(props: {
   const { list } = props;
   const { top, threads, workers } = props.group;
   const open = list.open.has(top.id);
-  const workerCount = workers.filter(
-    ({ chat }) => chat.kind === "worker",
-  ).length;
   return (
     <>
       <ChatRow
@@ -279,7 +330,10 @@ function GroupRows(props: {
         side="now"
         list={list}
         description={roleNow(top, top)}
-        className={cn(TOP_ROW, "font-medium")}
+        className={cn(
+          TOP_ROW,
+          top.kind === "not-known" ? "text-muted-foreground" : "font-medium",
+        )}
         paddingLeft="0.5rem"
       >
         <ChatMark chat={top} />
@@ -320,7 +374,11 @@ function GroupRows(props: {
             )}
           />
           <WorkerMark className="size-3.5" />
-          <span className="truncate">{countOf(workerCount, "worker")}</span>
+          <span className="truncate">
+            {list.showsNumbers
+              ? countsByKind(workers.map(({ chat }) => chat))
+              : "Workers"}
+          </span>
         </button>
       ) : null}
       {open
@@ -377,11 +435,12 @@ function Elbow(props: {
 function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
   const { before, movedUnder } = props.pair;
   if (movedUnder === null) return null;
+  const isThread = firstCounted(before)?.kind === "thread";
   return (
     <p className={cn("flex items-center px-2 text-muted-foreground", TOP_ROW)}>
       <TruncatedTextWithTooltip
         text={
-          before[0].chat.kind === "thread"
+          isThread
             ? `A thread of ${movedUnder.name} now`
             : `Works for ${movedUnder.name} now`
         }
@@ -391,9 +450,23 @@ function MovedLine(props: { readonly pair: BeforeNowPair }): ReactNode {
   );
 }
 
+/** The archived chats one side leaves out, at its end. */
+function ArchivedLine(props: { readonly count: number }): ReactNode {
+  return (
+    <p
+      className={cn(
+        "flex items-center px-3 text-muted-foreground @2xl:px-5",
+        TOP_ROW,
+      )}
+    >
+      {props.count === 0 ? null : `${String(props.count)} archived`}
+    </p>
+  );
+}
+
 function Heading(props: {
   readonly title: string;
-  readonly count: string;
+  readonly count: string | null;
   readonly children?: ReactNode;
 }): ReactNode {
   return (

@@ -20,6 +20,8 @@ function chat(
     kind,
     isUnder: wasUnder,
     threadOf: null,
+    isNew: false,
+    isArchived: false,
   };
 }
 

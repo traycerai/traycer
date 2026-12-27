@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -14,7 +20,6 @@ import {
   NEW_FROM_AGENTS,
   NO_NEW_ARRIVE,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   followedSkill,
   isSpinning,
   moreFor,
@@ -294,6 +299,28 @@ describe("SO10 and SO11: what each source says", () => {
       expect(await tooltipOf(badge)).toBe(why);
     },
   );
+
+  it("says why some skills were skipped on a press alone, as a finger has no hover", async () => {
+    const why = "SKILL.md has no name.";
+    await openSources(
+      shellWith([
+        {
+          ...writableRepository(),
+          failure: { kind: "skill_unreadable", message: why },
+        },
+      ]),
+      "admin",
+    );
+    const mark = within(sourceRow(HANDLE)).getByRole("button", {
+      name: "Some skills skipped",
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    // The press and nothing before it: no pointer over it, no focus on it.
+    fireEvent.click(mark);
+
+    expect((await screen.findByRole("tooltip")).textContent).toBe(why);
+  });
 });
 
 describe("SO5: Check now", () => {
@@ -390,54 +417,34 @@ describe("SO5: Check now", () => {
     expect(await findListRow("came")).toBeTruthy();
   });
 
-  it.each([
-    {
-      failure: "GitHub is limiting requests",
-      arrange: (shell: SkillStoreShell) => {
-        shell.onRepositoryCheck = () => {
-          const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
-          shell.repositories = [{ ...writableRepository(), failure }];
-          return answered({
-            added: 0,
-            updated: 0,
-            removed: 0,
-            waiting: 0,
-            failures: [failure],
-          });
-        };
-      },
-      cause: GITHUB_LIMITS,
-      mark: "Couldn't check",
-    },
-    {
-      failure: "Traycer does not answer",
-      arrange: (shell: SkillStoreShell) => {
-        shell.failing.set("repository/check", { kind: "no_response" });
-      },
-      cause: UNREACHABLE,
-      mark: null,
-    },
-  ])(
-    "says what went wrong, and not what came, when $failure",
-    async ({ arrange, cause, mark }) => {
-      const shell = shellWith([writableRepository()]);
-      arrange(shell);
-      await openSources(shell, "admin");
-      const user = userEvent.setup();
-
-      await pickMore(user, HANDLE, "Check now");
-
-      const notice = await findNotice("Couldn't check acme/skills.");
-      expect(within(notice).getByText(cause)).toBeTruthy();
-      await waitFor(() => {
-        expect(said(HANDLE)).toBe("");
-        expect(
-          within(sourceRow(HANDLE)).queryByText("Couldn't check") === null,
-        ).toBe(mark === null);
+  it("says what went wrong, and not what came, when GitHub is limiting requests", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => {
+      const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
+      shell.repositories = [{ ...writableRepository(), failure }];
+      return answered({
+        added: 0,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [failure],
       });
-      expect(noticeIsShown("Nothing new")).toBe(false);
-    },
-  );
+    };
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await pickMore(user, HANDLE, "Check now");
+
+    const notice = await findNotice("Couldn't check acme/skills.");
+    expect(within(notice).getByText(GITHUB_LIMITS)).toBeTruthy();
+    await waitFor(() => {
+      expect(said(HANDLE)).toBe("");
+      expect(
+        within(sourceRow(HANDLE)).getByText("Couldn't check"),
+      ).toBeTruthy();
+    });
+    expect(noticeIsShown("Nothing new")).toBe(false);
+  });
 
   it("keeps the keyboard on the row's menu button while a check runs and after", async () => {
     const shell = shellWith([writableRepository()]);

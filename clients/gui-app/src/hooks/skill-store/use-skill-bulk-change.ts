@@ -31,7 +31,7 @@ import {
   skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
 import {
-  notSavedWords,
+  restWords,
   sendEachSkillWrite,
   type SentEach,
 } from "./send-each-skill-write";
@@ -55,6 +55,8 @@ export type SkillBulkChange =
       readonly kind: "delete";
       /** Where the skills are listed, for the notice. */
       readonly where: string;
+      /** Whether an admin is only asked, for `all` of them, for `some` in whole or in part, or for `none`. */
+      readonly asksAdmin: "all" | "some" | "none";
       readonly skills: readonly ChangeableSkill[];
     }
   | {
@@ -109,7 +111,7 @@ export function useSkillBulkChange(environmentId: string): SkillBulkWrite {
       }
       if (done.length > 0) {
         toast.info(
-          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or ${notSavedWords(changed)}.`,
+          `${doneWords(change, changed)} ${restSentence(change, changed, total - done.length)}`,
         );
         return;
       }
@@ -291,6 +293,40 @@ function onlyIn(where: string, onlyHere: number, gone: number): string {
   return onlyHere === gone
     ? ` in ${where}`
     : `, ${String(onlyHere)} of them only in ${where}`;
+}
+
+/** Of the `count` that are not known to be done. */
+function restSentence(
+  change: SkillBulkChange,
+  changed: SkillsChanged,
+  count: number,
+): string {
+  const may = restWords(changed, askedWords(change));
+  if (may === null)
+    return `${String(count)} changed meanwhile or couldn't be saved.`;
+  if (change.kind !== "delete" || change.asksAdmin === "none")
+    return `${String(count)} ${may}.`;
+  const what = change.asksAdmin === "all" ? "request" : "change";
+  return count === 1
+    ? `The other ${what} ${may}.`
+    : `The other ${String(count)} ${what}s ${may}.`;
+}
+
+/** By whether an admin was only asked: a request is sent, and of some of each only that the change may be made is true. */
+const DELETION_MAY_BE = { all: "sent", some: "made", none: "deleted" } as const;
+
+/** What a lost answer may have done, of one skill: "may have been turned off". */
+function askedWords(change: SkillBulkChange): string {
+  switch (change.kind) {
+    case "set_mode":
+      return `set to ${skillModeLabel(change.setting)}`;
+    case "delete":
+      return DELETION_MAY_BE[change.asksAdmin];
+    case "restore":
+      return "restored";
+    case "turn":
+      return `turned ${change.on ? "on" : "off"}`;
+  }
 }
 
 function failureWords(change: SkillBulkChange): string {

@@ -461,26 +461,28 @@ export function SkillDialogFrame(props: {
             focusPanelRatherThanAppliesTo(event);
         }}
       >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-2 py-3 ps-5 pe-3">
-          <div className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 sm:basis-0">
-            <DialogTitle className="max-w-full min-w-0 truncate">
-              {props.name}
-            </DialogTitle>
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-5 pe-3">
+          <DialogTitle className="min-w-0 flex-1 truncate">
+            {props.name}
+          </DialogTitle>
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="Close"
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+          <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2.5 gap-y-1 empty:hidden">
             {props.appliesTo}
             <SkillMarksView marks={props.marks} />
-          </div>
-          <div className="ms-auto flex shrink-0 items-center gap-1.5">
-            {props.controls}
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="muted"
-                size="icon-sm"
-                aria-label="Close"
-              >
-                <XIcon />
-              </Button>
-            </DialogClose>
+            {props.controls === null ? null : (
+              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                {props.controls}
+              </div>
+            )}
           </div>
         </div>
         {/* Several can be open at once, and the text under them keeps its room. */}
@@ -549,10 +551,11 @@ function SkillMarkChip(props: SkillMark): ReactNode {
     >
       {/* A tab stop, so a tooltip shows on keyboard focus too. */}
       <Badge
-        variant="muted"
+        variant={props.warns ? "warning" : "muted"}
         wrap
         tabIndex={props.tooltip === null ? undefined : 0}
       >
+        {props.mark === null ? null : <SkillValueMark mark={props.mark} />}
         {props.label}
       </Badge>
     </TooltipWrapper>
@@ -628,7 +631,7 @@ function SkillDialogStrip(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-5 pe-3">
+    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 px-5 py-1.5">
       <p className="min-w-0 flex-1 wrap-anywhere">{props.children}</p>
       {props.action}
     </div>

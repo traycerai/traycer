@@ -14,6 +14,7 @@ import type {
   EpicIndexSummarizeSubtreesResponse,
 } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
@@ -172,7 +173,7 @@ export function useEpicIndexSelectionSummary(args: {
   const dialogId = useId();
   const queryClient = useQueryClient();
   const confirmation = useEpicIndexConfirmation(session);
-  const hostId = client?.getActiveHostId() ?? null;
+  const hostId = useRequesterHostId(client);
   const [pass, setPass] = useState(() =>
     startPass({
       selection,

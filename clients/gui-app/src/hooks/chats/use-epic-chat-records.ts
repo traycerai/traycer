@@ -111,6 +111,7 @@ interface ListDispatch {
   // Where the chats wanted by id stood: see `rowsBesideList`.
   readonly wantSeq: number;
   readonly refsViewerGeneration: number;
+  readonly statusCycle: number;
   readonly generation: string;
   // The generation without its gaps: what a pending snapshot must match.
   readonly source: string;
@@ -278,6 +279,8 @@ interface ChatRecordListAnswer {
   readonly refsIssuedAtSeq: number | null;
   /** What tells which held rows this answer may end. `null` with no session. */
   readonly listRequest: ListRequestMark | null;
+  /** The task's `statusCycle` the list was asked under. `null` with no session. */
+  readonly statusCycleAtDispatch: number | null;
   /** Whether the rows state `publicId`: the list was asked at its minor or above. */
   readonly publicIdStated: boolean;
   /** The viewer the request was asked for; the store drops the rows for anyone else. */
@@ -611,6 +614,7 @@ export function useEpicSyncChatRecords(
         refsSeq: state.chatRecordRefs.seq,
         wantSeq: chatWantSeq(handle),
         refsViewerGeneration: state.chatRecordRefs.viewerGeneration,
+        statusCycle: state.statusCycle,
         generation,
         source: readSource(),
         version,
@@ -652,6 +656,7 @@ export function useEpicSyncChatRecords(
           context === null ? null : context.snapshotIncompleteSeq,
         refsIssuedAtSeq: context === null ? null : context.refsSeq,
         listRequest: context,
+        statusCycleAtDispatch: context === null ? null : context.statusCycle,
         refsViewerGenerationAtDispatch:
           context === null ? null : context.refsViewerGeneration,
         publicIdStated: listStatesPublicIds(version),
@@ -803,6 +808,9 @@ export function useEpicSyncChatRecords(
         answer.refsViewerGenerationAtDispatch,
         answer.snapshotFacts,
       );
+      if (answer.statusCycleAtDispatch !== null) {
+        state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
+      }
       store.getState().markChatRecordListAuthoritative();
       noteChatListAnswered(
         handle,

@@ -154,8 +154,10 @@ export function WebhookCardAnswers(props: {
   );
 }
 
-/** The add on its way, whoever started it. */
-export function WebhookAdding(): ReactNode {
+/** What the card waits for, where nobody can press anything. */
+export function WebhookPending(props: {
+  readonly label: "Preparing" | "Adding";
+}): ReactNode {
   return (
     <WebhookCardAnswers>
       <Button type="button" variant="outline" size="default-touch" disabled>
@@ -165,7 +167,7 @@ export function WebhookAdding(): ReactNode {
           variant={undefined}
           tone="inherit"
         />
-        Adding
+        {props.label}
       </Button>
     </WebhookCardAnswers>
   );

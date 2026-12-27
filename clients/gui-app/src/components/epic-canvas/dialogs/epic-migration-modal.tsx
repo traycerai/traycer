@@ -1,14 +1,13 @@
-import { use, useEffect, useRef, useState, type ReactNode } from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import { useOverlayFocusReturn } from "@/components/ui/overlay-focus-return";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
-import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { MigrationLessonContent } from "@/components/migration-lesson/migration-lesson-window";
+import { useMigrationLessonWindow } from "@/components/migration-lesson/use-migration-lesson-window";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { WAITING_FOR_CONNECTION } from "@/lib/connection-copy";
 import { ownValue } from "@/lib/own-value";
@@ -23,9 +22,8 @@ import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-re
 import { LANDING_ROUTE } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
-import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { WAITING_FOR_REMOVAL } from "../migration-wait-copy";
-import { useInertEpicShell } from "./use-inert-epic-shell";
+import { TaskWindowFrame } from "./task-window-frame";
 
 const TITLE_RUNNING = "Migrating your task";
 const TITLE_ERROR = "Migration didn't finish";
@@ -70,53 +68,61 @@ const STEP_ORDER: ReadonlyArray<StepDefinition> = [
   { key: "finalize", label: "Finalize" },
 ];
 
-/**
- * Per-epic migration progress modal. Mounted inside an `EpicSessionProvider`
- * so it reads the per-tab open-epic store directly - multi-tab concurrency
- * is satisfied by the provider scoping, no global registry needed.
- *
- * Lifecycle is driven by `epic.subscribe@1.0` migration frames:
- *
- *   - `migration.status === "idle"`      → render nothing.
- *   - `migration.status === "running"`   → in-pane blocking modal, step
- *     indicator + determinate bar on the active Upload step.
- *   - `migration.status === "error"`     → same in-pane shell, error copy +
- *     Retry / Close buttons. No Retry for a task that is too large.
- *   - `migration.status === "not-allowed"` → same shell, viewer copy + a single
- *     Close-tab button (no Retry: this caller can never perform the migration).
- */
 export interface EpicMigrationModalProps {
   readonly tabId: string;
 }
 
+/**
+ * Everything the migration shows over a task, in one window: the wait, and the
+ * lesson once the task is ready. Mounted inside an `EpicSessionProvider` so it
+ * reads the per-tab open-epic store directly - multi-tab concurrency is
+ * satisfied by the provider scoping, no global registry needed.
+ */
 export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
-  const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
-  // Migration frames open and close this, never a trigger, and a Radix dialog
-  // gives focus back only to its trigger.
-  const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(surfaceRef, undefined);
+  const waits = useEpicMigrationState().status !== "idle";
+  const lesson = useMigrationLessonWindow(waits);
+  if (lesson !== null) {
+    return (
+      <TaskWindowFrame
+        tabId={props.tabId}
+        open
+        onEscape={lesson.dismiss}
+        data-layout="banded"
+        className="group/dialog-content h-184 max-h-[calc(100%-2rem)] w-[min(66rem,calc(100%-2rem))] overflow-x-hidden overflow-y-auto bg-popover text-ui-sm text-popover-foreground"
+      >
+        <MigrationLessonContent lesson={lesson} />
+      </TaskWindowFrame>
+    );
+  }
+  return (
+    <TaskWindowFrame
+      tabId={props.tabId}
+      open={waits}
+      onEscape={null}
+      aria-describedby={undefined}
+      className="w-[min(90vw,28rem)] gap-4 bg-background p-6 text-foreground"
+    >
+      <MigrationWait tabId={props.tabId} />
+    </TaskWindowFrame>
+  );
+}
+
+/**
+ * The wait. Its lifecycle is driven by `epic.subscribe@1.0` migration frames:
+ *
+ *   - `migration.status === "running"`   → step indicator + determinate bar on
+ *     the active Upload step.
+ *   - `migration.status === "error"`     → error copy + Retry / Close buttons.
+ *     No Retry for a task that is too large.
+ *   - `migration.status === "not-allowed"` → viewer copy + a single Close-tab
+ *     button (no Retry: this caller can never perform the migration).
+ */
+function MigrationWait(props: EpicMigrationModalProps): ReactNode {
   const migration = useEpicMigrationState();
   const retryMigration = useEpicRetryMigration();
   const sessionHostId = useEpicSessionHostId();
   const session = use(EpicSessionPresentationContext);
   const navigate = useNavigate();
-  const modalRootRef = useRef<HTMLDivElement | null>(null);
-  const blocking = migration.status !== "idle";
-  useInertEpicShell(modalRootRef, blocking);
-  // The containment above is LOCAL - it inerts this epic's shell and nothing
-  // else, which is what keeps the rest of the app usable behind a per-tab
-  // migration. Document-level recognizers cannot see it, so this says out loud
-  // what the `inert` attribute only says to one subtree: a surface the user is
-  // required to address is up, and a gesture aimed past it is not theirs to
-  // answer. Mounting the primitive with `modal={false}` is what makes this
-  // necessary - the barrier every ordinary dialog raises is never raised here.
-  useBlockingLayerClaim(blocking);
-
-  if (migration.status === "idle") {
-    return null;
-  }
-
-  const isRunning = migration.status === "running";
 
   const handleClose = (): void => {
     // Navigate FIRST, then hide the tab from the strip. If we closed the tab
@@ -128,75 +134,31 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
     useEpicCanvasStore.getState().closeTab(props.tabId);
   };
 
-  let body: ReactNode;
   if (migration.status === "running") {
-    body = <RunningBody migration={migration} onClose={handleClose} />;
-  } else if (migration.status === "not-allowed") {
-    body = <NotAllowedBody onClose={handleClose} />;
-  } else {
-    const handleRetry = (): void => {
-      // A failed session has ended its connections: only a new one can go on.
-      if (session?.kind === "failed") {
-        session.retry();
-        return;
-      }
-      if (sessionHostId !== null) redialHostForRetry(sessionHostId);
-      retryMigration();
-    };
-    const failureCode = migration.failureCode ?? "";
-    const finalMessage = ownValue(FINAL_FAILURE_MESSAGES, failureCode);
-    body = (
-      <ErrorBody
-        message={
-          finalMessage ?? ownValue(FAILURE_MESSAGES, failureCode) ?? BODY_ERROR
-        }
-        onRetry={finalMessage === undefined ? handleRetry : null}
-        onClose={handleClose}
-      />
-    );
+    return <RunningBody migration={migration} onClose={handleClose} />;
   }
-
+  if (migration.status === "not-allowed") {
+    return <NotAllowedBody onClose={handleClose} />;
+  }
+  const handleRetry = (): void => {
+    // A failed session has ended its connections: only a new one can go on.
+    if (session?.kind === "failed") {
+      session.retry();
+      return;
+    }
+    if (sessionHostId !== null) redialHostForRetry(sessionHostId);
+    retryMigration();
+  };
+  const failureCode = migration.failureCode ?? "";
+  const finalMessage = ownValue(FINAL_FAILURE_MESSAGES, failureCode);
   return (
-    <DialogPrimitive.Root open modal={false}>
-      <div
-        ref={modalRootRef}
-        data-testid="epic-migration-layer"
-        className="absolute inset-0 isolate z-40"
-      >
-        <div
-          data-slot="dialog-overlay"
-          data-testid="epic-migration-overlay"
-          // Inside the epic surface, below the title band: the window's
-          // overlay inset (`window-chrome.css`) would leave its top uncovered.
-          // The joined tab is this surface's own, so it takes the dim too.
-          data-overlay-scope="surface"
-          // Open while mounted: its fade-in plays, as the tab's dim does.
-          data-state="open"
-          className="absolute inset-0 bg-black/40 transition-opacity duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0"
-        >
-          <BackdropDimSource strength="40" />
-        </div>
-        <DialogPrimitive.Content
-          ref={focusReturnRef}
-          data-slot="dialog-content"
-          data-testid="epic-migration-modal"
-          aria-describedby={undefined}
-          onEscapeKeyDown={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onPointerDownOutside={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onInteractOutside={(event) => {
-            if (isRunning) event.preventDefault();
-          }}
-          onCloseAutoFocus={returnFocusOnClose}
-          className="absolute top-1/2 left-1/2 z-10 flex w-[min(90vw,28rem)] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-xl bg-background p-6 text-foreground ring-1 ring-foreground/10 shadow-2xl outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
-        >
-          {body}
-        </DialogPrimitive.Content>
-      </div>
-    </DialogPrimitive.Root>
+    <ErrorBody
+      message={
+        finalMessage ?? ownValue(FAILURE_MESSAGES, failureCode) ?? BODY_ERROR
+      }
+      onRetry={finalMessage === undefined ? handleRetry : null}
+      onClose={handleClose}
+    />
   );
 }
 
@@ -229,6 +191,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
       <p className="text-sm text-muted-foreground">{line}</p>
+      {/* muted-fill-ok: weak tint delimited by its own border-border/60 */}
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {STEP_ORDER.map((step) => (
           <StepRow

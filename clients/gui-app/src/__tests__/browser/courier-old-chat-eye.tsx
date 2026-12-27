@@ -1,6 +1,6 @@
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import { createResetHost } from "./chat-tile-reindex-host";
+import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -122,6 +122,7 @@ interface EyeProbe {
   readonly refuse: () => void;
   /** What the tile has sent its host, by kind. */
   readonly sent: () => readonly string[];
+  readonly setWorking: (turnId: string | null) => void;
   readonly hostRecordsSend: (text: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
@@ -425,6 +426,38 @@ function extraFoldedRows(): Chat["messages"] {
   return result;
 }
 
+function outsideMessage(): Chat["messages"][number] {
+  const row = userMessage(
+    "incoming",
+    "Check the latest release",
+    NEW_AT + 1000,
+  );
+  if (row.role !== "user") throw new Error("Expected a user");
+  return messageSchema.parse({
+    ...row,
+    message: {
+      kind: "external",
+      content: row.message.content,
+      sender: { displayName: "Priya Shah", provider: "slack" },
+      place: {
+        id: "C-eng",
+        name: "#eng",
+        kind: "public",
+        shared: false,
+        thread: null,
+        threadTitle: null,
+        message: row.messageId,
+        asked: true,
+        url: null,
+        botsInARow: null,
+      },
+      replyable: true,
+      late: false,
+      ended: true,
+    },
+  });
+}
+
 function subagentMessage(): Chat["messages"][number] {
   return messageSchema.parse({
     role: "assistant",
@@ -485,6 +518,7 @@ let transcript: Chat["messages"] = EMPTY
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
       ...(SUBAGENT ? [subagentMessage()] : []),
+      ...(PARAMS.has("outside") ? [outsideMessage()] : []),
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
@@ -1190,6 +1224,23 @@ window.__eyeProbe = {
     // The tile asks for pages while it takes the answer.
     answered = true;
     sendSnapshot(liveCallbacks, held);
+  },
+  setWorking: (turnId) => {
+    const last = transcript.findLast((row) => row.role === "user");
+    if (!liveCallbacks || !last) throw new Error("Expected an open chat");
+    liveCallbacks.onTurnStateChanged({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      runStatus: turnId === null ? "idle" : "running",
+      activeTurn:
+        turnId === null
+          ? null
+          : runningTurn(turnId, last.messageId, Date.now()),
+      turnInProgress: turnId !== null,
+      sendWouldQueue: false,
+    });
   },
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];

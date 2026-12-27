@@ -620,6 +620,12 @@ export interface OpenEpicState {
    * list. Transient failures and unsupported methods confer no authority.
    */
   readonly chatRecordListAuthoritative: boolean;
+  /**
+   * The {@link OpenEpicState.statusCycle} the last applied list answer was
+   * asked under. `null` before the first, and after one the table held a row
+   * back from. The list is whole now only while the two are equal.
+   */
+  readonly chatRecordListCycle: number | null;
   /** Tabs reading this session's list, including answers awaiting projection. */
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
@@ -859,6 +865,11 @@ export interface OpenEpicState {
    * that is held and resumed is still the same one.
    */
   readonly hasCurrentStatusSnapshot: boolean;
+  /**
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
+   */
+  readonly statusCycle: number;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -1114,6 +1125,8 @@ export interface OpenEpicState {
   showChatsAhead: (ahead: OpenChatRows, source: ChatsAheadSource) => void;
   /** Marks the record list authoritative after success or unsupported. */
   markChatRecordListAuthoritative: () => void;
+  /** Sent after an answer's rows, so it is read back once they are applied. */
+  noteChatRecordListCycle: (statusCycle: number) => void;
   setChatRecordListFailed: (failed: boolean) => void;
   recordChatPublicationRedirectRevision: (
     revision: string | null,
@@ -8347,6 +8360,12 @@ export function createOpenEpicStore(
             runtime.command({
               kind: "mark-chat-records-authoritative",
               payload: {},
+            });
+          },
+          noteChatRecordListCycle: (statusCycle) => {
+            runtime.command({
+              kind: "note-chat-record-list-cycle",
+              payload: { statusCycle },
             });
           },
           setChatRecordListFailed: (failed) => {

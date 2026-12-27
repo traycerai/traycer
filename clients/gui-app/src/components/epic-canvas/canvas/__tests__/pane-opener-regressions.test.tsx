@@ -474,9 +474,7 @@ describe("PaneOpener inactive split hover isolation", () => {
     await user.keyboard("fil");
     expect(document.activeElement).toBe(inputA);
 
-    await user.hover(
-      within(paneB).getByRole("option", { name: "Worker office" }),
-    );
+    await user.hover(within(paneB).getByRole("option", { name: "Office" }));
     await user.keyboard("e");
 
     expect(document.activeElement).toBe(inputA);
@@ -582,7 +580,7 @@ describe("PaneOpener whitespace-only root query", () => {
       "Bots",
       "Threads",
       "Workers",
-      "Worker office",
+      "Office",
       "Files",
       "Diff",
       "Artifacts",

@@ -586,6 +586,7 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListCycle: null,
     ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
@@ -630,6 +631,7 @@ function createDirtyEpicHandle(
     conversionLoss: null,
     lesson: null,
     hasCurrentStatusSnapshot: false,
+    statusCycle: 0,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -705,6 +707,7 @@ function createDirtyEpicHandle(
     applyChatRecordSnapshot: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
+    noteChatRecordListCycle: () => undefined,
     setChatRecordListFailed: (failed) => {
       set({ chatRecordListFailed: failed });
     },

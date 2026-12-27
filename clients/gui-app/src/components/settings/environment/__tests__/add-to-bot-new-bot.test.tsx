@@ -85,8 +85,8 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", () => ({
   }),
 }));
 
-vi.mock("@/lib/composer/composer-host-snapshot", () => ({
-  readComposerHostIdSnapshot: () => "host-a",
+vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
+  useLandingDraftHostPin: () => ({ resolvedHostId: "host-a" }),
 }));
 
 vi.mock("@/components/task-bots/use-usage-bot-status", () => ({
