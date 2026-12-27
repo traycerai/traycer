@@ -1129,6 +1129,18 @@ function skillLines(
   return lines;
 }
 
+function projectCard(
+  segment: InterviewSegment | ApprovalSegment,
+  decision: RowDecision,
+): ReadonlyArray<MessageSegment> {
+  if (waitsOnPerson(segment, decision.judging)) return [segment];
+  const settled =
+    segment.kind === "interview"
+      ? isSettledQuestion(segment)
+      : isDecidedApproval(segment);
+  return settled ? [segment] : [];
+}
+
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
@@ -1144,15 +1156,8 @@ function projectSegment(
     case "text":
       return projectText(segment, decision.unpostedTexts);
     case "interview":
-      return isSettledQuestion(segment) ||
-        waitsOnPerson(segment, decision.judging)
-        ? [segment]
-        : [];
     case "approval":
-      return isDecidedApproval(segment) ||
-        waitsOnPerson(segment, decision.judging)
-        ? [segment]
-        : [];
+      return projectCard(segment, decision);
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":

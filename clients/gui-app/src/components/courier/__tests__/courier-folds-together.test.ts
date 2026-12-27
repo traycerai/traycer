@@ -166,7 +166,6 @@ describe("mixed connector activity intervals", () => {
       transcriptPreviewProjection,
       null,
     );
-    if (!entry) throw new Error("expected a skeleton entry");
 
     const folded = drawWithEndFact(source, entry);
 
