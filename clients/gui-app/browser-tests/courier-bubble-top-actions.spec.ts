@@ -324,51 +324,43 @@ test.describe("focused message widths and top actions", () => {
   }) => {
     await openWidths(page, 670);
     const subject = await bubbleOf(page, "block:w-long-bot");
-    await leaveRoomAboveBubble(subject.bubble);
+    const previous = await bubbleOf(page, "btw its better");
+    await previous.bubble.evaluate((node) =>
+      node.scrollIntoView({ block: "center" }),
+    );
     await subject.bubble.hover({ position: { x: 36, y: 20 } });
     await expectActionsShown(subject.line);
-    const points = await page.evaluate(() => {
-      const findBody = (text: string): Element => {
-        const rows = Array.from(
-          document.querySelectorAll("[data-courier-bubble-box]"),
-        );
-        const bubble = rows.find((candidate) =>
-          candidate.textContent.includes(text),
-        );
-        const body = bubble?.querySelector("[data-courier-stamp-body]");
-        if (body === null || body === undefined)
-          throw new Error(`missing ${text}`);
-        return body;
-      };
-      const endOfPrevious = document.createRange();
-      const previousBody = findBody("btw its better");
-      endOfPrevious.selectNodeContents(previousBody);
-      const previousRects = Array.from(endOfPrevious.getClientRects());
-      if (previousRects.length === 0)
-        throw new Error("expected visible previous message text");
-      const previousRect = previousRects[previousRects.length - 1];
-      const startOfCurrent = document.createRange();
-      const currentBody = findBody("Done as a rule:");
-      startOfCurrent.selectNodeContents(currentBody);
-      const currentRects = Array.from(startOfCurrent.getClientRects());
-      if (currentRects.length === 0)
-        throw new Error("expected visible text lines in both messages");
-      const currentRect = currentRects[0];
-      return {
-        start: {
-          x: currentRect.left + 3,
-          y: (currentRect.top + currentRect.bottom) / 2,
-        },
-        end: {
-          x: previousRect.left + 2,
-          y: (previousRect.top + previousRect.bottom) / 2,
-        },
-      };
-    });
-    expect(points.start.y).toBeGreaterThan(points.end.y);
-    await page.mouse.move(points.start.x, points.start.y);
+
+    // The last rectangle of a bubble can belong to Show more.
+    const wordPoint = (bubble: Locator, word: string) =>
+      bubble.evaluate((node, text) => {
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const offset = walker.currentNode.textContent?.indexOf(text) ?? -1;
+          if (offset < 0) continue;
+          const range = document.createRange();
+          range.setStart(walker.currentNode, offset);
+          range.setEnd(walker.currentNode, offset + text.length);
+          const rect = range.getBoundingClientRect();
+          return {
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        }
+        throw new Error(`missing ${text}`);
+      }, word);
+    const start = await wordPoint(subject.bubble, "options");
+    const end = await wordPoint(previous.bubble, "leaving");
+    const pill = await subject.line.boundingBox();
+    if (!pill) throw new Error("expected visible actions");
+    expect(start.y).toBeGreaterThan(pill.y);
+    expect(end.y).toBeLessThan(pill.y);
+    await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(points.end.x, points.end.y, { steps: 16 });
+    await page.mouse.move(pill.x + pill.width / 2, pill.y + pill.height / 2, {
+      steps: 8,
+    });
+    await page.mouse.move(end.x, end.y, { steps: 8 });
     await page.mouse.up();
     const selected = await page.evaluate(
       () => window.getSelection()?.toString() ?? "",
