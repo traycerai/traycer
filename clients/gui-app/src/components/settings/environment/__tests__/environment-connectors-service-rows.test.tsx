@@ -696,7 +696,7 @@ describe("a service row whose tools server changes", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("linear", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "linear search" }),
+      await screen.findByRole("switch", { name: "linear Search" }),
     );
     await heldToolsWrite.asked();
     fireEvent.keyDown(
@@ -717,7 +717,7 @@ describe("a service row whose tools server changes", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("switch", { name: "linear-two search" })
+          .getByRole("switch", { name: "linear-two Search" })
           .getAttribute("aria-checked"),
       ).toBe("true"),
     );
