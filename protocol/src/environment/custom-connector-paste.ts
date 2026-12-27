@@ -457,6 +457,35 @@ export function hideSecretsWith(
   return marked(text, hiddenParts(text, also, at), also);
 }
 
+// Check every spelling, but only mark the original span. A command argument
+// can itself contain JSON, and an unfinished string need not be valid JSON.
+function configCredential(raw: string): "flag" | "mask" | null {
+  let value = raw;
+  let mask = false;
+  for (let depth = 0; depth < 4; depth++) {
+    const flag = value
+      .match(/(?<![\w-])--?[\w.-]+/g)
+      ?.some((word) => /^-[pPaksw]/.test(word) || isSecretLabel(word));
+    if (flag && /^--?[\w.-]+$/.test(value)) return "flag";
+    const credential = secretsAndPlaces(value);
+    if (flag || credential.secrets.length || credential.places.length)
+      mask = true;
+    if (!value.includes("\\")) return mask ? "mask" : null;
+    const decoded = value.replace(
+      /\\(u[\da-fA-F]{4}|U[\da-fA-F]{8}|x[\da-fA-F]{2}|.)/g,
+      (_match, escape: string) => {
+        if (escape.length === 1) return "bfnrt".includes(escape) ? " " : escape;
+        const point = Number.parseInt(escape.slice(1), 16);
+        return point <= 0x10ffff ? String.fromCodePoint(point) : " ";
+      },
+    );
+    if (decoded === value) return mask ? "mask" : null;
+    value = decoded;
+  }
+  // Do not expose a value still changing at the decoding limit.
+  return "mask";
+}
+
 /** An unfinished config is editable. Hide a whole suspect literal, since
  * quotes and escapes in an incomplete command cannot be unwrapped reliably. */
 export function hideConfig(text: string): {
@@ -491,22 +520,10 @@ export function hideConfig(text: string): {
     const value = literal ?? raw;
     const from = token.index + (literal === undefined ? 0 : 1);
     const to = from + value.length;
-    const flag =
-      value
-        .match(/(?<![\w-])--?[\w.-]+/g)
-        ?.some((word) => /^-[pPaksw]/.test(word) || isSecretLabel(word)) ??
-      false;
-    const credential = secretsAndPlaces(value);
-    if (
-      value &&
-      (afterFlag ||
-        flag ||
-        (inMap && afterLabel) ||
-        credential.secrets.length > 0 ||
-        credential.places.length > 0)
-    )
+    const credential = configCredential(value);
+    if (value && (afterFlag || credential !== null || (inMap && afterLabel)))
       at.push([from, to]);
-    afterFlag = flag && /^--?[\w.-]+$/.test(value);
+    afterFlag = credential === "flag";
     field = afterLabel ? "" : value;
     afterLabel = false;
   }

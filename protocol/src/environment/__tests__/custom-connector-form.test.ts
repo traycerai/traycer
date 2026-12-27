@@ -2317,6 +2317,68 @@ describe("text that arrives at once", () => {
     },
   );
 
+  const nestedJsonString = (value: unknown, levels: number): string => {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined)
+      throw new Error("value must be JSON serializable");
+    let encoded = serialized;
+    for (let level = 0; level < levels; level += 1)
+      encoded = JSON.stringify(encoded);
+    return encoded;
+  };
+
+  const escapedArguments = [
+    {
+      shape: "a key in a JSON data argument",
+      argument: JSON.stringify({ id: KEY }),
+    },
+    {
+      shape: "two levels of JSON nested in a string",
+      argument: nestedJsonString({ payload: { id: KEY } }, 2),
+    },
+    {
+      shape: "escaped password flags",
+      argument: "--pass\\u0077ord basil",
+    },
+    {
+      shape: "five JSON string layers beyond the four-decode limit",
+      argument: nestedJsonString({ id: "sample" }, 5),
+    },
+  ];
+
+  const escapedPasteCases = (["JSON", "TOML"] as const).flatMap((format) =>
+    escapedArguments.map(({ shape, argument }) => {
+      const literal = JSON.stringify(argument);
+      const text =
+        format === "JSON"
+          ? JSON.stringify({
+              command: "node",
+              args: ["--data", argument],
+            }).slice(0, -1)
+          : `[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ${literal}`;
+      return {
+        format,
+        shape,
+        text,
+        masked: text.replace(literal, '"••••"'),
+      };
+    }),
+  );
+
+  it.each(escapedPasteCases)(
+    "keeps a broken $format paste with $shape masked and intact",
+    ({ text, masked }) => {
+      const form = paste(openAddForm(SERVICES), text);
+      const result = submit(form);
+
+      expect(result.step).toBe("stopped");
+      expect(lineTexts(result.form)).toContain("Couldn't read this config.");
+      expect(boxText(result.form)).toBe(text);
+      expect(result.form.box).toBe(masked);
+      expect(result.form.box).not.toContain(KEY);
+    },
+  );
+
   it("hides an env value after a placeholder in an unfinished config", () => {
     const text =
       '{"mcpServers":{"tools":{"env":{"A":"${NAME}","B":"private value"}';
