@@ -124,8 +124,9 @@ export function TickableTable(props: {
     <div
       ref={table}
       data-slot={TICKABLE_TABLE}
-      // What the keyboard comes to stops above the bar, which can take two lines.
-      className={cn(ticked && "[&_button]:scroll-mb-28")}
+      // What the keyboard comes to in the table stops above the bar, which can
+      // take two lines. The bar's own buttons are in view already.
+      className={cn(ticked && "[&_[role=table]_button]:scroll-mb-28")}
       onKeyDown={(press) => {
         // In the Settings window its dialog has asked `TickedBar` before.
         if (press.key !== "Escape" || press.defaultPrevented || !ticked) return;
