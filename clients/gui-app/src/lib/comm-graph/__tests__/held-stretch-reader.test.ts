@@ -99,14 +99,12 @@ class Cloud {
     position: StretchPosition,
     behind: number,
     ahead: number,
-    liveBehind: number,
   ): HeldStretchReader {
     return new HeldStretchReader(
       position,
       {
         behind,
         ahead,
-        liveBehind,
         isKnownChat: (chatId) => chatId.startsWith("k"),
       },
       () => {
@@ -233,7 +231,7 @@ function begun(
   behind: number,
   ahead: number,
 ): Opened {
-  const reader = cloud.reader(position, behind, ahead, behind);
+  const reader = cloud.reader(position, behind, ahead);
   reader.beginTurn(cloud.turn(reader));
   return { cloud, reader };
 }
@@ -261,7 +259,7 @@ function aborted(calls: ReadonlyArray<Call>): ReadonlyArray<boolean> {
 describe("HeldStretchReader opening", () => {
   it("follows after one newest page and seeks directly to an older place", async () => {
     const cloud = new Cloud(200, 4);
-    const reader = cloud.reader(LIVE, 2, 2, 0);
+    const reader = cloud.reader(LIVE, 2, 2);
     reader.beginTurn(cloud.turn(reader));
     await cloud.sendAll();
 
@@ -607,7 +605,7 @@ describe("HeldStretchReader failures", () => {
     async ({ failing }) => {
       // Pages large enough that no further read is out to open the feed.
       const cloud = new Cloud(10, 500);
-      const reader = cloud.reader(atMessage(5), 3, 3, 3);
+      const reader = cloud.reader(atMessage(5), 3, 3);
       const joinsWhenTold: number[] = [];
       reader.beginTurn({
         ...cloud.turn(reader),

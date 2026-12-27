@@ -185,7 +185,7 @@ describe("Paged cloud history", () => {
       [POOL_HOST_ID, null],
       [POOL_HOST_ID, wire.eventId],
     ]);
-    expect(manager.getWindow()).toBeNull();
+    expect(manager.getPublishedGraph().window).toBeNull();
     expect(recorded.requests).toHaveLength(1);
     const tail = recorded.requests[0];
     expect(tail.hostId).toBe(POOL_HOST_ID);
@@ -196,7 +196,7 @@ describe("Paged cloud history", () => {
       page: { taskId: "epic-1", rows: [], next: null, readAt: 10, chats: [] },
     });
     await vi.waitFor(() =>
-      expect(manager.getWindow()?.stretch.rows).toHaveLength(1),
+      expect(manager.getPublishedGraph().window?.stretch.rows).toHaveLength(1),
     );
 
     tail.handlers.onSnapshot([wire], 10, null);
@@ -227,10 +227,10 @@ describe("CommGraphCloudSubscriptionManager", () => {
 
     handlers.onAvailability("available");
     handlers.onSnapshot([cloudEvent({})], 10, null);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(false);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
     expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
     handlers.onCaughtUp({ ingestVersion: 10, eventId: "event-1" }, 10);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(true);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
     expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
     // A changed head/snapshot may replay the retained cursor; it is never a
     // bootstrap replacement and cannot duplicate or clear the first row.
@@ -320,7 +320,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
       11,
     );
 
-    expect(manager.isInitialHistoryCaughtUp()).toBe(true);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
     expect(recorded.requests[0].readSinceCursor()).toEqual({
       ingestVersion: 11,
       eventId: "unrepresentable-row",
@@ -385,7 +385,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
     // `selectCommGraphAuthoritativeSnapshot` was removed - the retained cloud
     // rows are the only history there is, and a transient relay status must
     // not touch them.
-    expect(manager.getAvailability()).toBe("available");
     expect(manager.getSnapshot().events.map((event) => event.eventId)).toEqual([
       "cloud-only",
     ]);
@@ -565,7 +564,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
     manager.setRelayHostIds(["relay-a"]);
     await attachCloudManager(manager);
     recorded.requests[0].handlers.onStatus("unsupported");
-    expect(manager.getAvailability()).toBe("unsupported");
+    expect(manager.getPublishedGraph().unsupported).toBe(true);
 
     manager.detach();
     await attachCloudManager(manager);
@@ -587,7 +586,28 @@ describe("CommGraphCloudSubscriptionManager", () => {
 
     recorded.requests[0].handlers.onStatus("unsupported");
 
-    expect(manager.getAvailability()).toBe("unsupported");
+    expect(manager.getPublishedGraph().unsupported).toBe(true);
+  });
+
+  it("publishes a retryable failure when the current relay replaces an unsupported one", async () => {
+    const { opener, requests } = recordedOpener();
+    const manager = synchronousManager("epic-1", opener, () => undefined);
+    manager.setRelayHostIds(["relay-a"]);
+    await attachCloudManager(manager);
+    requests[0].handlers.onStatus("unsupported");
+    expect(manager.getPublishedGraph()).toMatchObject({
+      exhausted: true,
+      unsupported: true,
+    });
+
+    manager.setRelayHostIds(["relay-b"]);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    requests[1].handlers.onStatus("unreachable");
+
+    expect(manager.getPublishedGraph()).toMatchObject({
+      exhausted: true,
+      unsupported: false,
+    });
   });
 
   it.each(["unreachable", "denied"] as const)(
@@ -604,7 +624,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
       recorded.requests[0].handlers.onAvailability("available");
       recorded.requests[0].handlers.onStatus(status);
 
-      expect(manager.getAvailability()).toBe("available");
       expect(recorded.requests).toHaveLength(2);
       expect(recorded.requests[1].hostId).toBe("relay-b");
     },
@@ -628,7 +647,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect(recorded.requests).toHaveLength(1);
 
       vi.advanceTimersByTime(1);
-      expect(manager.getAvailability()).toBe("available");
       expect(recorded.requests).toHaveLength(2);
       expect(recorded.requests[1].hostId).toBe("relay-b");
     } finally {
@@ -658,7 +676,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
       vi.advanceTimersByTime(15_000);
       expect(recorded.requests).toHaveLength(3);
       expect(recorded.requests[2].hostId).toBe("relay-a");
-      expect(manager.getAvailability()).toBe("available");
     } finally {
       manager.dispose();
       vi.useRealTimers();
@@ -1298,7 +1315,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
         events: [],
         initialHistoryCaughtUp: false,
       });
-      expect(feed.manager.isHistoryRead()).toBe(false);
       feed.requests[1].handlers.onSnapshot(
         [cloudEvent({ eventId: "event-20", ingestVersion: 20 })],
         20,
@@ -1312,6 +1328,30 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect(
         feed.manager.getSnapshot().events.map((event) => event.eventId),
       ).toEqual(["event-20"]);
+    });
+
+    it("starts from a new page when a relay changes feeds without a pool", async () => {
+      const feed = await openThrough(relaysThrough([A]), null);
+      feed.bringHistory();
+      const beforePrune = feed.manager.getPublishedGraph().readScope;
+      feed.requests[0].handlers.onSnapshot([], 900, 500);
+      const previousScope = feed.manager.getPublishedGraph().readScope;
+      expect(previousScope).not.toBe(beforePrune);
+
+      feed.manager.reconcileRelays(relaysThrough([A_OF_A_TEAM]));
+      await vi.waitFor(() => expect(feed.requests).toHaveLength(2));
+
+      expect(feed.requests[1].readSinceCursor()).toEqual(EMPTY_GRAPH_RESUME);
+      expect(feed.manager.getPublishedGraph().readScope).not.toBe(
+        previousScope,
+      );
+      expect(feed.manager.getSnapshot().events).toEqual([]);
+      feed.requests[1].handlers.onEvent(
+        cloudEvent({ eventId: "team-20", ingestVersion: 20 }),
+      );
+      expect(
+        feed.manager.getSnapshot().events.map((event) => event.eventId),
+      ).toEqual(["team-20"]);
     });
 
     it("resets the window even after the changed host has given way", async () => {
@@ -1366,13 +1406,13 @@ describe("CommGraphCloudSubscriptionManager", () => {
     it("goes on as it was when the computer had brought nothing", async () => {
       const feed = await openThrough(withPool([A, B], [A, B]), "relay-a");
       feed.bringHistory();
-      const window = feed.manager.getWindow();
+      const window = feed.manager.getPublishedGraph().window;
 
       feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
 
       expect(feed.requests.map(({ hostId }) => hostId)).toEqual(["relay-b"]);
       expect(feed.manager.getSnapshot().events).toHaveLength(1);
-      expect(feed.manager.getWindow()).toBe(window);
+      expect(feed.manager.getPublishedGraph().window).toBe(window);
     });
 
     it("treats a newly applied frontier as supply even if no held row was deleted", async () => {
@@ -1410,16 +1450,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect(
         feed.manager.getSnapshot().events.map((row) => row.eventId),
       ).toEqual([first.eventId, second.eventId]);
-    });
-
-    it("goes on from what it holds in a build without a pool", async () => {
-      const feed = await openThrough(relaysThrough([A, B]), null);
-      feed.bringHistory();
-
-      feed.manager.reconcileRelays(relaysThrough([A_OF_A_TEAM, B]));
-
-      expect(feed.requests[1].readSinceCursor()).toEqual(HEAD);
-      expect(feed.manager.getSnapshot().events).toHaveLength(1);
     });
   });
 

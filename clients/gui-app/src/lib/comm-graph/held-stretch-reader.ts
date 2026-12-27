@@ -62,8 +62,6 @@ interface StretchReaderNeeds {
   /** Messages to hold before and after a position, whose own may be missing. */
   readonly behind: number;
   readonly ahead: number;
-  /** Demand at the live end. Zero opens one page and follows arrivals. */
-  readonly liveBehind: number;
   readonly isKnownChat: (chatId: string) => boolean;
 }
 
@@ -287,13 +285,13 @@ export class HeldStretchReader {
   }
 
   private viewOf({ position, toward, stretch }: Holding): StretchView {
-    const { ahead, behind, liveBehind, isKnownChat } = this.needs;
+    const { ahead, behind, isKnownChat } = this.needs;
     const first = position.kind === "first" ? stretch.rows[0] : undefined;
     return {
       position:
         first === undefined ? placeOf(position) : placeOfStretchRow(first),
       toward,
-      behind: position.kind === "live" ? liveBehind : behind,
+      behind,
       ahead,
       isKnownChat,
     };

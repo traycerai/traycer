@@ -156,8 +156,8 @@ describe("the graph's feed and cloud authority", () => {
     expect(
       getCommGraphCloudSubscriptionManager(
         renderHook(() => useCommGraphCloudTask("epic-1")).result.current,
-      ).getAvailability(),
-    ).toBe("unsupported");
+      ).getPublishedGraph().unsupported,
+    ).toBe(true);
     expect(localManager.isAttached()).toBe(false);
   });
 

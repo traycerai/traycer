@@ -34,7 +34,9 @@ export async function attachCloudManager(
   manager: CommGraphCloudSubscriptionManager,
 ): Promise<void> {
   manager.attach();
-  await vi.waitFor(() => expect(manager.getWindow()).not.toBeNull());
+  await vi.waitFor(() =>
+    expect(manager.getPublishedGraph().window).not.toBeNull(),
+  );
 }
 
 export function setPagedGraphOpenerForTests(

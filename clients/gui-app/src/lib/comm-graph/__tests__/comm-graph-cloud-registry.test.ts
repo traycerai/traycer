@@ -215,7 +215,9 @@ describe("comm-graph cloud subscription registry", () => {
         "relay-a",
       ]);
 
-      await waitFor(() => expect(manager.getWindow()).not.toBeNull());
+      await waitFor(() =>
+        expect(manager.getPublishedGraph().window).not.toBeNull(),
+      );
       signIn("user-b");
 
       expect([manager.isDisposed(), close.mock.calls.length]).toEqual([
@@ -340,7 +342,9 @@ describe("comm-graph cloud subscription registry", () => {
 
       act(() => useAuthStore.getState().setSigningIn("device"));
       signIn("user-a");
-      await waitFor(() => expect(manager.getWindow()).not.toBeNull());
+      await waitFor(() =>
+        expect(manager.getPublishedGraph().window).not.toBeNull(),
+      );
 
       expect({
         kept:

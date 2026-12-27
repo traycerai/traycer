@@ -325,7 +325,6 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
 
     stale.onAvailability("available");
     expect(manager.getSnapshot()).toBe(before);
-    expect(manager.getAvailability()).toBe("pending");
 
     stale.onSnapshot([armEvent("event-11", 11)], 11, null);
     expect(manager.getSnapshot()).toBe(before);
@@ -351,7 +350,9 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
           requests.push(request);
           return {
             close: () => {
-              caughtUpAtClose.push(manager.isInitialHistoryCaughtUp());
+              caughtUpAtClose.push(
+                manager.getSnapshot().initialHistoryCaughtUp,
+              );
             },
           };
         }),
@@ -365,12 +366,12 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
     handlers.onAvailability("available");
     handlers.onSnapshot([armEvent("event-10", 10)], 10, null);
     handlers.onCaughtUp({ ingestVersion: 10, eventId: "event-10" }, 10);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(true);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(true);
 
     manager.detach();
 
     expect(caughtUpAtClose).toEqual([true]);
-    expect(manager.isInitialHistoryCaughtUp()).toBe(false);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
     expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
   });
 });
