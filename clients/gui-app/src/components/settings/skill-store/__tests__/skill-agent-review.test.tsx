@@ -629,10 +629,10 @@ describe("Review with an agent and Merge with an agent", () => {
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     await user.click(
       within(confirm).getByRole("button", { name: "Review with an agent" }),
@@ -693,14 +693,14 @@ describe("Review with an agent and Merge with an agent", () => {
     await tickSkill(user, strip, "review-rules");
     await tickSkill(user, strip, "old-notes");
     await tickSkill(user, strip, "house-style");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     expect(
       within(confirm).getByText(
-        "Ready to accept now: old-notes (restore) and house-style (who gets it).",
+        "Ready to approve now: old-notes (restore) and house-style (who gets it).",
       ),
     ).toBeTruthy();
     await user.click(
@@ -873,9 +873,9 @@ describe("Review with an agent and Merge with an agent", () => {
     // Bulk confirmation dialog hides it too.
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     expect(
       within(confirm).queryByRole("button", { name: "Review with an agent" }),

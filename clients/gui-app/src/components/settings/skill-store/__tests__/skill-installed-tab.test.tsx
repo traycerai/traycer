@@ -313,7 +313,7 @@ describe("the Installed tab", () => {
     const user = show();
     await user.click(
       await screen.findByRole("button", {
-        name: "1 other provider has no skills on this computer",
+        name: "1 other provider has no skills here",
       }),
     );
     const named = await screen.findByRole("dialog");

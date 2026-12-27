@@ -266,7 +266,9 @@ describe("Add skill from a repository", () => {
         name: `${PICKER_NAME} All of Acme`,
       }),
     ).toBeTruthy();
-    expect(within(dialog).queryByText("Acme and Personal")).toBeNull();
+    expect(
+      within(dialog).queryByText("Acme and everyone's Personal"),
+    ).toBeNull();
 
     // An import starts on Auto-update, though new skills here start Supervised.
     const setting = labeledModeSelectOf(dialog, "Skill setting");

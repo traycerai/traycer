@@ -62,14 +62,14 @@ describe("a click that comes too late", () => {
       body: { outcome: "stale", skillId: "notes", version: "v1" },
     });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     await findNotice("This changed while you were looking.");
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
     expect(noticeIsShown("Accepted")).toBe(false);
   });
@@ -83,11 +83,11 @@ describe("while a write is on its way", () => {
     const review = await openReview(user);
     const release = shell.hold("write");
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -103,7 +103,7 @@ describe("while a write is on its way", () => {
 
     expect(
       within(reopened)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -131,7 +131,7 @@ describe("while a write is on its way", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
     const release = shell.hold("write");
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
     await openPageTab("Shared");
     await user.click(await findListRow("other"));
@@ -307,7 +307,7 @@ describe("the page keeps itself true", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
-    expect(screen.getByText("Nothing waits.")).toBeTruthy();
+    expect(screen.getByText("Nothing to approve.")).toBeTruthy();
   });
 
   it("shows a change made elsewhere when the window regains focus, with no reload", async () => {
@@ -403,9 +403,9 @@ describe("the page keeps itself true", () => {
       return state?.status === "error" && state.fetchStatus === "idle";
     });
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    await findNotice("Couldn't accept the change.");
+    await findNotice("Couldn't approve the change.");
     await act(async () => {
       await listReadFailed;
     });

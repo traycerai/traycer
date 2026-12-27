@@ -203,8 +203,8 @@ describe("a bot's table", () => {
 
     await showsRows("delta", "alpha");
     expect(
-      ["Own", "Release 2.1", "Acme1", "Acme and Personal"].map((label) =>
-        heading(label).getAttribute("aria-expanded"),
+      ["Own", "Release 2.1", "Acme1", "Acme and everyone's Personal"].map(
+        (label) => heading(label).getAttribute("aria-expanded"),
       ),
     ).toEqual(["true", "true", "false", "false"]);
     // Under its heading a row's cell shows nothing, the task's too.
@@ -212,13 +212,15 @@ describe("a bot's table", () => {
       "Release 2.1Task",
     );
 
-    await user.click(box(await openFilter(user), "Acme and Personal"));
+    await user.click(
+      box(await openFilter(user), "Acme and everyone's Personal"),
+    );
     await user.keyboard("{Escape}");
 
     await showsRows("beta");
-    expect(heading("Acme and Personal").getAttribute("aria-expanded")).toBe(
-      "true",
-    );
+    expect(
+      heading("Acme and everyone's Personal").getAttribute("aria-expanded"),
+    ).toBe("true");
     expect(screen.getByText("1 of 4")).toBeTruthy();
 
     await user.type(searchBox(), "nothing like it");
@@ -336,7 +338,7 @@ describe("a bot's table", () => {
     const row = await findListRow("gamma");
     expect(row.textContent).toContain("PersonalAll of Personal");
     expect(await tooltipOf(within(row).getByText("Personal"))).toBe(
-      "All of Personal",
+      "All your agents",
     );
     expect(inheritedFrom(await openFilter(user))).toEqual(["Personal1"]);
   });

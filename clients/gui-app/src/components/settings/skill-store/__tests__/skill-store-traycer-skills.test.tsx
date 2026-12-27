@@ -118,8 +118,8 @@ describe("Traycer's skills on the Skills page", () => {
       await within(dialog).findByText("traycer-review's text."),
     ).toBeTruthy();
     expect(within(dialog).queryByText("What traycer-review does.")).toBeNull();
-    expect(within(dialog).getByText("Built-in")).toBeTruthy();
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    expect(within(dialog).getByText("Traycer built-in")).toBeTruthy();
+    expect(within(dialog).queryByText("Edited here")).toBeNull();
     expect(within(dialog).queryByRole("combobox")).toBeNull();
     expect(
       within(dialog).queryByRole("button", { name: whoGetsItButtonName() }),
@@ -304,7 +304,7 @@ describe("a copy of one of Traycer's skills", () => {
       const source = await screen.findByRole("dialog", {
         name: "traycer-review",
       });
-      expect(within(source).getByText("Built-in")).toBeTruthy();
+      expect(within(source).getByText("Traycer built-in")).toBeTruthy();
     },
   );
 

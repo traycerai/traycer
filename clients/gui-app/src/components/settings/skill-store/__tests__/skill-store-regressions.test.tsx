@@ -39,7 +39,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const RESTORES = "Accepting restores this skill.";
+const RESTORES = "Approving restores this skill.";
 const BOT = (name: string, chatId: string): Place => ({
   kind: "bot",
   chatId,
@@ -487,7 +487,7 @@ async function openDecision(user: UserEvent): Promise<HTMLElement> {
   return review;
 }
 
-describe("Accepting restores this skill", () => {
+describe("Approving restores this skill", () => {
   it("shows it to the reviewer, after the other notes, when a deleted skill's proposal brings it back", async () => {
     mountSkillsPage(restoringProposal({}), "team", "admin");
     const user = userEvent.setup();
@@ -621,6 +621,8 @@ describe("Accepting restores this skill", () => {
     const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
-    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Approve" }),
+    ).toBeNull();
   });
 });

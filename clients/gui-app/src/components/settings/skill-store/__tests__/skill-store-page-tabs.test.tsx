@@ -127,7 +127,7 @@ describe("the page's frame", () => {
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
     // On a tab that holds neither, neither is left on screen above it.
     await user.click(screen.getByRole("tab", { name: "Needs approval" }));
-    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(await screen.findByText("Nothing to approve.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
   });

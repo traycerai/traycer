@@ -78,7 +78,7 @@ async function acceptAll(): Promise<HTMLElement> {
   await user.click(
     within(strip).getByRole("checkbox", { name: "Select all waiting changes" }),
   );
-  await user.click(within(strip).getByRole("button", { name: "Accept" }));
+  await user.click(within(strip).getByRole("button", { name: "Approve" }));
   return strip;
 }
 

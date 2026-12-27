@@ -728,7 +728,7 @@ describe("the bell's skill requests", () => {
     lists.set(TEAM, settled(notes));
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(await waitFor(() => screen.getByText("Accepted"))).toBeTruthy();
     // The reads sent after the write answer first; the two from before it
     // answer last.
@@ -756,10 +756,10 @@ describe("the bell's skill requests", () => {
     );
     holdWrites = true;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(heldWrites).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Close review" }));
-    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     lists.set(TEAM, settled(notes));
     lists.set(PERSONAL, { kind: "silent" });
     await act(async () => {
@@ -821,7 +821,7 @@ describe("the bell's skill requests", () => {
     lists.set(TEAM, settled(notes));
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(heldCalls.map((call) => call.environmentId)).toContain(PERSONAL),
@@ -854,7 +854,7 @@ describe("the bell's skill requests", () => {
     });
     readGeneration += 1;
 
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() =>
       expect(

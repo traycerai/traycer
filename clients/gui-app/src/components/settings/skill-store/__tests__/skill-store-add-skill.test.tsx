@@ -189,7 +189,9 @@ describe("Add skill dialog", () => {
     ]);
 
     expect(
-      await within(dialog).findByText("Already here. Rename it in the file."),
+      await within(dialog).findByText(
+        "This name is in use. Rename it in the file.",
+      ),
     ).toBeTruthy();
     expect(
       within(dialog)
@@ -221,7 +223,9 @@ describe("Add skill dialog", () => {
         ),
       ).toBeTruthy();
       expect(
-        within(dialog).queryByText("Already here. Rename it in the file."),
+        within(dialog).queryByText(
+          "This name is in use. Rename it in the file.",
+        ),
       ).toBeNull();
       expect(
         within(dialog)
@@ -252,7 +256,7 @@ describe("Add skill dialog", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
-      within(dialog).queryByText("Already here. Rename it in the file."),
+      within(dialog).queryByText("This name is in use. Rename it in the file."),
     ).toBeNull();
 
     releaseList();
@@ -265,7 +269,7 @@ describe("Add skill dialog", () => {
       ).toBe(false);
     });
     expect(
-      within(dialog).queryByText("Already here. Rename it in the file."),
+      within(dialog).queryByText("This name is in use. Rename it in the file."),
     ).toBeNull();
   });
 
@@ -302,7 +306,7 @@ describe("Add skill dialog", () => {
     // Wait for the list refresh to render the new row while Add is still pending.
     expect(await findListRow("deploy-notes")).toBeTruthy();
     expect(
-      within(dialog).queryByText("Already here. Rename it in the file."),
+      within(dialog).queryByText("This name is in use. Rename it in the file."),
     ).toBeNull();
 
     if (deletedGate.release === null) throw new Error("expected deleted hold");

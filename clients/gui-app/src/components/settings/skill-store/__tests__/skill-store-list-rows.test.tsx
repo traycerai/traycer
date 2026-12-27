@@ -129,7 +129,10 @@ describe("the list's rows", () => {
     expect(bot.querySelector(".lucide-bot")).not.toBeNull();
     expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
     expect(
-      drawnIn(await findListRow("on-everywhere"), "Acme and Personal"),
+      drawnIn(
+        await findListRow("on-everywhere"),
+        "Acme and everyone's Personal",
+      ),
     ).toBeTruthy();
   });
 
@@ -204,7 +207,7 @@ describe("the list's rows", () => {
       within(await findListRow("my-notes")).getByText("Made here"),
     ).toBeTruthy();
     expect(
-      drawnIn(await findListRow("my-notes"), "All of Personal"),
+      drawnIn(await findListRow("my-notes"), "All your agents"),
     ).toBeTruthy();
     expect(
       within(await findListRow("followed")).getByText("acme/followed"),
@@ -240,12 +243,12 @@ describe("what marks a row", () => {
     const update = await findListRow("imported-one");
 
     expect(
-      await tooltipOf(within(changing).getByText("A change is waiting.")),
-    ).toBe("A change is waiting.");
+      await tooltipOf(within(changing).getByText("A change needs approval.")),
+    ).toBe("A change needs approval.");
     expect(
       await tooltipOf(within(update).getByText("acme/skills has an update.")),
     ).toBe("acme/skills has an update.");
-    expect(within(loose).queryByText("A change is waiting.")).toBeNull();
+    expect(within(loose).queryByText("A change needs approval.")).toBeNull();
   });
 
   it("reads not in use, muted, on a skill another of its name wins over, and nothing on the one used", async () => {

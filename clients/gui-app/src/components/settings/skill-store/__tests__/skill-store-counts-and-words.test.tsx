@@ -206,18 +206,18 @@ describe("every word on the page", () => {
     seen.push(wordsOnScreen());
     const accept = await waitFor(() => {
       const found = within(dialog).getByRole("button", {
-        name: "Accept Scribe's",
+        name: "Approve Scribe's",
       });
       if (found.hasAttribute("disabled")) throw new Error("Accept is off");
       return found;
     });
     await user.click(accept);
-    await screen.findByText("Couldn't accept the change.");
+    await screen.findByText("Couldn't approve the change.");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("fresh"));
     dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("Once accepted");
+    await within(dialog).findByText("Mode");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(screen.getByRole("tab", { name: /^History/ }));

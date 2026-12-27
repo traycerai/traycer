@@ -107,7 +107,7 @@ function expectDecidable(review: HTMLElement): Promise<void> {
   return waitFor(() => {
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(false);
     expect(
@@ -472,11 +472,11 @@ describe("the notes before a decision", () => {
   it.each([
     {
       others: 1,
-      line: "Accepting one drops the other.",
+      line: "Approving one drops the other.",
     },
     {
       others: 2,
-      line: "Accepting one drops the others.",
+      line: "Approving one drops the others.",
     },
   ])(
     "says before the click that $others other change(s) are dropped when accepting one",
@@ -542,7 +542,7 @@ describe("deciding", () => {
     const review = await openReview(user);
     const accept = await waitFor(() => {
       const found = within(review).getByRole("button", {
-        name: "Accept Scribe's",
+        name: "Approve Scribe's",
       });
       if (found.hasAttribute("disabled")) throw new Error("Accept is off");
       return found;
@@ -563,12 +563,12 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     await openPageTab("Shared");
     const row = await findListRow("notes");
-    expect(within(row).queryByText("A change is waiting.")).toBeNull();
+    expect(within(row).queryByText("A change needs approval.")).toBeNull();
     expect(
       screen.queryByText("This changed while you were looking."),
     ).toBeNull();
@@ -606,11 +606,11 @@ describe("deciding", () => {
       },
     ]);
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
     await openPageTab("Shared");
     const row = await findListRow("notes");
-    expect(within(row).queryByText("A change is waiting.")).toBeNull();
+    expect(within(row).queryByText("A change needs approval.")).toBeNull();
   });
 
   it("declines a new skill that was never shared by saying it is gone", async () => {
@@ -653,7 +653,7 @@ describe("deciding", () => {
   });
 
   it.each([
-    { decision: "Accept", result: "w1", reason: "Accepted" },
+    { decision: "Approve", result: "w1", reason: "Accepted" },
     { decision: "Decline", result: "v1", reason: "Declined" },
   ] as const)(
     "still lets an admin $decision a change that was waiting when the skill was set to Frozen",
@@ -691,7 +691,7 @@ describe("deciding", () => {
 
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -705,7 +705,7 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Approve" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
@@ -731,7 +731,7 @@ describe("deciding", () => {
 
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -745,7 +745,7 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Approve" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
@@ -761,10 +761,10 @@ describe("deciding", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    const decision = (name: "Accept" | "Decline") =>
+    const decision = (name: "Approve" | "Decline") =>
       within(review).getByRole("button", { name });
     await waitFor(() => {
-      expect(decision("Accept").hasAttribute("disabled")).toBe(false);
+      expect(decision("Approve").hasAttribute("disabled")).toBe(false);
     });
     expect(decision("Decline").hasAttribute("disabled")).toBe(false);
 
@@ -796,7 +796,7 @@ describe("deciding", () => {
     });
 
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
-    expect(decision("Accept").hasAttribute("disabled")).toBe(true);
+    expect(decision("Approve").hasAttribute("disabled")).toBe(true);
     expect(decision("Decline").hasAttribute("disabled")).toBe(true);
 
     release();
@@ -808,7 +808,7 @@ describe("deciding", () => {
       });
     });
     await waitFor(() => {
-      expect(decision("Accept").hasAttribute("disabled")).toBe(false);
+      expect(decision("Approve").hasAttribute("disabled")).toBe(false);
     });
     expect(decision("Decline").hasAttribute("disabled")).toBe(false);
   });
@@ -976,7 +976,7 @@ describe("deciding", () => {
     ).toBeTruthy();
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -991,7 +991,7 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Approve" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
@@ -1014,7 +1014,7 @@ describe("deciding", () => {
     expect(await within(review).findByTestId("diff-patch")).toBeTruthy();
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -1028,7 +1028,7 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Approve" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });

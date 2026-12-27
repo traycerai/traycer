@@ -165,13 +165,13 @@ describe("an update with something for the person to look at first", () => {
       case: "a bot's proposal waits after the update",
       fields: { waiting: [UPDATE, PROPOSAL] },
       line: UPDATE_LINE,
-      opens: "2 changes waiting",
+      opens: "2 changes need approval",
     },
     {
       case: "a bot's proposal waited before the update",
       fields: { waiting: [PROPOSAL, UPDATE] },
       line: "Scribe wants to change this.",
-      opens: "2 changes waiting",
+      opens: "2 changes need approval",
     },
     {
       case: "the skill was changed here",
@@ -263,7 +263,7 @@ describe("a review opened from the skill", () => {
     mountSkillsPage(shell, "team", "admin");
     const dialog = await openNotes(user);
     await user.click(within(dialog).getByRole("button", { name: "Review" }));
-    await screen.findByRole("button", { name: "Accept" });
+    await screen.findByRole("button", { name: "Approve" });
     return screen.getByRole("dialog");
   }
 
@@ -293,7 +293,7 @@ describe("a review opened from the skill", () => {
     const user = userEvent.setup();
     const review = await openReviewOf(shell, user);
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     await findNotice("Accepted");
     const dialog = await screen.findByRole("dialog", { name: "notes" });
@@ -316,7 +316,7 @@ describe("a review opened from the skill", () => {
     const user = userEvent.setup();
     const review = await openReviewOf(shell, user);
 
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
 
     await findNotice("Accepted");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

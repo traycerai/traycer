@@ -8,7 +8,7 @@ import {
   type SkillVersion,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
-import { FROZEN_EDIT } from "./skill-dialog-words";
+import { FROZEN_EDIT, FROZEN_SAVE } from "./skill-dialog-words";
 
 /** What the person has typed into a skill's files, and what can be done with it. */
 export interface SkillEditing {
@@ -62,13 +62,13 @@ export function useSkillEditing(
   const typed = new Map(
     [...drafts].filter(([path, text]) => files?.opened.get(path) !== text),
   );
-  const frozen = skill.mode === "frozen" ? FROZEN_EDIT : null;
+  const frozen = skill.mode === "frozen";
   const emptied = [...typed.values()].some((text) => text.trim() === "");
   return {
     drafts,
     unsaved: typed.size > 0,
-    locked: frozen,
-    unsavable: frozen ?? (emptied ? "A file can't be empty." : null),
+    locked: frozen ? FROZEN_EDIT : null,
+    unsavable: whyUnsavable(frozen, emptied),
     overtaken: files !== null && files.since !== shared,
     saving: edit.isPending,
     onEdit: (path, text) =>
@@ -110,3 +110,8 @@ export function useSkillEditing(
 }
 
 const NOTHING_OPEN: ReadonlyMap<string, string> = new Map();
+
+function whyUnsavable(frozen: boolean, emptied: boolean): string | null {
+  if (frozen) return FROZEN_SAVE;
+  return emptied ? "A file can't be empty." : null;
+}

@@ -192,7 +192,7 @@ function needsApprovalNames(): string[] {
 async function decide(
   user: UserEvent,
   review: HTMLElement,
-  choice: "Accept" | "Decline" | "Decline both",
+  choice: "Approve" | "Decline" | "Decline both",
 ): Promise<void> {
   const button = await waitFor(() => {
     const found = within(review).getByRole("button", { name: choice });
@@ -202,16 +202,16 @@ async function decide(
   await user.click(button);
 }
 
-/** The review of a new skill, once it shows its "Once accepted" choice. */
+/** The review of a new skill, once it shows its "Mode" choice. */
 async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
   const review = await screen.findByRole("dialog", { name: skillId });
-  await within(review).findByRole("combobox", { name: "Once accepted" });
+  await within(review).findByRole("combobox", { name: "Mode" });
   return review;
 }
 
-/** Which setting a new skill's "Once accepted" dropdown currently shows. */
+/** Which setting a new skill's "Mode" dropdown currently shows. */
 function onceAccepted(review: HTMLElement): string {
-  return modeValue(labeledModeSelectOf(review, "Once accepted"));
+  return modeValue(labeledModeSelectOf(review, "Mode"));
 }
 
 function stepButton(
@@ -222,7 +222,7 @@ function stepButton(
 }
 
 function decisionsAreOff(review: HTMLElement): boolean {
-  return (["Accept", "Decline"] as const).every((choice) =>
+  return (["Approve", "Decline"] as const).every((choice) =>
     within(review)
       .getByRole("button", { name: choice })
       .hasAttribute("disabled"),
@@ -243,7 +243,7 @@ describe("a review that steps through the changes waiting", () => {
     const review = await reviewShowing("beta", "beta-w");
     expect(within(review).getByText("2 of 3")).toBeTruthy();
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     const next = await reviewShowing("gamma", "gamma-w");
     expect(within(next).getByText("2 of 2")).toBeTruthy();
@@ -268,7 +268,7 @@ describe("a review that steps through the changes waiting", () => {
     await openReviewAt(user, 1);
     const review = await reviewShowing("beta", "beta-w");
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     const next = await reviewShowing("gamma", "gamma-w");
     expect(next.contains(document.activeElement)).toBe(true);
@@ -312,10 +312,10 @@ describe("a review that steps through the changes waiting", () => {
     const user = userEvent.setup();
     const review = await openReviewAt(user, 0);
     expect(within(review).getByText("1 of 2")).toBeTruthy();
-    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(review).getByText("2 changes need approval")).toBeTruthy();
     const accept = await waitFor(() => {
       const found = within(review).getByRole("button", {
-        name: "Accept Scribe's",
+        name: "Approve Scribe's",
       });
       if (found.hasAttribute("disabled")) throw new Error("Accept is off");
       return found;
@@ -353,7 +353,7 @@ describe("a review that steps through the changes waiting", () => {
     });
     const releaseDeleted = shell.hold("deleted");
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     await waitFor(() => {
       expect(needsApprovalNames()).toEqual(["beta"]);
@@ -376,7 +376,7 @@ describe("a review that steps through the changes waiting", () => {
     await reviewShowing("alpha", "alpha-w");
     const releaseList = shell.hold("list");
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     await waitFor(() => {
       expect(needsApprovalNames()).toEqual(["beta", "gamma"]);
@@ -399,7 +399,7 @@ describe("a review that steps through the changes waiting", () => {
     // Another admin settled beta, which this window has not read yet.
     shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     const next = await reviewShowing("gamma", "gamma-w");
     expect(
@@ -423,7 +423,7 @@ describe("a review that steps through the changes waiting", () => {
     const review = await reviewShowing("alpha", "alpha-w");
     const user = userEvent.setup();
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     await waitFor(() => {
       const list = harness.queryClient.getQueryData<SkillListAnswer>(
@@ -451,7 +451,7 @@ describe("a review that steps through the changes waiting", () => {
     shell.skills = [alpha, { ...beta, waiting: [] }, gamma];
     shell.failing.set("list", { kind: "no_response" });
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -480,7 +480,7 @@ describe("a review that steps through the changes waiting", () => {
     const releaseList = shell.hold("list");
     shell.failing.set("list", { kind: "no_response" });
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     await waitFor(() => {
       expect(shell.writes()).toHaveLength(1);
@@ -509,7 +509,7 @@ describe("a review that steps through the changes waiting", () => {
       const review = await openReviewAt(user, 0);
       await reviewShowing("alpha", "alpha-w");
       const answer = shell.hold("write");
-      await decide(user, review, "Accept");
+      await decide(user, review, "Approve");
       await user.click(within(review).getByRole("button", { name: leave }));
 
       answer();
@@ -762,14 +762,14 @@ describe("a review of a new skill", () => {
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
     expect(onceAccepted(review)).toBe("Supervised");
-    await chooseMode(user, review, "Once accepted", "Self-evolving");
+    await chooseMode(user, review, "Mode", "Self-evolving");
     expect(onceAccepted(review)).toBe("Self-evolving");
 
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
 
     review = await newSkillReviewShowing("new-b");
     expect(onceAccepted(review)).toBe("Supervised");
-    await decide(user, review, "Accept");
+    await decide(user, review, "Approve");
     await waitFor(() => {
       expect(shell.writes()).toHaveLength(2);
     });
@@ -805,7 +805,7 @@ describe("a review of a new skill", () => {
     const user = userEvent.setup();
     await openReviewAt(user, 0);
     let review = await newSkillReviewShowing("new-a");
-    await chooseMode(user, review, "Once accepted", "Self-evolving");
+    await chooseMode(user, review, "Mode", "Self-evolving");
     expect(onceAccepted(review)).toBe("Self-evolving");
 
     await user.click(stepButton(review, "Next change"));

@@ -140,8 +140,8 @@ describe("the marks beside an opened skill's name", () => {
     await within(dialog).findByRole("tab", { name: "History" });
 
     expect(within(dialog).queryByText(/^Derived from/)).toBeNull();
-    expect(within(dialog).queryByText("Built-in")).toBeNull();
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    expect(within(dialog).queryByText("Traycer built-in")).toBeNull();
+    expect(within(dialog).queryByText("Edited here")).toBeNull();
   });
 });
 
@@ -191,7 +191,8 @@ describe("the line under an opened skill's name when a change waits", () => {
       if (!(reviewDialog instanceof HTMLElement))
         throw new Error("the change did not open in a dialog");
       expect(
-        within(reviewDialog).queryByRole("button", { name: "Accept" }) !== null,
+        within(reviewDialog).queryByRole("button", { name: "Approve" }) !==
+          null,
       ).toBe(decides);
       expect(
         within(reviewDialog).queryByRole("button", { name: "Decline" }) !==

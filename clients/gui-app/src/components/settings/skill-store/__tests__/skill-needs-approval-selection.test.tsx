@@ -133,8 +133,8 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
-    await screen.findByRole("dialog", { name: "Accept selected changes?" });
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await screen.findByRole("dialog", { name: "Approve selected changes?" });
 
     shell.skills = [triage, { ...competing, waiting: [] }];
     await act(async () => {
@@ -162,24 +162,24 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
 
     const releaseList = shell.hold("list");
     try {
       await user.click(
-        within(confirm).getByRole("button", { name: "Accept 1, skip 1" }),
+        within(confirm).getByRole("button", { name: "Approve 1, skip 1" }),
       );
       await waitFor(() => expect(shell.writes()).toHaveLength(1));
       await waitFor(() => expect(shell.callsTo("list")).toHaveLength(2));
 
       const stillOpen = screen.getByRole("dialog", {
-        name: "Accept selected changes?",
+        name: "Approve selected changes?",
       });
       const primary = within(stillOpen).getByRole("button", {
-        name: "Accept 1, skip 1",
+        name: "Approve 1, skip 1",
       });
       expect(primary.hasAttribute("disabled")).toBe(true);
     } finally {
@@ -222,7 +222,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     expect(
       await findNotice(
@@ -282,7 +282,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     expect(
       await findNotice("This changed while you were looking."),
@@ -310,24 +310,24 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept 2 selected changes?",
+      name: "Approve 2 selected changes?",
     });
 
     await user.click(
-      within(confirm).getByRole("button", { name: "Replace & accept all 2" }),
+      within(confirm).getByRole("button", { name: "Replace & approve all 2" }),
     );
 
     expect(
-      await findNotice("Couldn't accept the selected changes."),
+      await findNotice("Couldn't approve the selected changes."),
     ).toBeTruthy();
     const stillOpen = screen.getByRole("dialog", {
-      name: "Accept 2 selected changes?",
+      name: "Approve 2 selected changes?",
     });
     expect(
       within(stillOpen)
-        .getByRole("button", { name: "Replace & accept all 2" })
+        .getByRole("button", { name: "Replace & approve all 2" })
         .hasAttribute("disabled"),
     ).toBe(false);
     await user.click(within(stillOpen).getByRole("button", { name: "Cancel" }));
@@ -402,7 +402,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       );
       const releaseWrite = shell.hold("write");
       try {
-        await user.click(within(strip).getByRole("button", { name: "Accept" }));
+        await user.click(
+          within(strip).getByRole("button", { name: "Approve" }),
+        );
         await waitFor(() => expect(shell.callsTo("write")).toHaveLength(6));
 
         activeSignIn = signedOutSignIn;
@@ -442,7 +444,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() => {
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Release bot's" })
+          .getByRole("button", { name: "Approve Release bot's" })
           .hasAttribute("disabled"),
       ).toBe(false);
       expect(
@@ -459,7 +461,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       );
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept acme/skills's" })
+          .getByRole("button", { name: "Approve acme/skills's" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(
@@ -474,7 +476,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(within(dialog).getByText("Added release checks.")).toBeTruthy();
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Release bot's" })
+          .getByRole("button", { name: "Approve Release bot's" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(
@@ -487,7 +489,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       await waitFor(() => {
         expect(
           within(dialog)
-            .getByRole("button", { name: "Accept Release bot's" })
+            .getByRole("button", { name: "Approve Release bot's" })
             .hasAttribute("disabled"),
         ).toBe(false);
         expect(
@@ -513,7 +515,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await user.click(needsApprovalRowButton(strip, "alpha", false));
     const dialog = await screen.findByRole("dialog", { name: "alpha" });
     await within(dialog).findByTestId("diff-patch");
-    const accept = within(dialog).getByRole("button", { name: "Accept" });
+    const accept = within(dialog).getByRole("button", { name: "Approve" });
     await waitFor(() => expect(accept.hasAttribute("disabled")).toBe(false));
 
     const releaseWrite = shell.hold("write");
@@ -559,7 +561,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBeNull();
 
     await user.click(selectBeta);
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     await waitFor(() =>
       expect(
@@ -584,10 +586,10 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     expect(
-      await findNotice("Couldn't accept the selected changes."),
+      await findNotice("Couldn't approve the selected changes."),
     ).toBeTruthy();
     expect(
       noticeIsShown("Accepted 0 of 2. The rest changed or couldn't be saved."),
@@ -613,8 +615,8 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
-    await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await screen.findByRole("dialog", { name: "Approve 2 selected changes?" });
 
     shell.skills = [
       triage,
@@ -670,8 +672,8 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
-    await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await screen.findByRole("dialog", { name: "Approve 2 selected changes?" });
 
     shell.skills = [
       triage,
@@ -766,7 +768,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         .getAttribute("aria-checked"),
     ).toBe("true");
 
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
     expect(shell.writes()).toEqual([
@@ -806,7 +808,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() => {
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Release bot's" })
+          .getByRole("button", { name: "Approve Release bot's" })
           .hasAttribute("disabled"),
       ).toBe(false);
       expect(
@@ -841,7 +843,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       );
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Release bot's" })
+          .getByRole("button", { name: "Approve Release bot's" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(
@@ -854,7 +856,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       await waitFor(() => {
         expect(
           within(dialog)
-            .getByRole("button", { name: "Accept Release bot's" })
+            .getByRole("button", { name: "Approve Release bot's" })
             .hasAttribute("disabled"),
         ).toBe(false);
         expect(
@@ -919,7 +921,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       // Over the proposed side of the comparison, beside "Yours".
       expect(await within(shown).findByText(who)).toBeTruthy();
       expect(
-        within(dialog).getByRole("button", { name: `Accept ${who}'s` }),
+        within(dialog).getByRole("button", { name: `Approve ${who}'s` }),
       ).toBeTruthy();
     }
   });
@@ -1005,13 +1007,13 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() => {
       expect(
         within(second.dialog)
-          .getByRole("button", { name: "Accept acme/skills's" })
+          .getByRole("button", { name: "Approve acme/skills's" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
     await second.user.click(
       within(second.dialog).getByRole("button", {
-        name: "Accept acme/skills's",
+        name: "Approve acme/skills's",
       }),
     );
     await waitFor(() => {

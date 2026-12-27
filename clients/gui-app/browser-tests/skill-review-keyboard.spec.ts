@@ -46,11 +46,11 @@ async function openReview(
   return review;
 }
 
-test('is on the Needs approval tab after "Replace & accept", as Accept goes with the last tick', async ({
+test('is on the Needs approval tab after "Replace & approve", as Accept goes with the last tick', async ({
   page,
 }) => {
   const waiting = await openNeedsApproval(page);
-  const accept = waiting.getByRole("button", { name: "Accept", exact: true });
+  const accept = waiting.getByRole("button", { name: "Approve", exact: true });
   await waiting
     .getByRole("checkbox", { name: "Select imported-notes" })
     .click();
@@ -58,7 +58,7 @@ test('is on the Needs approval tab after "Replace & accept", as Accept goes with
   await press(page, accept);
   await press(
     page,
-    page.getByRole("button", { name: "Replace & accept", exact: true }),
+    page.getByRole("button", { name: "Replace & approve", exact: true }),
   );
 
   await expect(openerOf(waiting, "imported-notes")).toHaveCount(0);
@@ -86,7 +86,7 @@ test("is on the review itself once it steps to the next change, and on the Needs
   const waiting = await openNeedsApproval(page);
   const review = await openReview(page, waiting, "alpha");
 
-  await press(page, review.getByRole("button", { name: "Accept" }));
+  await press(page, review.getByRole("button", { name: "Approve" }));
 
   const next = page.getByRole("dialog", { name: "bravo" });
   await expect(next).toBeVisible();
@@ -133,7 +133,7 @@ for (const change of [
     way: "wider",
     ticks: (panel: Locator) => [choiceOf(panel, "all_users")],
     asks: false,
-    says: "Acme and Personal",
+    says: "Acme and everyone's Personal",
   },
   {
     way: "narrower, through the question",

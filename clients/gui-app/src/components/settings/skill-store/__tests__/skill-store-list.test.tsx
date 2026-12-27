@@ -198,7 +198,7 @@ describe("the filter", () => {
     const user = mountWorld();
     await findListRow("gamma");
     const filter = await openFilter(user);
-    await user.click(box(filter, "Acme and Personal"));
+    await user.click(box(filter, "Acme and everyone's Personal"));
     await user.keyboard("{Escape}");
     await showsRows("beta");
 
@@ -216,13 +216,13 @@ describe("the filter", () => {
 
     act(() => {
       box(filter, "All of Acme").click();
-      box(filter, "Acme and Personal").click();
+      box(filter, "Acme and everyone's Personal").click();
     });
 
     await showsRows("beta", "gamma");
     expect([
       ticked(filter, "All of Acme"),
-      ticked(filter, "Acme and Personal"),
+      ticked(filter, "Acme and everyone's Personal"),
     ]).toEqual(["true", "true"]);
   });
 

@@ -322,6 +322,8 @@ export const UNAVAILABLE_WHILE_WAITING =
 
 /** Why the text of a Frozen skill cannot be edited, by an admin either. */
 export const FROZEN_EDIT = "Frozen. Change the mode to edit it.";
+/** The same on Save, for a skill that was frozen while somebody edits it. */
+export const FROZEN_SAVE = "Frozen. Change the mode to save it.";
 
 /** The tooltip on Restore this version of a skill whose text stays as it is. */
 export const UNAVAILABLE_WHILE_FROZEN = "Unavailable while it is Frozen.";

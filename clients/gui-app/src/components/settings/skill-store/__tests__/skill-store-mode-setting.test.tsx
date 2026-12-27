@@ -110,12 +110,12 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "self_evolving",
         label: "Self-evolving",
-        description: "Agents change it at once.",
+        description: "Agents edit it at once.",
       },
       {
         mode: "supervised",
         label: "Supervised",
-        description: "Nothing changes until an admin accepts it.",
+        description: "Changes wait for approval.",
       },
       {
         mode: "frozen",
@@ -178,12 +178,12 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "self_evolving",
         label: "Self-evolving",
-        description: "Agents change it at once.",
+        description: "Agents edit it at once.",
       },
       {
         mode: "supervised",
         label: "Supervised",
-        description: "Nothing changes until you accept it.",
+        description: "Changes wait for approval.",
       },
       {
         mode: "frozen",
@@ -492,7 +492,7 @@ describe("sourced repository skills", () => {
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
     expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
-    expect(within(dialog).getByText("Customized")).toBeTruthy();
+    expect(within(dialog).getByText("Edited here")).toBeTruthy();
     expect(modeLabelOf(dialog)).toBe("Supervised");
 
     const listbox = openModeSelect(dialog);
@@ -506,20 +506,18 @@ describe("sourced repository skills", () => {
       {
         mode: "supervised",
         label: "Supervised",
-        description:
-          "Nothing changes until an admin accepts it, an update from acme/skills included.",
+        description: "Changes and GitHub's updates wait for approval.",
       },
       {
         mode: "self_evolving",
         label: "Self-evolving",
         description:
-          "Agents change it at once. An update from acme/skills waits for an admin.",
+          "Agents edit it at once. An update from acme/skills waits for an admin.",
       },
       {
         mode: "frozen",
         label: "Frozen",
-        description:
-          "Agents can't change it, and no update from acme/skills arrives.",
+        description: "Stays as it is. No edits, no updates.",
       },
     ]);
     closeModeSelect();
@@ -548,9 +546,9 @@ describe("sourced repository skills", () => {
     ]);
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Auto-update"));
     expect(document.activeElement).toBe(modeSelectOf(dialog));
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    expect(within(dialog).queryByText("Edited here")).toBeNull();
     const rowAfter = await findListRow("repo-deploy");
-    expect(within(rowAfter).queryByText("Customized")).toBeNull();
+    expect(within(rowAfter).queryByText("Edited here")).toBeNull();
     expect(within(rowAfter).queryByLabelText("Frozen")).toBeNull();
   });
 
@@ -591,14 +589,14 @@ describe("sourced repository skills", () => {
 
       const row = await findListRow("repo-untouched");
       expect(within(row).getByText("acme/skills")).toBeTruthy();
-      expect(within(row).queryByText("Customized")).toBeNull();
+      expect(within(row).queryByText("Edited here")).toBeNull();
 
       await user.click(row);
       const dialog = await screen.findByRole("dialog", {
         name: "repo-untouched",
       });
       expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
-      expect(within(dialog).queryByText("Customized")).toBeNull();
+      expect(within(dialog).queryByText("Edited here")).toBeNull();
 
       chooseSkillMode(dialog, "auto_update");
 

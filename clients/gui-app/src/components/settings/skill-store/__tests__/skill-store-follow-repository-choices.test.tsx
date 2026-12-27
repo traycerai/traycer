@@ -86,7 +86,7 @@ describe("the one setting and who gets the skills", () => {
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
 
-    expect(settingOf(dialog)).toBe("Auto-update, agents propose");
+    expect(settingOf(dialog)).toBe("Auto-update, agents open PRs");
     await user.click(addButton(dialog, 1));
 
     await waitFor(() => {

@@ -663,7 +663,7 @@ describe("Personal", () => {
     );
 
     expect(table.values.who.map((value) => value.label)).toEqual([
-      "All of Personal",
+      "All your agents",
       "traycerai and Personal",
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
@@ -698,15 +698,15 @@ describe("Personal in two teams", () => {
       filter?.countOf(valueOf(table, "who", label));
 
     expect(table.values.who.map((value) => value.label)).toEqual([
-      "All of Personal",
-      "Acme and Personal",
+      "All your agents",
+      "Acme and everyone's Personal",
       "traycerai and Personal",
     ]);
-    expect(counted("Acme and Personal")).toBe(2);
+    expect(counted("Acme and everyone's Personal")).toBe(2);
     expect(counted("traycerai and Personal")).toBe(1);
     expect(
       namesLeft(table, "", {
-        who: ticking(table, "who", "Acme and Personal"),
+        who: ticking(table, "who", "Acme and everyone's Personal"),
       }),
     ).toEqual(["acme-deploy", "acme-review"]);
     expect(
@@ -715,13 +715,13 @@ describe("Personal in two teams", () => {
         names(rows),
       ]),
     ).toEqual([
-      ["All of Personal", ["my-notes"]],
-      ["Acme and Personal", ["acme-deploy", "acme-review"]],
+      ["All your agents", ["my-notes"]],
+      ["Acme and everyone's Personal", ["acme-deploy", "acme-review"]],
       ["traycerai and Personal", ["theirs"]],
     ]);
     expect(
       inPersonal([myNotes]).values.who.map((value) => value.label),
-    ).toEqual(["All of Personal"]);
+    ).toEqual(["All your agents"]);
   });
 });
 

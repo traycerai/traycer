@@ -125,7 +125,9 @@ describe("Add skill from a bot's table", () => {
     addsDeployNotesOn(shell, releaseBot);
     const user = await openBotTable(shell, "admin");
     await groupBy(user, "Inherited from");
-    await user.click(box(await openFilter(user), "Acme and Personal"));
+    await user.click(
+      box(await openFilter(user), "Acme and everyone's Personal"),
+    );
     await user.keyboard("{Escape}");
     await user.type(searchBox(), "gam");
 

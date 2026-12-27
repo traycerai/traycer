@@ -1501,7 +1501,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(await within(review).findByText("Proposed")).toBeTruthy();
       expect(
-        within(review).getByRole("button", { name: "Accept" }),
+        within(review).getByRole("button", { name: "Approve" }),
       ).toBeTruthy();
       expect(
         within(review).getByRole("button", { name: "Decline" }),
@@ -1519,7 +1519,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(await within(review).findByText("Proposed")).toBeTruthy();
       expect(
-        within(review).queryByRole("button", { name: "Accept" }),
+        within(review).queryByRole("button", { name: "Approve" }),
       ).toBeNull();
       expect(
         within(review).queryByRole("button", { name: "Decline" }),

@@ -150,7 +150,7 @@ describe("the choices of who gets a skill", () => {
     {
       skill: "everyone",
       places: [EVERYONE],
-      reach: "Acme and Personal",
+      reach: "Acme and everyone's Personal",
       picked: "all_users",
       searches: false,
     },
@@ -181,7 +181,7 @@ describe("the choices of who gets a skill", () => {
     );
     mountSkillsPage(shell, "personal", "owner");
     const user = setupUser();
-    const panel = await openSkillAndPanel(user, "own-notes", "All of Personal");
+    const panel = await openSkillAndPanel(user, "own-notes", "All your agents");
 
     expect(choicesOf(panel)).toEqual(["environment", "only"]);
     await user.click(whoChoice(panel, "only"));
@@ -562,7 +562,7 @@ describe("who loses the skill", () => {
     {
       move: "from everyone to the environment",
       places: [EVERYONE],
-      reach: "Acme and Personal",
+      reach: "Acme and everyone's Personal",
       choice: "environment",
       boxes: [],
       line: "Members' own agents lose it.",
@@ -570,7 +570,7 @@ describe("who loses the skill", () => {
     {
       move: "from everyone to one bot",
       places: [EVERYONE],
-      reach: "Acme and Personal",
+      reach: "Acme and everyone's Personal",
       choice: "only",
       boxes: ["Planner"],
       line: "Every other agent loses it.",

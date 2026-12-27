@@ -287,7 +287,7 @@ describe("a waiting change on Needs approval", () => {
         within(table).getByRole("checkbox", { name: "Select release-notes" }),
       );
 
-      for (const name of ["Review with an agent", "Decline", "Accept"])
+      for (const name of ["Review with an agent", "Decline", "Approve"])
         expect(within(table).getByRole("button", { name })).toBeTruthy();
       expect(screen.queryByText(AN_ADMIN_DECIDES)).toBeNull();
     },
@@ -326,7 +326,9 @@ describe("the review of a waiting change", () => {
     await user.click(needsApprovalRowButton(table, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
-    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Approve" }),
+    ).toBeTruthy();
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
@@ -362,8 +364,12 @@ describe("the review of a waiting change", () => {
       within(review).getByText("Change from Scribe", { exact: false }),
     ).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
-    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
+    expect(
+      within(review).queryByRole("button", { name: "Approve" }),
+    ).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
     ).toBeNull();

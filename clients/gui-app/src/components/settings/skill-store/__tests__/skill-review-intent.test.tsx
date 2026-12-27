@@ -391,7 +391,7 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
     await user.click(needsApprovalRowButton(strip, "draft", false));
     const review = await screen.findByRole("dialog", { name: "draft" });
     await within(review).findByText("Proposed");
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
     await user.click(within(review).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

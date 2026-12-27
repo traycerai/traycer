@@ -452,7 +452,7 @@ describe("the skills that are ticked", () => {
         expect.objectContaining({ environmentId: ENVIRONMENT_ID }),
       );
     });
-    expect(await modesOffered(user)).toContain("Auto-update, agents propose");
+    expect(await modesOffered(user)).toContain("Auto-update, agents open PRs");
   });
 
   it.each([
@@ -468,7 +468,7 @@ describe("the skills that are ticked", () => {
       from: "self_evolving",
       to: "Supervised",
       title: "Stop using the latest changes?",
-      says: /^Agents use a change to held that nobody has accepted yet\./,
+      says: /^Agents use a change to held that nobody has approved yet\./,
     },
   ] as const)(
     "are asked about before a mode $does, by the name of each it does so to",

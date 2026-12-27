@@ -31,7 +31,7 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * Three changes wait, listed oldest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
- * is accepted only through "Replace & accept". The store settles whatever it is
+ * is accepted only through "Replace & approve". The store settles whatever it is
  * asked to.
  *
  * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets

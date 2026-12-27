@@ -371,7 +371,7 @@ describe("a repository's update to a skill edited here", () => {
   it.each([
     { button: "Decline both", resultVersion: "ours-v1", reason: "Declined" },
     {
-      button: "Accept Scribe's",
+      button: "Approve Scribe's",
       resultVersion: "agent-v1",
       reason: "Accepted",
     },
@@ -402,7 +402,7 @@ describe("a repository's update to a skill edited here", () => {
       const review = await openReview(user, "review-rules");
 
       expect(
-        within(review).getByText("Accepting one drops the other."),
+        within(review).getByText("Approving one drops the other."),
       ).toBeTruthy();
       await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
       const choice = within(review).getByRole("button", { name: button });
@@ -448,7 +448,9 @@ describe("a repository's update to a skill edited here", () => {
     expect(
       within(review).queryByRole("button", { name: "Take theirs" }),
     ).toBeNull();
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+    expect(
+      within(review).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
   });
 
   it("opens a fresh host-pinned landing draft with the request and leaves it unsent", async () => {
@@ -787,7 +789,7 @@ describe("declining a new skill that only waits", () => {
     await user.click(decline);
 
     await waitFor(() => {
-      expect(screen.getByText("Nothing waits.")).toBeTruthy();
+      expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
     releaseList();
   });
@@ -795,9 +797,9 @@ describe("declining a new skill that only waits", () => {
 
 describe("accepting an agent or member change on a skill that follows its source", () => {
   const TEAM_NOTICE =
-    "Accepting moves this skill to Supervised so future changes wait for approval.";
+    "Approving moves this skill to Supervised so future changes wait for approval.";
   const PERSONAL_NOTICE =
-    "Accepting moves this skill to Supervised so future changes wait for your approval.";
+    "Approving moves this skill to Supervised so future changes wait for your approval.";
 
   /** The repository's skill as it follows it, with `change` waiting on it. */
   function following(

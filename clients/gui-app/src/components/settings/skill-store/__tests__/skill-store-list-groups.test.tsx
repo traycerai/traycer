@@ -71,10 +71,10 @@ describe("Group by", () => {
       expect(heading("Release 2.1").textContent).toContain("3");
     });
     expect(
-      within(heading("Release 2.1")).getByText("A change is waiting."),
+      within(heading("Release 2.1")).getByText("A change needs approval."),
     ).toBeTruthy();
     expect(
-      within(heading("All of Acme")).queryByText("A change is waiting."),
+      within(heading("All of Acme")).queryByText("A change needs approval."),
     ).toBeNull();
     // Where the heading is a row's only place, its cell says nothing more.
     expect(

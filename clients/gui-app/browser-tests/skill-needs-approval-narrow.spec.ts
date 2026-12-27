@@ -89,7 +89,7 @@ test("wraps the Needs approval header cleanly at a 276px pane width without trun
   await expectWhole(table.getByText("1 selected", { exact: true }));
   await expectWhole(table);
   const tableBox = await boxOf(table);
-  for (const name of ["Review with an agent", "Decline", "Accept"]) {
+  for (const name of ["Review with an agent", "Decline", "Approve"]) {
     const button = table.getByRole("button", { name, exact: true });
     await expectWhole(button);
     const { x, width } = await boxOf(button);
@@ -127,7 +127,7 @@ test("holds select-all at the left of the header and Review with an agent, Decli
       table.getByRole("checkbox", { name: "Clear selection" }),
       table.getByRole("button", { name: "Review with an agent" }),
       table.getByRole("button", { name: "Decline" }),
-      table.getByRole("button", { name: "Accept" }),
+      table.getByRole("button", { name: "Approve" }),
     ].map(boxOf),
   );
   const [select, review, decline, accept] = boxes;

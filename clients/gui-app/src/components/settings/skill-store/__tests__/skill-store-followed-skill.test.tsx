@@ -269,7 +269,7 @@ describe("a followed skill's setting", () => {
       );
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-      expect(modeLabelOf(dialog)).toBe("Auto-update, agents propose");
+      expect(modeLabelOf(dialog)).toBe("Auto-update, agents open PRs");
       await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
     },
   );
@@ -298,9 +298,9 @@ describe("a followed skill's setting", () => {
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
 
     chooseSkillMode(dialog, "auto_update_proposing");
-    await findNotice("Set to Auto-update, agents propose.");
+    await findNotice("Set to Auto-update, agents open PRs.");
     await waitFor(() =>
-      expect(modeLabelOf(dialog)).toBe("Auto-update, agents propose"),
+      expect(modeLabelOf(dialog)).toBe("Auto-update, agents open PRs"),
     );
 
     chooseSkillMode(dialog, "auto_update");
@@ -317,7 +317,7 @@ describe("a followed skill's setting", () => {
         skillId: "deploy",
         mode: "auto_update",
         agentsPropose: true,
-        reason: "Set to Auto-update, agents propose",
+        reason: "Set to Auto-update, agents open PRs",
       },
       {
         kind: "set_mode",
@@ -418,8 +418,8 @@ function pullRequest(number: number, by: PullRequest["by"]): PullRequest {
   };
 }
 
-const SCRIBES_LINE = "Scribe proposed a change in pull request #12.";
-const UNOPENABLE_LINE = "A bot proposed a change in pull request #15.";
+const SCRIBES_LINE = "Scribe suggested a change in pull request #12.";
+const UNOPENABLE_LINE = "A bot suggested a change in pull request #15.";
 
 function skillWithPullRequests(fields: Partial<ListedSkill>): ListedSkill {
   return followedSkill({
@@ -501,49 +501,49 @@ describe("pull requests open on a followed skill", () => {
       who: "two bots",
       by: named("Scribe"),
       alsoBy: [named("Wren")],
-      line: "Scribe and Wren proposed changes in pull request #12.",
+      line: "Scribe and Wren suggested changes in pull request #12.",
     },
     {
       who: "workers of two bots",
       by: byWorkerOf(named("Scribe"), {}),
       alsoBy: [byWorkerOf(named("Wren"), {})],
-      line: "Scribe and Wren proposed changes in pull request #12.",
+      line: "Scribe and Wren suggested changes in pull request #12.",
     },
     {
       who: "three bots",
       by: named("Scribe"),
       alsoBy: [named("Wren"), named("Robin")],
-      line: "Scribe and 2 more proposed changes in pull request #12.",
+      line: "Scribe and 2 more suggested changes in pull request #12.",
     },
     {
       who: "two bots and one they may not open",
       by: named("Scribe"),
       alsoBy: [UNOPENABLE, named("Wren")],
-      line: "Scribe and 2 more proposed changes in pull request #12.",
+      line: "Scribe and 2 more suggested changes in pull request #12.",
     },
     {
       who: "one they may not open, then a named one",
       by: UNOPENABLE,
       alsoBy: [named("Wren")],
-      line: "Wren and a bot proposed changes in pull request #12.",
+      line: "Wren and a bot suggested changes in pull request #12.",
     },
     {
       who: "a named one and two they may not open",
       by: named("Wren"),
       alsoBy: [UNOPENABLE, ANOTHER_UNOPENABLE],
-      line: "Wren and 2 bots proposed changes in pull request #12.",
+      line: "Wren and 2 bots suggested changes in pull request #12.",
     },
     {
       who: "two they may not open",
       by: UNOPENABLE,
       alsoBy: [ANOTHER_UNOPENABLE],
-      line: "2 bots proposed changes in pull request #12.",
+      line: "2 bots suggested changes in pull request #12.",
     },
     {
       who: "three they may not open",
       by: UNOPENABLE,
       alsoBy: [ANOTHER_UNOPENABLE, byBotChat("chat-third", null, null)],
-      line: "3 bots proposed changes in pull request #12.",
+      line: "3 bots suggested changes in pull request #12.",
     },
     {
       who: "two agents of one task, with no bot known, named once",
@@ -561,13 +561,13 @@ describe("pull requests open on a followed skill", () => {
           taskName: "Release 2.1",
         }),
       ],
-      line: "Release 2.1 proposed changes in pull request #12.",
+      line: "Release 2.1 suggested changes in pull request #12.",
     },
     {
       who: "one bot, whose name begins small",
       by: named("release-bot"),
       alsoBy: [],
-      line: "release-bot proposed a change in pull request #12.",
+      line: "release-bot suggested a change in pull request #12.",
     },
   ])(
     "names who proposed changes on one pull request, telling those they may not open once: $who",
@@ -599,7 +599,9 @@ describe("pull requests open on a followed skill", () => {
       expect(within(dialog).queryByText(SCRIBES_LINE)).toBeNull(),
     );
     expect(
-      within(dialog).getByText("Scribe proposed a change in pull request #15."),
+      within(dialog).getByText(
+        "Scribe suggested a change in pull request #15.",
+      ),
     ).toBeTruthy();
 
     await serverMovesOnTo(

@@ -58,8 +58,8 @@ describe("what the dropdown says of what waits", () => {
       case: "nothing more while nothing waits",
       fields: { mode: "supervised", waiting: [] },
       expected: [
-        "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it.",
+        "Self-evolving Agents edit it at once.",
+        "Supervised Changes wait for approval.",
         "Frozen Agents can't change it.",
       ],
     },
@@ -67,8 +67,8 @@ describe("what the dropdown says of what waits", () => {
       case: "that Self-evolving puts the one change in use",
       fields: { mode: "supervised", waiting: [PROPOSAL] },
       expected: [
-        "Self-evolving Agents change it at once. The change that waits is then in use.",
-        "Supervised Nothing changes until an admin accepts it.",
+        "Self-evolving Agents edit it at once. The change that waits is then in use.",
+        "Supervised Changes wait for approval.",
         "Frozen Agents can't change it.",
       ],
     },
@@ -77,9 +77,9 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "supervised", waiting: [PROPOSAL], source: IMPORTED },
       expected: [
         "Auto-update Always the repository's version. An agent's change waits for an admin.",
-        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
-        "Self-evolving Agents change it at once. The change that waits is then in use. An update from acme/skills waits for an admin.",
-        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+        "Supervised Changes and GitHub's updates wait for approval.",
+        "Self-evolving Agents edit it at once. The change that waits is then in use. An update from acme/skills waits for an admin.",
+        "Frozen Stays as it is. No edits, no updates.",
       ],
     },
     {
@@ -87,9 +87,9 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "supervised", waiting: [UPDATE], source: IMPORTED },
       expected: [
         "Auto-update Always the repository's version. An agent's change waits for an admin.",
-        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
-        "Self-evolving Agents change it at once. An update from acme/skills waits for an admin.",
-        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+        "Supervised Changes and GitHub's updates wait for approval.",
+        "Self-evolving Agents edit it at once. An update from acme/skills waits for an admin.",
+        "Frozen Stays as it is. No edits, no updates.",
       ],
     },
     {
@@ -98,7 +98,7 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "(off) Self-evolving Decide on what waits first.",
         "Review",
-        "Supervised Nothing changes until an admin accepts it.",
+        "Supervised Changes wait for approval.",
         "Frozen Agents can't change it.",
       ],
     },
@@ -108,7 +108,7 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "(off) Self-evolving Decide on what waits first.",
         "Review",
-        "Supervised Nothing changes until an admin accepts it.",
+        "Supervised Changes wait for approval.",
         "Frozen Agents can't change it.",
       ],
     },
@@ -116,8 +116,8 @@ describe("what the dropdown says of what waits", () => {
       case: "on Self-evolving, that every other setting takes the change out of use",
       fields: { mode: "self_evolving", waiting: [PROPOSAL] },
       expected: [
-        "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The change in use then stops and waits.",
+        "Self-evolving Agents edit it at once.",
+        "Supervised Changes wait for approval. The change in use then stops and waits.",
         "Frozen Agents can't change it. The change in use then stops and waits.",
       ],
     },
@@ -125,8 +125,8 @@ describe("what the dropdown says of what waits", () => {
       case: "on Self-evolving, the same of several changes",
       fields: { mode: "self_evolving", waiting: [PROPOSAL, SECOND_PROPOSAL] },
       expected: [
-        "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The changes in use then stop and wait.",
+        "Self-evolving Agents edit it at once.",
+        "Supervised Changes wait for approval. The changes in use then stop and wait.",
         "Frozen Agents can't change it. The changes in use then stop and wait.",
       ],
     },
@@ -134,8 +134,8 @@ describe("what the dropdown says of what waits", () => {
       case: "on Self-evolving, where the change is in use when that is only in a member's Personal",
       fields: { mode: "self_evolving", waiting: [IN_PERSONAL] },
       expected: [
-        "Self-evolving Agents change it at once.",
-        "Supervised Nothing changes until an admin accepts it. The change in use in a member's Personal then stops and waits.",
+        "Self-evolving Agents edit it at once.",
+        "Supervised Changes wait for approval. The change in use in a member's Personal then stops and waits.",
         "Frozen Agents can't change it. The change in use in a member's Personal then stops and waits.",
       ],
     },
@@ -144,9 +144,9 @@ describe("what the dropdown says of what waits", () => {
       fields: { mode: "self_evolving", waiting: [UPDATE], source: IMPORTED },
       expected: [
         "Auto-update Always the repository's version. An agent's change waits for an admin.",
-        "Supervised Nothing changes until an admin accepts it, an update from acme/skills included.",
-        "Self-evolving Agents change it at once. An update from acme/skills waits for an admin.",
-        "Frozen Agents can't change it, and no update from acme/skills arrives.",
+        "Supervised Changes and GitHub's updates wait for approval.",
+        "Self-evolving Agents edit it at once. An update from acme/skills waits for an admin.",
+        "Frozen Stays as it is. No edits, no updates.",
       ],
     },
   ] satisfies ReadonlyArray<{
@@ -251,7 +251,7 @@ describe("the dropdown while it is open", () => {
     fireEvent.keyDown(review, { key: "Enter" });
 
     expect(
-      await screen.findByRole("button", { name: "Accept Scribe's" }),
+      await screen.findByRole("button", { name: "Approve Scribe's" }),
     ).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });

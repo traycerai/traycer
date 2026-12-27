@@ -238,7 +238,7 @@ describe("Needs approval rows and Variation A header", () => {
     expect(within(strip).queryByText(/^3( waiting)?$/)).toBeNull();
     expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
     expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(within(strip).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(
       within(strip).queryByRole("button", { name: "Review with an agent" }),
     ).toBeNull();
@@ -257,7 +257,7 @@ describe("Needs approval rows and Variation A header", () => {
     expect(mixedHeader.getAttribute("data-state")).toBe("indeterminate");
     expect(mixedHeader.querySelector("svg.lucide-minus")).toBeTruthy();
     expect(within(strip).getByText("1 selected")).toBeTruthy();
-    for (const name of ["Review with an agent", "Decline", "Accept"])
+    for (const name of ["Review with an agent", "Decline", "Approve"])
       expect(within(strip).getByRole("button", { name })).toBeTruthy();
 
     // Clicking a row body opens its review dialog without toggling its checkbox.
@@ -321,7 +321,7 @@ describe("Needs approval rows and Variation A header", () => {
 
     const strip = await openNeedsApproval();
     expect(within(strip).queryAllByRole("checkbox")).toHaveLength(0);
-    expect(within(strip).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(within(strip).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Review with an agent" }),
@@ -349,7 +349,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     expect(document.activeElement).toBe(box("Select all waiting changes"));
   });
 
-  it.each(["Accept", "Decline"])(
+  it.each(["Approve", "Decline"])(
     "hands the keyboard to the box for all once %s has settled, and to the Needs approval tab when nothing is left",
     async (choice) => {
       const shell = shellWithSettlement([
@@ -445,7 +445,7 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(shell.writes()).toHaveLength(3));
@@ -495,14 +495,14 @@ describe("Needs approval bulk Accept and Decline", () => {
     const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
     });
     expect(within(dialog).getByRole("tablist")).toBeTruthy();
     expect(
-      within(dialog).getByText("Accepting one drops the other."),
+      within(dialog).getByText("Approving one drops the other."),
     ).toBeTruthy();
     expect(shell.writes()).toEqual([]);
   });
@@ -525,14 +525,14 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept 3 selected changes?",
+      name: "Approve 3 selected changes?",
     });
     expect(linesOf(confirm)).toEqual([
-      "imported-notes. Accepting replaces your team's edits with acme/skills's version.",
-      "Also accepting: deploy (new skill) and triage (change).",
+      "imported-notes. Approving replaces your team's edits with acme/skills's version.",
+      "Also approving: deploy (new skill) and triage (change).",
     ]);
 
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
@@ -540,13 +540,13 @@ describe("Needs approval bulk Accept and Decline", () => {
     expect(shell.writes()).toEqual([]);
     expect(within(strip).getByText("3 selected")).toBeTruthy();
 
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
     const confirmAgain = await screen.findByRole("dialog", {
-      name: "Accept 3 selected changes?",
+      name: "Approve 3 selected changes?",
     });
     await user.click(
       within(confirmAgain).getByRole("button", {
-        name: "Replace & accept all 3",
+        name: "Replace & approve all 3",
       }),
     );
 
@@ -599,16 +599,16 @@ describe("Needs approval bulk Accept and Decline", () => {
     const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept 1 selected change?",
+      name: "Approve 1 selected change?",
     });
     expect(linesOf(confirm)).toEqual([
-      "imported-notes. Accepting replaces your edits with acme/skills's version.",
+      "imported-notes. Approving replaces your edits with acme/skills's version.",
     ]);
     expect(
-      within(confirm).getByRole("button", { name: "Replace & accept" }),
+      within(confirm).getByRole("button", { name: "Replace & approve" }),
     ).toBeTruthy();
   });
 
@@ -627,18 +627,18 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     expect(linesOf(confirm)).toEqual([
       "review-rules. Both Release bot's change and acme/skills's update are waiting. Choose one or merge them before settling.",
-      "Ready to accept now: deploy (new skill) and triage (change).",
+      "Ready to approve now: deploy (new skill) and triage (change).",
     ]);
 
     await user.click(
-      within(confirm).getByRole("button", { name: "Accept 2, skip 1" }),
+      within(confirm).getByRole("button", { name: "Approve 2, skip 1" }),
     );
 
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
@@ -672,20 +672,20 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     expect(linesOf(confirm)).toEqual([
       "review-rules. Both Release bot's change and acme/skills's update are waiting. Choose one or merge them before settling.",
-      "imported-notes. Accepting replaces your team's edits with acme/skills's version.",
-      "Ready to accept now: triage (change) and imported-notes (update from acme/skills).",
+      "imported-notes. Approving replaces your team's edits with acme/skills's version.",
+      "Ready to approve now: triage (change) and imported-notes (update from acme/skills).",
     ]);
 
     await user.click(
       within(confirm).getByRole("button", {
-        name: "Replace & accept 2, skip 1",
+        name: "Replace & approve 2, skip 1",
       }),
     );
 
@@ -731,10 +731,10 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(within(strip).getByRole("button", { name: "Approve" }));
 
     const confirm = await screen.findByRole("dialog", {
-      name: "Accept selected changes?",
+      name: "Approve selected changes?",
     });
     expect(linesOf(confirm).map((line) => line.split(".")[0])).toEqual([
       "notes",
@@ -883,12 +883,12 @@ describe("2 changes competing review dialog", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
     });
-    expect(within(dialog).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(dialog).getByText("2 changes need approval")).toBeTruthy();
     expect(
-      within(dialog).getByText("Accepting one drops the other."),
+      within(dialog).getByText("Approving one drops the other."),
     ).toBeTruthy();
     const tablist = within(dialog).getByRole("tablist", {
-      name: "Waiting proposals",
+      name: "Changes to choose from",
     });
     const releaseTab = within(tablist).getByRole("tab", {
       name: /Release bot/,
@@ -902,7 +902,7 @@ describe("2 changes competing review dialog", () => {
     ).toContain("Proposed review-agent-w1 for copy-review.");
     expect(within(dialog).getByText("Yours")).toBeTruthy();
     expect(
-      within(dialog).getByRole("button", { name: "Accept Release bot's" }),
+      within(dialog).getByRole("button", { name: "Approve Release bot's" }),
     ).toBeTruthy();
 
     await user.click(sourceTab);
@@ -911,7 +911,7 @@ describe("2 changes competing review dialog", () => {
       (await within(dialog).findByTestId("diff-patch")).textContent,
     ).toContain("Proposed review-source-w2 for copy-review.");
     const acceptSource = within(dialog).getByRole("button", {
-      name: "Accept acme/skills's",
+      name: "Approve acme/skills's",
     });
     await waitFor(() =>
       expect(acceptSource.hasAttribute("disabled")).toBe(false),
@@ -977,7 +977,9 @@ describe("2 changes competing review dialog", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
     });
-    expect(within(dialog).getByText("Waiting for an admin")).toBeTruthy();
+    expect(
+      within(dialog).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
     expect(
       within(dialog).getAllByRole("button", { name: "Close" }).length,
     ).toBeGreaterThanOrEqual(1);
@@ -1024,7 +1026,7 @@ describe("2 changes competing review dialog", () => {
     await within(panel).findByTestId("diff-patch");
 
     const acceptRelease = within(dialog).getByRole("button", {
-      name: "Accept Release bot's",
+      name: "Approve Release bot's",
     });
     await waitFor(() =>
       expect(acceptRelease.hasAttribute("disabled")).toBe(false),
@@ -1040,7 +1042,7 @@ describe("2 changes competing review dialog", () => {
       expect(releaseTab.getAttribute("aria-selected")).toBe("true");
       expect(
         within(dialog)
-          .getByRole("button", { name: "Accept Release bot's" })
+          .getByRole("button", { name: "Approve Release bot's" })
           .hasAttribute("disabled"),
       ).toBe(true);
     } finally {
@@ -1097,10 +1099,10 @@ describe("2 changes competing review dialog", () => {
     });
 
     expect(await within(dialog).findByRole("tablist")).toBeTruthy();
-    expect(within(dialog).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(dialog).getByText("2 changes need approval")).toBeTruthy();
     await within(dialog).findByTestId("diff-patch");
     const acceptDana = within(dialog).getByRole("button", {
-      name: "Accept Dana's",
+      name: "Approve Dana's",
     });
     await waitFor(() =>
       expect(acceptDana.hasAttribute("disabled")).toBe(false),
@@ -1119,7 +1121,7 @@ describe("2 changes competing review dialog", () => {
       expect(within(held).getByRole("tablist")).toBeTruthy();
       expect(
         within(held)
-          .getByRole("button", { name: "Accept Dana's" })
+          .getByRole("button", { name: "Approve Dana's" })
           .hasAttribute("disabled"),
       ).toBe(true);
       expect(
