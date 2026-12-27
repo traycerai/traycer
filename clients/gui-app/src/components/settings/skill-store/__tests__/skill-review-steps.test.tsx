@@ -526,6 +526,52 @@ describe("a review that a chat card opens while the decision on another is on it
     await reviewShowing("alpha", "alpha-2");
   });
 
+  it.each([
+    { what: "got lost", status: 0, notice: "Couldn't reach Traycer." },
+    {
+      what: "was refused",
+      status: 403,
+      notice: "Couldn't approve the change.",
+    },
+  ])(
+    "shows the change that it asks for, and stays on it, where it was opened before and the decision on the one beside it $what",
+    async ({ status, notice }) => {
+      const alpha = skillWaiting("alpha", [
+        changeOn("alpha", "alpha-1", minutesAgo(30)),
+        changeOn("alpha", "alpha-2", minutesAgo(40)),
+      ]);
+      const shell = shellOf(alpha);
+      shell.onWrite = () => ({ status, body: { code: "skill_reviewer_only" } });
+      if (status === 0) shell.losing.add("write");
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await openReviewAt(user, 0);
+      const review = await reviewShowing("alpha", "alpha-1");
+      const [first, second] = within(review).getAllByRole("tab");
+      await user.click(second);
+      await reviewShowing("alpha", "alpha-2");
+      const answer = shell.hold("write");
+      await user.click(
+        await waitFor(() => {
+          const approve = within(review).getByRole("button", {
+            name: /^Approve /,
+          });
+          expect(approve.hasAttribute("disabled")).toBe(false);
+          return approve;
+        }),
+      );
+
+      askFor("alpha", "alpha-1");
+
+      await reviewShowing("alpha", "alpha-1");
+      expect(first.getAttribute("aria-selected")).toBe("true");
+      answer();
+      await findNotice(notice);
+      await reviewShowing("alpha", "alpha-1");
+      expect(within(review).queryByRole("alert")).toBeNull();
+    },
+  );
+
   it("stays on a change of the same skill that came after the decision, once that landed", async () => {
     const { beta } = threeSkills();
     const settled = [

@@ -540,8 +540,13 @@ function OpenedOverTabs(props: {
             steps={steps}
             onStep={openManually}
             said={props.selection.said}
-            onDecided={(said) => onDecided({ review: shown, said })}
-            onUndecided={() => onDecided({ review: shown, said: null })}
+            opening={askCount}
+            onDecided={(said) =>
+              onDecided({ review: shown, opening: askCount, said })
+            }
+            onUndecided={() =>
+              onDecided({ review: shown, opening: askCount, said: null })
+            }
             onClose={close}
             onLeave={clear}
           />
@@ -622,7 +627,8 @@ interface PageSelection {
   readonly toHistory: () => void;
   /**
    * How many asks have opened something here, so each opens its dialog
-   * afresh, on the asked tab and entry, though that skill's was open.
+   * afresh, on the asked tab and entry, though that skill's was open. It tells
+   * one opening from another: a decision belongs to the one it was made in.
    */
   readonly askCount: number;
   /** The skill shown has left the list, and stays open for the text typed into it. */
@@ -667,6 +673,7 @@ function usePageSelection(input: {
     rows: waiting,
     listStatus,
     open,
+    opening: askCount,
     shown: shownOverList(open, skills, list?.traycerSkills ?? [], deletedRows),
     onceClosed,
     writing,
@@ -839,6 +846,7 @@ interface QueueNow {
   readonly rows: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;
   readonly open: OpenOverList | null;
+  readonly opening: number;
   /** What the list has for `open`. */
   readonly shown: ShownOverList | null;
   /** What closing the review leaves open. */
@@ -857,26 +865,31 @@ interface AfterDecision {
 
 /**
  * Where the answer to a decision takes the page: it closes or moves on only the
- * review that was decided. The bell or a chat's card can have opened another
- * meanwhile, which stays, but for a change that the decision settled too.
+ * opening that the decision was made in. The bell or a chat's card can have
+ * opened something else meanwhile, or the same again. That stays, but for a
+ * change that the decision settled too.
  */
 function afterDecision(
-  { review, said }: Decision,
-  { rows, listStatus, open, shown, onceClosed }: QueueNow,
+  { review, opening, said }: Decision,
+  now: QueueNow,
 ): AfterDecision {
-  const reviewed = open?.kind === "review" ? open : null;
-  const stays =
-    reviewed !== null &&
-    !reviewOf(review, reviewed) &&
-    (said === null ||
-      reviewed.skillId !== review.skill.skillId ||
-      shown !== null);
-  if (stays) return { opens: open, said, inWindow: false, closes: false };
+  const { open, onceClosed } = now;
+  const settled =
+    said !== null &&
+    now.shown === null &&
+    open?.kind === "review" &&
+    open.skillId === review.skill.skillId;
+  if (opening !== now.opening && !settled)
+    return { opens: open, said, inWindow: false, closes: false };
   if (said === null)
     return { opens: onceClosed, said, inWindow: false, closes: true };
   const opens =
-    reviewAfterDecision(review, listStatus, rows, reviewed?.through ?? null) ??
-    onceClosed;
+    reviewAfterDecision(
+      review,
+      now.listStatus,
+      now.rows,
+      open?.kind === "review" ? open.through : null,
+    ) ?? onceClosed;
   return { opens, said, inWindow: opens?.kind === "review", closes: false };
 }
 
@@ -905,6 +918,8 @@ type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
 /** The review on screen as it was decided, and what came of it. */
 interface Decision {
   readonly review: ReviewShown;
+  /** The opening that it was made in. */
+  readonly opening: number;
   /** Null where it came too late, or nobody knows whether it landed. */
   readonly said: string | null;
 }
