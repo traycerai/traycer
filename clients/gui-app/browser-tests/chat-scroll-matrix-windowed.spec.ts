@@ -572,6 +572,13 @@ for (const [delta, queued] of [
     await settle(page, 12);
     await page.evaluate(() => window.__chatScrollProbe.grow());
     await expectAtRest(page, { kind: "tail" }, "streaming");
+    // Request the preceding page even when viewport prefetch has not run.
+    await page.evaluate(() =>
+      window.__chatScrollProbe.reportVisibleRange({
+        fromOrdinal: 288,
+        toOrdinal: 320,
+      }),
+    );
     await pointAtTranscript(page);
     await wheel(page, [-120], 0);
     const parked = await settle(page, 12);
