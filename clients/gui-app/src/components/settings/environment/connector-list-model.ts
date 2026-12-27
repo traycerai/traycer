@@ -302,8 +302,21 @@ export function connectorPageListings(
   environmentId: string | null,
   services: ConnectorServicesResult,
   listed: readonly ConfigurationConnectorServer[],
+  disconnecting: EnvironmentConnectorSummary | null,
 ) {
-  const rows = services.data?.connectors ?? [];
+  let rows = services.data?.connectors ?? [];
+  if (
+    services.isSuccess &&
+    services.isViewAllowed() &&
+    !services.accessRefused &&
+    disconnecting
+  ) {
+    const index = rows.findIndex(
+      (row) => row.catalogueId === disconnecting.catalogueId,
+    );
+    rows =
+      index < 0 ? [...rows, disconnecting] : rows.with(index, disconnecting);
+  }
   const { genericServers, githubServers } = githubServerRows(rows, listed);
   const listings = connectorListings({
     servers: genericServers,

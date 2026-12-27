@@ -33,6 +33,7 @@ import {
   githubInstallTrip,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
+import { useGithubDisconnect } from "@/components/settings/environment/use-server-writes";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
   closeGithubAccountList,
@@ -210,12 +211,15 @@ export function useGithubConnect(
   const held = useRef<object | null>(null);
   const [owner, setOwner] = useState(identity);
   const [notice, setNotice] = useState<ConnectNotice>(NO_NOTICE);
-  const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const {
+    shown: shownRow,
+    disconnecting,
+    take,
+  } = useGithubDisconnect(ownId, row);
   const [opener, setOpener] = useState<Element | null>(null);
   if (owner !== identity) {
     setOwner(identity);
     setNotice(NO_NOTICE);
-    setDisconnecting(null);
     setOpener(null);
   }
   useLayoutEffect(() => {
@@ -304,6 +308,7 @@ export function useGithubConnect(
   } | null {
     if (
       (waiting && !listOpen) ||
+      disconnecting !== null ||
       held.current !== null ||
       mounted.current !== identity ||
       !row ||
@@ -476,6 +481,8 @@ export function useGithubConnect(
       authorized: true,
     });
     if (!lifetime) return;
+    const release = take(account);
+    if (!release) return;
     const action = {};
     const ownsView = () =>
       held.current === action &&
@@ -484,7 +491,6 @@ export function useGithubConnect(
     held.current = action;
     setNotice(NO_NOTICE);
     if (attempt) dismissFailedReturn(attempt);
-    setDisconnecting(account.linkId);
     await runConnectorOperation(read.client, async () => {
       if (!ownsView() || !read.current()) {
         if (ownsView()) say(COPY.changed);
@@ -513,9 +519,8 @@ export function useGithubConnect(
         );
       }
     }).finally(() => {
-      if (held.current !== action) return;
-      held.current = null;
-      setDisconnecting(null);
+      release();
+      if (held.current === action) held.current = null;
     });
   }
 
@@ -544,7 +549,7 @@ export function useGithubConnect(
       startsFor([]).connectAccount(account, version),
     goOn: (connect, action) => startsFor([]).goOn(connect, action),
     startsFor: (press) => startsFor([press]),
-    row,
+    row: shownRow,
     scope: row ? rendered : null,
     isFetching: services.isFetching,
     reread: services.refetch,

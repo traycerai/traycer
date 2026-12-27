@@ -195,13 +195,17 @@ function mountCustomWithTools(signedOutOAuth: boolean) {
 }
 
 describe("connector switch guards, ordering, and sibling controls", () => {
-  it("keeps a catalogue row connected through the hand-over and an early reread", async () => {
+  it("keeps a catalogue row connected through an early reread and reopening Settings", async () => {
     const { harness, name } = mountFencedSwitchedOff({
       id: "square",
       service: {},
       initiallyOn: true,
     });
-    await openConnectors(harness, () => connectorNamed(name));
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => connectorNamed(name));
+    await settled(harness);
     const applied = Promise.withResolvers<void>();
     connectorHandOver.mockReturnValueOnce(applied.promise);
     choose(connectorNamed(name), "Turn off");
@@ -215,10 +219,102 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     });
     expect(rowSnapshot(name)).toMatch(/^[^|]+\|no-btn\|held\/spin$/u);
     expect(rowSnapshot(name)).not.toContain("Off");
+    page.unmount();
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => connectorNamed(name));
+    expect(rowSnapshot(name)).toMatch(/^[^|]+\|no-btn\|held\/spin$/u);
+    expect(rowSnapshot(name)).not.toContain("Off");
     applied.resolve();
     await waitFor(() =>
       expect(rowSnapshot(name)).toMatch(/^Off.*\|btn-enabled\|free\/idle$/u),
     );
+  });
+
+  it("keeps a removed server busy across a reread and reopening until the computer answers", async () => {
+    const harness = mountCustomWithTools(false);
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => connectorNamed(CUSTOM_NAME));
+    await settled(harness);
+    choose(connectorNamed(CUSTOM_NAME), "Remove");
+    const remove = await screen.findByRole("button", { name: "Remove server" });
+    await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+    const route = `DELETE ${MCP_SERVERS_PATH}/${SELECTED_TOOLS_SERVER_ID}`;
+    harness.cloudResponses.set(route, () => json(200, { deleted: true }));
+    const deletion = holdNext(harness, route);
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    fireEvent.click(remove);
+    await deletion.asked();
+    // Remove deletes the item before it deletes the server.
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+      });
+      await answersShown();
+    });
+    const betweenDeletes = rowSnapshot(CUSTOM_NAME);
+    deletion.release(null);
+    expect(betweenDeletes).toBe("tools.example.com|no-btn|held/spin");
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    harness.cloudResponses.set(SERVERS_READ, () => json(200, { servers: [] }));
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+      });
+      await answersShown();
+    });
+    expect(rowSnapshot(CUSTOM_NAME)).toContain("held/spin");
+    page.unmount();
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await waitFor(() => connectorNamed(CUSTOM_NAME));
+    expect(rowSnapshot(CUSTOM_NAME)).toContain("held/spin");
+    applied.resolve();
+    await waitFor(() => expect(rowSnapshot(CUSTOM_NAME)).toBe("gone"));
+  });
+
+  it("keeps the earlier computer read spinning after reopening Tools and losing a second answer", async () => {
+    const harness = mountCustomWithTools(false);
+    await openConnectors(harness, () => connectorNamed(CUSTOM_NAME));
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const first = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(first.promise);
+    fireEvent.click(
+      await screen.findByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
+    );
+    await waitFor(() => expect(connectorHandOver).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: /Tools.*of/u })).toBeNull(),
+    );
+    choose(connectorNamed(CUSTOM_NAME), "Tools");
+    const second = await screen.findByRole("switch", {
+      name: `${CUSTOM_NAME} Create issue`,
+    });
+    const count = screen.getByRole("heading", { name: /Tools.*of/u });
+    const spinner = () =>
+      count.querySelector('[data-testid="muted-agent-spinner"]');
+    expect(spinner()).not.toBeNull();
+    harness.cloudResponses.set(`PUT ${ITEMS_PATH}`, () => {
+      throw new Error("lost answer");
+    });
+    const write = holdNext(harness, `PUT ${ITEMS_PATH}`);
+    fireEvent.click(second);
+    await write.asked();
+    expect(second.getAttribute("aria-checked")).toBe("false");
+    write.release(null);
+    await settled(harness);
+    await act(answersShown);
+    await waitFor(() =>
+      expect(second.getAttribute("aria-checked")).toBe("true"),
+    );
+    expect(connectorHandOver).toHaveBeenCalledTimes(1);
+    expect(spinner()).not.toBeNull();
+    first.resolve();
+    await waitFor(() => expect(spinner()).toBeNull());
   });
 
   it("sends another tool press during the hand-over and spins until the latest answer", async () => {
@@ -620,7 +716,22 @@ describe("connector switch guards, ordering, and sibling controls", () => {
       screen.getByRole("switch", { name: `${CUSTOM_NAME} List issues` }),
     ).toHaveProperty("disabled", true);
 
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
     write.release(null);
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    await act(async () => {
+      await harness.queryClient.invalidateQueries({
+        queryKey: configurationMcpServersKey("env-a", TEAM_TEST_VIEWER),
+      });
+      await answersShown();
+    });
+    expect(toolSwitch.isConnected).toBe(true);
+    expect(toolSwitch).toHaveProperty("disabled", true);
+    expect(toolSwitch.getAttribute("aria-checked")).toBe("true");
+    applied.resolve();
     await waitFor(() =>
       expect(
         screen.getByText("Enable this server to discover tools."),

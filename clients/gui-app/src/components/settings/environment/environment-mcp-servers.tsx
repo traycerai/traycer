@@ -192,8 +192,8 @@ import { TeamsVisitStanding } from "./teams-connection-row";
 import { useDropLinkOnClose, useFirstBotPicker } from "./use-first-bot-picker";
 import {
   DISCONNECT_FAILED,
-  useServersDuringRemoval,
-  useServerWriteSlot,
+  useServersDuringWrite,
+  useServerDisconnect,
 } from "./use-server-writes";
 import {
   useTeamsListing,
@@ -567,30 +567,11 @@ function changingConnectors(
     readonly isPending: boolean;
     readonly variables: ConnectorAction | undefined;
   },
-  endings: ReadonlyArray<{
-    readonly isPending: boolean;
-    readonly variables: { readonly catalogueId: string } | undefined;
-  }>,
-): {
-  readonly writing: boolean;
-  readonly disconnectingKey: string | null;
-  readonly addingKey: string | null;
-} {
-  const ending = endings.find(({ isPending }) => isPending);
-  if (ending !== undefined)
-    return {
-      writing: true,
-      disconnectingKey: ending.variables?.catalogueId ?? null,
-      addingKey: null,
-    };
+  disconnectingKey: string | null,
+) {
   const running = action.isPending ? action.variables : undefined;
   return {
-    writing: action.isPending,
-    disconnectingKey:
-      running?.kind === "disconnect"
-        ? (running.fence?.stamp.catalogueId ??
-          serverListingKey(running.serverId))
-        : null,
+    writing: action.isPending || disconnectingKey !== null,
     addingKey: running?.kind === "create" ? running.entry.id : null,
   };
 }
@@ -1118,7 +1099,7 @@ function EnvironmentMcpServers({
   const [fallback, setFallback] = useState<NewTokenConnector | null>(null);
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
-  const disconnectSlot = useServerWriteSlot("disconnect");
+  const disconnectSlot = useServerDisconnect();
   const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -1144,10 +1125,7 @@ function EnvironmentMcpServers({
   const cancelApproval = useCancelConnectorApproval();
   const openLink = useOpenLink();
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
-  const { writing, disconnectingKey, addingKey } = changingConnectors(action, [
-    direct,
-    cancelApproval,
-  ]);
+  const { writing, addingKey } = changingConnectors(action, disconnectSlot.key);
   const actionsHeld = writing || findingCreatedServer;
   const environmentId = source.kind === "pool" ? source.environmentId : null;
   const openedAddToTeam = useConnectorServiceRereads(
@@ -1234,13 +1212,18 @@ function EnvironmentMcpServers({
     "settings",
     setJustConnected,
   );
-  const listed = useServersDuringRemoval(query);
+  const listed = useServersDuringWrite(query);
   const {
     rows,
     genericServers,
     githubServers,
     listings: allListings,
-  } = connectorPageListings(environmentId, services, listed);
+  } = connectorPageListings(
+    environmentId,
+    services,
+    listed,
+    disconnectSlot.service,
+  );
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -1513,8 +1496,8 @@ function EnvironmentMcpServers({
         return;
       }
       const send = (): void => {
-        const release = disconnectSlot.take(toolsId ?? null);
-        if (release === null) return;
+        const press = disconnectSlot.take(toolsId ?? null, service);
+        if (press === null) return;
         startPress();
         void direct
           .mutateAsync({
@@ -1530,8 +1513,10 @@ function EnvironmentMcpServers({
             if (uninstallUrl !== null && pageCurrent())
               void openLink(uninstallUrl, "account", null);
           })
-          .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
-          .finally(release);
+          .then(press.release, () => {
+            press.failed();
+            setIssue({ kind: "refused", line: DISCONNECT_FAILED });
+          });
       };
       const bots =
         reach === null
@@ -1563,8 +1548,8 @@ function EnvironmentMcpServers({
       reach,
       opener,
       send: () => {
-        const release = disconnectSlot.take(toolsServerId);
-        if (release === null) return;
+        const press = disconnectSlot.take(toolsServerId, service);
+        if (press === null) return;
         setIssue(null);
         startPress();
         void action
@@ -1583,8 +1568,7 @@ function EnvironmentMcpServers({
           .then(() => {
             if (pageCurrent()) void refetchConnectorServices();
           })
-          .catch(() => undefined)
-          .finally(release);
+          .then(press.release, press.failed);
       },
     });
   };
@@ -1700,8 +1684,11 @@ function EnvironmentMcpServers({
         reach: null,
         opener,
         send: () => {
-          const release = disconnectSlot.take(server.serverId);
-          if (release === null) return;
+          const press = disconnectSlot.take(
+            server.serverId,
+            serverListingKey(server.serverId),
+          );
+          if (press === null) return;
           setIssue(null);
           startPress();
           void action
@@ -1714,8 +1701,7 @@ function EnvironmentMcpServers({
             .then(() => {
               if (pageCurrent()) void refetchConnectorServices();
             })
-            .catch(() => undefined)
-            .finally(release);
+            .then(press.release, press.failed);
         },
       });
       return;
@@ -1888,7 +1874,7 @@ function EnvironmentMcpServers({
     rows: combined,
     slack,
     firstBotPicker,
-    disconnectingKey,
+    disconnectingKey: disconnectSlot.key,
     onPress: pressConnector,
     onReconnect: reconnectService,
     onDisconnect: (
@@ -1904,8 +1890,8 @@ function EnvironmentMcpServers({
       { cancel }: ConnectorApprovalWait,
     ): void => {
       if (environmentId === null) return;
-      const release = disconnectSlot.take(null);
-      if (release === null) return;
+      const press = disconnectSlot.take(null, catalogueId);
+      if (press === null) return;
       startPress();
       void cancelApproval
         .mutateAsync({ environmentId, catalogueId, cancel })
@@ -1913,7 +1899,7 @@ function EnvironmentMcpServers({
         .catch(() =>
           setIssue({ kind: "refused", line: CANCEL_APPROVAL_FAILED }),
         )
-        .finally(release);
+        .finally(press.release);
     },
     onEdit: (
       server: ConfigurationConnectorServer,

@@ -1,4 +1,8 @@
-import { useState } from "react";
+import type {
+  EnvironmentConnectorSummary,
+  GithubConnectorAccount,
+  GithubConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   useQueryClient,
   type QueryClient,
@@ -13,6 +17,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { refreshReadsAfterItemWrite } from "@/hooks/environment/revision-rereads";
+import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
   MCP_SERVER_READS,
@@ -27,13 +32,9 @@ import {
   type GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { createStore, useStore } from "zustand";
-import { useWriteSlot } from "@/hooks/use-write-slot";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { answersShown } from "@/lib/query/answers-shown";
-import {
-  useConfigurationSource,
-  useConfigurationEnvironmentId,
-} from "./configuration-source";
+import { useConfigurationEnvironmentId } from "./configuration-source";
 import {
   typedWriteIssue,
   type ConfigurationWriteIssue,
@@ -44,140 +45,265 @@ import { serverSwitchFailed, serverSwitchRefusal } from "./mcp-skills-copy";
 
 export const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
 
-interface ServerWrites {
-  readonly server: EnvironmentMcpServer;
+interface ServerWrites<
+  Server extends EnvironmentMcpServer = EnvironmentMcpServer,
+> {
+  readonly server: Server;
   readonly displayName: string;
   readonly fence: GuardedConnectorFence | null;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
 }
 
+type Action =
+  | { readonly kind: "switch" | "reverted" | "remove" }
+  | {
+      readonly kind: "disconnect";
+      readonly key: string;
+      readonly service: EnvironmentConnectorSummary | null;
+    }
+  | {
+      readonly kind: "github";
+      readonly account: GithubConnectorAccount;
+      readonly index: number;
+    };
+
 interface ServerWrite {
   readonly queries: QueryClient;
   readonly environmentId: string;
-  readonly serverId: string;
-  readonly removal: {
-    readonly viewerId: string;
-    readonly signIn: string | null;
+  readonly viewerId: string;
+  readonly signIn: string | null;
+  readonly onOriginSignIn: () => boolean;
+  readonly serverId: string | null;
+  readonly action: Action;
+  readonly snapshot: {
     readonly server: ConfigurationConnectorServer;
     readonly index: number;
   } | null;
 }
 
-// The menu belongs to a row. Its write can outlive the row and its mutation
-// can finish before the list has stopped offering the old item.
+// A press belongs to the signed-in viewer, even if Settings closes and a new
+// row mounts while the computer is applying the change.
 const serverWrites = createStore<readonly ServerWrite[]>(() => []);
+
+function useWriteScope(environmentId: string | null) {
+  const queries = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  const signIn = useSignInLifetime();
+  const matches = (write: ServerWrite): boolean =>
+    write.queries === queries &&
+    write.environmentId === environmentId &&
+    write.viewerId === viewerId &&
+    write.signIn === signIn &&
+    write.onOriginSignIn();
+  return { queries, viewerId, signIn, matches };
+}
+
+function usePendingServerWrite(
+  matches: (write: ServerWrite) => boolean,
+  serverId: string,
+) {
+  return useStore(serverWrites, (writes) =>
+    writes.find((write) => matches(write) && write.serverId === serverId),
+  );
+}
 
 export function useServerWritePending(
   environmentId: string | null,
   serverId: string,
 ): boolean {
-  const queries = useQueryClient();
-  return useStore(serverWrites, (writes) =>
-    writes.some(
-      (write) =>
-        write.queries === queries &&
-        write.environmentId === environmentId &&
-        write.serverId === serverId,
-    ),
-  );
+  const { matches } = useWriteScope(environmentId);
+  return usePendingServerWrite(matches, serverId) !== undefined;
 }
 
-/** A revision poll can see a deletion while the computer is still applying it.
- * Keep only that row on screen, without putting it back in the query cache.
+/** Subscribe the list only when a read overtakes a write. The row already
+ * subscribes to its own progress, so a press need not redraw its siblings.
  */
-export function useServersDuringRemoval(
+export function useServersDuringWrite(
   query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
 ) {
-  const queries = useQueryClient();
-  const environmentId = useConfigurationEnvironmentId();
-  const viewerId = useCloudChatViewerId();
-  const signIn = useSignInLifetime();
-  return useStore(
+  const { matches } = useWriteScope(useConfigurationEnvironmentId());
+  const pending = useStore(
     serverWrites,
-    useShallow((writes) => {
-      if (!query.isSuccess) return [];
-      let shown = query.data;
-      for (const { queries: client, environmentId: id, removal } of writes) {
-        if (
-          client !== queries ||
-          id !== environmentId ||
-          removal === null ||
-          removal.viewerId !== viewerId ||
-          removal.signIn !== signIn ||
-          shown.some((row) => row.serverId === removal.server.serverId)
-        )
-          continue;
-        shown = shown.toSpliced(
-          Math.min(removal.index, shown.length),
-          0,
-          removal.server,
+    useShallow((writes) =>
+      writes.filter((write) => {
+        const { snapshot, action } = write;
+        if (!matches(write) || snapshot === null || action.kind === "reverted")
+          return false;
+        const live = query.data?.find((row) => row.serverId === write.serverId);
+        return (
+          !live ||
+          (action.kind === "disconnect" &&
+            live.oauthConnected !== snapshot.server.oauthConnected)
         );
-      }
-      return shown;
-    }),
+      }),
+    ),
   );
+  if (!query.isSuccess) return [];
+  let shown = query.data;
+  for (const { snapshot } of pending) {
+    if (!snapshot) continue;
+    const { server } = snapshot;
+    const index = shown.findIndex((row) => row.serverId === server.serverId);
+    if (index < 0) {
+      shown = shown.toSpliced(snapshot.index, 0, server);
+      continue;
+    }
+    shown = shown.with(index, {
+      ...shown[index],
+      oauthConnected: server.oauthConnected,
+    });
+  }
+  return shown;
 }
 
-export function useServerWriteSlot(kind: "switch" | "remove" | "disconnect") {
-  const queries = useQueryClient();
-  const environmentId = useConfigurationEnvironmentId();
-  const viewerId = useCloudChatViewerId();
-  const signIn = useSignInLifetime();
-  const slot = useWriteSlot<typeof kind>();
-  const take = (serverId: string | null): (() => void) | null => {
-    const release = slot.take(kind);
-    if (!release || environmentId === null || serverId === null) return release;
-    dismissToolUndo(serverId);
+function useServerWriteSlot(environmentId: string | null) {
+  const { queries, viewerId, signIn, matches } = useWriteScope(environmentId);
+  const cloud = useEnvironmentCloud();
+  const take = (serverId: string | null, action: Action) => {
+    if (environmentId === null || !cloud) return null;
+    const origin = cloud();
+    // Check the store at the press, including a second press before React draws.
+    if (
+      serverWrites
+        .getState()
+        .some(
+          (other) =>
+            matches(other) &&
+            ((serverId !== null && other.serverId === serverId) ||
+              ((action.kind === "disconnect" || action.kind === "github") &&
+                other.action.kind === action.kind)),
+        )
+    )
+      return null;
+    if (serverId !== null) dismissToolUndo(serverId);
     const rows =
-      kind === "switch"
-        ? undefined
-        : queries.getQueryData<readonly ConfigurationConnectorServer[]>(
+      serverId !== null && action.kind !== "github"
+        ? queries.getQueryData<readonly ConfigurationConnectorServer[]>(
             configurationMcpServersKey(environmentId, viewerId),
-          );
+          )
+        : undefined;
     const index =
       rows?.findIndex((server) => server.serverId === serverId) ?? -1;
-    const write: ServerWrite = {
+    let write: ServerWrite = {
       queries,
       environmentId,
+      viewerId,
+      signIn,
+      onOriginSignIn: () => origin.onOriginSignIn(),
       serverId,
-      removal:
-        rows && index >= 0
-          ? { server: rows[index], index, viewerId, signIn }
-          : null,
+      action,
+      snapshot: rows && index >= 0 ? { server: rows[index], index } : null,
     };
     serverWrites.setState((writes) => [...writes, write], true);
+    const replace = (next: Action): void => {
+      const previous = write;
+      write = { ...previous, action: next };
+      serverWrites.setState(
+        (writes) => writes.map((other) => (other === previous ? write : other)),
+        true,
+      );
+    };
     const done = (): void => {
       // A closed page has no active reread to join. Do not let reopening
       // offer the old item while a fresh list is still on its way.
-      queries.removeQueries({
-        queryKey: configurationMcpServersKey(environmentId, viewerId),
-        exact: true,
-        type: "inactive",
-      });
+      if (serverId !== null && write.onOriginSignIn())
+        queries.removeQueries({
+          queryKey: configurationMcpServersKey(environmentId, viewerId),
+          exact: true,
+          type: "inactive",
+        });
       serverWrites.setState(
         (writes) => writes.filter((other) => other !== write),
         true,
       );
     };
-    return () => {
-      release();
-      // The switch already waits for both reads in settleSwitchReads.
-      if (kind === "switch") done();
-      else
-        void joinActiveConnectorReads(
-          queries,
-          environmentId,
-          viewerId,
-          false,
-        ).finally(done);
+    const release = (): void => {
+      if (
+        serverId === null ||
+        action.kind === "switch" ||
+        action.kind === "github"
+      ) {
+        done();
+        return;
+      }
+      // The service has answered. Only the server's removal can still be
+      // waiting for a list read, so let the service show its new standing.
+      if (action.kind === "disconnect") replace({ kind: "remove" });
+      void joinActiveConnectorReads(
+        queries,
+        environmentId,
+        viewerId,
+        false,
+      ).finally(done);
+    };
+    return {
+      release,
+      failed: done,
+      revert: () => replace({ kind: "reverted" }),
     };
   };
-  return { holder: slot.holder, take };
+  return { take, matches };
 }
 
-interface PressedSwitch {
-  readonly environmentId: string;
-  readonly viewerId: string;
+export function useServerDisconnect() {
+  const { take, matches } = useServerWriteSlot(useConfigurationEnvironmentId());
+  const pending = useStore(serverWrites, (writes) =>
+    writes.find(
+      (write) => matches(write) && write.action.kind === "disconnect",
+    ),
+  );
+  return {
+    key: pending?.action.kind === "disconnect" ? pending.action.key : null,
+    service:
+      pending?.action.kind === "disconnect" ? pending.action.service : null,
+    take: (
+      serverId: string | null,
+      target: EnvironmentConnectorSummary | string,
+    ) =>
+      take(serverId, {
+        kind: "disconnect",
+        key: typeof target === "string" ? target : target.catalogueId,
+        service: typeof target === "string" ? null : target,
+      }),
+  };
+}
+
+export function useGithubDisconnect(
+  environmentId: string | null,
+  row: GithubConnectorSummary | undefined,
+) {
+  const { take, matches } = useServerWriteSlot(environmentId);
+  const pending = useStore(
+    serverWrites,
+    (writes) =>
+      writes.find((write) => matches(write) && write.action.kind === "github")
+        ?.action,
+  );
+  const accounts = row?.github.accounts ?? [];
+  const pressed = pending?.kind === "github" ? pending : null;
+  // Keep the rest of the live answer, including newly approved accounts.
+  const shown =
+    row &&
+    pressed &&
+    !accounts.some((account) => account.linkId === pressed.account.linkId)
+      ? {
+          ...row,
+          github: {
+            ...row.github,
+            accounts: accounts.toSpliced(pressed.index, 0, pressed.account),
+          },
+        }
+      : row;
+  return {
+    shown,
+    disconnecting: pressed?.account.linkId ?? null,
+    take: (account: GithubConnectorAccount) =>
+      take(account.toolsServerId, {
+        kind: "github",
+        account,
+        index: accounts.findIndex((other) => other.linkId === account.linkId),
+      })?.release ?? null,
+  };
 }
 
 type SwitchWriteOutcome =
@@ -274,31 +400,31 @@ async function settleSwitchReads(input: {
  * Turn on shows immediately. Turn off keeps showing On through the hand-over
  * and reread, even if a revision poll has already removed the item.
  */
-export function useServerSwitch(row: ServerWrites) {
-  const source = useConfigurationSource();
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
-  const viewerId = useCloudChatViewerId();
+export function useServerSwitch<Server extends EnvironmentMcpServer>(
+  row: ServerWrites<Server>,
+) {
+  const environmentId = useConfigurationEnvironmentId();
   const viewerIdRef = useServicesViewerId();
   const queries = useQueryClient();
   const name = useConfigurationName();
   const { setEnabled } = useConfigurationMcpServerMutations();
   const fencedSetEnabled = useFencedMcpServerSetEnabled();
-  const slot = useServerWriteSlot("switch");
-  const [pressed, setPressed] = useState<PressedSwitch | null>(null);
-  const sameScope =
-    pressed !== null &&
-    pressed.environmentId === environmentId &&
-    pressed.viewerId === viewerId;
-  if (pressed !== null && !sameScope) setPressed(null);
-  const shown = sameScope || row.server.item !== null;
+  const slot = useServerWriteSlot(environmentId);
+  const pending = usePendingServerWrite(slot.matches, row.server.serverId);
+  const kind = pending?.action.kind;
+  const switching = kind === "switch" || kind === "reverted";
+  // Off and Remove can both delete the item before the computer answers.
+  // Use the same selections for the row and Tools, leaving newer edits alone.
+  const before = kind === "reverted" ? null : pending?.snapshot?.server.item;
+  const toolsServer =
+    row.server.item === null && before
+      ? { ...row.server, item: before }
+      : row.server;
+  const shown = kind === "switch" || toolsServer.item !== null;
   const setServerEnabled = (next: boolean): void => {
     if (environmentId === null) return;
-    const release = slot.take(row.server.serverId);
-    if (release === null) return;
-    const press: PressedSwitch = { environmentId, viewerId };
-    setPressed(press);
-    const clearPressed = (): void =>
-      setPressed((current) => (current === press ? null : current));
+    const press = slot.take(row.server.serverId, { kind: "switch" });
+    if (press === null) return;
     const { fence } = row;
     const write = {
       environmentId,
@@ -316,7 +442,7 @@ export function useServerSwitch(row: ServerWrites) {
           (error: HostRpcError) => ({ ok: false as const, error }),
         );
         const stored = outcome.ok && outcome.result.outcome === "saved";
-        if (!stored && next) clearPressed();
+        if (!stored) press.revert();
         if (outcome.ok) {
           // A switch answers a configuration write, not an item write: it has no
           // conflict to show.
@@ -341,31 +467,33 @@ export function useServerSwitch(row: ServerWrites) {
           });
         }
       } finally {
-        clearPressed();
-        release();
+        press.release();
       }
     })();
   };
-  return { switching: slot.holder !== null, shown, setServerEnabled };
+  return { switching, shown, toolsServer, setServerEnabled };
 }
 
 /** A server's removal: one write at a time, from the press to its answer. */
 export function useServerRemoval(row: ServerWrites) {
-  const source = useConfigurationSource();
   const { remove } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
-  const slot = useServerWriteSlot("remove");
+  const environmentId = useConfigurationEnvironmentId();
+  const slot = useServerWriteSlot(environmentId);
+  const removing =
+    usePendingServerWrite(slot.matches, row.server.serverId)?.action.kind ===
+    "remove";
   /** `disconnects` where the press was the connector's Disconnect. */
   const removeServer = (disconnects: boolean, onSettled: () => void): void => {
-    if (source.kind !== "pool") return;
-    const release = slot.take(row.server.serverId);
-    if (release === null) return;
+    if (environmentId === null) return;
+    const press = slot.take(row.server.serverId, { kind: "remove" });
+    if (press === null) return;
     const { fence } = row;
     const failedLine = disconnects
       ? DISCONNECT_FAILED
       : "Couldn't remove this server.";
     const write = {
-      environmentId: source.environmentId,
+      environmentId,
       serverId: row.server.serverId,
     };
     void (
@@ -379,9 +507,9 @@ export function useServerRemoval(row: ServerWrites) {
         if (fence !== null) row.onIssue({ kind: "refused", line: failedLine });
       })
       .finally(() => {
-        release();
+        press.release();
         onSettled();
       });
   };
-  return { removing: slot.holder !== null, removeServer };
+  return { removing, removeServer };
 }

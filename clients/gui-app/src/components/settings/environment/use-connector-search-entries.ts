@@ -63,6 +63,7 @@ export function useConnectorSearchEntries(
     environmentId,
     services,
     servers.data,
+    null,
   );
   return searchEntries(
     ownAppsListings(listings, connection ?? "unread"),
