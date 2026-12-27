@@ -980,6 +980,94 @@ describe("deciding", () => {
     });
   });
 
+  describe("on a change of who gets the skill alone", () => {
+    const SCRIBE: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+    const FILES = { "SKILL.md": "Write them down.\n", "short.md": "Short.\n" };
+    const MOVED = "Moves it from All of Acme to Only Scribe.";
+
+    function shellMoving(others: readonly WaitingChange[]): SkillStoreShell {
+      const move = waitingChange({ version: "w1", name: "notes" });
+      const shell = shellWaiting([move, ...others], { mode: "supervised" });
+      shell.addVersion("v1", FILES, {});
+      shell.addVersion("w1", FILES, { places: [SCRIBE] });
+      return shell;
+    }
+
+    function decisionsAreOff(review: HTMLElement): boolean {
+      return ["Approve", "Decline"].every((name) =>
+        within(review).getByRole("button", { name }).hasAttribute("disabled"),
+      );
+    }
+
+    it("shows the skill's files under what it says, and cannot be decided until they are read", async () => {
+      const shell = shellMoving([]);
+      const release = shell.hold("files");
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      const sentence = await within(review).findByText(MOVED);
+      expect(decisionsAreOff(review)).toBe(true);
+
+      release();
+
+      const text = await within(review).findByText("Write them down.");
+      expect(sentence.compareDocumentPosition(text)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      await expectDecidable(review);
+      await user.click(within(review).getByRole("button", { name: "short.md" }));
+      expect(await within(review).findByText("Short.")).toBeTruthy();
+    });
+
+    it("cannot be decided when they could not be read, and Retry reads them again", async () => {
+      const shell = shellMoving([]);
+      shell.failing.set("files", { kind: "no_response" });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      const retry = await within(review).findByRole("button", {
+        name: "Retry",
+      });
+      expect(within(review).getByText("Couldn't read this skill.")).toBeTruthy();
+      expect(decisionsAreOff(review)).toBe(true);
+
+      shell.failing.delete("files");
+      await user.click(retry);
+
+      expect(await within(review).findByText("Write them down.")).toBeTruthy();
+      await expectDecidable(review);
+    });
+
+    it("shows them beside a competing change to the text too", async () => {
+      const edit = waitingChange({
+        version: "w2",
+        name: "notes",
+        by: byPerson("Dana"),
+        at: minutesAgo(5),
+      });
+      const shell = shellMoving([edit]);
+      shell.addVersion("w2", { ...FILES, "SKILL.md": "Type them up.\n" }, {});
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+      await within(review).findByTestId("diff-patch");
+      expect(within(review).queryByText(MOVED)).toBeNull();
+
+      await user.click(within(review).getByRole("tab", { name: /Scribe/ }));
+
+      expect(await within(review).findByText(MOVED)).toBeTruthy();
+      expect(await within(review).findByText("Write them down.")).toBeTruthy();
+      expect(within(review).queryByTestId("diff-patch")).toBeNull();
+      await waitFor(() =>
+        expect(
+          within(review)
+            .getByRole("button", { name: "Approve Scribe's" })
+            .hasAttribute("disabled"),
+        ).toBe(false),
+      );
+    });
+  });
+
   it("cannot be decided when the change could not be read, and Retry reads it again", async () => {
     const shell = shellWaiting([CHANGE], { mode: "supervised" });
     shell.failing.set("version", { kind: "no_response" });
