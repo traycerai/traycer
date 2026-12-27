@@ -66,6 +66,46 @@ import {
 import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { slackPage } from "./slack-page-mock";
 
+it.each([true, false])(
+  "waits for Slack's channel count and permission from Connectors (canEdit %s)",
+  async (canEdit) => {
+    await removeFromConnectors("slack", null);
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ channels: 5, canEdit })],
+      chatServicesGate: gate.promise,
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByText("@Triage Bot");
+    await waitFor(() =>
+      expect(opsOf(server, "chat-services.list")).toHaveLength(1),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    if (canEdit) {
+      const question = await screen.findByRole("dialog", {
+        name: "Remove @Triage Bot from Slack?",
+      });
+      expect(question.textContent).toContain("It leaves 5 channels");
+    } else {
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "More for Slack" }),
+        ).toBeNull(),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+  },
+);
+
 it("opens Slack's question from Connectors once, leaving Channels open on Cancel", async () => {
   await removeFromConnectors("slack", null);
   const server = createServer({

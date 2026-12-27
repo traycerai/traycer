@@ -137,6 +137,7 @@ const writeText = vi.fn<(text: string) => Promise<void>>();
 
 afterEach(() => {
   closeBotSettings();
+  vi.unstubAllGlobals();
   coolAllEpics();
   useBotRenameStore.setState({ renames: new Map() });
   workspace.key = null;
@@ -708,14 +709,35 @@ describe("Linear's row", () => {
     },
   );
 
-  it("focuses Linear from Connectors without changing the draft", async () => {
-    await removeFromConnectors("linear", null);
-    const { server } = await show(ADDED, EDITABLE);
-    const more = await screen.findByRole("button", { name: "More for Linear" });
-    await waitFor(() => expect(document.activeElement).toBe(more));
-    expect(pendingFields()).toBe("");
-    expect(opsOf(server, "mentions.update")).toEqual([]);
-  });
+  it.each(["menuitem", "button"] as const)(
+    "opens Linear's menu from Connectors and focuses the Remove %s after the read",
+    async (role) => {
+      await removeFromConnectors("linear", null);
+      if (role === "button") vi.stubGlobal("innerWidth", 390);
+      const server = linearServer(ADDED);
+      const gate = Promise.withResolvers<void>();
+      server.state.chatServicesGate = gate.promise;
+      const { queryClient } = mountReviewer(server, EDITABLE);
+      await screen.findByRole("button", { name: "More for Linear" });
+      await waitFor(() =>
+        expect(opsOf(server, "chat-services.list")).toHaveLength(1),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+      expect(screen.queryByRole("menu")).toBeNull();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
+      const remove = await screen.findByRole(role, {
+        name: "Remove from Linear",
+      });
+      await waitFor(() => expect(document.activeElement).toBe(remove));
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(remove.isConnected).toBe(false));
+      expect(pendingFields()).toBe("");
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
 
   it("does not offer Add after Remove while Linear status is unread", async () => {
     const { server, queryClient } = await show(ADDED, EDITABLE);

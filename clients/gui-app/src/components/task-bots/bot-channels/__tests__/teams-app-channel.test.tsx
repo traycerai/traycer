@@ -591,8 +591,16 @@ describe("adding a bot with less access", () => {
 
   it("opens the Teams question from Connectors", async () => {
     await removeFromConnectors("teams", null);
-    const server = teamsServer(CONNECTED, {});
-    open(server);
+    const gate = Promise.withResolvers<void>();
+    const server = teamsServer(CONNECTED, { teamsAppGetGate: gate.promise });
+    const { queryClient } = open(server);
+    await waitFor(() => expect(opsOf(server, "teams-app.get")).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
     await screen.findByRole("dialog", { name: /^Remove @.* from Teams/u });
     expect(opsOf(server, "teams-app.disconnect")).toEqual([]);
   });

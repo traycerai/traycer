@@ -164,11 +164,15 @@ export function ServiceRow(props: {
   readonly pause?: ServicePause | null;
   /** Identifies this row even when the service is paused. */
   readonly connection?: string | null;
+  readonly installKey?: string | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider } = props;
+  const row = useRef<HTMLDivElement>(null);
+  // Without a menu, focus the service itself.
+  useChannelDestination(provider, props.installKey ?? null, row, undefined);
   const pause = props.pause ?? menu?.pause ?? null;
   const name = connectorProviderLabel(provider);
   const writes = rowWrites(name, pause, props.status);
@@ -183,6 +187,8 @@ export function ServiceRow(props: {
   if (said && !line.cut) setSaid(false);
   return (
     <div
+      ref={row}
+      tabIndex={-1}
       data-service={provider}
       className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
     >
@@ -364,6 +370,8 @@ export function ServiceRowButton({
 export interface ServiceRowAction {
   /** This action only asks a question. Never run a write on opening. */
   readonly asksRemoval?: boolean;
+  /** This action changes a draft directly. Show it but wait for the person to press it. */
+  readonly offersRemoval?: boolean;
   readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
@@ -445,19 +453,33 @@ function useActionButton({ setButton, ...props }: ServiceRowActionsProps) {
     },
     [setButton],
   );
+  const [mode, setMode] = useState<"manual" | "remove" | null>(null);
+  const remove = useCallback(
+    (element: HTMLElement | null) => {
+      if (mode === "remove") element?.focus();
+    },
+    [mode],
+  );
+  const action = props.actions.find(
+    (item) => item.asksRemoval || item.offersRemoval,
+  );
+  const offer = action?.offersRemoval
+    ? () => setMode("remove")
+    : action?.onSelect;
   useChannelDestination(
     props.provider,
     props.installKey ?? null,
     opener,
-    props.actions.find((item) => item.asksRemoval && !item.disabled)?.onSelect,
+    action?.disabled ? undefined : offer,
   );
-  return { opener, button };
+  const setOpen = (open: boolean) => setMode(open ? "manual" : null);
+  return { opener, button, open: mode !== null, setOpen, remove };
 }
 
 function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
-  const { opener, button } = useActionButton(props);
+  const { opener, button, open, setOpen, remove } = useActionButton(props);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           ref={button}
@@ -478,6 +500,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
           <Fragment key={action.label}>
             {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
             <DropdownMenuItem
+              ref={action.offersRemoval ? remove : undefined}
               variant={action.destructive ? "destructive" : "default"}
               disabled={action.disabled}
               onSelect={() => action.onSelect(opener.current)}
@@ -494,8 +517,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
 }
 
 function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
-  const [open, setOpen] = useState(false);
-  const { opener, button } = useActionButton(props);
+  const { opener, button, open, setOpen, remove } = useActionButton(props);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
@@ -526,6 +548,7 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
             {props.actions.map(({ icon: Icon, ...action }) => (
               <Button
                 key={action.label}
+                ref={action.offersRemoval ? remove : undefined}
                 type="button"
                 variant={action.destructive ? "destructive-ghost" : "ghost"}
                 size="sheet-row"

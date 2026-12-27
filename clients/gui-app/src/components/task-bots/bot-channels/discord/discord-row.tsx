@@ -36,6 +36,7 @@ export interface DiscordRow {
   readonly name: string;
   readonly server: string | null;
   readonly serverId: string | null;
+  readonly installKey: string | null;
   /** What it can hear there. Null while it hears nothing there. */
   readonly hears: {
     readonly installKey: string;
@@ -133,6 +134,7 @@ function DiscordServiceRow(
   return (
     <ServiceRow
       provider="discord"
+      installKey={row.installKey}
       status={
         editor.pending ??
         (phone &&
@@ -319,7 +321,7 @@ function DiscordRowEnd(
     <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
       {menu ? (
         <ServiceRowActions
-          installKey={row.hears?.installKey ?? null}
+          installKey={row.installKey}
           provider="discord"
           handle={
             row.server === null

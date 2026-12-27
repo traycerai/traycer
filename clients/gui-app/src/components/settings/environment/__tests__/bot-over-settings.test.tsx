@@ -14,6 +14,7 @@ import {
   setupDialogChannelsHooks,
   BOT_ID,
   EPIC_ID,
+  KEY,
   HOST_ID,
   OWNER_ID,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
@@ -62,6 +63,7 @@ import {
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { botConnectorQueryKeys } from "@/lib/query-keys/bot-connector-query-keys";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -290,11 +292,23 @@ describe("a bot opened over Settings", () => {
     "opens Telegram's question from Connectors and returns focus after %s and closing Channels",
     async (action) => {
       const user = userEvent.setup();
+      const gate = Promise.withResolvers<void>();
       const server = createServer({
         channels: [],
         telegram: telegramRead(telegramConnected({})),
+        telegramReadGate: gate.promise,
         places: placesPage({ paused: null }),
       });
+      // On a return visit the old Telegram answer draws a row during the read.
+      if (action === "Cancel") {
+        dialogState.queryClient.setQueryData(
+          botConnectorQueryKeys.telegram(
+            { client: server.client, signIn: server.client.signIn() },
+            KEY,
+          ),
+          telegramRead(telegramConnected({})),
+        );
+      }
       const page = renderPage(server, true);
       page.change({ service: "telegram" });
       const more = await screen.findByRole("button", {
@@ -306,6 +320,19 @@ describe("a bot opened over Settings", () => {
         await screen.findByRole("menuitem", { name: "Remove from Telegram" }),
       );
       readList(true);
+      await waitFor(() =>
+        expect(opsOf(server, "telegram.get").length).toBeGreaterThan(0),
+      );
+      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(1));
+      expect(
+        screen.queryByRole("dialog", {
+          name: "Remove Telegram from Triage Bot?",
+        }),
+      ).toBeNull();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
       const question = await screen.findByRole("dialog", {
         name: "Remove Telegram from Triage Bot?",
       });

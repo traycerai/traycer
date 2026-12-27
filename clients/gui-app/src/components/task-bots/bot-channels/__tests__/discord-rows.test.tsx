@@ -1262,6 +1262,81 @@ describe("a bot's row for a server", () => {
     );
   });
 
+  it.each(["read-only", "absent"])(
+    "uses up the request from Connectors when Discord membership is %s",
+    async (kind) => {
+      await removeFromConnectors("discord", installOf("2").installKey);
+      const gate = Promise.withResolvers<void>();
+      const members =
+        kind === "read-only" ? [botThere({ canEdit: false })] : [];
+      const { discord, server } = discordWith(
+        [discordServer("2", "Beta", members)],
+        [],
+      );
+      discord.readGate = gate.promise;
+      const { queryClient } = mount(server, EDITABLE);
+      await waitFor(() =>
+        expect(opsOf(server, "discord.servers")).toHaveLength(1),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        useBotSettingsDialogStore.getState().target?.removeFrom,
+      ).toBeDefined();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
+      if (kind === "read-only") await screen.findByText("@Triage Bot · Beta");
+      else await screen.findByRole("button", { name: "Add to Discord" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "More for Discord" }),
+      ).toBeNull();
+      discord.list = {
+        ...discord.list,
+        servers: [discordServer("2", "Beta", [botThere({ id: OTHER_ROW_ID })])],
+      };
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByRole("button", { name: "More for Discord" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opsOf(server, "discord.remove")).toEqual([]);
+      expect(
+        useBotSettingsDialogStore.getState().target?.removeFrom,
+      ).toBeUndefined();
+    },
+  );
+
+  it("withdraws the question from Connectors if Discord revokes this membership's right", async () => {
+    await removeFromConnectors("discord", installOf("2").installKey);
+    const { discord, server } = discordWith(
+      [discordServer("2", "Beta", [botThere({})])],
+      [],
+    );
+    const { queryClient } = mount(server, EDITABLE);
+    const question = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from Discord?",
+    });
+    const gate = Promise.withResolvers<void>();
+    discord.readGate = gate.promise;
+    const pending = queryClient.refetchQueries({
+      predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "discord.servers")).toHaveLength(2),
+    );
+    discord.list = {
+      ...discord.list,
+      servers: [discordServer("2", "Beta", [botThere({ canEdit: false })])],
+    };
+    await act(async () => {
+      gate.resolve();
+      await pending;
+    });
+    await waitFor(() => expect(question.isConnected).toBe(false));
+    expect(opsOf(server, "discord.remove")).toEqual([]);
+  });
+
   it("opens the question from Connectors for just the chosen Discord server", async () => {
     await removeFromConnectors("discord", installOf("2").installKey);
     const { server } = discordWith(

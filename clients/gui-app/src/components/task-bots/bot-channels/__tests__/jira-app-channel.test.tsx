@@ -74,8 +74,27 @@ const DISCONNECT = {
 it("opens the Jira question from Connectors", async () => {
   await removeFromConnectors("jira", null);
   const server = serverFor(worldAt("connected"));
+  const gate = Promise.withResolvers<void>();
+  server.state.bindings = [
+    jiraTrigger("running", "project:1", ["issue.created"], {}),
+  ];
+  server.state.optionsByProvider = {
+    jira: { root: [{ key: "project:1", label: "Support" }] },
+  };
+  server.state.optionsGate = gate.promise;
   mount(server, EDITABLE);
-  await screen.findByRole("dialog", { name: /^Remove .* from Jira/u });
+  await waitFor(() =>
+    expect(opsOf(server, "options.list").length).toBeGreaterThan(0),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(() => {
+    gate.resolve();
+    return gate.promise;
+  });
+  const dialog = await screen.findByRole("dialog", {
+    name: /^Remove .* from Jira/u,
+  });
+  expect(dialog.textContent).toContain("new issues in Support stop");
   expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
 });
 

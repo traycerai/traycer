@@ -188,7 +188,15 @@ describe("Remove from GitLab", () => {
   it("opens GitLab's question from Connectors with the current triggers", async () => {
     await removeFromConnectors("gitlab", null);
     const server = triggeredServer();
+    const gate = Promise.withResolvers<void>();
+    server.state.bindingsGate = gate.promise;
     mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "More for GitLab" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
     const dialog = await screen.findByRole("dialog", {
       name: "Remove Triage Bot from GitLab?",
     });
