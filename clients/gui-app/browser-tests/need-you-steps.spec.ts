@@ -76,6 +76,57 @@ async function next(page: Page): Promise<void> {
   await waitForCurrentInPane(page);
 }
 
+async function walkNextRequests(page: Page, steps: number): Promise<string[]> {
+  return page.evaluate(async (stepCount) => {
+    const visited: string[] = [];
+    for (let step = 0; step < stepCount; step += 1) {
+      const before = document.querySelectorAll("[data-current-request]");
+      const beforeId =
+        before.length === 1 ? before[0].getAttribute("data-block-id") : null;
+      const button = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Next request"]',
+      );
+      if (button === null)
+        throw new Error(`step ${String(step + 1)} has no Next request button`);
+      button.click();
+
+      let landed: string | null = null;
+      for (let frame = 0; frame < 120; frame += 1) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        const current = document.querySelectorAll("[data-current-request]");
+        if (current.length !== 1) continue;
+        const card = current[0];
+        const id = card.getAttribute("data-block-id");
+        const pane = card.closest("[data-chat-pane]");
+        if (
+          id === null ||
+          id === beforeId ||
+          pane === null ||
+          document.querySelector('[data-testid="open-requests-list"]') !== null
+        )
+          continue;
+        const cardBounds = card.getBoundingClientRect();
+        const paneBounds = pane.getBoundingClientRect();
+        if (
+          cardBounds.top < paneBounds.top ||
+          cardBounds.bottom > paneBounds.bottom
+        )
+          continue;
+        landed = id;
+        break;
+      }
+      if (landed === null)
+        throw new Error(
+          `step ${String(step + 1)} from ${beforeId ?? "none"} did not land on a different current request in the pane`,
+        );
+      visited.push(landed);
+    }
+    return visited;
+  }, steps);
+}
+
 async function waitForCurrentInPane(page: Page): Promise<void> {
   await page.waitForFunction(
     () => {
@@ -1144,7 +1195,10 @@ test.describe("single and large request counts", () => {
     page,
   }) => {
     await openWindow(page, 23, "held");
-    for (let index = 1; index <= 23; index += 1) await next(page);
+    const visited = await walkNextRequests(page, 23);
+    expect(visited).toHaveLength(23);
+    expect(new Set(visited).size).toBe(23);
+    expect(visited.at(-1)).toBe("block-worker-preview");
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
       "block-worker-preview",
