@@ -200,8 +200,15 @@ function sandboxSends(form: CustomConnectorForm): boolean {
 
 /** Where the sign-in works. A team's key and headers never reach a computer. */
 function signInReach(form: CustomConnectorForm, team: boolean) {
-  const { signIn } = form;
-  if (signIn !== "key" && signIn !== "none") return "both";
+  const { signIn, target } = form;
+  if (signIn !== "key" && signIn !== "none") {
+    const strandedHeaders =
+      team &&
+      form.headers.length > 0 &&
+      target?.kind === "web" &&
+      target.check.kind === "local";
+    return strandedHeaders ? "neither" : "both";
+  }
   const computers = !team || (signIn === "none" && form.headers.length === 0);
   const sandboxes = sandboxSends(form);
   if (computers) return sandboxes ? "both" : "computers";

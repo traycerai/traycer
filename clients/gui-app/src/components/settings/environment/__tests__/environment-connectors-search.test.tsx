@@ -28,6 +28,7 @@ import {
   rereadServices,
   serverDeclaration,
   settled,
+  startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
@@ -87,7 +88,9 @@ function serviceWithWorkspace(
 
 describe("a service that takes only the apps on its own list", () => {
   const closed = ["vercel", "figma", "intercom", "circleci", "dropbox"];
-  const page = async (connected: boolean) => {
+  const page = async (standing: "absent" | "unfinished" | "connected") => {
+    const added = standing !== "absent";
+    const connected = standing === "connected";
     const vercel = serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
       "vercel",
@@ -95,17 +98,26 @@ describe("a service that takes only the apps on its own list", () => {
       { key: "vercel", revision: 1, toolToggles: {}, offFor: [] },
     );
     const harness = mountEnvPage({
-      servers: () => (connected ? [vercel] : []),
+      servers: () => (added ? [vercel] : []),
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
-        servers: connected ? [connectedOAuthAuthnServer(vercel)] : [],
+        servers: added
+          ? [
+              connected
+                ? connectedOAuthAuthnServer(vercel)
+                : startedOAuthAuthnServer(vercel),
+            ]
+          : [],
       }),
       services: () => ({
         connectors: [...closed, "square", "posthog"].map((catalogueId) => {
           const tools =
-            connected && catalogueId === "vercel"
-              ? { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID }
+            added && catalogueId === "vercel"
+              ? {
+                  status: connected ? "connected" : "disconnected",
+                  serverId: SELECTED_TOOLS_SERVER_ID,
+                }
               : { status: "disconnected", serverId: null };
           return {
             catalogueId,
@@ -131,7 +143,7 @@ describe("a service that takes only the apps on its own list", () => {
   };
 
   it("is neither offered nor found", async () => {
-    await page(false);
+    await page("absent");
 
     const { rows, tiles } = listedConnectors();
     expect(rows).toEqual([]);
@@ -146,12 +158,15 @@ describe("a service that takes only the apps on its own list", () => {
     expect(connectorsNamed("Vercel")).toEqual([]);
   });
 
-  it("keeps its row where it is connected", async () => {
-    await page(true);
+  it.each(["connected", "unfinished"] as const)(
+    "keeps its row where it is %s",
+    async (standing) => {
+      await page(standing);
 
-    expect(listedConnectors().rows).toEqual(["Vercel"]);
-    expect(isTile(connectorNamed("Vercel"))).toBe(false);
-  });
+      expect(listedConnectors().rows).toEqual(["Vercel"]);
+      expect(isTile(connectorNamed("Vercel"))).toBe(false);
+    },
+  );
 });
 
 describe("searching Connectors by a workspace name", () => {

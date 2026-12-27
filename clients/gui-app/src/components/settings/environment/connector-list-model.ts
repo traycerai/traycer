@@ -269,7 +269,9 @@ function foldedConnectorEntry(
   if (
     environmentId === null ||
     server.oauthConnected ||
-    !isOAuthCatalogueServer(server, entry)
+    !isOAuthCatalogueServer(server, entry) ||
+    // Its tile is not offered, so an unfinished one keeps a row of its own.
+    !connectorOffered(entry.id)
   ) {
     return null;
   }

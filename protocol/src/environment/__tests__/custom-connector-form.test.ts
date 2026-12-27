@@ -1602,6 +1602,18 @@ describe("the line under the sign-in choices", () => {
       null,
       null,
     ],
+    [
+      "a browser login with a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "browser")),
+      neither,
+      null,
+    ],
+    [
+      "a browser login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "browser"),
+      null,
+      null,
+    ],
   ])("for %s", (_name, form, team, personal) => {
     expect(signInLine(form, true)).toBe(team);
     expect(signInLine(form, false)).toBe(personal);
