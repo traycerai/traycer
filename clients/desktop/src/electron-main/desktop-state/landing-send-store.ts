@@ -2422,8 +2422,10 @@ export class LandingSendStore {
             revision !== sourceEditId(existing) ||
             (revision === null && existing.draftId !== source.draftId) ||
             source.clearRevision !== existing.clearRevision ||
-            requestDraftAddress(send.accountId, source.address)?.key !==
-              requestDraftAddress(send.accountId, existing.address)?.key
+            source.address.kind !== existing.address.kind ||
+            (source.address.key !== existing.address.key &&
+              requestDraftAddress(send.accountId, source.address)?.key !==
+                requestDraftAddress(send.accountId, existing.address)?.key)
           )
             return unavailable;
         }
@@ -2521,10 +2523,11 @@ export class LandingSendStore {
     for (const draft of deliveries) {
       const { source, ...delivery } = draft;
       if (source !== undefined) {
-        const preTakeOwner = this.knownDraftOwner(
-          delivery.draftId,
-          send.accountId,
-        );
+        // Legacy preparation can install an edit. Live preparation is pure,
+        // so only a remap needs a second scan of the mirrored drafts.
+        const preTakeOwner = live
+          ? null
+          : this.knownDraftOwner(delivery.draftId, send.accountId);
         const normalizedSource = requestDraftSource(send.accountId, source);
         const take =
           normalizedSource === null
@@ -2537,16 +2540,20 @@ export class LandingSendStore {
             kind: "unavailable",
             reason: "draft take refused",
           });
-        if (live) {
+        if (live && (source.pendingEdit || source.draftId !== take.draftId)) {
           const canonical = draftReceipt(take.address, take.draftId);
           if (this.hasLiveReceipt(canonical)) return taken;
-          keys.push(canonical, draftReceipt(take.address, delivery.draftId));
+          keys.push(canonical);
         }
         if (delivery.draftId !== take.draftId) {
+          if (live) keys.push(draftReceipt(take.address, delivery.draftId));
+          const previousOwner = live
+            ? this.knownDraftOwner(delivery.draftId, send.accountId)
+            : preTakeOwner;
           pendingSuperseded.push({
             supersededId: delivery.draftId,
             replacementId: take.draftId,
-            knownOwner: preTakeOwner ?? this.draftRowOwner(source.row),
+            knownOwner: previousOwner ?? this.draftRowOwner(source.row),
             fallbackTarget: delivery.target,
           });
         }
@@ -2562,11 +2569,7 @@ export class LandingSendStore {
             });
           }
         }
-        const publishingTo = this.publishingDrafts.get(take.draftId);
-        const owner =
-          publishingTo?.accountId === send.accountId
-            ? publishingTo.hostId
-            : this.options.ledger.mirroredDraftOwner?.(take.draftId);
+        const owner = this.knownDraftOwner(take.draftId, send.accountId);
         drafts.push({
           ...delivery,
           draftId: take.draftId,
@@ -3682,9 +3685,20 @@ export class LandingSendStore {
           !next ||
           !this.retirementReady() ||
           !this.commit(next, "retire-draft")
-        )
+        ) {
           this.holdChatSend(undefined, send, "confirmed");
-        else {
+          // The host already has the message. Keep its mirrored draft
+          // deletion visible even while both local files refuse writes.
+          if (next) {
+            for (const { draftId, target } of send.drafts) {
+              if (
+                !this.takenDraftReceipts.has(draftId) &&
+                !this.readyState().retirements.entries.has(draftId)
+              )
+                this.oweTakenDraftDelete(draftId, target, 0);
+            }
+          }
+        } else {
           if (this.heldChatSends.delete(messageReceipt(send)))
             this.saveLiveBackup();
           this.scheduleRetirementRetry();
