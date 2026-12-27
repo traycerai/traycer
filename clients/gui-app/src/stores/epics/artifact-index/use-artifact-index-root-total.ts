@@ -3,8 +3,8 @@ import type { EpicIndexLevelKey } from "@traycer/protocol/host/epic/index-subscr
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   canonicalIndexLevelKey,
+  indexCanAnswerLanding,
   indexLevelOf,
-  indexPinOf,
   type ArtifactIndexState,
 } from "@/stores/epics/artifact-index/artifact-index-store";
 
@@ -45,22 +45,13 @@ export function useArtifactIndexRootTotal(
   );
 }
 
-// A total and a pin may both be unknown after the lane refuses coverage.
-// Only the first acquisition or a covered request can still answer now.
-export function awaitingLandingIndex(
-  state: ArtifactIndexState,
-  pendingPin: string | null,
-) {
-  if (state.connection !== "open" && state.connection !== "connecting")
-    return false;
+// The first acquisition or a covered root request can still answer now.
+export function awaitingLandingIndex(state: ArtifactIndexState) {
+  if (!indexCanAnswerLanding(state)) return false;
   const root = indexLevelOf(state, ROOT_LEVEL_CANONICAL_KEY);
-  if (
+  return (
     !root ||
     (root.total === null &&
-      (root.coverage.state === "covered" || root.coverage.acquiring))
-  )
-    return true;
-  if (pendingPin === null) return false;
-  const pin = indexPinOf(state, pendingPin);
-  return !pin || pin.grade !== null || pin.acquiring === true;
+      (root.coverage.state === "covered" || root.coverage.acquiring === true))
+  );
 }

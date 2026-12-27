@@ -1646,7 +1646,17 @@ function UserMessageDisplayView({
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
-    return () => observer.disconnect();
+    // A font swap can make the text fit exactly at the cap. The box
+    // then stays the same height, so ResizeObserver sees no change.
+    const doc = el.ownerDocument;
+    const fonts = "fonts" in doc ? doc.fonts : null;
+    if (fonts?.status === "loading") {
+      fonts.addEventListener("loadingdone", check, { once: true });
+    }
+    return () => {
+      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", check);
+    };
   }, [timesShown, batch]);
 
   const displayContent = useMemo(() => {

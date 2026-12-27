@@ -2,6 +2,8 @@
  * `holdAgentArtifactRecord`: one click's or focus request's hold on its task's
  * index lane, on a real open epic store over a real record port.
  */
+import { sentPlanSince } from "@/stores/epics/artifact-index/test-support/sent-plan";
+import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import {
   afterEach,
   beforeEach,
@@ -22,7 +24,6 @@ import {
   openLaneListing,
   replaceInRegistry,
   untilIndexConfirmed,
-  untilPinAnswered,
   untilRecordIs,
   type LaneListing,
   type LaneListingInput,
@@ -168,16 +169,24 @@ describe("holdAgentArtifactRecord", () => {
     await hold.settled;
     expect(hold.ended()).toBeNull();
 
+    const beforeHold = lane.session.sentFrames.length;
     lane.setIndexConfirmed(false);
     await untilRecordIs(view.handle, CHAT_ID, "pending");
     await vi.advanceTimersByTimeAsync(WAIT_MS);
 
     expect(hold.ended()).toBe("expired");
     expect(onEnd).toHaveBeenCalledExactlyOnceWith("expired");
+    expect(lane.session.sentFrames.slice(beforeHold)).toEqual([]);
+    expect(view.isPinned(session, CHAT_ID)).toBe(true);
+
+    lane.setIndexConfirmed(true);
     vi.useRealTimers();
     await waitFor(() => {
       expect(view.isPinned(session, CHAT_ID)).toBe(false);
     });
+    expect(sentPlanSince(lane.session, beforeHold)).toEqual([
+      `unpin ${CHAT_ID}`,
+    ]);
   });
 
   it("ends expired when a pending record is first seen answered past the deadline, though its timer has not run", async () => {
@@ -387,14 +396,21 @@ describe("holdAgentArtifactRecord", () => {
     const index = view.session();
     if (index === null) throw new Error("no index session is open");
     const { hold } = holdOn(view.handle, new AbortController().signal);
-    await untilPinAnswered(index, CHAT_ID);
+    await waitForPinFrame(lane, CHAT_ID, 1);
     expect(
       view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
         ?.state,
     ).toBe("pending");
     expect(pinFramesFor(lane)).toBe(1);
 
+    lane.mode = "queued";
     lane.setIndexConfirmed(true);
+    await waitForPinFrame(lane, CHAT_ID, 2);
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("pending");
+    lane.flush();
     await hold.settled;
 
     expect(

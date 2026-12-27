@@ -30,5 +30,5 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
     threadsFrom: () => [],
     idsNamed: () => [],
   },
-  proposalText: (segment, bot) => proposalFindText(segment, bot, () => null),
+  proposalText: (segment) => proposalFindText(segment, () => null),
 };

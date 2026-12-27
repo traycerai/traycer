@@ -44,6 +44,7 @@ import {
   type NoticeChat,
 } from "./older-computer-clone-action";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -2358,7 +2359,8 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ? null : (
+            assistantTask ||
+            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
               <Button
                 type="button"
                 variant="outline"

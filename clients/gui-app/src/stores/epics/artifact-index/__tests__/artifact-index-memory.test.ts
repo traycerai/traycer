@@ -184,6 +184,7 @@ describe("the index memory sizer", () => {
           grade: "row",
           answer: rowAnswer,
           answeredGrade: "row",
+          answeredUnder: null,
           previous: rowAnswer,
           retainedContent: null,
         },

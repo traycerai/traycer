@@ -186,6 +186,8 @@ export type ReconcileQueuePatch = {
  * needed to reconcile pending actions against a newly-received snapshot.
  */
 export type ReconcileSnapshotInput = {
+  /** A replacement stream can settle the old send even when access was lost. */
+  readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -305,8 +307,13 @@ export interface LostSends {
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
 
-function shouldRetrySpeech(pending: PendingChatAction): boolean {
-  return pending.spoken === true && pending.resent !== true;
+function shouldRetrySpeech(
+  pending: PendingChatAction,
+  mayResend: boolean | undefined,
+): boolean {
+  return (
+    mayResend !== false && pending.spoken === true && pending.resent !== true
+  );
 }
 
 /** What two passes over the same frame lost, as one. */
@@ -1340,7 +1347,7 @@ export function reconcileSnapshotChange(
       // Speech retains the call's one automatic retry.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (shouldRetrySpeech(pending)) {
+        if (shouldRetrySpeech(pending, input.mayResend)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
@@ -2684,7 +2691,9 @@ export function settleObservedRestoreSlot(
 export function retransmittableRestoreActions(
   acceptedActions: Readonly<Record<string, AcceptedChatAction>>,
   connectionEpoch: number,
+  mayReplay: boolean,
 ): ReadonlyArray<AcceptedChatAction> {
+  if (!mayReplay) return [];
   return Object.values(acceptedActions)
     .filter(
       (action) =>

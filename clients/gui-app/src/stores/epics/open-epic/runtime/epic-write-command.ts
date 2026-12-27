@@ -1,7 +1,9 @@
 import type {
+  CommandRecord,
   CommandResolution,
   CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
+import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
@@ -34,6 +36,14 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  * opened. Moving one to fit its signal must not silently move the other.
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
+
+/**
+ * First re-drive delay for a lane write main held back unsent
+ * ({@link LaneWriteHeldError}), doubled per attempt by the queue on the same
+ * clamp. Only main hears the index lane come back, so no event on the queue's
+ * side is owed. Short, because asking again reaches main and not the host.
+ */
+const LANE_WRITE_HELD_RETRY_BASE_MS = 500;
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -80,7 +90,7 @@ export function sameLaneIdentity(
   return a.kind === b.kind && a.createdAt === b.createdAt;
 }
 
-/** One artifact on a move's destination path, as a raw row showed it. */
+/** One artifact on a move's destination path, as it was shown at the drop. */
 export interface LaneChainLink {
   readonly artifactId: string;
   readonly identity: LaneArtifactIdentity;
@@ -101,14 +111,15 @@ export interface LaneWriteAdmission {
    * The artifact the write is made on, decided once at enqueue for main and
    * the queue alike: the baseline's, else the one the latest earlier write
    * of the same field from this device, still held, was made on. `null`
-   * where neither: the write is then judged on a deletion alone.
+   * where neither: the write is then refused only once its id is answered as
+   * deleted or no artifact's.
    */
   readonly identity: LaneArtifactIdentity | null;
   /**
    * A move's destination and each of its ancestors up to the root, as raw
    * rows showed them at enqueue, never the moved artifact; `[]` for a move to
-   * the root and `null` for any other write. Each send of the move is refused
-   * unless current rows still show every link.
+   * the root and `null` for any other write. A send of the move is refused
+   * once a current answer contradicts a link.
    */
   readonly destinationChain: readonly LaneChainLink[] | null;
 }
@@ -135,11 +146,51 @@ export function sightingShowsOwnArtifact(
   );
 }
 
+/**
+ * Whether a write may go out as things stand now. `hold`: the task's record
+ * mode, its index lane or this person's role is not current, so nothing goes
+ * out and the write waits. `refuse`: access was lost, or the lane
+ * answers for another authority or shows an artifact gone, replaced or moved
+ * off the write's path, so the write never goes out. `superseded`: the lane
+ * shows a peer's edit of the written field, so it never goes out either. A
+ * write made on no index lane always reads `send`.
+ */
+export type LaneWriteStanding = "send" | "hold" | "refuse" | "superseded";
+
+/**
+ * What a refused retry of a write fails as once an earlier attempt of it may
+ * have run: no refusal to send it again shows that it never ran.
+ */
+export const REFUSED_RETRY_IN_DOUBT = {
+  kind: "unknown-outcome",
+  reason: "The write is not sent again, and may have run",
+} satisfies CommandSendFailure;
+
+/** What a write main stops before any of it left ends as. */
+export function stoppedUnsentAs(
+  standing: "refuse" | "superseded",
+  observedAtMs: number,
+): CommandResolution {
+  return standing === "refuse"
+    ? { kind: "abandoned" }
+    : {
+        kind: "superseded",
+        observedAtMs,
+        via: "authoritative-projection",
+      };
+}
+
 export type EpicWriteCommandIntent =
   | {
       readonly kind: "rename-artifact";
       readonly artifactId: string;
       readonly title: string;
+      /**
+       * What the editor that sent it knows it was opened on, `null` where it
+       * knows of nothing, and absent where no editor followed an index row.
+       * Read once, for the write's `lane`. The queue keeps only that.
+       */
+      readonly openedOn?: LaneWriteBaseline | null;
       readonly lane?: LaneWriteAdmission;
     }
   | {
@@ -151,6 +202,12 @@ export type EpicWriteCommandIntent =
       readonly kind: "reparent-artifact";
       readonly artifactId: string;
       readonly parentId: string | null;
+      /** The source and destination as drawn by the sidebar at the drop. */
+      readonly drawnMove?: {
+        readonly source: LaneWriteBaseline;
+        readonly sourcePath: readonly LaneChainLink[];
+        readonly destination: readonly LaneChainLink[];
+      };
       readonly lane?: LaneWriteAdmission;
     }
   | {
@@ -165,6 +222,24 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+export function isRefusedPagedMove({
+  state,
+  intent,
+}: CommandRecord<EpicWriteCommandIntent>): boolean {
+  return (
+    state === "abandoned" &&
+    intent.kind === "reparent-artifact" &&
+    intent.lane !== undefined
+  );
+}
+
+/** A move refused before dispatch stays owed until the person dismisses it. */
+export function epicWriteCommandOwesWork(
+  command: CommandRecord<EpicWriteCommandIntent>,
+): boolean {
+  return commandOwesWork(command) || isRefusedPagedMove(command);
+}
 
 /** The writes that can be admitted on the index lane. */
 export type LaneWriteIntent = Extract<
@@ -547,11 +622,17 @@ export interface EpicWriteCommandSent extends EpicWriteCommandSendReceipt {
 
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
-  /** `attempt` is the queue's attempt this send is. */
+  /**
+   * `attempt` is the queue's attempt this send is. `fieldValues` is every
+   * value a lane write's field may show with no peer's edit, `null` where the
+   * queue does not know them: main ends the write unsent once the pin's
+   * current answer shows another.
+   */
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
+    fieldValues: readonly (string | number | null)[] | null,
   ): Promise<EpicWriteCommandSent>;
 }
 
@@ -559,6 +640,18 @@ export class EpicWriteCommandTransportUnavailableError extends Error {
   constructor() {
     super("No host requester is attached to this task session");
     this.name = "EpicWriteCommandTransportUnavailableError";
+  }
+}
+
+/**
+ * A lane write held back before any of it left, while its standing reads
+ * `hold` (`LaneWriteStanding`). It stays queued with no replay deadline,
+ * however long the wait: the hold itself puts no attempt in doubt.
+ */
+export class LaneWriteHeldError extends Error {
+  constructor() {
+    super("The artifact's records are not current");
+    this.name = "LaneWriteHeldError";
   }
 }
 
@@ -578,12 +671,48 @@ export class EpicWriteCommandTransportUnavailableError extends Error {
  */
 export class RelayedWriteCommandFailureError extends Error {
   readonly failure: CommandSendFailure;
+  /** Whether an attempt of the write, this or an earlier one, may have run. */
+  readonly mayHaveRun: boolean;
+  /** What {@link attemptDidNotRun} answers of the attempt it ended. */
+  readonly attemptDidNotRun: boolean;
 
-  constructor(failure: CommandSendFailure) {
+  constructor(
+    failure: CommandSendFailure,
+    mayHaveRun: boolean,
+    attemptDidNotRun: boolean,
+  ) {
     super(`Write command failed on the main thread: ${failure.kind}`);
     this.name = "RelayedWriteCommandFailureError";
     this.failure = failure;
+    this.mayHaveRun = mayHaveRun;
+    this.attemptDidNotRun = attemptDidNotRun;
   }
+}
+
+/**
+ * Whether the write whose attempt ended in `error` may have run at the host.
+ * Its classification alone cannot tell: a keyed send that may have arrived is
+ * queued to go again, as one that never left is.
+ */
+export function writeMayHaveRun(error: unknown): boolean {
+  return (
+    classifyEpicWriteCommandFailure(error).kind === "unknown-outcome" ||
+    (error instanceof RelayedWriteCommandFailureError
+      ? error.mayHaveRun
+      : mayHaveReachedHost(error))
+  );
+}
+
+/**
+ * Whether the write waits to go again after an attempt, ended in `error`, that
+ * is known not to have run: it never left, or the host took it and answered
+ * so. It speaks for that attempt alone: an earlier one may have run.
+ */
+export function attemptDidNotRun(error: unknown): boolean {
+  return error instanceof RelayedWriteCommandFailureError
+    ? error.attemptDidNotRun
+    : classifyEpicWriteCommandFailure(error).kind === "queued" &&
+        !mayHaveReachedHost(error);
 }
 
 export function classifyEpicWriteCommandFailure(
@@ -593,6 +722,14 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  if (error instanceof LaneWriteHeldError) {
+    return {
+      kind: "queued",
+      reason: error.message,
+      boundedRetry: false,
+      retryAfterMs: LANE_WRITE_HELD_RETRY_BASE_MS,
+    };
+  }
   // Read off the helper, not the class: a session closed before the request
   // left ends it in the class an unattested post-send drop has. The retry
   // messenger wraps a later attempt's failure when an earlier attempt of the

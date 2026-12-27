@@ -65,6 +65,15 @@ export const GETTING_STARTED = defineSettingsSection("getting-started", {
     availableWhen: alwaysAvailable,
     keywords: ["download", "install", "another computer", "desktop"],
   },
+  tour: {
+    kind: "row",
+    group: null,
+    search: { anchor: "getting-started-tour" },
+    label: "What's new in 2.0",
+    description: "A short tour of what Traycer can do.",
+    availableWhen: alwaysAvailable,
+    keywords: ["what's new", "tour", "release", "2.0"],
+  },
   credits: {
     kind: "row",
     group: null,

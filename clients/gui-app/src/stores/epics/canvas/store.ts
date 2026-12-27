@@ -72,6 +72,7 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { evictDrawnTabPins } from "./artifact-tab-pin-cache";
 import {
   evictChatTabState,
   exactChatTabState,
@@ -5605,6 +5606,7 @@ useEpicCanvasStore.subscribe((state) => {
     // revisited if it is later closed without remounting. This sweep is that
     // revisit.
     evictTileFindUi(removed);
+    evictDrawnTabPins(removed);
     // Logical removal also retires a draft whose editor was already unmounted.
     const comments = useCommentThreadsStore.getState();
     for (const [epicId, draft] of Object.entries(comments.draftByEpicId)) {

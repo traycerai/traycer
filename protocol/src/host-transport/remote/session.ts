@@ -1,5 +1,9 @@
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
-import { hostDispatchIsCurrent, hostWithdrawal } from "../dispatch-lifetime";
+import {
+  hostDispatchIsCurrent,
+  hostWithdrawal,
+  noteHostHandoff,
+} from "../dispatch-lifetime";
 import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -9042,6 +9046,7 @@ export class RemoteSession<
     if (pending !== undefined && !pending.sealed) {
       pending.detachAbort();
       pending.sealed = true;
+      noteHostHandoff(pending.abortSignal);
     }
     await this.sealAndSend(
       generation,
