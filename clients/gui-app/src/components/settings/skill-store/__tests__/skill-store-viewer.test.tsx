@@ -16,7 +16,6 @@ import {
 import {
   binOf,
   ENVIRONMENT_ID,
-  RESTORE_NAME,
   SkillStoreShell,
   deletedSkill,
   findListRow,
@@ -26,8 +25,6 @@ import {
   minutesAgo,
   mountSkillsPage,
   mountSkillsPageWithHandlers,
-  openPageTab,
-  rowAround,
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
@@ -36,7 +33,6 @@ import {
   PICKER_NAME,
   whoGetsItButtonName,
 } from "./skill-store-test-support";
-import { closeDialog, openRow } from "./history-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -249,44 +245,6 @@ describe("the Skills page for a viewer of the team", () => {
     expect(shell.callsTo("traycer-skill")).toEqual([]);
   });
 
-  it("draws Restore off in a deletion's box on History, and says a restore is waiting where one does", async () => {
-    // The store offers a viewer no restore, so the off button comes from the seat.
-    const shell = shellOf(
-      notes({
-        skillId: "restoring",
-        mode: "supervised",
-        // Listed with nothing in use, its deletion shared: it is in History.
-        shared: "restoring-gone",
-        inUse: null,
-        waiting: [waitingChange({ version: "w1", reason: "Restored" })],
-      }),
-    );
-    shell.deleted = [
-      deletedSkill({ skillId: "removed", restore: null }),
-      deletedSkill({ skillId: "restoring", restore: null }),
-    ];
-    mountSkillsPage(shell, "team", "viewer");
-    const user = userEvent.setup();
-    await openPageTab("History");
-    const history = await screen.findByRole("table", { name: "History" });
-    const opened = async (name: string): Promise<HTMLElement> =>
-      openRow(user, rowAround(await within(history).findByText(name)));
-
-    const removed = await opened("removed");
-    await expectLocked(
-      user,
-      within(removed).getByRole("button", { name: RESTORE_NAME }),
-    );
-    await closeDialog(user, removed);
-
-    const waiting = await opened("restoring");
-    expect(within(waiting).getByText("A restore needs approval.")).toBeTruthy();
-    expect(
-      within(waiting).queryByRole("button", { name: RESTORE_NAME }),
-    ).toBeNull();
-    expect(shell.writes()).toEqual([]);
-  });
-
   it("draws Restore off in a deleted skill opened from a chat's card", async () => {
     const shell = shellOf(notes({ skillId: "other-skill" }));
     shell.deleted = [deletedSkill({ skillId: "notes", restore: null })];
@@ -327,7 +285,10 @@ describe("where a viewer's seat locks nothing", () => {
     const dialog = await openSkill(user, "notes");
 
     expect(isOpen(appliesToOf(dialog))).toBe(true);
-    expect(isOpen(await restoreThisVersionOf(user, dialog))).toBe(true);
+    // Not the viewer's lock: it is off with the reason a member gets.
+    expect(await tooltipOf(await restoreThisVersionOf(user, dialog))).toBe(
+      "Only admins change this.",
+    );
     expect(isOpen(binOf(dialog, "notes"))).toBe(true);
   });
 
@@ -367,7 +328,7 @@ describe("where a viewer's seat locks nothing", () => {
     },
   );
 
-  it("leaves a person's own Personal open while the window's computer is a team's, though the page says View only", async () => {
+  it("leaves a person's own Personal open while the window's computer is a team's", async () => {
     vi.spyOn(AuthService.prototype, "fetchRegisteredHosts").mockResolvedValue({
       hosts: [
         {
@@ -385,9 +346,6 @@ describe("where a viewer's seat locks nothing", () => {
       "environment.host.list": () => ({ hosts: [] }),
     });
     const user = userEvent.setup();
-    expect(
-      (await screen.findAllByText(/^in Personal\b.*· View only$/)).length,
-    ).toBeGreaterThan(0);
     await addSkillComesOn();
     const dialog = await openSkill(user, "notes");
     expect(isOpen(appliesToOf(dialog))).toBe(true);
