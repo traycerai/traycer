@@ -929,6 +929,17 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
       testState.hydrated = true;
       rerender(<TabNavigationRouteBridge />);
     });
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    act(() => {
+      const settled = {
+        ...initial,
+        landingRoutePending: false,
+        landingAdmissionId: 41,
+      };
+      DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(settled);
+      rerender(<TabNavigationRouteBridge />);
+    });
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 

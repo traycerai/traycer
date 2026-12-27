@@ -1533,16 +1533,19 @@ whose change it was. `/deleted` is read only for a deleted skill that a chat's
 card opens.
 
 Sources (`skill-store/sources-tab.tsx`) is a table with a row for each place
-skills come from, and a sentence there on what happens with its new ones, whose
-words are the controls (`source-row.tsx`). What a skill already here does is set
+skills come from, and a sentence there that finishes the title over it, "When a
+skill is added there", and whose words are the controls (`source-row.tsx`). Where
+the table is too narrow for titles, the sentence says the whole. What a skill already here does is set
 on the skill, never here. A row's count opens Shared with that source ticked.
 
 - Over the table stands the switch that lets agents add and edit skills. Off,
   they go on using every skill. A line over the other tabs says so
   (`skills-off-note.tsx`), and a pause sign stands beside each mode it overrides
   (`paused-mark.tsx`).
-- **Made here** (`made-here-row.tsx`): what a skill an agent adds starts as. It
-  can be a pull request while Traycer may raise one in a followed repository.
+- Under the switch (`new-skills-from-agents.tsx`): what a skill an agent adds
+  starts as. It can be a pull request while Traycer may raise one in a followed
+  repository. With the switch off, its place says that updates from GitHub still
+  arrive, where there is a repository.
 - **A repository** (`repository-row.tsx`), followed or imported: what a skill that
   a followed one adds starts as and whom it reaches. **Stop following…** keeps a
   copy of its skills or deletes them (`stop-following-dialog.tsx`).

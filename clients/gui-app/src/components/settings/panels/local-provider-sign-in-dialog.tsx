@@ -1,3 +1,5 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import {
   useEffect,
   useEffectEvent,
@@ -299,6 +301,10 @@ function LocalProviderTerminalLogin(
     },
     onOpened: (draftId) => {
       if (lifetimeRef.current?.signal.aborted !== false) return false;
+      if (desktopSavedTabsPending()) {
+        setAllocationFailed(true);
+        return false;
+      }
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({
@@ -336,8 +342,11 @@ function LocalProviderTerminalLogin(
     const controller = new AbortController();
     lifetimeRef.current = controller;
     // Let a replayed mount dispose of its controller before starting an RPC.
-    queueMicrotask(() => {
+    const launch = () => {
       if (!controller.signal.aborted) start();
+    };
+    queueMicrotask(() => {
+      if (!controller.signal.aborted && !deferDraftUntilBound(launch)) launch();
     });
     return () => controller.abort(terminalDialogClosed());
   }, [attempt, lifetimeRef]);
