@@ -1294,6 +1294,7 @@ import {
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
 import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
+import { epicChatChoicesV10 } from "@traycer/protocol/host/epic/chat-choices";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12172,6 +12173,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListChatsDuringMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional and off the released floor: what a person wants their chats to
+  // become once their task's migration is over (`epic/chat-choices.ts`). On a
+  // host without it chats are changed when the migration is over.
+  "epic.chatChoices": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChatChoicesV10,
           upgradeFromPreviousVersion: null,
         },
       },
