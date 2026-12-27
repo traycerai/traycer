@@ -1,10 +1,20 @@
 import { useMemo } from "react";
-import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import { toast } from "sonner";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  ChatConnectorProposalRequest,
+  ChatConnectorProposalResponse,
+} from "@traycer/protocol/host/chat/connector-proposal";
+import type {
+  ChatTriggerProposalRequest,
+  ChatTriggerProposalResponse,
+} from "@traycer/protocol/host/chat/trigger-proposal";
 import type { ChatTileSessionValue } from "@/components/chat/chat-tile-session-context";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { connectorProposalMutationKeys } from "@/lib/query-keys";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 
@@ -40,10 +50,26 @@ export function proposalDismissRequest(
   };
 }
 
-/**
- * Dismisses the proposal `blockId` holds, or reports the repository it asked
- * for as added, on the computer its chat is on.
- */
+const REOPEN_FAILED = "Couldn’t reopen this request";
+type ProposalRequest =
+  | ChatConnectorProposalRequest
+  | ChatTriggerProposalRequest;
+
+export const proposalReopenFeedback = {
+  onError(error: HostRpcError, request: ProposalRequest) {
+    if (request.action === "reopen") toastFromHostError(error, REOPEN_FAILED);
+  },
+  onSuccess(
+    response: ChatConnectorProposalResponse | ChatTriggerProposalResponse,
+    request: ProposalRequest,
+  ) {
+    if (request.action !== "reopen") return;
+    if (response.kind !== "proposal" || response.proposal.dismissed)
+      toast.error(REOPEN_FAILED);
+  },
+};
+
+/** Dismiss, reopen or report repository access on the chat's own computer. */
 export function useProposalDismiss(
   session: ChatTileSessionValue | null,
   blockId: string,
@@ -68,6 +94,7 @@ export function useProposalDismiss(
     method: "chat.connectorProposal",
     mapVariables: (request: ChatConnectorProposalRequest) => request,
     options: {
+      ...proposalReopenFeedback,
       mutationKey: connectorProposalMutationKeys.dismiss({
         hostId: sessionHostId ?? "",
         epicId: taskId,

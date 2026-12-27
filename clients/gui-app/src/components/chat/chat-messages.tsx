@@ -42,6 +42,8 @@ import {
   courierReplayViewOffset,
   savedCourierBodyInsetFor,
   savedReaderAnchorFields,
+  rememberClosedReading,
+  showsClosedReading,
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
@@ -60,12 +62,14 @@ import {
   type ChatTimelineOldHistory,
 } from "@/components/chat/chat-timeline";
 import {
+  CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
   CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
   chatTimelineEndScrollTop,
   isChatTimelineAtStrictBottom,
+  moveChatTimelineScroller,
   type ChatTimelineScrollGeometry,
 } from "@/components/chat/chat-timeline-follow-latch";
 import {
@@ -284,6 +288,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { rememberClosedCourierPosition } from "@/stores/epics/canvas/store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
@@ -565,6 +570,7 @@ interface ChatMessagesProps {
 export type ChatTranscriptLayoutOutcome = "laid-out" | "hidden" | "unsettled";
 
 export interface ChatTranscriptLayoutHandle {
+  readonly showsClosedReading?: () => boolean;
   /**
    * Answers once the rows this transcript holds stand where the reader will
    * see them. That means every row in the list's rendered window has been
@@ -6407,8 +6413,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? mirror
           : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
-      const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
-      commit({ identity, ...snapshot });
+      if (isLive) return saveChatTabState({ identity, ...snapshot });
+      const saved = commitChatTabStateToDurable({ identity, ...snapshot });
+      rememberClosedCourierPosition(instanceId, identity, saved);
+      if (snapshot !== mirror)
+        rememberClosedReading(
+          saved,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
     return (): void => {
@@ -7252,34 +7266,64 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The list writes the new positions to its containers' styles and
       // can recycle the target's container. Read the current one after
       // those writes, before paint, only while this restore owns the view.
+      const correctHandoff = (): void => {
+        if (
+          readerPositionGenerationRef.current !== generationAtIssue ||
+          pendingHydrationRestoreAnchorIdRef.current !== messageId ||
+          !handoffBodyRef.current ||
+          !isLaidOutScrollNode(scrollNode)
+        )
+          return;
+        const state = list.getState();
+        const index = state.indexByKey(messageId);
+        const row: unknown =
+          index === undefined ? null : state.elementAtIndex(index);
+        if (!(row instanceof HTMLElement) || !scrollNode.contains(row)) return;
+        const top =
+          row.getBoundingClientRect().top -
+          scrollNode.getBoundingClientRect().top;
+        const delta = top - targetViewOffset();
+        if (!Number.isFinite(delta) || Math.abs(delta) <= 0.5) return;
+        const target = scrollNode.scrollTop + delta;
+        moveChatTimelineScroller(scrollNode, target, () => {
+          scrollNode.scrollTop = target;
+        });
+      };
+      // Let the list finish accounting for its own write before correcting it.
+      // Its last offset adjustment can come after all the style writes, and
+      // waiting for native scroll would risk a paint and include reader input.
+      let queued = false;
+      const afterListMove = (): void => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+          if (!queued) return;
+          correctHandoff();
+          queued = false;
+        });
+      };
       const observer = restoringHandoff
-        ? new MutationObserver(() => {
-            if (
-              readerPositionGenerationRef.current !== generationAtIssue ||
-              pendingHydrationRestoreAnchorIdRef.current !== messageId ||
-              !handoffBodyRef.current ||
-              !isLaidOutScrollNode(scrollNode)
-            )
-              return;
-            const state = list.getState();
-            const index = state.indexByKey(messageId);
-            const row: unknown =
-              index === undefined ? null : state.elementAtIndex(index);
-            if (!(row instanceof HTMLElement) || !scrollNode.contains(row))
-              return;
-            const top =
-              row.getBoundingClientRect().top -
-              scrollNode.getBoundingClientRect().top;
-            const delta = top - targetViewOffset();
-            if (Math.abs(delta) > 0.5) scrollNode.scrollTop += delta;
-          })
+        ? new MutationObserver(correctHandoff)
         : null;
-      observer?.observe(scrollNode, {
-        subtree: true,
-        attributeFilter: ["style"],
-      });
+      if (observer) {
+        observer.observe(scrollNode, {
+          subtree: true,
+          attributeFilter: ["style"],
+        });
+        scrollNode.addEventListener(
+          CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+          afterListMove,
+        );
+      }
       const releaseRestore = (): void => {
-        observer?.disconnect();
+        if (observer) {
+          queued = false;
+          observer.disconnect();
+          scrollNode.removeEventListener(
+            CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+            afterListMove,
+          );
+        }
         releaseSettle();
       };
       const endRestore = (): void => {
@@ -8458,6 +8502,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     layoutHandleRef,
     (): ChatTranscriptLayoutHandle => ({
       whenLaidOut,
+      showsClosedReading: () =>
+        showsClosedReading(
+          restoreSourceSnapshotRef.current,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        ),
       placeForOtherView: () => placeForOtherViewRef.current(),
     }),
     [whenLaidOut],

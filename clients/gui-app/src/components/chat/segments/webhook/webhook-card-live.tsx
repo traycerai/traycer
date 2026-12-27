@@ -1,3 +1,4 @@
+import { REQUEST_TARGET } from "../request-look";
 import { setupApprovalLabel } from "../setup-approval-label";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -278,7 +279,13 @@ function Outcome(props: {
         />
       );
     case "dismissed":
-      return <WebhookCardOutcome tone="quiet" text="Dismissed" action={null} />;
+      return (
+        <WebhookCardOutcome
+          tone="quiet"
+          text="Dismissed"
+          action={props.action}
+        />
+      );
     case "resumed":
       return <WebhookCardOutcome tone="good" text="Resumed" action={null} />;
     case "removed":
@@ -316,7 +323,7 @@ function Answers(props: {
       offer={choice.offer}
       size={variant === "outline" ? "two-line" : "default-touch"}
       variant={variant}
-      className="max-w-full whitespace-normal"
+      className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
       disabled={choice.press === null}
       aria-disabled={answer.sending === null ? undefined : true}
       onClick={() => {
@@ -348,19 +355,36 @@ function Answers(props: {
       </>
     );
   }
+  const failure =
+    answer.failure === null ? null : (
+      <WebhookCardOutcome
+        tone="attention"
+        text={answer.failure}
+        action={null}
+      />
+    );
+  if (body.kind === "dismissed" && answer.reopen !== null) {
+    return (
+      <>
+        <Outcome
+          body={body}
+          action={button("Ask again", "outline", {
+            offer: "ready",
+            sends: "reopen",
+            press: answer.reopen,
+          })}
+        />
+        {failure}
+      </>
+    );
+  }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
   return (
     <>
-      {answer.failure === null ? null : (
-        <WebhookCardOutcome
-          tone="attention"
-          text={answer.failure}
-          action={null}
-        />
-      )}
+      {failure}
       {/* The line beside the answers wraps under them, so it moves none. */}
       <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
         <WebhookCardAnswers>
@@ -456,7 +480,8 @@ function EditedCard(
           />
         }
       >
-        <div data-find-skip="">
+        {/* Leave room for the status link’s touch target above its text. */}
+        <div data-find-skip="" className="pointer-coarse:mb-1">
           <WebhookAddressAndKey webhook={webhook} actions={actions} />
         </div>
         <WebhookCardBar

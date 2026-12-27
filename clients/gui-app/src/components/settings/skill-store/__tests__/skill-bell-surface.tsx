@@ -34,15 +34,16 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
-  activityChange,
-  activitySkill,
   byBot,
+  logEntry,
   signInAsPerson,
   waitingChange,
   type ListedSkill,
+  type LogEntry,
   type ShellCall,
   type WaitingChange,
 } from "./skill-store-test-support";
+import { skillLine, textEdit } from "./history-test-support";
 
 /**
  * The bell, its panel and the Skills page as one window has them, over a
@@ -110,6 +111,39 @@ export function environmentOf(call: ShellCall): string {
   if (typeof caller !== "object" || caller === null) return "";
   if (!("environmentId" in caller)) return "";
   return typeof caller.environmentId === "string" ? caller.environmentId : "";
+}
+
+/**
+ * Answers `log` as the store does: `entries` of the environment asked for,
+ * newest first, and for the bell only those after the seen moment, which is
+ * `opening`'s or the latest one written. Called before the page is mounted,
+ * which binds the shell.
+ */
+export function answerLog(
+  shell: SkillStoreShell,
+  readAt: number,
+  entries: (environmentId: string) => readonly LogEntry[],
+  opening: ReadonlyMap<string, number>,
+): void {
+  const answer = shell.request;
+  shell.request = async (route, body) => {
+    const result = await answer(route, body);
+    if (route !== "log" || result.kind !== "answered") return result;
+    const fields = Object.fromEntries(Object.entries(body));
+    const environmentId = environmentOf({ route, body: fields });
+    const moments = [
+      opening.get(environmentId),
+      ...seenUpTo(shell, environmentId),
+    ].filter((moment): moment is number => typeof moment === "number");
+    const seen = moments.length === 0 ? null : Math.max(...moments);
+    const sent = entries(environmentId).filter(
+      (entry) => fields.view !== "unseen" || seen === null || entry.at > seen,
+    );
+    return {
+      ...result,
+      text: JSON.stringify({ readAt, seenUpTo: seen, entries: sent }),
+    };
+  };
 }
 
 export function clock(): {
@@ -308,25 +342,21 @@ export function waitingWorld(): WaitingWorld {
   ]);
   const openingSeen = new Map<string, number>();
   const counted = new Map<string, CountedChange[]>();
-  shell.activityAnswer = (environmentId, since) => {
-    const moments = [
-      openingSeen.get(environmentId),
-      ...seenUpTo(shell, environmentId),
-    ].filter((moment): moment is number => typeof moment === "number");
-    const seen = moments.length === 0 ? null : Math.max(...moments);
-    const skills =
-      since.kind === "seen"
-        ? (counted.get(environmentId) ?? [])
-            .filter((change) => seen === null || change.at > seen)
-            .map((change) =>
-              activitySkill({
-                skillId: change.skillId,
-                changes: [activityChange({ at: change.at })],
-              }),
-            )
-        : [];
-    return { readAt, seenUpTo: seen, skills };
-  };
+  answerLog(
+    shell,
+    readAt,
+    (environmentId) =>
+      (counted.get(environmentId) ?? [])
+        .toSorted((a, b) => b.at - a.at)
+        .map((change) =>
+          logEntry({
+            at: change.at,
+            by: byBot("Integration head"),
+            lines: [skillLine(change.skillId, textEdit("before", "after"))],
+          }),
+        ),
+    openingSeen,
+  );
   return { shell, at, openingSeen, counted };
 }
 

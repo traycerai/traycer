@@ -553,11 +553,27 @@ function resolveComputerDisplayStatus(
   record: EnvironmentHostSummary | undefined,
   isThisMac: boolean,
 ): {
-  readonly dotTone: "online" | "offline";
+  readonly dotTone: HostListRowItem["dotTone"];
   readonly isOnline: boolean;
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.settingUp) {
+    return { dotTone: "idle", isOnline, statusWord: "Setting up" };
+  }
+  if (scopeHost?.health.state === "update-required") {
+    // Version is independent of liveness. Only a positive report can put
+    // this remote computer in the batch update.
+    const status = scopeHost.item?.status;
+    return {
+      dotTone: "idle",
+      isOnline:
+        !scopeHost.isLocalMachine &&
+        status?.connectivity === "connectable" &&
+        status.clientCloud !== "down",
+      statusWord: scopeHost.health.label,
+    };
+  }
   let statusWord: string | null = null;
   if (isThisMac) {
     statusWord = "This Mac";
@@ -899,7 +915,7 @@ function withFailedRead(
   row: HostListRowItem,
   statusUnavailable: boolean,
 ): HostListRowItem {
-  return statusUnavailable && row.isOnline
+  return statusUnavailable && row.dotTone === "online"
     ? { ...row, dotTone: "idle", statusWord: "Can't reach", canUpdate: false }
     : row;
 }

@@ -25,6 +25,7 @@ import {
   HistoryRowDeletingIndicator,
 } from "@/components/epics/history-row-deleting-indicator";
 import {
+  canSweepHistoryRow,
   historyItemIsOrganizable,
   historyRepoName,
   historySearchMatch,
@@ -34,7 +35,6 @@ import { HistoryRowLink } from "@/components/epics/history-row-link";
 import { HistoryRowMarks } from "@/components/epics/history-row-marks";
 import { HistoryRowMenuItems } from "@/components/epics/history-row-menu";
 import { useHistoryTitleRename } from "@/components/epics/history-title-rename";
-import { namesHostOutsideSurface } from "@/components/epics/sweep-host-model";
 import { ROW_TARGET_SELECTOR } from "@/components/epics/use-history-list-keyboard-nav";
 import { type HistoryNewWindowFlow } from "@/components/epics/use-history-open-in-new-window";
 import {
@@ -285,24 +285,6 @@ function HistoryRowMatch(props: {
     >
       {match.field} <HistoryMatchText text={match.text} query={props.query} />
     </span>
-  );
-}
-
-/**
- * Offered for any worktree this host lists for the task, or a chat on a machine
- * it does not list: the dialog asks which host and proves each worktree
- * itself, so the row only hints that there is something to sweep.
- */
-function canSweepHistoryRow(
-  row: Pick<HistoryPageRowProps, "item" | "worktrees" | "surfaceHostId">,
-): boolean {
-  return (
-    row.item.taskType !== "phase" &&
-    (row.worktrees.length > 0 ||
-      namesHostOutsideSurface({
-        hostIds: row.item.chatHostIds,
-        surfaceHostId: row.surfaceHostId,
-      }))
   );
 }
 

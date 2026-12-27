@@ -74,6 +74,7 @@ import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
 import type { RoleChange } from "@/lib/chat-role-change/role-change-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
@@ -430,6 +431,8 @@ export async function makeRoleChangeRig(
       ),
     );
   async function renderWindow(): Promise<RenderResult> {
+    // The window does not open while the tour can still come first.
+    useWhatsNewStore.getState().close();
     renderHook(() => useEpicSyncChatRecords(epicId), { wrapper });
     const view = render(
       createElement(
@@ -579,6 +582,7 @@ export async function makeRoleChangeRig(
       opened.handle.dispose();
       useRoleChangeStore.setState(useRoleChangeStore.getInitialState(), true);
       useAuthStore.setState(useAuthStore.getInitialState(), true);
+      useWhatsNewStore.setState(useWhatsNewStore.getInitialState(), true);
       window.localStorage.clear();
       queryClient.clear();
       resetNegotiatedManifests();

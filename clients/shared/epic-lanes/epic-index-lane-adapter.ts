@@ -190,6 +190,11 @@ export type EpicIndexLaneEvent =
       readonly reason: EpicIndexRefusalReason;
     }
   | {
+      /** A rejected generation cancelled this ask before re-declaration. */
+      readonly kind: "pin-cancelled";
+      readonly artifactId: string;
+    }
+  | {
       readonly kind: "located";
       readonly requestId: string;
       readonly answer: EpicIndexLocatedAnswer;
@@ -237,10 +242,14 @@ export interface EpicIndexLaneAdapter {
   locate(request: EpicIndexLocateRequest): void;
   /** Forget a `locate` the consumer no longer wants answered. */
   cancelLocate(requestId: string): void;
+  /** Freezes sends while the task holds a previously confirmed subscription. */
+  setPlanHeld(held: boolean): void;
+  isPlanHeld(): boolean;
   /** Whether this subscription's coverage is declared (see the `declared` event). */
   isDeclared(): boolean;
   isLevelCovered(levelId: string): boolean;
   isPinned(artifactId: string): boolean;
+  isPinAnswerPending(artifactId: string): boolean;
 }
 
 interface CoveredLevel {
@@ -253,6 +262,12 @@ interface CoveredLevel {
 interface CoveredPin {
   readonly grade: EpicIndexPinGrade;
   generation: number;
+  awaitingAnswerInCycle: number | null;
+}
+
+interface PendingLocate {
+  readonly request: EpicIndexLocateRequest;
+  sentInCycle: number | null;
 }
 
 /**
@@ -311,7 +326,7 @@ export function createEpicIndexLaneAdapter(
   let lastGeneration = 0;
   const levels = new Map<string, CoveredLevel>();
   const pins = new Map<string, CoveredPin>();
-  const pendingLocates = new Map<string, EpicIndexLocateRequest>();
+  const pendingLocates = new Map<string, PendingLocate>();
   const sentCoverage = new Map<number, SentCoverage>();
   /**
    * Whether this subscription has delivered its first `standing`, and whether
@@ -322,6 +337,7 @@ export function createEpicIndexLaneAdapter(
    */
   let standingThisCycle = false;
   let declared = false;
+  let planHeld = false;
   /**
    * Bumped each time a subscription ends. A transport reconnect keeps the
    * attachment, so this is what tells an ended subscription's callback from
@@ -364,7 +380,7 @@ export function createEpicIndexLaneAdapter(
   }
 
   function canSend(): boolean {
-    return declared && sendable();
+    return declared && !planHeld && sendable();
   }
 
   /** Whether the subscription counted as `ownCycle` is still the live one. */
@@ -373,7 +389,7 @@ export function createEpicIndexLaneAdapter(
   }
 
   function maybeDeclare(): void {
-    if (declared || !standingThisCycle || !sendable()) return;
+    if (declared || planHeld || !standingThisCycle || !sendable()) return;
     const ownCycle = cycle;
     declared = true;
     // A consumer may end this subscription from a callback part way, and the
@@ -478,6 +494,7 @@ export function createEpicIndexLaneAdapter(
         throw new Error(`Artifact ${artifactId} is not pinned.`);
       }
       pin.generation = generation;
+      pin.awaitingAnswerInCycle = cycle;
       return { artifactId, grade: pin.grade };
     });
     sentCoverage.set(generation, { names: "pins", artifactIds });
@@ -494,15 +511,21 @@ export function createEpicIndexLaneAdapter(
     sendWatch([...levels.keys()], true);
     if (!stillCurrent(ownCycle)) return false;
     sendPin([...pins.keys()]);
-    if (!stillCurrent(ownCycle)) return false;
-    for (const request of pendingLocates.values()) {
-      sendLocate(request);
-      if (!stillCurrent(ownCycle)) return false;
-    }
-    return true;
+    sendPendingLocates(ownCycle);
+    return stillCurrent(ownCycle);
   }
 
-  function sendLocate(request: EpicIndexLocateRequest): void {
+  function sendPendingLocates(ownCycle: number): void {
+    for (const pending of pendingLocates.values()) {
+      if (!stillCurrent(ownCycle) || !canSend()) return;
+      sendLocate(pending);
+    }
+  }
+
+  function sendLocate(pending: PendingLocate): void {
+    if (pending.sentInCycle === cycle) return;
+    pending.sentInCycle = cycle;
+    const { request } = pending;
     client?.send({
       kind: "locate",
       requestId: request.requestId,
@@ -524,6 +547,9 @@ export function createEpicIndexLaneAdapter(
     frame: Extract<EpicIndexServerFrame, { kind: "standing" }>,
   ): void {
     const ownCycle = cycle;
+    if (authorityEpoch !== frame.authorityEpoch) {
+      for (const pin of pins.values()) pin.awaitingAnswerInCycle = null;
+    }
     authorityEpoch = frame.authorityEpoch;
     emit({
       kind: "standing",
@@ -544,13 +570,19 @@ export function createEpicIndexLaneAdapter(
     frame: Extract<EpicIndexServerFrame, { kind: "refused" }>,
   ): void {
     const { refusal, reason } = frame;
+    const sent = sentCoverage.get(refusal.generation);
     if (reason.reason === "generationNotIncreasing") {
       // The two sides no longer agree on coverage. A reconnect may continue
       // the same subscription, so replace it.
-      resubscribe();
+      if (sent?.names === "pins") {
+        for (const artifactId of sent.artifactIds) {
+          if (pins.get(artifactId)?.generation === refusal.generation)
+            emit({ kind: "pin-cancelled", artifactId });
+        }
+      }
+      if (live()) resubscribe();
       return;
     }
-    const sent = sentCoverage.get(refusal.generation);
     sentCoverage.delete(refusal.generation);
     if (sent === undefined) return;
     if (sent.names === "levels") {
@@ -640,6 +672,7 @@ export function createEpicIndexLaneAdapter(
           const pin = pins.get(entry.artifactId);
           if (pin === undefined || frame.generation < pin.generation) continue;
           if (entry.grade !== pin.grade) continue;
+          pin.awaitingAnswerInCycle = null;
           emit({
             kind: "pin-answer",
             artifactId: entry.artifactId,
@@ -693,7 +726,9 @@ export function createEpicIndexLaneAdapter(
         closeReason: status === "closed" ? reason : null,
       },
     });
+    const ownCycle = cycle;
     if (live()) maybeDeclare();
+    sendPendingLocates(ownCycle);
   }
 
   function checkLevels(
@@ -825,6 +860,7 @@ export function createEpicIndexLaneAdapter(
         pins.set(pin.artifactId, {
           grade: pin.grade,
           generation: lastGeneration,
+          awaitingAnswerInCycle: null,
         });
       }
       if (canSend()) sendPin(requested.map((pin) => pin.artifactId));
@@ -846,18 +882,31 @@ export function createEpicIndexLaneAdapter(
     },
 
     locate(request) {
-      pendingLocates.set(request.requestId, request);
-      if (canSend()) sendLocate(request);
+      const pending = { request, sentInCycle: null };
+      pendingLocates.set(request.requestId, pending);
+      if (canSend()) sendLocate(pending);
     },
 
     cancelLocate(requestId) {
       pendingLocates.delete(requestId);
     },
 
+    setPlanHeld(held) {
+      if (planHeld === held) return;
+      planHeld = held;
+      if (!held) {
+        const ownCycle = cycle;
+        maybeDeclare();
+        sendPendingLocates(ownCycle);
+      }
+    },
+    isPlanHeld: () => planHeld,
     isDeclared: () => declared,
 
     isLevelCovered: (levelId) => levels.has(levelId),
 
     isPinned: (artifactId) => pins.has(artifactId),
+    isPinAnswerPending: (artifactId) =>
+      pins.get(artifactId)?.awaitingAnswerInCycle === cycle,
   };
 }

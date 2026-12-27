@@ -95,6 +95,13 @@ interface ConnectorListProbe {
   readonly hold: (request: string) => void;
   readonly release: () => void;
   readonly heldCount: () => number;
+  readonly createdTrigger: () => unknown;
+  readonly failBindingCreate: () => void;
+  readonly loseBindingCreateAnswer: () => void;
+  readonly pagerDutyServices: (
+    first: readonly { readonly key: string; readonly label: string }[],
+    later: readonly { readonly key: string; readonly label: string }[],
+  ) => void;
 }
 
 declare global {
@@ -748,6 +755,11 @@ window.__connectorList = {
   hold: (request) => world.hold(request),
   release: () => world.release(),
   heldCount: () => world.heldCount(),
+  createdTrigger: () => world.createdTrigger(),
+  failBindingCreate: () => world.failNextBindingCreate(),
+  loseBindingCreateAnswer: () => world.loseNextBindingCreateAnswer(),
+  pagerDutyServices: (first, later) =>
+    world.setPagerDutyServicePages(first, later),
 };
 
 const card = query.get("card");

@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   canMakeChange,
@@ -161,6 +162,8 @@ function Connected(props: {
 }): ReactNode {
   const { epicId, chatId, answer } = props;
   const name = useBotName(chatId);
+  // Only the person's own bots can be changed.
+  const botOwnerKey = useCloudChatViewerId();
   const channels = props.connections.filter(({ kind }) => kind === "channel");
   const names = services.format(
     new Set(channels.map(({ provider }) => connectorProviderLabel(provider))),
@@ -188,7 +191,12 @@ function Connected(props: {
         onGoOn={(button) => {
           answer(false);
           if (inChannels) openBotTab(epicId, chatId, "channels");
-          else openBotTriggers(epicId, chatId, button, null);
+          else
+            openBotTriggers(
+              { taskId: epicId, botOwnerKey, botChatId: chatId },
+              button,
+              null,
+            );
         }}
       />
     </>

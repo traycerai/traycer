@@ -96,6 +96,11 @@ function clearSelectAllController(
 export interface HistorySelectionInput {
   /** False for the read-only picker: nothing here can start. */
   readonly selectionEnabled: boolean;
+  /**
+   * Whether "Try again" on a failed delete asks here while this list is on
+   * screen. One list answers at a time, so only History's own does.
+   */
+  readonly answersDeleteRetries: boolean;
   readonly items: ReadonlyArray<HistoryItem>;
   readonly worktreesByEpicId: ReadonlyMap<
     string,
@@ -305,6 +310,7 @@ export function useHistorySelection(
 ): HistorySelection {
   const {
     selectionEnabled,
+    answersDeleteRetries,
     items,
     worktreesByEpicId,
     search,
@@ -852,9 +858,9 @@ export function useHistorySelection(
   );
   const onScreen = usePaneFocused();
   useEffect(() => {
-    if (!selectionEnabled || !onScreen || hostId === null) return;
+    if (!answersDeleteRetries || !onScreen || hostId === null) return;
     return takeHistoryDeleteRetries(requestRetry);
-  }, [hostId, onScreen, requestRetry, selectionEnabled]);
+  }, [answersDeleteRetries, hostId, onScreen, requestRetry]);
 
   const visibleSelectedIds = useMemo(() => {
     return Array.from(selectedIds).filter((id) => selectableIdSet.has(id));

@@ -191,6 +191,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
       <p className="text-sm text-muted-foreground">{line}</p>
+      {/* muted-fill-ok: weak tint delimited by its own border-border/60 */}
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {STEP_ORDER.map((step) => (
           <StepRow

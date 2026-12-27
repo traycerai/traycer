@@ -1,7 +1,9 @@
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+
 /**
- * Whether another window the app opens by itself on a first launch is open.
- * Nothing about a migration opens over one. There is no such window yet.
+ * Whether the What's new tour is open, or may still open by itself. No window
+ * about a migration opens then. One that is open already stays.
  */
 export function useFirstLaunchWindowIsOpen(): boolean {
-  return false;
+  return useWhatsNewStore((state) => state.phase !== "closed");
 }

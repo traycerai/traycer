@@ -22,6 +22,7 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   type ComponentType,
   type KeyboardEvent,
@@ -42,6 +43,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { TaskPickerTime } from "@/components/epics/task-picker-time";
 import { PaletteItemRow } from "@/components/command-palette/palette-item-row";
 import { PinToggle } from "@/components/command-palette/pin-toggle";
 import { useBrowserHostCommandGuard } from "./use-browser-host-command-guard";
@@ -365,6 +367,7 @@ interface GroupBlockProps {
 }
 
 function GroupBlock(props: GroupBlockProps) {
+  const groupId = useId();
   const { bucket, onSelect, onTogglePin, pinnedIdSet, withLeadingSeparator } =
     props;
   return (
@@ -375,6 +378,14 @@ function GroupBlock(props: GroupBlockProps) {
           <PaletteItemRow
             key={item.id}
             value={buildCmdkValue(item)}
+            aria-label={
+              item.taskActivityAtMs === undefined ? undefined : item.label
+            }
+            aria-describedby={
+              item.taskActivityAtMs === undefined
+                ? undefined
+                : `${groupId}-${item.id}`
+            }
             keywords={[...item.keywords]}
             disabled={item.disabled === true}
             onSelect={() => onSelect(item)}
@@ -397,6 +408,12 @@ function GroupBlock(props: GroupBlockProps) {
               pinned={pinnedIdSet.has(item.id)}
               onToggle={() => onTogglePin(item.id)}
             />
+            {item.taskActivityAtMs === undefined ? null : (
+              <TaskPickerTime
+                at={item.taskActivityAtMs}
+                id={`${groupId}-${item.id}`}
+              />
+            )}
             {item.hint !== undefined ? (
               // At most half the row, truncating, so a long team name never
               // pushes the label it qualifies out of a narrow palette.

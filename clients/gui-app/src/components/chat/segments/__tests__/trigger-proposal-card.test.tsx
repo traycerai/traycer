@@ -5,7 +5,10 @@ import type {
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
-import { proposalFindText } from "@/components/chat/segments/proposal-card-text";
+import {
+  proposalFindText,
+  triggerProposalText,
+} from "@/components/chat/segments/proposal-card-text";
 import { ProposalRequestShell } from "@/components/chat/segments/request-shell";
 import { TriggerProposalCard } from "@/components/chat/segments/trigger-proposal-card";
 
@@ -21,6 +24,24 @@ const PROPOSAL: TriggerProposalStamp = {
   installSnapshot: { state: "connected", installKeys: ["sentry-install-a"] },
   dismissed: false,
 };
+
+it("does not show a raw PagerDuty service key from a legacy proposal label", () => {
+  const text = triggerProposalText(
+    {
+      ...PROPOSAL,
+      catalogueId: "pagerduty",
+      scopeKey: "service:P1",
+      scopeLabel: "service:P1",
+      eventKind: "incident.triggered",
+      filters: {},
+    },
+    "Incident triggered",
+    null,
+  );
+
+  expect(text.scope).toBe("1 service");
+  expect(text.scope).not.toContain("service:P1");
+});
 
 function renderCard(input: {
   readonly status?: string | null;
@@ -161,7 +182,7 @@ describe("TriggerProposalCard", () => {
 
       expect(screen.getByText(place)).toBeTruthy();
       expect(
-        proposalFindText({ triggerProposal: proposal }, true, () => null),
+        proposalFindText({ triggerProposal: proposal }, () => null),
       ).toContain(place);
     },
   );
@@ -339,7 +360,6 @@ function drawAndCount(
     "state" in proposal
       ? { deferredTriggerProposal: proposal }
       : { triggerProposal: proposal },
-    false,
     () => null,
   );
 }

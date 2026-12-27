@@ -8,8 +8,6 @@ export interface BotService {
   /** Its id in the catalogue. */
   readonly id: ConnectorProviderId;
   readonly name: string;
-  /** Heads the bots it can be added to. */
-  readonly addTo: string;
   /** What a new bot's box starts with. */
   readonly ask: string;
   /**
@@ -22,7 +20,6 @@ export interface BotService {
 export const WEBHOOK_SERVICE: BotService = {
   id: "webhook",
   name: connectorProviderLabel("webhook"),
-  addTo: "Add a webhook to",
   ask: "Add a webhook.",
   addToBot: (bot, opener) => openUsageBotWebhook(bot, { kind: "add" }, opener),
 };

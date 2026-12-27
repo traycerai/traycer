@@ -33,7 +33,7 @@ export function useListeningTriggers(
   );
   const rows = data
     ? [...data.places, ...data.threads].filter(
-        (row) => row.level !== "mentions",
+        (row) => row.level === "everything" || row.level === "replies",
       )
     : [];
   return {

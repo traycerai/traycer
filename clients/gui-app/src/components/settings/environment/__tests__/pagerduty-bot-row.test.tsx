@@ -152,6 +152,8 @@ function service({
 
 interface Cloud {
   readonly provider: "pagerduty" | "sentry";
+  /** Whether Sentry is connected as well. */
+  readonly sentryToo: boolean;
   readonly role: "editor" | "viewer";
   bots: ConnectorUsageBot[];
   /** By the `before` asked with; the first page is under "". */
@@ -163,6 +165,10 @@ interface Cloud {
   >;
   readonly week: Pick<ConnectorScopeCounts, "byLevel" | "orMore">;
   readonly refuseCreate: boolean;
+  /** The trigger is stored, but the create answer is lost. */
+  readonly loseCreateAnswer: boolean;
+  /** A matching binding made by someone else, with a different id. */
+  externalBinding: ConnectorBindingDetails | null;
   /** The triggers that a Resume is refused for. */
   refuseResume: readonly string[];
   readonly accessEnded: boolean;
@@ -175,11 +181,14 @@ interface Cloud {
 
 const CLOUD: Cloud = {
   provider: "pagerduty",
+  sentryToo: false,
   role: "editor",
   bots: [],
   pages: {},
   week: { byLevel: { high: 4, low: 27 } },
   refuseCreate: false,
+  loseCreateAnswer: false,
+  externalBinding: null,
   refuseResume: [],
   accessEnded: false,
   computer: null,
@@ -216,6 +225,27 @@ function botClient(cloud: Cloud) {
     answer: Extract<BotConnectorSettingsResult, { kind: "ok" }>["answer"],
   ): Promise<BotConnectorSettingsResult> =>
     Promise.resolve({ kind: "ok", answer });
+  const createBinding = async (
+    request: Extract<BotConnectorSettingsRequest, { op: "bindings.create" }>,
+  ): Promise<BotConnectorSettingsResult> => {
+    await cloud.addHeld;
+    if (cloud.refuseCreate) return { kind: "forbidden" };
+    added = { ...request.binding, paused: false, origin: "manual" };
+    cloud.bots = [
+      ...cloud.bots,
+      {
+        ...BOT,
+        ...(cloud.computer === null ? {} : { computer: cloud.computer }),
+        lastEvent: null,
+        triggers: [
+          { bindingId: request.binding.id, line: LINE, answers: null },
+        ],
+      },
+    ];
+    return cloud.loseCreateAnswer
+      ? { kind: "unavailable" }
+      : ok({ op: "bindings.create", binding: added });
+  };
   const client: BotConnectorSettingsClient = {
     signIn: () => signIn,
     subscribe: () => () => undefined,
@@ -237,6 +267,18 @@ function botClient(cloud: Cloud) {
                   total: cloud.bots.length,
                   bots: cloud.bots,
                 },
+                ...(cloud.sentryToo
+                  ? [
+                      {
+                        provider: "sentry" as const,
+                        installKey: EVENTS_INSTALL_KEY,
+                        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+                        complete: true as const,
+                        total: 0,
+                        bots: [],
+                      },
+                    ]
+                  : []),
               ],
             },
           });
@@ -245,26 +287,29 @@ function botClient(cloud: Cloud) {
             op: "bots.list",
             bots: [{ ...BOT, taskTitle: "Checkout" }],
           });
-        case "bindings.create":
-          await cloud.addHeld;
-          if (cloud.refuseCreate) return { kind: "forbidden" };
-          added = { ...request.binding, paused: false, origin: "manual" };
-          cloud.bots = [
-            ...cloud.bots,
-            {
-              ...BOT,
-              ...(cloud.computer === null ? {} : { computer: cloud.computer }),
-              lastEvent: null,
-              triggers: [
-                { bindingId: request.binding.id, line: LINE, answers: null },
+        case "options.list":
+          return ok({
+            op: "options.list",
+            page: {
+              options: [
+                { key: "service:PCHECK", label: "checkout-api" },
+                { key: "service:PPAY", label: "payments" },
               ],
+              nextCursor: null,
             },
-          ];
-          return ok({ op: "bindings.create", binding: added });
+          });
+        case "bindings.create":
+          return createBinding(request);
         case "bindings.list":
           return ok({
             op: "bindings.list",
-            bindings: [...(added === null ? [] : [added]), ...paused.values()],
+            bindings: [
+              ...(added === null ? [] : [added]),
+              ...(cloud.externalBinding === null
+                ? []
+                : [cloud.externalBinding]),
+              ...paused.values(),
+            ],
             supportsPause: true,
           });
         case "bindings.state": {
@@ -317,7 +362,12 @@ async function draw(
 ) {
   const cloud: Cloud = { ...CLOUD, ...given };
   const server = botClient(cloud);
-  const harness = mountServiceRows(cloud.role, () => [service(cloud)]);
+  const harness = mountServiceRows(cloud.role, () => [
+    service(cloud),
+    ...(cloud.sentryToo
+      ? [service({ provider: "sentry", accessEnded: false })]
+      : []),
+  ]);
   if (webhook !== null)
     harness.cloudResponses.set(`GET ${WEBHOOK}`, () => answered(webhook()));
   const router = createRouter({
@@ -352,17 +402,22 @@ async function openBot(connector: string): Promise<HTMLElement> {
   return item;
 }
 
-/** Opens "Add to a bot" and returns the one bot in it. */
+/** Opens "Add a bot" and returns the one bot in it. */
 async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
   await setupConnectorUser().click(
-    await screen.findByRole("button", { name: "Add to a bot" }),
+    await screen.findByRole("button", { name: "Add a bot" }),
   );
   return screen.findByRole(row, { name: /Build bot/u });
 }
 
-/** Picks the one bot in PagerDuty's "Add to a bot". */
+/** Picks the one bot in PagerDuty's "Add a bot". */
 async function addToBot(): Promise<void> {
   await setupConnectorUser().click(await botToPick("option"));
+  const options = await screen.findAllByRole("option");
+  expect(options.at(-1)?.textContent).toBe("All services");
+  await setupConnectorUser().click(
+    await screen.findByRole("option", { name: "checkout-api" }),
+  );
 }
 
 afterEach(() => {
@@ -842,7 +897,7 @@ describe("a paused PagerDuty bot", () => {
     ).toEqual(left);
   });
 
-  it("has its tick in Add to a bot", async () => {
+  it("has its tick in Add a bot", async () => {
     await draw({ bots: [PAUSED] }, null);
     await openBot("PagerDuty");
 
@@ -860,7 +915,7 @@ describe("a paused PagerDuty bot", () => {
       screen.getByRole("button", { name: "More for PagerDuty" }),
     );
     await setupConnectorUser().click(
-      await screen.findByRole("menuitem", { name: "Disconnect" }),
+      await screen.findByRole("menuitem", { name: "Disconnect for Acme" }),
     );
 
     expect(
@@ -1037,7 +1092,37 @@ describe("PagerDuty's test, before a bot's first incident", () => {
 });
 
 describe("adding PagerDuty to a bot", () => {
-  it("adds every incident at once, shows what to expect, and offers to try it", async () => {
+  it("asks for a service after the bot and keeps All services last", async () => {
+    await draw({}, null);
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Add a bot" }),
+    );
+    await setupConnectorUser().click(
+      await screen.findByRole("option", { name: /Build bot/u }),
+    );
+    const picker = await screen.findByRole("listbox");
+    const options = within(picker).getAllByRole("option");
+
+    expect(options.map((option) => option.textContent)).toEqual([
+      "checkout-api",
+      "payments",
+      "All services",
+    ]);
+    expect(
+      options.every((option) => option.getAttribute("aria-checked") !== "true"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Back" })).toBeTruthy();
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Back" }),
+    );
+
+    expect(
+      await screen.findByRole("option", { name: /Build bot/u }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Which service?")).toBeNull();
+  });
+
+  it("adds the chosen service, shows its week, and offers to try it", async () => {
     opening.chat = chatProjection(BOT.botChatId, {
       chatKind: "bot",
       userId: BOT.botOwnerKey,
@@ -1058,6 +1143,9 @@ describe("adding PagerDuty to a bot", () => {
     expect(
       await screen.findByText("Last 7 days: 31 incidents, 4 high"),
     ).toBeTruthy();
+    expect(server.sent("counts.list")[0]).toMatchObject({
+      query: { scopeKeys: ["all"], serviceIds: ["PCHECK"] },
+    });
     expect(screen.queryByText(/^Answers:/u)).toBeNull();
     // Added with no form: the bot stays closed.
     expect(useBotSettingsDialogStore.getState().target).toBeNull();
@@ -1071,7 +1159,12 @@ describe("adding PagerDuty to a bot", () => {
         provider: "pagerduty",
         installKey: EVENTS_INSTALL_KEY,
         scopeKey: "all",
-        triggers: [{ kind: "incident.triggered", parameters: {} }],
+        triggers: [
+          {
+            kind: "incident.triggered",
+            parameters: { serviceIds: ["PCHECK"] },
+          },
+        ],
       },
     });
 
@@ -1126,7 +1219,7 @@ describe("adding PagerDuty to a bot", () => {
         query: { ...BOT_KEY, bindingId: created.binding.id },
       },
     ]);
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("keeps the list open through Undo until the bots are read again", async () => {
@@ -1196,7 +1289,7 @@ describe("adding PagerDuty to a bot", () => {
     });
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
-    expect(screen.getByRole("button", { name: "Add to a bot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a bot" })).toBeTruthy();
   });
 
   it("waits on its button until the trigger is there", async () => {
@@ -1205,13 +1298,38 @@ describe("adding PagerDuty to a bot", () => {
 
     await addToBot();
 
-    const button = screen.getByRole("button", { name: /^Add to a bot/u });
+    const button = screen.getByRole("button", { name: /^Add a bot/u });
     await within(button).findByTestId("add-to-bot-opening");
     expect(button.getAttribute("aria-disabled")).toBe("true");
     expect(screen.queryByText("Added")).toBeNull();
 
     adding.resolve();
     await screen.findByText("Added");
+  });
+
+  it("leaves another service's picker open when the add ends after its own was closed", async () => {
+    const adding = Promise.withResolvers<void>();
+    await draw({ addHeld: adding.promise, sentryToo: true }, null);
+    const user = setupConnectorUser();
+    await screen.findAllByRole("button", { name: "Add a bot" });
+    const pagerduty = connectorNamed("PagerDuty");
+    const sentry = connectorNamed("Sentry");
+    await user.click(
+      within(pagerduty).getByRole("button", { name: "Add a bot" }),
+    );
+    await user.click(await screen.findByRole("option", { name: /Build bot/u }));
+    await user.click(
+      await screen.findByRole("option", { name: "checkout-api" }),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    await user.click(within(sentry).getByRole("button", { name: "Add a bot" }));
+    await screen.findByRole("menuitem", { name: /Build bot/u });
+
+    adding.resolve();
+    await within(pagerduty).findByText("Added");
+
+    expect(screen.getByRole("menuitem", { name: /Build bot/u })).toBeTruthy();
   });
 
   it("says a refused add failed, and leaves nothing behind", async () => {
@@ -1227,12 +1345,69 @@ describe("adding PagerDuty to a bot", () => {
     );
     await settled(harness);
     expect(screen.queryByText("Added")).toBeNull();
-    expect(screen.queryByText(BOT.title)).toBeNull();
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "checkout-api" })).toBeTruthy();
     expect(
       screen
-        .getByRole("button", { name: "Add to a bot" })
+        .getByRole("button", { name: "Add a bot" })
         .hasAttribute("disabled"),
     ).toBe(false);
+  });
+
+  it("recognizes a stored trigger by its sent id when its answer is lost", async () => {
+    const { server } = await draw({ loseCreateAnswer: true }, null);
+
+    await addToBot();
+
+    expect(await screen.findByText("Added")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+    const [created] = server.sent("bindings.create");
+    expect(created).toMatchObject({
+      binding: {
+        scopeKey: "all",
+        triggers: [
+          {
+            kind: "incident.triggered",
+            parameters: { serviceIds: ["PCHECK"] },
+          },
+        ],
+      },
+    });
+    expect(server.sent("bindings.create")).toHaveLength(1);
+  });
+
+  it("does not offer Undo for the same trigger another person added", async () => {
+    const create = Promise.withResolvers<void>();
+    const failed = vi.spyOn(toast, "error");
+    const { cloud, server } = await draw(
+      { addHeld: create.promise, refuseCreate: true },
+      null,
+    );
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Add a bot" }),
+    );
+    await setupConnectorUser().click(
+      await screen.findByRole("option", { name: /Build bot/u }),
+    );
+    await setupConnectorUser().click(
+      await screen.findByRole("option", { name: "checkout-api" }),
+    );
+    await waitFor(() => expect(server.sent("bindings.create")).toHaveLength(1));
+    const request = server.sent("bindings.create")[0];
+    if (request.op !== "bindings.create") throw new Error("Nothing was added.");
+    cloud.externalBinding = {
+      ...request.binding,
+      id: "another-person-binding",
+      paused: false,
+      origin: "manual",
+    };
+
+    create.resolve();
+
+    await waitFor(() => expect(failed).toHaveBeenCalled());
+    await waitFor(() => expect(server.sent("bindings.list")).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(screen.queryByText("Added")).toBeNull();
   });
 
   it.each([

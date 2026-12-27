@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ArrowUpRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,8 @@ import type {
   DiscordWaitingBot,
 } from "@traycer/protocol/environment/connector-discord-bots";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useConfigurationIsPersonal } from "./configuration-source";
+import { BotCountButton, ConnectorBotList } from "./connector-bots";
+import { useDisconnectLabel, UNLINK_MY_ACCOUNT } from "./connector-row-actions";
 import { AttemptWaysOn, ReturnCodeEntry } from "./connector-attempt";
 import { attemptPhase, attemptStatus } from "./connector-attempt-status";
 import { attemptFailure } from "./connector-list-model";
@@ -20,6 +21,7 @@ import {
   ConnectorRowPanel,
   ConnectorStatus,
   type ConnectorTone,
+  type ConnectorMenuItem,
 } from "./connector-list-row";
 import { returnNotice } from "./connector-return-broker";
 import type { ConnectorListPage } from "./connector-settled-row";
@@ -312,6 +314,7 @@ function refusedIn(
 export function DiscordServerRow(props: DiscordServerProps): ReactNode {
   const { server, discord } = props;
   const refused = refusedIn(discord, server);
+  const [open, setOpen] = useState(false);
   if (discord.leaving.has(server.install.installKey))
     return (
       <DiscordRowHead
@@ -321,59 +324,82 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
         menu={null}
       />
     );
+  const { page } = props;
+  const connected = discordStandsConnected(server);
+  const repair = server.state === "removed" || server.answersAsTraycer;
+  const { environmentId } = page;
   return (
-    <DiscordRowHead
-      {...(refused === null
-        ? discordStanding(server)
-        : { tone: "failed", line: refused })}
-      next={<DiscordServerButton {...props} />}
-      menu={<DiscordServerMenu {...props} />}
-    />
+    <>
+      <DiscordRowHead
+        {...(refused === null
+          ? discordStanding(server)
+          : { tone: "failed", line: refused })}
+        next={
+          repair && page.canEdit ? (
+            <Button
+              type="button"
+              disabled={page.held || discord.busy}
+              onClick={() => discord.allowAgain(server)}
+            >
+              {server.state === "removed" ? "Add again" : "Fix in Discord"}
+            </Button>
+          ) : null
+        }
+        menu={
+          <>
+            {connected && environmentId !== null ? (
+              <BotCountButton
+                count={server.botCount}
+                expanded={open}
+                onToggle={() => setOpen(!open)}
+              />
+            ) : null}
+            {connected && page.canEdit ? (
+              <DiscordAddBotButton {...props} />
+            ) : null}
+            <DiscordServerMenu {...props} />
+          </>
+        }
+      />
+      {open && connected && environmentId !== null ? (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={{
+              environmentId,
+              installKey: server.install.installKey,
+              connectedBy: null,
+              connected: true,
+              bots: server.bots,
+              more: Math.max(0, server.botCount - server.bots.length),
+            }}
+            catalogueId={DISCORD}
+            canEdit={page.canEdit}
+            adding={null}
+          />
+        </ConnectorRowPanel>
+      ) : null}
+    </>
   );
 }
 
-/** The one thing to do next with a server. */
-function DiscordServerButton(props: DiscordServerProps): ReactNode {
+function DiscordAddBotButton(props: DiscordServerProps): ReactNode {
   const { server, discord, page } = props;
-  const { serverId, openUrl } = server;
-  const openLink = useOpenLink();
-  const links = useUsageBotLinks();
-  if (server.state === "removed" || server.answersAsTraycer)
-    return page.canEdit ? (
-      <Button
-        type="button"
-        disabled={page.held || discord.busy}
-        onClick={() => discord.allowAgain(server)}
-      >
-        {server.state === "removed" ? "Add again" : "Fix in Discord"}
-      </Button>
-    ) : null;
-  if (!discordStandsConnected(server)) return null;
-  if (discord.joined?.serverId === serverId) {
-    const { bot, refused } = discord.joined;
-    return (
-      <Button
-        type="button"
-        // A bot's name can be wider than a narrow row.
-        className="max-w-[min(15rem,calc(100cqw-4rem))]"
-        disabled={refused !== null && links.editing}
-        onClick={(event) => {
-          if (refused === null) links.openChat(bot.taskId, bot.botChatId);
-          else links.edit(bot, "channels", event.currentTarget, null);
-        }}
-      >
-        <span className="truncate">Open {bot.title}</span>
-      </Button>
-    );
-  }
   return (
     <Button
+      data-connector-add=""
       type="button"
       variant="outline"
-      onClick={(event) => void openLink(openUrl, "service", event)}
+      disabled={page.held}
+      // The picker can return focus before Discord answers.
+      aria-disabled={discord.busy || undefined}
+      aria-busy={discord.adding?.serverId === server.serverId || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={(event) => {
+        if (discord.busy) return;
+        discord.addBot(server.serverId, event.currentTarget);
+      }}
     >
-      Open in Discord
-      <ArrowUpRight aria-hidden />
+      {COPY.addBot}
     </Button>
   );
 }
@@ -390,8 +416,32 @@ interface DiscordQuestion {
 function DiscordServerMenu(props: DiscordServerProps): ReactNode {
   const { server, discord, page } = props;
   const { account } = discord;
-  const environment = useKnownConfigurationName();
-  const personal = useConfigurationIsPersonal();
+  const disconnect = useDisconnectLabel();
+  const openLink = useOpenLink();
+  const links = useUsageBotLinks();
+  const joined =
+    discord.joined?.serverId === server.serverId ? discord.joined : null;
+  const open: ConnectorMenuItem[] = [];
+  if (discordStandsConnected(server)) {
+    if (joined !== null)
+      open.push({
+        label: `Open ${joined.bot.title}`,
+        destructive: false,
+        opensPanel: false,
+        onSelect: (menu) => {
+          if (joined.refused === null)
+            links.openChat(joined.bot.taskId, joined.bot.botChatId);
+          else links.edit(joined.bot, "channels", menu, null);
+        },
+      });
+    open.push({
+      label: "Open in Discord",
+      external: true,
+      destructive: false,
+      opensPanel: false,
+      onSelect: () => void openLink(server.openUrl, "service", null),
+    });
+  }
   /** Stays as it was asked while its dialog closes. */
   const [question, setQuestion] = useState<DiscordQuestion | null>(null);
   const [asking, setAsking] = useState(false);
@@ -406,22 +456,12 @@ function DiscordServerMenu(props: DiscordServerProps): ReactNode {
         pending={discord.adding?.serverId === server.serverId}
         held={page.held || discord.busy}
         items={[
-          ...(page.canEdit
-            ? [
-                {
-                  label: "Add a bot",
-                  opensPanel: false,
-                  destructive: false,
-                  onSelect: (opener: HTMLElement) =>
-                    discord.addBot(server.serverId, opener),
-                },
-              ]
-            : []),
+          ...open,
           ...(account === null
             ? []
             : [
                 {
-                  label: `Unlink ${account}`,
+                  label: UNLINK_MY_ACCOUNT,
                   opensPanel: false,
                   destructive: false,
                   onSelect: (opener: HTMLElement) =>
@@ -438,10 +478,7 @@ function DiscordServerMenu(props: DiscordServerProps): ReactNode {
           ...(page.canEdit
             ? [
                 {
-                  label:
-                    personal || environment === null
-                      ? COPY.disconnect
-                      : `${COPY.disconnect} for ${environment}`,
+                  label: disconnect,
                   opensPanel: false,
                   destructive: true,
                   apart: true,

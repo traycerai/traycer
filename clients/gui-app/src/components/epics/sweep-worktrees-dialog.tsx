@@ -61,6 +61,7 @@ import { useWorktreeTaskTitles } from "@/components/settings/panels/use-worktree
 import { useBareKeyClaimer } from "@/lib/keybindings/use-bare-key-claimer";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useCompactRelativeTime } from "@/lib/relative-time";
+import { overMenu } from "@/lib/toast/over-menu";
 import { cn } from "@/lib/utils";
 import {
   activateTabIntent,
@@ -828,8 +829,10 @@ function startBackgroundSweep(input: {
     input.consentedRows.map((row) => [row.entry.worktreePath, row]),
   );
   store.beginProving(sessionKey, new Set(consentedByPath.keys()));
-  toast.info(
-    `Sweeping ${String(count)} worktree${count === 1 ? "" : "s"} in the background…`,
+  overMenu(() =>
+    toast.info(
+      `Sweeping ${String(count)} worktree${count === 1 ? "" : "s"} in the background…`,
+    ),
   );
   void input
     .prove()
@@ -843,8 +846,10 @@ function startBackgroundSweep(input: {
         consentedByPath.has(row.entry.worktreePath),
       );
       if (selected.length === 0) {
-        toast.info(
-          "Nothing was removed — the selected worktrees changed while they were being checked.",
+        overMenu(() =>
+          toast.info(
+            "Nothing was removed — the selected worktrees changed while they were being checked.",
+          ),
         );
         return;
       }
@@ -852,7 +857,7 @@ function startBackgroundSweep(input: {
       if (
         selected.some((row) => row.disabled || row.entry.resolvedAt === null)
       ) {
-        toast.error(SWEEP_UNCHECKED_COPY);
+        overMenu(() => toast.error(SWEEP_UNCHECKED_COPY));
         return;
       }
       const covered = selected.every((row) => {
@@ -875,11 +880,13 @@ function startBackgroundSweep(input: {
         outcomes: nextOutcomes,
       });
       if (!useSweepSessionStore.getState().open.has(sessionKey)) {
-        toast.info(
-          input.hostName === null
-            ? "Sweep needs your confirmation."
-            : `Sweep on ${input.hostName} needs your confirmation.`,
-          { action: { label: "Review sweep", onClick: input.onReview } },
+        overMenu(() =>
+          toast.info(
+            input.hostName === null
+              ? "Sweep needs your confirmation."
+              : `Sweep on ${input.hostName} needs your confirmation.`,
+            { action: { label: "Review sweep", onClick: input.onReview } },
+          ),
         );
       }
     })

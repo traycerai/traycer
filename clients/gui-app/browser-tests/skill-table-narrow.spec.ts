@@ -2,9 +2,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
-// Under the Skills table's 36rem breakpoint a row is two columns, the skill's
-// name beside when it last changed, and who gets it stands with its source on a
-// line under them. The `skill-table-narrow` fixture mounts the real
+// Under the Skills table's 36rem breakpoint a row is stacked: the skill's name
+// beside its bin, and under them who gets it, its source and its mode, on as
+// many lines as they need. The `skill-table-narrow` fixture mounts the real
 // `SkillListTab` over one skill with long words in every column; `?width=` is
 // the list's width in px.
 
@@ -15,18 +15,21 @@ const SOURCE = "acme-platform-engineering/agent-skills-collection";
 async function openRow(page: Page, width: number) {
   await page.goto(`${fixture("skill-table-narrow")}?width=${String(width)}`);
   const table = page.getByRole("table", { name: "Skills" });
-  const row = table.getByRole("button", { name: /^incident-triage/ });
+  const name = page.getByRole("button", {
+    name: "incident-triage",
+    exact: true,
+  });
+  const row = table.getByRole("row").filter({ has: name });
   await expect(row).toBeVisible();
   return {
     table,
     row,
-    name: row.getByText("incident-triage", { exact: true }),
+    name,
     description: row.getByText(/^Sort the incoming incident reports/),
     who: row.getByText(TASK_NAME, { exact: true }),
     source: row.getByText(SOURCE, { exact: true }),
-    // When it last changed: the picture of who, then how long ago.
-    picture: row.getByTestId("person-avatar"),
-    age: row.getByText("1h", { exact: true }),
+    mode: row.getByRole("combobox", { name: "Mode of incident-triage" }),
+    bin: row.getByRole("button", { name: "Delete incident-triage" }),
   };
 }
 
@@ -38,11 +41,11 @@ function overflowOf(locator: Locator): Promise<number> {
 }
 
 for (const width of WIDTHS_UNDER_36REM) {
-  test(`gives the name the row's width beside the time, with who gets it and the source on a line under them, in a ${String(width)}px list`, async ({
+  test(`gives the name the row's width beside the bin, with who gets it, the source and the mode under them, in a ${String(width)}px list`, async ({
     page,
   }) => {
     const row = await openRow(page, width);
-    const [rowBox, name, description, who, source, picture, age] =
+    const [rowBox, name, description, who, source, mode, bin] =
       await Promise.all(
         [
           row.row,
@@ -50,48 +53,56 @@ for (const width of WIDTHS_UNDER_36REM) {
           row.description,
           row.who,
           row.source,
-          row.picture,
-          row.age,
+          row.mode,
+          row.bin,
         ].map(boxOf),
       );
 
     expect(await overflowOf(row.name)).toBeLessThanOrEqual(0);
-    // The time is beside the name, at the row's end, and the name's column
-    // runs up to it.
-    expect(rowBox.x + rowBox.width - (age.x + age.width)).toBeLessThanOrEqual(
+    // The bin is beside the name, at the row's end, and the name's column runs
+    // up to it.
+    expect(rowBox.x + rowBox.width - (bin.x + bin.width)).toBeLessThanOrEqual(
       16,
     );
-    expect(age.y).toBeLessThan(name.y + name.height);
-    expect(description.x + description.width).toBeLessThanOrEqual(picture.x);
-    expect(picture.x - (description.x + description.width)).toBeLessThanOrEqual(
-      24,
-    );
-    // One line under the name's two holds both.
+    expect(bin.y).toBeLessThan(name.y + name.height);
+    expect(description.x + description.width).toBeLessThanOrEqual(bin.x);
+    expect(bin.x - (description.x + description.width)).toBeLessThanOrEqual(24);
+    // Under the name's two lines, one after the other, with the repository's
+    // name whole and the mode at the row's end.
     expect(who.y).toBeGreaterThanOrEqual(
       description.y + description.height - 1,
     );
-    expect(Math.abs(source.y - who.y)).toBeLessThanOrEqual(4);
-    expect(source.x).toBeGreaterThan(who.x + who.width);
+    expect(source.y).toBeGreaterThanOrEqual(who.y + who.height - 1);
+    expect(await overflowOf(row.source)).toBeLessThanOrEqual(0);
+    expect(mode.y + mode.height).toBeGreaterThan(source.y);
+    expect(rowBox.x + rowBox.width - (mode.x + mode.width)).toBeLessThanOrEqual(
+      16,
+    );
+    if (mode.y < source.y + source.height)
+      expect(mode.x).toBeGreaterThanOrEqual(source.x + source.width);
     // Nothing runs over the edge.
     expect(await overflowOf(row.table)).toBeLessThanOrEqual(0);
-    for (const box of [who, source, age])
+    for (const box of [who, source, mode, bin])
       expect(box.x + box.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
   });
 }
 
-test("stands who gets it and the source beside the name in a list wider than 36rem", async ({
+test("stands who gets it, the source and the mode beside the name in a list wider than 36rem", async ({
   page,
 }) => {
   const row = await openRow(page, 720);
-  const [name, description, who, source] = await Promise.all(
-    [row.name, row.description, row.who, row.source].map(boxOf),
+  const [name, description, ...cells] = await Promise.all(
+    [row.name, row.description, row.who, row.source, row.mode, row.bin].map(
+      boxOf,
+    ),
   );
 
-  for (const cell of [who, source]) {
+  let before = description;
+  for (const cell of cells) {
     expect(cell.y).toBeLessThan(description.y + description.height);
     expect(cell.y + cell.height).toBeGreaterThan(name.y);
+    expect(cell.x).toBeGreaterThanOrEqual(before.x + before.width);
+    before = cell;
   }
-  expect(who.x).toBeGreaterThanOrEqual(description.x + description.width);
-  expect(source.x).toBeGreaterThan(who.x + who.width);
   expect(await overflowOf(row.table)).toBeLessThanOrEqual(0);
 });

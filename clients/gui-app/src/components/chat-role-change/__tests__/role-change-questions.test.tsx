@@ -10,6 +10,7 @@ import {
   previewChange,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
+  ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
 
@@ -36,6 +37,7 @@ interface ConnectedCase {
   readonly description: string;
   readonly button: string;
   readonly tab: string;
+  readonly botOwnerKey: string | undefined;
 }
 
 describe("questions before a role change", () => {
@@ -518,6 +520,7 @@ describe("questions before a role change", () => {
         "Only a bot can be connected to GitHub. Remove it from GitHub first. Then you can change it.",
       button: "Open Channels",
       tab: "channels",
+      botOwnerKey: undefined,
     },
     {
       label: "Slack and GitHub channels",
@@ -530,6 +533,7 @@ describe("questions before a role change", () => {
         "Only a bot can be connected to Slack and GitHub. Remove it from Slack and GitHub first. Then you can change it.",
       button: "Open Channels",
       tab: "channels",
+      botOwnerKey: undefined,
     },
     {
       label: "a trigger",
@@ -539,6 +543,7 @@ describe("questions before a role change", () => {
         "Only a bot can have a trigger. Remove it first. Then you can change it.",
       button: "Open Triggers",
       tab: "triggers",
+      botOwnerKey: ROLE_CHANGE_VIEWER,
     },
     {
       label: "a channel and a trigger",
@@ -551,6 +556,7 @@ describe("questions before a role change", () => {
         "Only a bot can be connected to GitHub. Remove it from GitHub first. Then you can change it.",
       button: "Open Channels",
       tab: "channels",
+      botOwnerKey: undefined,
     },
   ])("shows the connected bot action for $label", async (row) => {
     useBotSettingsDialogStore.setState({
@@ -586,11 +592,13 @@ describe("questions before a role change", () => {
       screen.getByRole("dialog", { name: row.title }).textContent,
     ).toContain(row.description);
     fireEvent.click(screen.getByRole("button", { name: row.button }));
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+    const { target: opened } = useBotSettingsDialogStore.getState();
+    expect(opened).toMatchObject({
       taskId: rig.epicId,
       botChatId: "source",
       initialTab: row.tab,
     });
+    expect(opened?.botOwnerKey).toBe(row.botOwnerKey);
     await started;
     expect(rig.host.changeRequests).toHaveLength(0);
   });

@@ -22,7 +22,7 @@ import {
 import {
   defaultTestEpicSessionEnvironment,
   serveTestLaneEpicTask,
-  fakeArtifactIndexLaneSource,
+  permissiveArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
   installTestLaneEpicSessions,
   openTestEpicTab,
@@ -113,7 +113,7 @@ describe("a runtime worker that faults before it registered its books", () => {
       };
     });
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-    setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
+    setTestArtifactIndexLane(permissiveArtifactIndexLaneSource(lane));
     const controller = getEpicSessionController();
     openTestEpicTab(TAB_ID, EPIC_ID, "Synthetic task");
     controller.attachSurface(EPIC_ID, TAB_ID);

@@ -13,6 +13,12 @@ function heldLink(): ConnectorAppLink | null {
   );
   if (typeof held !== "object" || held === null || !("kind" in held))
     return null;
+  if (
+    held.kind === "discord-new-bot" &&
+    "server" in held &&
+    (held.server === null || typeof held.server === "string")
+  )
+    return { kind: held.kind, server: held.server };
   if (held.kind === "telegram-settings") return { kind: held.kind };
   return held.kind === "telegram-ticket" &&
     "ticket" in held &&

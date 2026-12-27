@@ -47,6 +47,8 @@ type PickManyListProps = {
   /** What the closed control says. */
   readonly summary: string;
   readonly any: string | null;
+  /** False leaves the `any` row out while it would let nothing through. */
+  readonly offersAny: boolean;
   readonly emptiable: boolean;
   /** What the box over the list says; null for a list with no box. */
   readonly search: string | null;
@@ -109,7 +111,7 @@ export function PickManyList(props: PickManyListProps) {
         <span className="min-w-0 truncate">{props.summary}</span>
       </SelectTrigger>
       <DropdownMenuContent collisionPadding={collisionPadding}>
-        {any === null ? null : (
+        {any === null || !props.offersAny ? null : (
           <DropdownMenuCheckboxItem
             indicator="box"
             checked={values === null}
@@ -206,7 +208,7 @@ function SearchedRows(props: SearchedListProps) {
       <CommandList label={props.label}>
         <CommandGroup>
           {/* Not while searching: Enter takes the first row. */}
-          {any === null || wanted !== "" ? null : (
+          {any === null || !props.offersAny || wanted !== "" ? null : (
             <CommandItem
               value="pick-many:any"
               className="pointer-coarse:min-h-11"

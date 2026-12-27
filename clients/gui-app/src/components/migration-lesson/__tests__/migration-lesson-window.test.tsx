@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -39,6 +40,7 @@ import {
 import { useDictationInTask } from "@/lib/epics/writing-in-task";
 import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
   lessonSnapshot,
   makeRig,
@@ -68,6 +70,7 @@ type CloseResponse = ResponseOfMethod<
 interface TaskProps {
   readonly revision: number;
   readonly dialogOpen: boolean;
+  readonly tourOpen: boolean;
   readonly dictationEpicId: string | null;
   readonly dictationPending: boolean;
 }
@@ -100,15 +103,9 @@ function dueLesson(
   return { state: "due", migratedAt, hideForOtherTasks };
 }
 
-const firstLaunch = vi.hoisted(() => ({ open: false }));
 const unknownWords = vi.hoisted(() => ({
   openThere: "Open this task there to update it." as string | null,
 }));
-
-vi.mock(
-  "@/components/migration-lesson/use-first-launch-window-is-open",
-  () => ({ useFirstLaunchWindowIsOpen: () => firstLaunch.open }),
-);
 
 vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
   AskWhatCanChange: () => null,
@@ -122,12 +119,16 @@ vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
   }),
 }));
 
+beforeEach(() => {
+  useWhatsNewStore.getState().close();
+});
+
 afterEach(() => {
   cleanup();
   window.localStorage.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
-  firstLaunch.open = false;
+  useWhatsNewStore.getState().close();
   unknownWords.openThere = "Open this task there to update it.";
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
@@ -254,6 +255,8 @@ async function openTask(options: WindowTaskOptions) {
   });
 
   function Task(props: TaskProps): ReactNode {
+    const whatsNewPhase = useWhatsNewStore((state) => state.phase);
+    const tourIsShown = props.tourOpen && whatsNewPhase === "over-app";
     useEpicSyncChatRecords(epicId);
     useDictationInTask(props.dictationEpicId, props.dictationPending);
     return (
@@ -294,6 +297,17 @@ async function openTask(options: WindowTaskOptions) {
               <DialogTitle>Another task window</DialogTitle>
             </DialogContent>
           </Dialog>
+          <Dialog
+            open={tourIsShown}
+            onOpenChange={(open) => {
+              if (!open) useWhatsNewStore.getState().close();
+            }}
+          >
+            <DialogContent>
+              <DialogTitle>What's new</DialogTitle>
+              <p>Tour content</p>
+            </DialogContent>
+          </Dialog>
         </div>
       </>
     );
@@ -318,6 +332,7 @@ async function openTask(options: WindowTaskOptions) {
   let taskProps: TaskProps = {
     revision: 0,
     dialogOpen: false,
+    tourOpen: false,
     dictationEpicId: null,
     dictationPending: false,
   };
@@ -516,7 +531,7 @@ async function sayWithLostDocument(
 
 describe("the migration lesson window", () => {
   it("waits for a first-launch window and another dialog, then opens after both close", async () => {
-    firstLaunch.open = true;
+    useWhatsNewStore.setState({ phase: "launch" });
     const task = await openTask(defaultTask());
     task.renderAgain({ dialogOpen: true });
     await task.waitForWholeList();
@@ -524,7 +539,7 @@ describe("the migration lesson window", () => {
     expect(task.windowNode()).toBeNull();
     expect(task.closeCalls()).toHaveLength(0);
 
-    firstLaunch.open = false;
+    act(() => useWhatsNewStore.getState().close());
     task.renderAgain({ dialogOpen: true });
     expect(task.windowNode()).toBeNull();
     expect(
@@ -534,17 +549,85 @@ describe("the migration lesson window", () => {
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
   });
 
-  it("waits for the first-launch window alone, then opens after it closes", async () => {
-    firstLaunch.open = true;
-    const task = await openTask(defaultTask());
+  it.each(["launch", "over-app", "undecided"] as const)(
+    "waits while the What's new phase is %s, then opens after it closes",
+    async (phase) => {
+      useWhatsNewStore.setState({ phase });
+      const task = await openTask(defaultTask());
+      await task.waitForWholeList();
+      await task.say(dueLesson(FIRST_MIGRATED_AT - 2, "off"), EPOCH_ONE);
+      expect(task.windowNode()).toBeNull();
+      expect(task.closeCalls()).toHaveLength(0);
+
+      act(() => useWhatsNewStore.getState().close());
+      await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    },
+  );
+
+  it("keeps its place under the What's new dialog and closes it first", async () => {
+    const bot = {
+      ...unknownChat("tour bot", HOST_ID, 1),
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    };
+    const task = await openTask({
+      ...taskWithChats([bot]),
+      epicId: "migration-lesson-under-whats-new",
+    });
     await task.waitForWholeList();
-    await task.say(dueLesson(FIRST_MIGRATED_AT - 2, "off"), EPOCH_ONE);
-    expect(task.windowNode()).toBeNull();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 49, "unset"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const lesson = task.windowNode();
+    if (lesson === null) throw new Error("migration lesson did not open");
+
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Don't show for other migrated tasks",
+      }),
+    );
+    const nowRows = within(screen.getByRole("group", { name: "Now" }));
+    const botRow = nowRows.getByRole("button", { name: /tour bot/ });
+    fireEvent.click(botRow);
+    expect(boxState()).toBe("unchecked");
+    expect(botRow.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => useWhatsNewStore.setState({ phase: "over-app" }));
+    task.renderAgain({ tourOpen: true });
+    const originalLesson = task.windowNode();
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: "What's new" })).not.toBeNull(),
+    );
+    expect(originalLesson).toBe(lesson);
+    expect(task.windowNode()).toBe(lesson);
+    expect(
+      within(lesson)
+        .getByRole("checkbox", {
+          name: "Don't show for other migrated tasks",
+          hidden: true,
+        })
+        .getAttribute("data-state"),
+    ).toBe("unchecked");
+    expect(
+      within(within(lesson).getByRole("group", { name: "Now", hidden: true }))
+        .getByRole("button", { name: /tour bot/, hidden: true })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     expect(task.closeCalls()).toHaveLength(0);
 
-    firstLaunch.open = false;
-    task.renderAgain({});
-    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    fireEvent.keyDown(screen.getByRole("dialog", { name: "What's new" }), {
+      key: "Escape",
+      code: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "What's new" })).toBeNull(),
+    );
+    expect(useWhatsNewStore.getState().phase).toBe("closed");
+    expect(task.windowNode()).toBe(lesson);
+    expect(task.closeCalls()).toHaveLength(0);
+
+    fireEvent.keyDown(lesson, { key: "Escape", code: "Escape" });
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
   });
 
   it("does not open when the current status has no lesson word", async () => {
@@ -1749,7 +1832,6 @@ describe("the migration lesson window", () => {
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
 
     task.leave();
-    firstLaunch.open = false;
     const otherTask = await openTask(defaultTask());
     await otherTask.waitForWholeList();
     otherTask.renderAgain({

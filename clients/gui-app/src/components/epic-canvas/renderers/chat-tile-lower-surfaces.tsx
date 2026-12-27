@@ -1,3 +1,4 @@
+import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
@@ -15,6 +16,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -42,6 +44,7 @@ import {
   type NoticeChat,
 } from "./older-computer-clone-action";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -2356,7 +2359,8 @@ function ViewerComposerSurface(props: {
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ? null : (
+            assistantTask ||
+            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
               <Button
                 type="button"
                 variant="outline"
@@ -2643,6 +2647,12 @@ function LiveChatComposer(props: {
   readonly liveMoveBanner: ChatLiveMoveComposerBanner | null;
 }) {
   const { model, liveMoveBanner } = props;
+  const report = useContext(FirstComposerContext);
+  useLayoutEffect(() => {
+    if (report === null) return;
+    report(true);
+    return () => report(false);
+  }, [report]);
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);

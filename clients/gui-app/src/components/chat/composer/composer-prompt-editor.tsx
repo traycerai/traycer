@@ -96,6 +96,7 @@ import type {
   ImageAttachmentRewrite,
 } from "./editor/extensions/image-attachment-extension";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
+import { SkillReviewCard } from "./skill-review-card";
 import {
   bumpComposerDraftGeneration,
   composerDraftGeneration,
@@ -1477,16 +1478,19 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   if (editor === null) return null;
 
   return (
-    <EditorContent
-      editor={editor}
-      className="relative flex-1"
-      onPaste={onPaste}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      onKeyDown={onKeyDown}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    />
+    <>
+      <SkillReviewCard editor={editor} disabled={disabled} />
+      <EditorContent
+        editor={editor}
+        className="relative flex-1"
+        onPaste={onPaste}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      />
+    </>
   );
 }
 

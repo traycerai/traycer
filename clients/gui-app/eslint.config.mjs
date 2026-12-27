@@ -2967,6 +2967,10 @@ export default tseslint.config(
             "onboarding-*", // a <style> element inside onboarding-page.tsx
             "diorama-*", // src/components/onboarding/onboarding-diorama.css
             "session-import-*", // src/components/onboarding/onboarding-import.css
+            // src/components/whats-new/whats-new.css - a night scene with its
+            // own colours in every theme.
+            "whats-new",
+            "whats-new-*",
             // src/components/share-on-x/share-image.css - the share
             // pictures, drawn in pixels and in the social palette.
             "share-image",

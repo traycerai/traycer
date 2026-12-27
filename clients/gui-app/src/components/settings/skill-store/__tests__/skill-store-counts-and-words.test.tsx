@@ -9,11 +9,13 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byBot,
+  byPerson,
   closeModeSelect,
-  deletedSkill,
   findListRow,
   historyVersion,
   listedSkill,
+  minutesAgo,
+  logEntry,
   mountSidebarCount,
   mountSkillsPage,
   needsApprovalRowButton,
@@ -22,7 +24,9 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  openSourcesTab,
 } from "./skill-store-test-support";
+import { deletion, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -158,7 +162,7 @@ describe("every word on the page", () => {
     return needsApprovalRowButton(strip, name, false);
   }
 
-  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its setting menu, its history, a review, Deleted or a failure", async () => {
+  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its modes, its history, a review, a failure, History or Sources", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
@@ -179,7 +183,22 @@ describe("every word on the page", () => {
         waiting: [waitingChange({ version: "w-new", name: "fresh" })],
       },
     ];
-    shell.deleted = [deletedSkill({ skillId: "gone", restore: "g-v1" })];
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byPerson("Dana"),
+        lines: [
+          skillLine(
+            "gone",
+            deletion("g-v1", {
+              state: "open",
+              base: "g-gone",
+              version: "g-v1",
+            }),
+          ),
+        ],
+      }),
+    ];
     for (const version of ["notes-v1", "w1", "w2", "w-new"])
       shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     shell.histories.set("notes", [historyVersion({ version: "notes-v1" })]);
@@ -201,26 +220,28 @@ describe("every word on the page", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("notes"));
     dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("Yours");
+    await within(dialog).findByText("Now");
     seen.push(wordsOnScreen());
     const accept = await waitFor(() => {
       const found = within(dialog).getByRole("button", {
-        name: "Accept Scribe's",
+        name: "Approve Scribe's",
       });
       if (found.hasAttribute("disabled")) throw new Error("Accept is off");
       return found;
     });
     await user.click(accept);
-    await screen.findByText("Couldn't accept the change.");
+    await within(dialog).findByRole("alert");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("fresh"));
     dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("Once accepted");
+    await within(dialog).findByText("Mode");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("tab", { name: /^History/ }));
     await screen.findByText("gone");
+    seen.push(wordsOnScreen());
+    await openSourcesTab();
     seen.push(wordsOnScreen());
 
     for (const words of seen) {

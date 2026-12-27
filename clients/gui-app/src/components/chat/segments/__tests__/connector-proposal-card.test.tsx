@@ -42,6 +42,7 @@ function renderCard(props: {
 }
 
 function renderTitled(props: {
+  readonly toolsAlone?: boolean;
   readonly reconnect: boolean;
   readonly readOnly: boolean;
 }) {
@@ -60,6 +61,7 @@ function renderTitled(props: {
       connectOffer={props.readOnly ? "gone" : "ready"}
       showDismiss
       reconnect={props.reconnect}
+      toolsAlone={props.toolsAlone}
       connectDisabled={false}
       dismissDisabled={false}
       onConnect={() => undefined}
@@ -82,6 +84,15 @@ describe("ConnectorProposalCard", () => {
       screen.getByText(markedLine(`${verb} Slack to Personal`)),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: verb })).toBeTruthy();
+  });
+
+  it.each([
+    ["Connect tools for Slack", false],
+    ["Reconnect Slack to Personal", true],
+  ])("with bots there by themselves says %s", (title, reconnect) => {
+    renderTitled({ toolsAlone: true, reconnect, readOnly: false });
+
+    expect(screen.getByText(markedLine(title))).toBeTruthy();
   });
 
   it("titles a read-only card by the service's name alone", () => {

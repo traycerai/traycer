@@ -1,3 +1,4 @@
+import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import {
@@ -75,6 +76,16 @@ import {
   recordNegotiatedHostMethods,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { agentGuiListHarnessesV100 } from "@traycer/protocol/host/agent/gui/contracts";
+import {
+  emitOpeningText,
+  emitOpeningState,
+} from "@/stores/chats/__tests__/opening-text-frames";
+import {
+  rowSkeletonOf,
+  pagedSnapshotOf,
+  indexOf,
+} from "@/stores/chats/__tests__/paged-chat-frames";
+import { PrewarmedChatSession } from "@/components/epic-canvas/__tests__/prewarmed-chat-session";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
@@ -161,6 +172,7 @@ declare global {
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
+      question: () => void;
       directory: () => void;
       folders: () => void;
       models: () => void;
@@ -182,6 +194,7 @@ const EPIC_ID = options.has("fixed")
   ? assistantTaskIdFor(OWNER_ID)
   : "epic-unlabelled-closed";
 const CHAT_ID = "chat-unlabelled-closed";
+const OTHER_ID = "chat-other-bot";
 
 const HOST_ID = "host-unlabelled-closed";
 
@@ -281,7 +294,12 @@ function emitAccessState(next: {
   });
 }
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
+  const other = chatId === OTHER_ID;
+  const long = !other && options.has("long");
+  const lastMessage = other
+    ? "The previous conversation"
+    : "An earlier message";
   if (options.has("caret")) {
     useComposerDraftStore.getState().setSnapshot(
       { epicId: EPIC_ID, chatId: CHAT_ID },
@@ -307,15 +325,15 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
     });
   }
   callbacks.onConnectionStatus("open", null, null, null);
-  callbacks.onSnapshot({
+  const frame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0] = {
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: CHAT_ID,
+    chatId,
     snapshot: {
       pendingRequests: [],
       chat: {
-        id: CHAT_ID,
+        id: chatId,
         parentId: null,
         userId: copy ? "another-owner" : OWNER_ID,
         hostId: HOST_ID,
@@ -339,37 +357,36 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         claudePendingWakes: [],
         messages: options.has("empty")
           ? []
-          : Array.from(
-              { length: options.has("long") ? 35 : 1 },
-              (_, index) => ({
-                role: "user" as const,
-                messageId: "message-" + String(index + 1),
-                sender: { type: "user" as const, userId: OWNER_ID },
-                message: {
-                  kind: "user" as const,
-                  content: {
-                    type: "doc",
-                    content: [
-                      {
-                        type: "paragraph",
-                        content: [
-                          {
-                            type: "text",
-                            text:
-                              options.has("long") && index !== 34
-                                ? "Earlier request " + String(index + 1)
-                                : "An earlier message",
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                  browserAnnotations: [],
+          : Array.from({ length: long ? 35 : 1 }, (_, index) => ({
+              role: "user" as const,
+              messageId: other
+                ? "other-message"
+                : "message-" + String(index + 1),
+              sender: { type: "user" as const, userId: OWNER_ID },
+              message: {
+                kind: "user" as const,
+                content: {
+                  type: "doc",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "text",
+                          text:
+                            long && index !== 34
+                              ? "Earlier request " + String(index + 1)
+                              : lastMessage,
+                        },
+                      ],
+                    },
+                  ],
                 },
-                timestamp: SENT_AT + index,
-                sessionAnchor: null,
-              }),
-            ),
+                browserAnnotations: [],
+              },
+              timestamp: SENT_AT + index,
+              sessionAnchor: null,
+            })),
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -423,7 +440,39 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       heldUpdates: [],
       portForwards: [],
     },
-  });
+  };
+  deliverSnapshot(callbacks, frame);
+}
+
+function deliverSnapshot(
+  callbacks: ChatStreamCallbacks,
+  frame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0],
+) {
+  const { chatId } = frame;
+  if (chatId === CHAT_ID && options.has("interview")) {
+    const { snapshot } = frame;
+    const { chat } = snapshot;
+    callbacks.onSnapshot({
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        chat: { ...chat, messages: [...chat.messages, QUESTION] },
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      },
+    });
+    return;
+  }
+  if (chatId === CHAT_ID && options.has("ahead")) {
+    const messages = frame.snapshot.chat.messages;
+    const chat = {
+      messages,
+      skeleton: rowSkeletonOf(chatId, messages),
+      epoch: 1,
+      focused: false,
+    };
+    emitOpeningText(callbacks, pagedSnapshotOf(frame, chat, 0), []);
+    callbacks.onSkeletonChunk(indexOf(frame, chat));
+  } else callbacks.onSnapshot(frame);
 }
 
 useAuthStore.setState({
@@ -437,10 +486,10 @@ useAuthStore.setState({
 });
 
 let sessions = 0;
-__setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+__setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   sessions++;
-  stream = callbacks;
-  if (restoring) {
+  if (chatId === CHAT_ID) stream = callbacks;
+  if (restoring && chatId === CHAT_ID) {
     window.__restoreChat = {
       actions: () => JSON.stringify(actions),
       claim,
@@ -461,7 +510,9 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
           null,
         ),
       stop: () => callbacks.onConnectionStatus("closed", null, null, null),
-      arrive: () => sendSnapshot(callbacks),
+      arrive: () => sendSnapshot(callbacks, chatId),
+      question: () =>
+        emitOpeningState(callbacks, { epicId: EPIC_ID, chatId }, "questioned"),
       directory: () => directory.resolve(),
       folders: () => folders.resolve(),
       models: () => models.resolve(),
@@ -477,7 +528,7 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
             .content,
         ),
     };
-  } else setTimeout(() => sendSnapshot(callbacks), 0);
+  } else setTimeout(() => sendSnapshot(callbacks, chatId), 0);
   return {
     sendAction: (frame) => {
       sentFrames.push(frame.kind);
@@ -531,35 +582,34 @@ function setResult(result: Partial<ChatMigrationResult>): void {
 
 // The chat as the task lists it, on the status lane's host.
 function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
-  SESSION.store.getState().applyChatRecords(
-    [
-      {
-        chatId: CHAT_ID,
-        ownerUserId: copy ? "another-owner" : OWNER_ID,
-        originHostId: HOST_ID,
-        title: "An older chat",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        createdAt: 1,
-        updatedAt: 1,
-        archived: false,
-        archivedAt: null,
-        runSettingsSummary: null,
-        revision,
-        visibility: "private",
-        origin: "own",
-        docResident: false,
-        head: null,
-        evicted: false,
-        pendingMove: false,
-        ownerEpoch: 0,
-        ...(chatKind === null
-          ? {}
-          : { chatKind, oldHistory: { version: 1, state: "unfolded" } }),
-      },
-    ],
-    null,
-  );
+  const record = {
+    chatId: CHAT_ID,
+    ownerUserId: copy ? "another-owner" : OWNER_ID,
+    originHostId: HOST_ID,
+    title: "An older chat",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 1,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    head: null,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+    ...(chatKind === null
+      ? {}
+      : { chatKind, oldHistory: { version: 1, state: "unfolded" } as const }),
+  } as const;
+  const chats = options.has("sibling")
+    ? [record, { ...record, chatId: OTHER_ID }]
+    : [record];
+  SESSION.store.getState().applyChatRecords(chats, null);
 }
 const landing = options.has("landing");
 if (!landing) listChat(restoring ? "bot" : null, 1);
@@ -861,6 +911,37 @@ const node = {
     ? { modelLabel: MODEL_LABEL }
     : {}),
 };
+// A second bot is selected for the first time after the task has already
+// received its messages. Only the selected chat has ever had a tile.
+function SiblingSwitch() {
+  const [selected, select] = useState(false);
+  const current = selected
+    ? node
+    : { ...node, id: OTHER_ID, instanceId: "other-tile" };
+  return (
+    <>
+      <PrewarmedChatSession
+        epicId={EPIC_ID}
+        chatId={CHAT_ID}
+        hostId={HOST_ID}
+      />
+      <button
+        type="button"
+        className="absolute top-0 left-0 z-50"
+        onClick={() => select(true)}
+      >
+        Switch bot
+      </button>
+      <ChatTile
+        node={current}
+        viewTabId={tabId}
+        tileId="pane-unlabelled-closed"
+        isActive
+      />
+    </>
+  );
+}
+
 const tabs = [
   ...Array.from({ length: options.has("overflow") ? 14 : 0 }, (_, n) => ({
     ...node,
@@ -1235,12 +1316,16 @@ const rootRoute = createRootRoute({
                       ) : (
                         <RestoredPane>
                           <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                            <ChatTile
-                              node={node}
-                              viewTabId="tab-unlabelled-closed"
-                              tileId="pane-unlabelled-closed"
-                              isActive
-                            />
+                            {options.has("sibling") ? (
+                              <SiblingSwitch />
+                            ) : (
+                              <ChatTile
+                                node={node}
+                                viewTabId="tab-unlabelled-closed"
+                                tileId="pane-unlabelled-closed"
+                                isActive
+                              />
+                            )}
                           </div>
                         </RestoredPane>
                       )}

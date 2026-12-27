@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
 import type { HostSwitcherComposerMode } from "@/components/settings/host-scope/host-switcher";
@@ -73,7 +74,7 @@ function directoryEntry(
     label,
     kind,
     websocketUrl: `wss://relay.example/${hostId}`,
-    version: "1.4.2",
+    version: MINIMUM_HOST_VERSION,
     transportDialability: "dialable",
   };
 }
@@ -92,7 +93,7 @@ function registryRow(hostId: string, displayName: string | null): HostListItem {
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.4.2",
+      appVersion: MINIMUM_HOST_VERSION,
       lastSeenAt: "2026-01-01T00:00:00Z",
     },
   };

@@ -10,10 +10,12 @@ import {
   listConfigurationMcpServers,
   disconnectConfigurationMcpServer,
   deleteConfigurationMcpServer,
+  deleteSeenConfigurationMcpServer,
   setConfigurationMcpServerEnabled,
   type ConfigurationConnectorServer,
   type McpServerSwitchAnswer,
   type RenderedMcpServerFence,
+  type SeenMcpServerItem,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorCatalogueEntry } from "@traycer/protocol/environment/connector-catalogue";
 import {
@@ -45,6 +47,7 @@ import {
   useEnvironmentCloudQuery,
   useEnvironmentCloudOwnRead,
   useEnvironmentHandOver,
+  useHandOverAwaitingBoth,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
@@ -53,6 +56,7 @@ import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
 import {
   environmentCloudHostError,
   type EnvironmentHandOver,
+  type AwaitedEnvironmentHandOver,
 } from "@/lib/environment/environment-cloud-calls";
 import {
   knownRevision,
@@ -239,6 +243,7 @@ async function performConnectorAction(
   cloud: EnvironmentCloud,
   action: ConnectorAction,
   handOver: EnvironmentHandOver,
+  afterDisconnect: AwaitedEnvironmentHandOver,
 ): Promise<ConnectorActionResult> {
   if (action.kind === "disconnect") {
     await disconnectConfigurationMcpServer(
@@ -247,7 +252,7 @@ async function performConnectorAction(
       action.serverId,
       action.fence?.stamp ?? null,
     );
-    handOver(action.environmentId);
+    await afterDisconnect(action.environmentId);
     return {
       reason: null,
       sent: true,
@@ -310,6 +315,7 @@ export function useConnectorAction(
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
   const handOver = useEnvironmentHandOver();
+  const afterDisconnect = useHandOverAwaitingBoth();
   return usePressCapturedMutation<
     ConnectorActionResult,
     HostRpcError,
@@ -324,7 +330,12 @@ export function useConnectorAction(
           if (cloud === null) throw hostClientUnavailableError(SAVE_METHOD);
           let result: ConnectorActionResult;
           try {
-            result = await performConnectorAction(cloud, action, handOver);
+            result = await performConnectorAction(
+              cloud,
+              action,
+              handOver,
+              afterDisconnect,
+            );
           } catch (error) {
             const reason = toolsConnectRefusal(error);
             if (action.kind === "disconnect" || reason === null)
@@ -445,6 +456,7 @@ function noteServerSwitched(
 export const MCP_ITEM_SAVE_FAILED = "Couldn't save these settings.";
 
 export function useMcpServerItemPut(options: {
+  readonly handOver?: EnvironmentHandOver;
   readonly errorMessage: string | null;
   readonly takeOrigin: (() => EnvironmentCloud | null) | undefined;
 }) {
@@ -472,11 +484,13 @@ export function useMcpServerItemPut(options: {
  */
 export function useConfigurationMcpServerMutations() {
   const queries = useQueryClient();
+  const handOver = useHandOverAwaitingBoth();
   // A configuration write refreshes every cached projection of its server
   // list, including readers mounted under another host scope.
   const reread = (environmentId: string): void =>
     invalidateConfigurationReads(queries, environmentId, MCP_SERVER_READS);
   const remove = useEnvironmentCloudMutation({
+    handOver,
     method: "environment.configuration.mcpServers.delete",
     mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
     errorMessage: "Couldn't remove this server.",
@@ -488,6 +502,7 @@ export function useConfigurationMcpServerMutations() {
     takeOrigin: undefined,
   });
   const setEnabled = useEnvironmentCloudMutation({
+    handOver,
     method: "environment.configuration.mcpServers.setEnabled",
     mutationKey: environmentMutationKeys.configurationMcpServersSetEnabled(),
     // The toast names the server and the way it was switched. The switch
@@ -509,7 +524,7 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
  * item is written or removed.
  */
 export function useFencedMcpServerSetEnabled() {
-  const handOver = useEnvironmentHandOver();
+  const handOver = useHandOverAwaitingBoth();
   const queries = useQueryClient();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
@@ -538,7 +553,7 @@ export function useFencedMcpServerSetEnabled() {
               { environmentId, serverId, enabled },
               fence.stamp,
             );
-            if (answer.outcome === "saved") handOver(environmentId);
+            if (answer.outcome === "saved") await handOver(environmentId);
             noteServerSwitched(queries, environmentId, answer, knownWhenSent);
             return answer;
           } catch (error) {
@@ -549,9 +564,54 @@ export function useFencedMcpServerSetEnabled() {
   });
 }
 
+const DELETE_METHOD = "environment.configuration.mcpServers.delete";
+export const REMOVE_FAILED = "Couldn't remove this server.";
+
+/**
+ * Removes a server only as it was last seen: one changed since then stays. The
+ * caller says how it ended.
+ */
+export function useSeenMcpServerRemove() {
+  const handOver = useEnvironmentHandOver();
+  const queries = useQueryClient();
+  return usePressCapturedMutation<
+    EnvironmentConfigurationWriteResponse,
+    HostRpcError,
+    {
+      readonly environmentId: string;
+      readonly serverId: string;
+      readonly item: SeenMcpServerItem;
+      readonly pressed: PressedCloudSave;
+    },
+    PressedCloudSave
+  >(({ pressed }) => pressed, {
+    mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
+    mutationFn: ({ environmentId, serverId, item }, pressed) =>
+      onPressedSignIn(pressed, DELETE_METHOD, REMOVE_FAILED, (cloud) =>
+        withHostQueryErrorBoundary(DELETE_METHOD, async () => {
+          cloudVerdictPreflight(DELETE_METHOD)();
+          if (cloud === null) throw hostClientUnavailableError(DELETE_METHOD);
+          try {
+            const answer = await deleteSeenConfigurationMcpServer(
+              cloud,
+              { environmentId, serverId },
+              item,
+            );
+            handOver(environmentId);
+            return answer;
+          } catch (error) {
+            throw environmentCloudHostError(DELETE_METHOD, error);
+          }
+        }),
+      ),
+    onSettled: (_result, _error, { environmentId }) =>
+      invalidateConfigurationReads(queries, environmentId, MCP_SERVER_READS),
+  });
+}
+
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
-  const handOver = useEnvironmentHandOver();
+  const handOver = useHandOverAwaitingBoth();
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
@@ -567,38 +627,24 @@ export function useFencedMcpServerRemove() {
   >(() => press(null), {
     mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
     mutationFn: ({ environmentId, serverId, fence }, pressed) =>
-      onPressedSignIn(
-        pressed,
-        "environment.configuration.mcpServers.delete",
-        "Couldn't remove this server.",
-        (cloud) =>
-          withHostQueryErrorBoundary(
-            "environment.configuration.mcpServers.delete",
-            async () => {
-              cloudVerdictPreflight(
-                "environment.configuration.mcpServers.delete",
-              )();
-              if (cloud === null) {
-                throw hostClientUnavailableError(
-                  "environment.configuration.mcpServers.delete",
-                );
-              }
-              try {
-                const answer = await deleteConfigurationMcpServer(
-                  cloud,
-                  { environmentId, serverId },
-                  fence.stamp,
-                );
-                if (answer.outcome === "saved") handOver(environmentId);
-                return answer;
-              } catch (error) {
-                throw environmentCloudHostError(
-                  "environment.configuration.mcpServers.delete",
-                  error,
-                );
-              }
-            },
-          ),
+      onPressedSignIn(pressed, DELETE_METHOD, REMOVE_FAILED, (cloud) =>
+        withHostQueryErrorBoundary(DELETE_METHOD, async () => {
+          cloudVerdictPreflight(DELETE_METHOD)();
+          if (cloud === null) {
+            throw hostClientUnavailableError(DELETE_METHOD);
+          }
+          try {
+            const answer = await deleteConfigurationMcpServer(
+              cloud,
+              { environmentId, serverId },
+              fence.stamp,
+            );
+            if (answer.outcome === "saved") await handOver(environmentId);
+            return answer;
+          } catch (error) {
+            throw environmentCloudHostError(DELETE_METHOD, error);
+          }
+        }),
       ),
     onSettled: async (result, error, request) => {
       invalidateConfigurationReads(

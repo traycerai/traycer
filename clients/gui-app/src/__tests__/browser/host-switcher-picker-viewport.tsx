@@ -6,7 +6,12 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import {
+  buildHostScopeOptions,
+  type HostScopeOption,
+} from "@/components/settings/host-scope/host-scope-model";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -119,6 +124,46 @@ const MANY_HOSTS: readonly HostScopeOption[] = [
   }),
 ];
 
+function oldComputers(): readonly HostScopeOption[] {
+  const registry = (["connectable", "offline"] as const).map(
+    (connectivity): HostListItem => ({
+      hostId: connectivity,
+      displayName: connectivity === "connectable" ? "Linux" : "Build Mac",
+      platform: connectivity === "connectable" ? "linux-x64" : "darwin-arm64",
+      kind: "personal",
+      publicKey: "pk",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatePolicy: "manual",
+      status: {
+        connectivity,
+        viewerReachability: "unknown",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: "1.5.5-staging.345.gecc5e7f",
+        lastSeenAt: "2026-01-01T00:00:00Z",
+      },
+    }),
+  );
+  return buildHostScopeOptions({
+    registry,
+    directory: registry.map((item) =>
+      hostListItemToDirectoryEntry(item, "wss://relay.example.test/attach"),
+    ),
+    leases: [],
+    authorityAttached: true,
+    localHostId: null,
+    activeHostId: null,
+    localService: undefined,
+    localPlatform: null,
+    hasLiveSession: () => false,
+    localHostSettingUp: false,
+    localHostTerminalRunNote: null,
+    sandboxes: null,
+    sandboxListFailed: false,
+    nowMs: Date.now(),
+  });
+}
+
 /** A real HostSwitcher with enough long rows to force a bounded, scrollable menu. */
 export function Fixture(): ReactElement {
   const params = new URLSearchParams(window.location.search);
@@ -127,6 +172,7 @@ export function Fixture(): ReactElement {
   const many = params.has("many");
   let hosts = demo ? DEMO_HOSTS : HOSTS;
   if (many) hosts = MANY_HOSTS;
+  if (params.has("old")) hosts = [DEMO_HOSTS[0], ...oldComputers()];
   const [selected, setSelected] = useState<HostScopeOption>(hosts[0]);
   const [lastAction, setLastAction] = useState("none");
 

@@ -39,13 +39,14 @@ import {
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
   createLaneSessionDriver,
+  servePagedTask,
   laneArtifactRecord,
   laneStateSnapshot,
   laneStatusSnapshot,
   LIVE_TASK,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-const taskSelection = vi.hoisted(() => ({ enabled: false }));
+const taskSelection = vi.hoisted(() => ({ enabled: true }));
 vi.mock(
   "@traycer-clients/shared/host-transport/served-stream-majors",
   async (importOriginal) => ({
@@ -320,7 +321,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  taskSelection.enabled = false;
+  taskSelection.enabled = true;
   document.documentElement.style.removeProperty("font-size");
   removeViewport();
   handle?.dispose();
@@ -329,7 +330,7 @@ afterEach(() => {
 });
 
 describe("the phone artifact category on the index lane", () => {
-  it("keeps the warm whole-list rows when the task status is held", async () => {
+  it("keeps the warm whole-list rows and their actions when the task status is held", async () => {
     taskSelection.enabled = true;
     disposeIndexLaneRig();
     rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
@@ -397,10 +398,10 @@ describe("the phone artifact category on the index lane", () => {
     expect(wholeList.store.getState().artifactRecordMode).toBeNull();
     expect(screen.getByTestId("switcher-artifact-node-a-1")).toBe(row);
     expect(screen.queryByText("Loading artifacts…")).toBeNull();
-    expect(screen.queryByTestId("new-artifact-action")).toBeNull();
+    expect(screen.getByTestId("new-artifact-action")).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "Actions for Spec one" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Actions for Spec one" }),
+    ).toBeTruthy();
   });
 
   it("draws the lane's root rows when the projection holds no artifact", async () => {
@@ -420,6 +421,22 @@ describe("the phone artifact category on the index lane", () => {
 
   it("shows no 'No artifacts yet' for an index that is not confirmed, and says so once it is", async () => {
     rig.lane.setIndexConfirmed(false);
+    // A paged task projects no artifact list to read emptiness from.
+    handle?.dispose();
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const paged = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    servePagedTask(lanes, rig.lane.authorityEpoch);
+    await paged.flush();
+    handle = paged;
+    handleHostIds.set(paged, servingHostId);
 
     mountList();
 
