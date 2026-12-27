@@ -831,10 +831,13 @@ function mayFold(row: TranscriptListRow): boolean {
   return false;
 }
 
+function sameEvidenceSources(a: Inputs, b: Inputs): boolean {
+  return a.turnEvents === b.turnEvents && sameIndex(a, b);
+}
+
 function sameEvidence(row: Loaded, input: Inputs, before: Inputs): boolean {
   const changedIndex = !sameIndex(before, input);
   const changedEvents = before.turnEvents !== input.turnEvents;
-  if (!changedIndex && !changedEvents) return true;
   const { id, outsideInputs } = row.model;
   if (changedIndex && factFor(row, input) !== factFor(row, before))
     return false;
@@ -873,10 +876,8 @@ function reusableRow(
 function visibleRows(
   prior: Projection,
   changes: readonly TranscriptListRow[],
-  input: Inputs,
 ): FoldedOutsideRows {
   const { result, positions } = prior;
-  if (!result.lines.size) return { ...result, rows: input.rows };
   if (!changes.length) return result;
   const rows = result.rows.slice();
   for (const row of changes) {
@@ -913,12 +914,12 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
   let changes: TranscriptListRow[] | null = sameLayout(input, prior.input)
     ? []
     : null;
-  if (
-    input.rows === prior.input.rows &&
-    input.turnEvents === prior.input.turnEvents &&
-    sameIndex(input, prior.input)
-  )
-    return changes;
+  const sameFacts = sameEvidenceSources(input, prior.input);
+  if (sameFacts && input.rows === prior.input.rows) return changes;
+  const reuse = sameFacts
+    ? isTranscriptListRowUnchanged
+    : (row: TranscriptListRow, old: TranscriptListRow) =>
+        reusableRow(row, old, next, prior);
   let moved: Map<string, Decision> | undefined;
   for (let i = 0; i < input.rows.length; i++) {
     const row = input.rows[i];
@@ -927,7 +928,7 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
       changes = null;
     }
     const old = moved ? moved.get(row.key) : decisions[i];
-    if (old && reusableRow(row, old.row, next, prior)) {
+    if (old && reuse(row, old.row)) {
       if (moved) decisions[i] = old;
       continue;
     }
@@ -952,7 +953,7 @@ function project(
   if (prior) {
     const changes = revise(next, prior);
     if (changes)
-      return { ...prior, ...next, result: visibleRows(prior, changes, input) };
+      return { ...prior, ...next, result: visibleRows(prior, changes) };
   }
   return assemble(next, prior);
 }

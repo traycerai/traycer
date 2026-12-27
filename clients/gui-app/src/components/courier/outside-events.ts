@@ -17,7 +17,7 @@ const NO_TEXTS: ReadonlySet<string> = new Set();
 export function outsideTurnEvents(
   messages: ReadonlyArray<ChatMessage>,
 ): OutsideTurnEvents {
-  if (!messages.some((message) => message.externalMessage !== undefined)) {
+  if (!messages.some((message) => message.outsideInputs !== undefined)) {
     return NO_TURN_EVENTS;
   }
   const events = new Map<string, ReadonlyArray<string>>();
@@ -25,7 +25,7 @@ export function outsideTurnEvents(
     const target = message.outsideInputs?.byRow.get(message.id)?.target;
     if (target !== undefined) events.set(message.id, [target]);
   }
-  return events;
+  return events.size ? events : NO_TURN_EVENTS;
 }
 
 /**
