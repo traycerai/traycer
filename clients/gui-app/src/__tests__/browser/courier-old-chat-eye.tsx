@@ -6,6 +6,7 @@ import {
   turn as outsideTurn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
@@ -79,7 +80,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setDefaultDetailedView,
+  setCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTileFindStore } from "@/stores/tile-find";
@@ -142,6 +146,13 @@ interface EyeProbe {
   readonly sent: () => readonly string[];
   readonly setWorking: (turnId: string | null) => void;
   readonly hostRecordsSend: (text: string) => void;
+  readonly settleHistory: (
+    state: "new" | "unfolded" | "folded" | "none",
+    reconnect: boolean,
+  ) => void;
+  readonly setDefaultDetailed: (value: boolean) => void;
+  readonly jumpEnd: () => void;
+  readonly jumpTo: (messageId: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
   readonly endLayoutSession: () => void;
@@ -389,7 +400,10 @@ function unevenMessages(answerAs: typeof assistantMessage): Chat["messages"] {
 }
 
 function oldMessages(): Chat["messages"] {
-  if (UNEVEN_TURNS > 0) return unevenMessages(assistantMessage);
+  if (UNEVEN_TURNS > 0)
+    return unevenMessages(
+      PARAMS.has("replies") ? bubbleReply : assistantMessage,
+    );
   const repeats = LONG ? 6 : 1;
   const result: Chat["messages"] = [];
   for (let cycle = 0; cycle < repeats; cycle += 1) {
@@ -426,8 +440,31 @@ function sendRows(text: string): Chat["messages"] {
 function extraFoldedRows(): Chat["messages"] {
   if (!LONG) return [];
   const result: Chat["messages"] = [];
-  for (let i = 1; i <= 8; i += 1) {
+  const work = PARAMS.get("postCutWork");
+  const steps = work ? 24 : 8;
+  for (let i = 1; i <= steps; i += 1) {
     const at = NEW_AT + i * 10;
+    if (work && i === 12) {
+      const draft = assistantMessage(
+        "long-work",
+        "Checking the newer branch. " + "Only work appears here. ".repeat(520),
+        at + 1,
+      );
+      const reply = bubbleReply(
+        "surviving",
+        "The newer branch is ready.",
+        at + 2,
+      );
+      if (draft.role !== "assistant" || reply.role !== "assistant")
+        throw new Error("Expected assistant blocks");
+      result.push(
+        userMessage("message-new-extra-12", "Check the newer branch.", at),
+        work === "reply"
+          ? { ...draft, blocks: [...draft.blocks, ...reply.blocks] }
+          : draft,
+      );
+      continue;
+    }
     result.push(
       userMessage(
         `message-new-extra-${String(i)}`,
@@ -532,7 +569,7 @@ let transcript: Chat["messages"] = EMPTY
   ? []
   : [
       ...(HISTORY === "new" ? unevenMessages(bubbleReply) : oldMessages()),
-      ...(HISTORY === "folded" || HISTORY === "new"
+      ...(!PARAMS.has("rewound") && (HISTORY === "folded" || HISTORY === "new")
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
       ...(SUBAGENT ? [subagentMessage()] : []),
@@ -831,9 +868,7 @@ function wholeAnswer(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      chatRole: { kind: THREAD ? "thread" : "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+      ...accessForAnswer(),
       history: {
         value: liveHistoryFactFor(currentHistory),
         revision: currentHistoryRevision,
@@ -918,7 +953,8 @@ const resetHost = PARAMS.has("resetRows")
       remount: (id) => remountTile?.(id),
     })
   : null;
-if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
+if (resetHost && !PARAMS.has("parkHistory"))
+  setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
 
 // The page's connections are fakes, so nothing else tells the app that the
 // chat's computer is connected, and the wait would name a computer that starts.
@@ -990,7 +1026,52 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+let initialKind = PARAMS.get("lateKind");
+function accessForAnswer() {
+  if (initialKind === "agent" && PARAMS.has("afterKind"))
+    return {
+      chatRole: { kind: "agent" },
+      accessVerdict: { kind: "refused", code: "agent" },
+      publication: { kind: "published" },
+    } as const;
+  if (initialKind === "set-aside")
+    return {
+      chatRole: { kind: "historical", historical: { state: "set-aside" } },
+      accessVerdict: { kind: "refused", code: "set-aside" },
+      publication: { kind: "published" },
+    } as const;
+  if (initialKind === "updating") {
+    return {
+      chatRole: { kind: "historical", historical: { state: "updating" } },
+      accessVerdict: { kind: "refused", code: "updating" },
+      publication: {
+        kind: "owed",
+        reason: "unlabelled",
+        disposition: "retryable",
+      },
+    } as const;
+  }
+  return {
+    chatRole: { kind: roleForAnswer() },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
+  } as const;
+}
+function roleForAnswer() {
+  if (initialKind === "missing") return "pending";
+  if (initialKind === "agent") return "agent";
+  return THREAD ? "thread" : "bot";
+}
+function botKind() {
+  if (
+    initialKind === "missing" ||
+    initialKind === "set-aside" ||
+    initialKind === "updating"
+  )
+    return {};
+  if (initialKind === "agent") return { chatKind: "agent" } as const;
+  return { chatKind: "bot" } as const;
+}
 
 // The chat as the task lists it: the viewer's own bot.
 function chatRecord(
@@ -1031,7 +1112,7 @@ function listChat(state: HistoryParam, revision: number): void {
           ...chatRecord(BOT_ID, "An old bot", revision, {
             oldHistory: { version: 1, state: "new" },
           }),
-          ...BOT_KIND,
+          ...botKind(),
         },
         {
           ...chatRecord(CHAT_ID, "A thread", revision, {
@@ -1044,14 +1125,14 @@ function listChat(state: HistoryParam, revision: number): void {
     : [
         {
           ...chatRecord(CHAT_ID, "An old bot", revision, history),
-          ...BOT_KIND,
+          ...botKind(),
         },
       ];
   SESSION.store.getState().applyChatRecords(records, null);
 }
 listChat(HISTORY, 1);
 
-if (LEFT_AT !== null)
+function savePlace(focused: boolean, key: string) {
   saveChatTabState({
     identity: chatViewPersistenceIdentity(
       {
@@ -1060,14 +1141,19 @@ if (LEFT_AT !== null)
         chatId: CHAT_ID,
         hostId: HOST_ID,
       },
-      savedPage,
+      focused,
     ),
     mode: "free-scrolling",
-    anchorMessageId: LEFT_AT,
-    anchorRowKey: LEFT_AT,
+    anchorMessageId: key,
+    anchorRowKey: key,
     anchorIndex: null,
     offset: 0,
   });
+}
+const savedFocused = savedPage || PARAMS.has("savedFocused");
+if (LEFT_AT !== null) savePlace(savedFocused, LEFT_AT);
+const otherPlace = PARAMS.get("otherPlace");
+if (otherPlace !== null) savePlace(!savedFocused, otherPlace);
 
 if (DETAILED) setCourierDetailedView(CHAT_ID, true);
 
@@ -1474,6 +1560,51 @@ window.__eyeProbe = {
     listChat(currentHistory, currentHistoryRevision);
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, transcript);
   },
+  settleHistory: (state, reconnect) => {
+    if (!liveCallbacks) throw new Error("Expected a subscribed chat");
+    currentHistory = state;
+    currentHistoryRevision++;
+    if (initialKind !== null) {
+      const updating = initialKind === "updating";
+      initialKind = PARAMS.get("afterKind");
+      if (updating) {
+        liveCallbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          ...accessForAnswer(),
+        });
+      }
+      listChat(state, currentHistoryRevision);
+    } else if (reconnect) {
+      liveCallbacks.onConnectionStatus("reconnecting", null, null, null);
+      sendSnapshot(liveCallbacks, transcript);
+    } else {
+      liveCallbacks.onChatHistoryChanged({
+        kind: "chatHistoryChanged",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hasBinaryPayload: false,
+        history: {
+          value: liveHistoryFactFor(state),
+          revision: currentHistoryRevision,
+        },
+      });
+    }
+  },
+  jumpEnd: () =>
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, { kind: "end" }),
+  jumpTo: (messageId) =>
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, {
+        kind: "message",
+        messageId,
+      }),
+  setDefaultDetailed: setDefaultDetailedView,
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);
   },

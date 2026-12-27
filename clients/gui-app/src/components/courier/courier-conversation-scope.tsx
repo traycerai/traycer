@@ -12,7 +12,7 @@ import { threadOpenerOf } from "@/components/courier/thread-starter";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
 import { chatRowUntold } from "@/lib/chats/chat-row-untold";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
@@ -23,6 +23,7 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
  * its bubbles is forked.
  */
 export function CourierConversationScope(props: {
+  readonly enabled?: boolean;
   readonly taskId: string;
   readonly chatId: string;
   readonly sessionHostId: string | null;
@@ -35,22 +36,29 @@ export function CourierConversationScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { taskId, chatId, sessionHostId, transcriptWindow } = props;
+  const active = props.enabled !== false;
   const scope = useCourierChatScopeValue(
     taskId,
-    chatId,
+    active ? chatId : null,
     sessionHostId,
     props.messageInput,
   );
-  const awaitingBot = useEpicStore(
+  const awaitingBot = useMaybeEpicStore(
     (s) =>
+      active &&
       props.messageInput &&
       scope === null &&
       s.chatRecordListReaders > 0 &&
       chatRowUntold(s, chatId),
+    false,
   );
   const isThread = scope !== null && scope.botChatId !== chatId;
-  const ownerHostId = useEpicStore((s) =>
-    Object.hasOwn(s.chats.byId, chatId) ? s.chats.byId[chatId].hostId : null,
+  const ownerHostId = useMaybeEpicStore(
+    (s) =>
+      isThread && Object.hasOwn(s.chats.byId, chatId)
+        ? s.chats.byId[chatId].hostId
+        : null,
+    null,
   );
   const threadHostId = ownerHostId ?? sessionHostId;
   const summaryKey = useMemo(

@@ -37,7 +37,7 @@ import {
   type OpeningUnread,
 } from "@/components/courier/use-courier-chat";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useSampledNow } from "@/lib/relative-time";
+import { useSampledNowWhen } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -135,7 +135,10 @@ export function ChatUnreadScope(props: {
   );
 }
 
+const NO_ROWS: readonly TranscriptListRow[] = [];
+
 interface ThreadProps {
+  readonly enabled?: boolean;
   readonly rowStartRef?: Ref<(key: string) => HeldRowStart>;
   readonly rows: readonly TranscriptListRow[];
   readonly closedOver?: ReadonlyMap<string, string>;
@@ -149,7 +152,7 @@ export function CourierThreadProvider(props: ThreadProps) {
   // The opening tile and standalone conversations have no view switch.
   if (unseen === undefined)
     return (
-      <ChatUnreadScope chatId={props.chatId} bot>
+      <ChatUnreadScope chatId={props.chatId} bot={props.enabled !== false}>
         <ThreadMarks {...props} />
       </ChatUnreadScope>
     );
@@ -157,8 +160,9 @@ export function CourierThreadProvider(props: ThreadProps) {
 }
 
 function ThreadMarks(props: ThreadProps) {
-  const { rows, chatId, closedOver } = props;
-  const now = useSampledNow();
+  const { chatId, closedOver, enabled = true } = props;
+  const rows = enabled ? props.rows : NO_ROWS;
+  const now = useSampledNowWhen(enabled);
   const today = new Date(now).setHours(0, 0, 0, 0);
   const opening = use(Showing);
   const unseen = opening?.interval ?? null;
@@ -212,7 +216,7 @@ function ThreadMarks(props: ThreadProps) {
   );
   const marks = useStableValue(withUnread, sameCourierThreadMarks);
   useImperativeHandle(
-    props.rowStartRef,
+    enabled ? props.rowStartRef : null,
     () => (key: string) => ({
       opensDay: marks.dayBefore.has(key),
       afterRunEnd: marks.afterRunEnd.has(key),
@@ -222,16 +226,16 @@ function ThreadMarks(props: ThreadProps) {
   useReportUnreadLine(
     opening?.visit ?? null,
     marks,
-    props.onUnreadLineChange,
+    enabled ? props.onUnreadLineChange : undefined,
     marks.unreadFrom !== null && marks.dayBefore.has(marks.unreadFrom),
   );
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
-    if (marks.group) markGroup(chatId);
-  }, [chatId, markGroup, marks.group]);
+    if (enabled && marks.group) markGroup(chatId);
+  }, [enabled, chatId, markGroup, marks.group]);
   return (
-    <CourierThreadContext value={marks}>
-      <CourierChatIdContext value={chatId}>
+    <CourierThreadContext value={enabled ? marks : null}>
+      <CourierChatIdContext value={enabled ? chatId : null}>
         {props.children}
       </CourierChatIdContext>
     </CourierThreadContext>

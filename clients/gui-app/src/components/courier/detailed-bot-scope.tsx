@@ -1,3 +1,4 @@
+import { useCourierSkin } from "./courier-skin-context";
 import { useMemo, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -13,8 +14,9 @@ export function DetailedBotScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { chatId } = props;
+  const focused = useCourierSkin();
   const bot = useMaybeEpicStore(
-    useShallow((s) => botOfChat(s, chatId)),
+    useShallow((s) => (focused ? null : botOfChat(s, chatId))),
     null,
   );
   const value = useMemo(
@@ -26,6 +28,8 @@ export function DetailedBotScope(props: {
     [bot, chatId],
   );
   return (
-    <DetailedBotContext value={value}>{props.children}</DetailedBotContext>
+    <DetailedBotContext value={focused ? null : value}>
+      {props.children}
+    </DetailedBotContext>
   );
 }

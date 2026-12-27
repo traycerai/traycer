@@ -559,7 +559,14 @@ interface ChatTimelineReaderAnchorReading {
   readonly rowWidth: number;
 }
 
+interface ReaderView {
+  readonly focused: boolean;
+  readonly index: ReadonlyMap<string, number>;
+}
+
 export interface ChatTimelineReaderAnchorCapture {
+  /** The last drawn order and viewport before a late change of view. */
+  readonly view?: ReaderView & { readonly top: number };
   /** The owner generation it was taken under. */
   readonly generation: number;
   /** Null when the reading line falls on no row a re-index keeps. */
@@ -775,6 +782,7 @@ type ArmedReaderDeparture =
 export const CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS = 5;
 
 interface ChatTimelineFollowLatchOptions {
+  readonly readerView?: ReaderView | undefined;
   /** Whether the current reader anchor and rendered transcript prove the tail. */
   readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
@@ -2107,6 +2115,7 @@ function captureReaderAnchor(
   list: LegendListRef,
   generation: number,
   landingOffset: number | null,
+  view: ReaderView | undefined,
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
@@ -2168,7 +2177,16 @@ function captureReaderAnchor(
   }
   if (rows.length === 0) return null;
   rows.sort((a, b) => a.screenTop - b.screenTop);
-  return { generation, reading, rows };
+  return {
+    generation,
+    reading,
+    rows,
+    ...capturedView(view, viewport.top),
+  };
+}
+
+function capturedView(view: ReaderView | undefined, top: number) {
+  return view ? { view: { ...view, top } } : {};
 }
 
 interface ReaderAnchorStore {
@@ -2429,6 +2447,10 @@ export function useChatTimelineFollowLatch(
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
   const onReaderContactRef = useRef(onReaderContact);
+  const readerViewRef = useRef(options.readerView);
+  useLayoutEffect(() => {
+    readerViewRef.current = options.readerView;
+  }, [options.readerView]);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
   const onFollowIntentChangeRef = useRef(onFollowIntentChange);
   const onReaderGestureRef = useRef(onReaderGesture);
@@ -2686,6 +2708,7 @@ export function useChatTimelineFollowLatch(
       list,
       ownerGenerationRef.current,
       readerLandingOffsetRef.current,
+      readerViewRef.current,
     );
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
