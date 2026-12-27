@@ -56,7 +56,7 @@ export type ChatKind = z.infer<typeof chatKindSchema>;
  * ran. The host stores the same value, so `version` moves with any change of
  * meaning; a value a reader cannot parse reads as absent.
  */
-const domainChatOldHistorySchema = lazySchema(() =>
+const settledChatHistorySchema = lazySchema(() =>
   z.discriminatedUnion("state", [
     z.object({ version: z.literal(1), state: z.literal("new") }),
     z.object({ version: z.literal(1), state: z.literal("unfolded") }),
@@ -73,6 +73,34 @@ const domainChatOldHistorySchema = lazySchema(() =>
     }),
   ]),
 );
+
+/**
+ * The settled fact as a chat's list row and cloud summary state it. The cloud
+ * keeps a copy of this shape (`chatOldHistorySchema` in `@traycerai/common`):
+ * the two must match. Two optional keys say where the chat stood before its
+ * place in the task first changed:
+ *
+ * - `parentBefore`: the id of the chat it stood under, or `null` when it stood
+ *   under nobody. Absent when its place never changed or nobody recorded it,
+ *   which a reader takes as today's place, never as `null`. The id can name a
+ *   chat the reader may not see and has no row for.
+ * - `madeNew`: the chat was `new` when its place first changed, whatever
+ *   `state` says since. Only ever stated beside `parentBefore`.
+ */
+const domainChatOldHistorySchema = lazySchema(() => {
+  const placeBefore = {
+    parentBefore: z.string().nullable().optional(),
+    madeNew: z.literal(true).optional(),
+  };
+  const [fresh, unfolded, folded, unavailable] =
+    settledChatHistorySchema.options;
+  return z.discriminatedUnion("state", [
+    fresh.extend(placeBefore),
+    unfolded.extend(placeBefore),
+    folded.extend(placeBefore),
+    unavailable,
+  ]);
+});
 
 const persistedChatOldHistorySchema = lazySchema(() =>
   z.discriminatedUnion("state", [
@@ -103,13 +131,14 @@ export type ChatOldHistory = z.infer<typeof chatOldHistorySchema>;
 
 /**
  * A chat's live history fact on `chat.subscribe@1.64`: the durable settled arms
- * ({@link chatOldHistorySchema}) plus `pending` while backfill has not yet
- * produced a durable verdict (including after a transient restore or store
- * read failure). `pending` is never persisted.
+ * of {@link chatOldHistorySchema}, without where the chat stood before, plus
+ * `pending` while backfill has not yet produced a durable verdict (including
+ * after a transient restore or store read failure). `pending` is never
+ * persisted.
  */
 export const chatHistoryFactSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
-    ...domainChatOldHistorySchema.options,
+    ...settledChatHistorySchema.options,
     z.object({ version: z.literal(1), state: z.literal("pending") }),
   ]),
 );

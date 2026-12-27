@@ -116,6 +116,8 @@ type WindowedFrameRoutes = {
 
 const WINDOWED_FRAME_ROUTES: WindowedFrameRoutes = {
   waitingTriggerStatus: (cb, frame) => cb.onWaitingTriggerStatus?.(frame),
+  openingTranscript: (cb, frame) => cb.openingTranscript?.onFrame(frame),
+  openingTranscriptState: (cb, frame) => cb.openingTranscript?.onState(frame),
   snapshot: (cb, frame) => cb.onWindowedSnapshot(frame),
   skeletonChunk: (cb, frame) => cb.onSkeletonChunk(frame),
   indexChanged: (cb, frame) => cb.onIndexChanged(frame),

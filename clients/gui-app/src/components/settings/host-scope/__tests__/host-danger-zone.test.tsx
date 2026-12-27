@@ -31,10 +31,8 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import {
-  HostDangerZone,
-  LocalRecoveryDangerZone,
-} from "@/components/settings/host-scope/host-danger-zone";
+import { LocalRecoveryDangerZone } from "@/components/settings/host-scope/host-danger-zone";
+import { HostRemovalHarness } from "@/components/settings/host-scope/__tests__/host-removal-harness";
 import {
   ConfigurationSourceContext,
   type ConfigurationRole,
@@ -46,7 +44,10 @@ const destroySandbox = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/sandboxes/use-sandbox-destroy-mutation", () => ({
   useSandboxDestroy: () => ({ mutate: destroySandbox }),
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-operation", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-operation", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-operation")
+  >()),
   useSandboxOperation: () => null,
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
@@ -60,8 +61,9 @@ vi.mock("@/components/host/host-restart-sessions", () => ({
 import { isConcealed } from "@/components/settings/host-scope/concealment-test-helpers";
 
 /**
- * Installation's Danger zone holds only host removal actions: removing this
- * computer's install locally, or removing a remote host from the account.
+ * What takes a host away: removing this computer's install locally, removing a
+ * remote host from the account, or destroying a sandbox. Each is the last item
+ * of the host's menu; only the empty-account recovery has a Danger zone.
  * File edit snapshots live on Data and their host-bound clear behavior is
  * covered by `host-overview-data-tab.test.tsx`.
  */
@@ -197,7 +199,7 @@ function renderAsEditor(host: HostScopeOption) {
   const tree = (role: ConfigurationRole) => (
     <QueryClientProvider client={queryClient}>
       <ConfigurationSourceContext.Provider value={teamConfigSource(role)}>
-        <HostDangerZone scope={scope} />
+        <HostRemovalHarness scope={scope} />
       </ConfigurationSourceContext.Provider>
     </QueryClientProvider>
   );
@@ -219,12 +221,12 @@ beforeEach(() => {
 // the next test asks about a removal action.
 afterEach(cleanup);
 
-describe("HostDangerZone", () => {
+describe("removing a host", () => {
   it("renders nothing when the scope resolved to no host", () => {
     // A destructive zone with no subject is the shape that let a wipe be aimed
     // at whatever the ambient client happened to be.
     const { container } = render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: null,
           status: "vanished",
@@ -235,9 +237,9 @@ describe("HostDangerZone", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("renders no empty Danger zone for an unregistered remote host", () => {
-    const { container } = render(
-      <HostDangerZone
+  it("offers no removal for an unregistered remote host", () => {
+    render(
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
             hostId: "host-b",
@@ -250,12 +252,12 @@ describe("HostDangerZone", () => {
         })}
       />,
     );
-    expect(container.firstChild).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
   });
 
-  it("renders no empty Danger zone for this computer without its uninstall bridge", () => {
-    const { container } = render(
-      <HostDangerZone
+  it("offers no removal for this computer without its uninstall bridge", () => {
+    render(
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
             hostId: "host-local",
@@ -267,7 +269,7 @@ describe("HostDangerZone", () => {
         })}
       />,
     );
-    expect(container.firstChild).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
   });
 
   it("keeps Remove Traycer reachable while this computer's host is down", () => {
@@ -278,7 +280,7 @@ describe("HostDangerZone", () => {
     // stopped or wedged — the sole state anyone reaches for it in.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
             hostId: "host-local",
@@ -294,7 +296,6 @@ describe("HostDangerZone", () => {
 
     const removeRow = screen.getByTestId("settings-remove-traycer");
     expect(isConcealed(removeRow)).toBe(false);
-    expect(screen.getByTestId("host-danger-zone")).not.toBeNull();
     expect(
       screen.queryByTestId("settings-clear-file-edit-snapshots"),
     ).toBeNull();
@@ -370,7 +371,7 @@ describe("HostDangerZone", () => {
 
   it("keeps remote account removal available while the host is unreachable", () => {
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost("host-b", PERSON_OWNER),
           status: "unreachable",
@@ -414,7 +415,7 @@ describe("HostDangerZone", () => {
     // unrelated to locality, and this absence assertion would pass vacuously.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost("host-b", PERSON_OWNER),
           status: "ready",
@@ -458,7 +459,9 @@ describe("HostDangerZone", () => {
           ? hostScopeOptionFixture({ hostId: "host-local" })
           : registeredRemoteHost("host-b", PERSON_OWNER);
       const changeRole = renderAsEditor(host);
-      fireEvent.click(screen.getByRole("button", { name: action }));
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: new RegExp(`^${action}`) }),
+      );
       screen.getByRole("dialog");
       changeRole("viewer");
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -480,7 +483,7 @@ describe("HostDangerZone", () => {
     // sharing a verb is how someone reaches for the wrong one.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost("host-b", PERSON_OWNER),
           status: "ready",
@@ -491,9 +494,7 @@ describe("HostDangerZone", () => {
 
     const row = screen.getByTestId("settings-remove-host-from-account");
     expect(isConcealed(row)).toBe(false);
-    expect(screen.getByTestId("host-danger-zone").textContent).not.toMatch(
-      /deregister/i,
-    );
+    expect(screen.getByRole("menu").textContent).not.toMatch(/deregister/i);
     // Bound to the host it is rendered for — the hook, the button and the
     // dialog all close over the same id, so a scope change cannot retarget it.
     expect(removeFromAccountHostIds).toContain("host-b");
@@ -502,7 +503,7 @@ describe("HostDangerZone", () => {
   it("withholds ordinary account removal for a team-owned physical host", () => {
     const hostId = "host-team";
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost(hostId, TEAM_OWNER),
           status: "ready",
@@ -514,7 +515,6 @@ describe("HostDangerZone", () => {
     expect(
       screen.queryByTestId("settings-remove-host-from-account"),
     ).toBeNull();
-    expect(screen.queryByTestId("host-danger-zone")).toBeNull();
     expect(removeFromAccountHostIds).toHaveLength(0);
     expect(removeFromAccountSpy).not.toHaveBeenCalled();
   });
@@ -525,7 +525,7 @@ describe("HostDangerZone", () => {
     // invisible until afterwards.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
             hostId: "host-local",
@@ -547,7 +547,7 @@ describe("HostDangerZone", () => {
     // A directory-only host has no account membership to end, so the row would
     // be a destructive control with nothing behind it.
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: hostScopeOptionFixture({
             hostId: "host-b",
@@ -571,25 +571,27 @@ describe("HostDangerZone", () => {
       state: "stopped",
     });
     render(
-      <HostDangerZone
-        scope={hostScopeFixture({
-          host: hostScopeOptionFixture({
-            hostId: sandbox.hostId,
-            isLocalMachine: false,
-            sandbox: {
-              state: sandbox.state,
-              registryState: sandbox.state,
-              frozen: false,
-              summary: sandbox,
-              ownerKind: "user",
-              teamOwned: false,
-            },
-          }),
-          status: "unreachable",
-        })}
-      />,
+      <QueryClientProvider client={new QueryClient()}>
+        <HostRemovalHarness
+          scope={hostScopeFixture({
+            host: hostScopeOptionFixture({
+              hostId: sandbox.hostId,
+              isLocalMachine: false,
+              sandbox: {
+                state: sandbox.state,
+                registryState: sandbox.state,
+                frozen: false,
+                summary: sandbox,
+                ownerKind: "user",
+                teamOwned: false,
+              },
+            }),
+            status: "unreachable",
+          })}
+        />
+      </QueryClientProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Destroy/ }));
     const dialog = within(
       screen.getByRole("dialog", { name: "Destroy Build box?" }),
     );
@@ -626,12 +628,12 @@ describe("HostDangerZone", () => {
     function openDestroy(host: HostScopeOption): HTMLElement {
       render(
         <QueryClientProvider client={new QueryClient()}>
-          <HostDangerZone
+          <HostRemovalHarness
             scope={hostScopeFixture({ host, status: "unreachable" })}
           />
         </QueryClientProvider>,
       );
-      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Destroy/ }));
       return screen.getByRole("dialog");
     }
 
@@ -639,10 +641,8 @@ describe("HostDangerZone", () => {
       const pod = teamPod("awake");
       const changeRole = renderAsEditor(pod);
       changeRole("viewer");
-      const destroy = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Destroy",
-      });
-      expect(destroy.disabled).toBe(false);
+      const destroy = screen.getByRole("menuitem", { name: /^Destroy/ });
+      expect(destroy.getAttribute("aria-disabled")).toBeNull();
       fireEvent.click(destroy);
       fireEvent.change(screen.getByLabelText("Type the name to confirm"), {
         target: { value: pod.sandbox?.summary?.displayName },
@@ -690,7 +690,7 @@ describe("HostDangerZone", () => {
     // reason someone would leave a host removed and expect it back.
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost("host-b", PERSON_OWNER),
           status: "ready",
@@ -735,7 +735,7 @@ describe("HostDangerZone", () => {
       },
     );
     render(
-      <HostDangerZone
+      <HostRemovalHarness
         scope={hostScopeFixture({
           host: registeredRemoteHost("host-b", PERSON_OWNER),
           status: "ready",

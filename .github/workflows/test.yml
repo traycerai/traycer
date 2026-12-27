@@ -1049,7 +1049,7 @@ jobs:
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
             /^protocol\/src\/host\/courier\/person-reaction\.ts$/ ||
-            /^protocol\/src\/host\/epic\/chat-appearance\.ts$/ ||
+            /^protocol\/src\/host\/epic\/(chat-(appearance|description|records)|cloud-chat|record-list-revision)\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/notifications\/notification-category\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||

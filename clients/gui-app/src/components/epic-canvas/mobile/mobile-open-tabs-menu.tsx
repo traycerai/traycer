@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { LayoutList, SquareTerminal, X } from "lucide-react";
 import { MobileNewTerminalDialog } from "@/components/epic-canvas/mobile/mobile-new-terminal-dialog";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { MobileTileLabel } from "@/components/epic-canvas/mobile/mobile-tile-label";
 import {
   tileChatHostId,
@@ -86,17 +87,19 @@ export function MobileOpenTabsMenu(props: {
             setPanelChosen(false);
           }}
         >
-          <OpenTabsList
-            epicId={epicId}
-            tabId={tabId}
-            onNewTerminal={() => {
-              setTerminalOpen(true);
-            }}
-            onPanel={() => {
-              setPanelChosen(true);
-              useMobileTaskPanelStore.getState().setOpen(tabId, true);
-            }}
-          />
+          <ChatsAheadScope>
+            <OpenTabsList
+              epicId={epicId}
+              tabId={tabId}
+              onNewTerminal={() => {
+                setTerminalOpen(true);
+              }}
+              onPanel={() => {
+                setPanelChosen(true);
+                useMobileTaskPanelStore.getState().setOpen(tabId, true);
+              }}
+            />
+          </ChatsAheadScope>
         </DropdownMenuContent>
       </DropdownMenu>
       <MobileNewTerminalDialog

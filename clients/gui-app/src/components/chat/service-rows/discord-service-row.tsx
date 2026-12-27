@@ -93,8 +93,10 @@ export function DiscordRowInChat({
  */
 function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
   return (
-    rows.find(({ state }) => NEEDS_A_LOOK.has(state.status.tone)) ??
-    rows.find(({ hears, state }) => hears === null && !state.asksAdmin)
+    // One that kept its old name answers; its channels say the rest.
+    rows.find(
+      ({ state }) => !state.renames && NEEDS_A_LOOK.has(state.status.tone),
+    ) ?? rows.find(({ hears, state }) => hears === null && !state.asksAdmin)
   );
 }
 

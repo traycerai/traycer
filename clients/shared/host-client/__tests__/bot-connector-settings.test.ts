@@ -160,7 +160,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-computer,connector-trigger-answers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers",
     });
   });
 
@@ -2806,5 +2806,143 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     const { transport } = transportAnswering(json(200, body));
 
     expect(await call(transport, request)).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("botConnectorSettingsViaHttp service names", () => {
+  const query = { ...BOT, provider: "slack", installKey: "T1" } as const;
+  const name = {
+    name: "Triage Bot",
+    followsDisplayName: true,
+    version: "service-name-v1",
+    workspaceLabel: "",
+    maxLength: 100,
+    username: "triage_bot",
+  } as const;
+
+  it("reads a service name from the connector-bindings route", async () => {
+    const { transport, sent } = transportAnswering(json(200, name));
+
+    expect(await call(transport, { op: "service-name.get", query })).toEqual({
+      kind: "ok",
+      answer: { op: "service-name.get", name },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/service-name");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(query);
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("treats a 404 service-name read as an older server with no rename route", async () => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, { op: "service-name.get", query })).toEqual({
+      kind: "ok",
+      answer: { op: "service-name.get", name: null },
+    });
+  });
+
+  it("sends a GitHub rename to all account revisions in one write", async () => {
+    const write = {
+      ...BOT,
+      provider: "github" as const,
+      name: "Release bot",
+      targets: [
+        { installKey: "install-a", version: "name-v1" },
+        { installKey: "install-b", version: "name-v2" },
+      ],
+    };
+    const saved = { ...name, name: "Release bot", followsDisplayName: false };
+    const { transport, sent } = transportAnswering(json(200, saved));
+
+    expect(await call(transport, { op: "service-name.update", write })).toEqual(
+      {
+        kind: "ok",
+        answer: { op: "service-name.update", name: saved },
+      },
+    );
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/service-name");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(write);
+  });
+
+  it("keeps a GitHub account conflict index on the refusal", async () => {
+    const write = {
+      ...BOT,
+      provider: "github" as const,
+      name: "Release bot",
+      targets: [
+        { installKey: "install-a", version: "name-v1" },
+        { installKey: "install-b", version: "name-v2" },
+      ],
+    };
+    const { transport } = transportAnswering(
+      json(409, {
+        code: "SERVICE_NAME_CONFLICT",
+        error: "The name is already in use.",
+        statusCode: 409,
+        details: { targetIndex: 1 },
+      }),
+    );
+
+    expect(await call(transport, { op: "service-name.update", write })).toEqual(
+      {
+        kind: "service_name_refused",
+        code: "SERVICE_NAME_CONFLICT",
+        targetIndex: 1,
+      },
+    );
+  });
+
+  it("keeps an optional service-name rate-limit delay on the refusal", async () => {
+    const write = {
+      ...BOT,
+      provider: "slack",
+      installKey: "T1",
+      version: "service-name-v1",
+      name: "Release bot",
+    } as const;
+    const { transport } = transportAnswering(
+      json(409, {
+        code: "SERVICE_NAME_RATE_LIMITED",
+        error: "Try again later.",
+        statusCode: 409,
+        details: { retryAfterSeconds: 60 },
+      }),
+    );
+
+    expect(await call(transport, { op: "service-name.update", write })).toEqual(
+      {
+        kind: "service_name_refused",
+        code: "SERVICE_NAME_RATE_LIMITED",
+        retryAfterSeconds: 60,
+      },
+    );
+  });
+
+  it("keeps partial stale metadata for a GitHub batch refusal", async () => {
+    const write = {
+      ...BOT,
+      provider: "github" as const,
+      name: "Release bot",
+      targets: [{ installKey: "install-a", version: "name-v1" }],
+    };
+    const { transport } = transportAnswering(
+      json(409, {
+        code: "SERVICE_NAME_STALE",
+        error: "The saved name changed.",
+        statusCode: 409,
+        details: { partial: true },
+      }),
+    );
+
+    expect(await call(transport, { op: "service-name.update", write })).toEqual(
+      {
+        kind: "service_name_refused",
+        code: "SERVICE_NAME_STALE",
+        partial: true,
+      },
+    );
   });
 });

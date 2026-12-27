@@ -34,10 +34,7 @@ import {
   pastEventFindUnitId,
   pastEventsOf,
 } from "@/components/chat/segments/past-events";
-import {
-  proposalFindText,
-  proposalFindUnitId,
-} from "@/components/chat/segments/proposal-card-text";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import {
   approvalSubject,
   listeningAsk,
@@ -151,7 +148,7 @@ import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
-import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
+import type { ReadProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import {
   webhookRequestFindText,
   webhookRequestParts,
@@ -214,8 +211,8 @@ export interface ChatFindUnitReading {
   /** A file's path as a permission card shows it, under the chat's folder. */
   readonly shownPath: (path: string) => string;
   readonly courierNames: CourierNames;
-  /** The words a webhook's card draws, where its bot's list holds it. */
-  readonly webhookWords: ReadWebhookCardWords;
+  /** The words the proposal card draws, including edits to a trigger or webhook. */
+  readonly proposalText: ReadProposalFindText;
 }
 
 /**
@@ -536,7 +533,7 @@ function chatFindUnitsForMessage(
         }
         const proposal =
           item.segment.kind === "tool"
-            ? proposalFindText(item.segment, true, rendering.webhookWords)
+            ? rendering.proposalText(item.segment, true)
             : null;
         if (proposal !== null) {
           const card = proposalCard(item.segment.id, proposal);
@@ -847,7 +844,7 @@ function toolCard(
   reading: ChatFindUnitReading,
 ): FoldingCard | null {
   if (segment.request === undefined) {
-    const proposal = proposalFindText(segment, false, reading.webhookWords);
+    const proposal = reading.proposalText(segment, false);
     return proposal === null ? null : proposalCard(segment.id, proposal);
   }
   const { input, listening, requestId, secret, settlement } = segment.request;

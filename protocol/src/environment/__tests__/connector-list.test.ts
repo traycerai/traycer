@@ -176,7 +176,7 @@ const CASES: ReadonlyArray<
   [
     failure("connector_link_unavailable", {}),
     SLACK,
-    retriable("The connector changed while you were connecting"),
+    retriable("Couldn't connect Slack."),
   ],
   [
     failure("jira_no_site", {}),
@@ -186,17 +186,22 @@ const CASES: ReadonlyArray<
   [
     failure("jira_site_unavailable", {}),
     JIRA,
-    retriable("The connector changed while you were connecting"),
+    retriable("Couldn't connect Jira."),
   ],
   [
     failure("connector_install_changed", {}),
     SLACK,
-    retriable("The connector changed while you were connecting"),
+    retriable("Couldn't connect Slack."),
+  ],
+  [
+    failure("connector_install_changed", {}),
+    SENTRY,
+    retriable("Couldn't connect Sentry."),
   ],
   [
     failure("revision_conflict", {}),
     CUSTOM,
-    retriable("The connector changed while you were connecting"),
+    retriable("Couldn't connect wiki."),
   ],
   [
     failure("teams_admin_consent_required", { approvalUrl: APPROVAL_URL }),

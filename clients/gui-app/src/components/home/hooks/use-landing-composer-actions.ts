@@ -304,6 +304,7 @@ import {
 import {
   NEW_TASK_PRESTART_TARGET,
   type NewChatLaunch,
+  startIntentOf,
   takeNewChatLaunchIds,
 } from "@/lib/epics/new-chat-prestart";
 import type { DesktopLandingHandoff } from "./desktop-landing-handoff";
@@ -2450,7 +2451,7 @@ export function useLandingComposerActions(
                 // the stored title.
                 title: chatTitle,
                 workspaceMode: workspaceContext.workspaceMode,
-                worktreeIntent: workspaceContext.worktreeIntent,
+                worktreeIntent: startIntentOf(launch),
                 initialMessage,
                 // Spread rather than a `false` literal: absent and `false` mean the
                 // same thing to the host, but a plain local-folder create on a `@1.2`

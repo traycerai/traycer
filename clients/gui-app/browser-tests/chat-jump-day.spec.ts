@@ -56,10 +56,7 @@ test("a message jump holds the reply when its day heading moves to an earlier pa
     };
   }, key);
   await page.waitForFunction((r) => r.requested(), track);
-  await page.evaluate(() => {
-    window.__chatScrollProbe.releaseRanges();
-    window.__chatScrollProbe.holdRanges();
-  });
+  await page.evaluate(() => window.__chatScrollProbe.releaseRangeBatch());
   const heading = page.locator(
     `[data-row-key="${key}"] > span[data-legend-list-anchor-skip]`,
   );

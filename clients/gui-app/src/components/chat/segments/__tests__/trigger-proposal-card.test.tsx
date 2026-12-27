@@ -26,14 +26,18 @@ const PROPOSAL: TriggerProposalStamp = {
 };
 
 it("does not show a raw PagerDuty service key from a legacy proposal label", () => {
-  const text = triggerProposalText({
-    ...PROPOSAL,
-    catalogueId: "pagerduty",
-    scopeKey: "service:P1",
-    scopeLabel: "service:P1",
-    eventKind: "incident.triggered",
-    filters: {},
-  });
+  const text = triggerProposalText(
+    {
+      ...PROPOSAL,
+      catalogueId: "pagerduty",
+      scopeKey: "service:P1",
+      scopeLabel: "service:P1",
+      eventKind: "incident.triggered",
+      filters: {},
+    },
+    "Incident triggered",
+    null,
+  );
 
   expect(text.scope).toBe("1 service");
   expect(text.scope).not.toContain("service:P1");

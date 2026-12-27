@@ -65,11 +65,13 @@ function ThreadChatMenu(
           return `${label}: ${commentDraftText(content)}`;
         });
         const title = anchor ? `Comments on ${anchor}` : "Comments";
-        return [
-          title,
-          ...lines,
-          `Thread: .comments/${thread.threadId}.md`,
-        ].join("\n");
+        // The host names the comment folder of a PDF or PowerPoint file, and
+        // shortens a long one, so such a thread goes by its id alone.
+        const reference =
+          props.artifactKind === "file"
+            ? thread.threadId
+            : `.comments/${thread.threadId}.md`;
+        return [title, ...lines, `Thread: ${reference}`].join("\n");
       })
       .join("\n\n");
     return {

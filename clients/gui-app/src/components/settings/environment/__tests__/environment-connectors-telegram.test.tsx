@@ -672,7 +672,7 @@ describe("Telegram in the list of connectors", () => {
           name: "First message",
         })
       ).value,
-    ).toBe("Add yourself to Telegram");
+    ).toBe("Add yourself to Telegram.");
   });
 
   it("opens the choice of a bot by itself where a link asks for it, also while a bot's window is aside", async () => {

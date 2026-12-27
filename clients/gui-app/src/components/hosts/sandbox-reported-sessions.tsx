@@ -1,14 +1,9 @@
 import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
-import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  routeNotificationForHost,
-  type NotificationPayload,
-} from "@/lib/notifications";
 import {
   namedHostSessions,
   type NamedHostSession,
@@ -18,8 +13,7 @@ import {
   type SandboxSessionPill,
   hostSessionPills,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { useOpenHostSession } from "@/hooks/host/use-open-host-session";
 
 /** One session beside the sessions line, with the live dot while it works. */
 export function SandboxSessionPillBadge(props: {
@@ -86,10 +80,10 @@ function unnamedSessionPills(
 }
 
 /**
- * {@link HostReportedSessionsList} for a page: three sessions, then the rest on
- * request, with focus on the first one revealed since the button is gone.
- * `children` places the list and its button; each is `null` with nothing to
- * list.
+ * {@link HostReportedSessionsList} for a row's fold-out: three sessions, then
+ * the rest on request, with focus on the first one revealed; the button then
+ * folds them again. `children` places the list and its button; each is `null`
+ * with nothing to list.
  */
 export function HostSessionsPreview(props: {
   readonly hostId: string;
@@ -100,7 +94,7 @@ export function HostSessionsPreview(props: {
   readonly unnamed: boolean;
   readonly children: (parts: {
     readonly list: ReactNode;
-    readonly showAll: ReactNode;
+    readonly toggle: ReactNode;
   }) => ReactNode;
 }): ReactNode {
   const [showsAll, setShowsAll] = useState(false);
@@ -133,15 +127,16 @@ export function HostSessionsPreview(props: {
           {showsAll ? listed : listed.slice(0, SESSIONS_SHOWN)}
         </ul>
       ),
-    showAll:
-      showsAll || listed.length <= SESSIONS_SHOWN ? null : (
+    toggle:
+      listed.length <= SESSIONS_SHOWN ? null : (
         <Button
           type="button"
           variant="link"
           size="inline-xs"
           className="-ml-px self-start"
           onClick={() => {
-            flushSync(() => setShowsAll(true));
+            flushSync(() => setShowsAll(!showsAll));
+            if (showsAll) return;
             items.current
               ?.querySelector<HTMLElement>(
                 `:scope > :nth-child(${SESSIONS_SHOWN + 1})`,
@@ -149,7 +144,7 @@ export function HostSessionsPreview(props: {
               ?.focus();
           }}
         >
-          {`Show all ${listed.length}`}
+          {showsAll ? "Show less" : `Show all ${listed.length}`}
         </Button>
       ),
   });
@@ -162,15 +157,14 @@ function ReportedSessionItem(props: {
   readonly itemRef: RefCallback<HTMLElement> | null;
 }): ReactNode {
   const { session, hostId, onNavigate, itemRef } = props;
-  const navigate = useNavigate();
-  const target = useSessionTarget(session, hostId);
+  const open = useOpenHostSession(session, hostId);
   return (
     <li
       ref={itemRef}
       tabIndex={-1}
       className="flex min-w-0 items-center gap-1.5 text-ui-sm wrap-anywhere"
     >
-      {target === null ? (
+      {open === null ? (
         <span className="min-w-0">{session.name}</span>
       ) : (
         <Button
@@ -180,13 +174,7 @@ function ReportedSessionItem(props: {
           // Past its own border, so the name stands where one with no link does.
           className="-m-px max-w-full justify-start whitespace-normal text-left wrap-anywhere"
           onClick={() => {
-            const routed = routeNotificationForHost(
-              navigate,
-              target,
-              Date.now(),
-              { originHostId: hostId, effectiveHostId: hostId },
-            );
-            if (routed) onNavigate?.();
+            if (open()) onNavigate?.();
           }}
         >
           {session.name}
@@ -215,44 +203,4 @@ function SessionStateDot(props: {
       />
     </span>
   );
-}
-
-/**
- * Where a session's link goes, or `null` for one with no link. A terminal's is
- * the exact tile open on it, routed to like a chat: the list also stands on
- * pages outside the task, where focusing the tile alone would show nothing.
- */
-function useSessionTarget(
-  session: NamedHostSession,
-  hostId: string,
-): NotificationPayload | null {
-  const canvases = useEpicCanvasStore((state) => state.canvasByTabId);
-  const tabsById = useEpicCanvasStore((state) => state.tabsById);
-  const { taskId, sessionId } = session;
-  if (taskId === null || session.kind === "terminal-agent") return null;
-  if (session.kind === "chat")
-    return { kind: "chat", epicId: taskId, chatId: sessionId };
-  for (const [tabId, canvas] of Object.entries(canvases)) {
-    if (canvas === undefined || tabsById[tabId]?.epicId !== taskId) continue;
-    for (const pane of collectPanes(canvas.root)) {
-      const tileInstanceId = pane.tabInstanceIds.find((instanceId) => {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        return (
-          tile?.type === "terminal" &&
-          tile.id === sessionId &&
-          tile.hostId === hostId
-        );
-      });
-      if (tileInstanceId !== undefined)
-        return {
-          kind: "terminal",
-          epicId: taskId,
-          terminalId: sessionId,
-          tabId,
-          paneId: pane.id,
-          tileInstanceId,
-        };
-    }
-  }
-  return null;
 }

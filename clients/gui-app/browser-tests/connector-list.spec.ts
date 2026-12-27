@@ -117,7 +117,7 @@ async function connectByKeyboard(
 ): Promise<void> {
   await buttonIn(page, id, `Connect ${name}`).press("Enter");
   await expect(
-    connector(page, id).getByText(`Waiting for ${name}`).first(),
+    connector(page, id).getByText("Finish connecting in your browser").first(),
   ).toBeVisible();
 }
 
@@ -582,7 +582,7 @@ test("focus goes from a pressed tile to its row, and back on Cancel", async ({
 
   await connectByKeyboard(page, "sentry", "Sentry");
 
-  await expect(buttonIn(page, "sentry", "Having trouble?")).toBeFocused();
+  await expect(buttonIn(page, "sentry", "Open the page again")).toBeFocused();
   await expect(connector(page, "sentry")).toBeInViewport();
   await buttonIn(page, "sentry", "Cancel").press("Enter");
   await expect(buttonIn(page, "sentry", "Connect Sentry")).toBeFocused();
@@ -645,17 +645,20 @@ test("Having trouble? works from the keyboard, and Enter return code puts focus 
   await open(page, "empty");
   await connectByKeyboard(page, "sentry", "Sentry");
   const trouble = buttonIn(page, "sentry", "Having trouble?");
+  const openAgain = buttonIn(page, "sentry", "Open the page again");
+  await expect(openAgain).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(trouble).toBeFocused();
+  await expect(openAgain).toBeVisible();
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
+  await expect(item(page, "Open again")).toHaveCount(0);
+  await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trouble).toBeFocused();
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await page.keyboard.press("Enter");
-  await expect(item(page, "Open again")).toBeFocused();
-  await page.keyboard.press("ArrowDown");
   await expect(item(page, "Copy link")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Enter return code")).toBeFocused();
@@ -708,7 +711,9 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "Add account").click();
-  await expect(connector(page, "github")).toContainText("Waiting for GitHub");
+  await expect(connector(page, "github")).toContainText(
+    "Finish connecting in your browser",
+  );
   await addTab(page).click();
   await expect(addTab(page)).toBeFocused();
 
@@ -1159,7 +1164,7 @@ for (const [address, how] of [
     // A browser sign-in leaves for the browser; a save ends with a dialog.
     if (address.includes("oauth"))
       await expect(dialog.getByRole("status")).toContainText(
-        "Finish signing in to Widgets",
+        "Finish connecting in your browser",
       );
     else await finishDialog(page, /connected/);
     // The dialog still holds the page, so the tab is read without its role.
@@ -2108,7 +2113,9 @@ async function refusePagerDuty(
 ): Promise<void> {
   await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
   await expect(
-    connector(page, "pagerduty").getByText("Waiting for PagerDuty").first(),
+    connector(page, "pagerduty")
+      .getByText("Finish connecting in your browser")
+      .first(),
   ).toBeVisible();
   await page.evaluate((result) => {
     window.__connectorList?.answer("status", { kind: "result", result });
