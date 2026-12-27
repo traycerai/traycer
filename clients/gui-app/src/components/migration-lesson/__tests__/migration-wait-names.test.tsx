@@ -666,6 +666,9 @@ describe("migration wait names", () => {
       expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
     task.comeBack();
+    await waitFor(() =>
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
+    );
     await waitForRows(0);
 
     task.setCloudListAnswer(() => Promise.resolve(parsedCloudList(rows)));
@@ -886,6 +889,7 @@ describe("migration wait names", () => {
       await task.rig.handle.flush();
     });
     await replaceWithExpectedSession(task);
+    await waitForCachedCloudRows(task, 9);
     await waitFor(() => expect(sideRows("Before")).toHaveLength(9));
   });
 

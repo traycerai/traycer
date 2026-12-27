@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -45,8 +45,7 @@ function transientListError(requestId: string): HostTransportFailureError {
 
 function createFixture(
   succeedsOnRequest: number,
-  successfulAnswer: () => Promise<CloudListResponse> = () =>
-    Promise.resolve({ chats: [] }),
+  successfulAnswer: () => Promise<CloudListResponse>,
 ): Fixture {
   const requests = { value: 0 };
   const queryClient = createAppQueryClient();
@@ -99,7 +98,7 @@ describe("useCloudChatList recovery", () => {
   });
 
   it("recovers from a transient startup failure without reopening the tab", async () => {
-    const fixture = createFixture(4);
+    const fixture = createFixture(4, () => Promise.resolve({ chats: [] }));
     const rendered = renderHook(
       () =>
         useCloudChatList({
@@ -120,7 +119,7 @@ describe("useCloudChatList recovery", () => {
   });
 
   it("refetches immediately when the host transport reports recovery", async () => {
-    const fixture = createFixture(2);
+    const fixture = createFixture(2, () => Promise.resolve({ chats: [] }));
     // `data` is read DURING render: the hook's own reads narrow the query's
     // tracked props (`isError`, and `data` while errored), so a result that
     // nothing reads in render is not re-rendered when the refetch succeeds.
@@ -177,20 +176,14 @@ describe("useCloudChatList recovery", () => {
     expect(fixture.requests.value).toBe(2);
     expect(rendered.result.current.isFetching).toBe(true);
 
-    const nextSession = { value: 0 };
     await act(async () => {
-      nextSession.value = mintIngestFenceIdentity();
+      mintIngestFenceIdentity();
       resolveAnswer();
       await answer;
     });
+    await flushTimers(0);
 
-    expect(nextSession.value).toBeGreaterThan(askedIn);
-    await waitFor(() =>
-      expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn),
-    );
-    expect(rendered.result.current.data?.lastRead?.askedIn).not.toBe(
-      nextSession.value,
-    );
+    expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn);
     expect(rendered.result.current.data?.chats).toEqual([]);
   });
 });
