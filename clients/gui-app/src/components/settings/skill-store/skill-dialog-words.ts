@@ -26,7 +26,13 @@ import {
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { ownedHere, placeKey, type ListRow } from "./skill-list-model";
+import {
+  listPlaces,
+  ownedHere,
+  placeKey,
+  type ListPlace,
+  type ListRow,
+} from "./skill-list-model";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -386,6 +392,8 @@ export interface DeletionQuestion {
  */
 export function deletionQuestion(
   skill: SkillWithCopy,
+  /** Whose list it is deleted from; null for the whole one. */
+  bot: BotPlace | null,
   team: string | null,
 ): DeletionQuestion {
   const { name, on, places } = skill.inUse;
@@ -407,7 +415,7 @@ export function deletionQuestion(
     !skill.reviewer && places.some((place) => place.kind === "all_users");
   const stops = forTheRest
     ? "Stops on these computers."
-    : "Agents stop using it.";
+    : `Agents stop using it${wherever(bot, [skill])}.`;
   return {
     title,
     description: [
@@ -418,6 +426,27 @@ export function deletionQuestion(
     ].join(" "),
     actionLabel: "Delete",
   };
+}
+
+/** That an action in a bot's list goes further than the bot; empty where it does not. */
+function wherever(
+  bot: BotPlace | null,
+  skills: readonly SkillWithCopy[],
+): string {
+  return bot === null ||
+    !skills.some(({ inUse, owner }) =>
+      reachesBeyond(bot, listPlaces(inUse.places, owner)),
+    )
+    ? ""
+    : ` ${notOnly(bot, skills.length)}`;
+}
+
+function reachesBeyond(bot: BotPlace, places: readonly ListPlace[]): boolean {
+  return places.some((place) => placeKey(place) !== placeKey(bot));
+}
+
+function notOnly(bot: BotPlace | null, skills: number): string {
+  return `wherever they get ${skills === 1 ? "it" : "them"}, not only ${bot?.name ?? "this bot"}`;
 }
 
 /** On a deletion that only asks an admin. */
@@ -445,6 +474,7 @@ function someNamed(names: readonly string[]): string {
 
 export function deletionQuestionOf(
   environment: SkillsPickEnvironment,
+  bot: BotPlace | null,
   skills: readonly SkillWithCopy[],
 ): DeletionQuestion {
   const asks = skills.filter(
@@ -460,7 +490,7 @@ export function deletionQuestionOf(
   // Not all that were ticked can be deleted, so it says which.
   const which = someNamed(names);
   const what = skills.some(({ inUse }) => inUse.on)
-    ? `Agents stop using ${which}.`
+    ? `Agents stop using ${which}${wherever(bot, skills)}.`
     : `Deletes ${which}.`;
   return {
     title:
@@ -535,11 +565,7 @@ export function turnOffQuestion(
 ): TurnOffQuestion | null {
   const ofTeams = rows.filter(({ owner }) => !ownedHere(environment, owner));
   const beyondBot =
-    bot === null
-      ? []
-      : rows.filter(({ places }) =>
-          places.some((place) => placeKey(place) !== placeKey(bot)),
-        );
+    bot === null ? [] : rows.filter(({ places }) => reachesBeyond(bot, places));
   const further = [...new Set([...ofTeams, ...beyondBot])];
   if (further.length === 0) return null;
   const teams = new Set(
@@ -548,7 +574,7 @@ export function turnOffQuestion(
   const who =
     ofTeams.length === further.length
       ? `for everyone in ${formatNaturalList([...teams])}`
-      : `wherever they get ${further.length === 1 ? "it" : "them"}, not only ${bot?.name ?? "this bot"}`;
+      : notOnly(bot, further.length);
   return {
     title:
       rows.length === 1

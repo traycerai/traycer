@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -75,7 +75,10 @@ export function SkillSettingPicker(props: {
           )}
           disabled={writing}
           pending={setMode.isPending}
-          returnsTo={select}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            select.current?.focus();
+          }}
           onCancel={() => setAsks(false)}
           onConfirm={() =>
             setMode.mutate("auto_update", { onSettled: () => setAsks(false) })
@@ -93,8 +96,8 @@ export function SetModeQuestionDialog(props: {
   readonly action: string;
   readonly disabled: boolean;
   readonly pending: boolean;
-  /** What the keyboard goes back to: the list whose choice asked is gone by then. */
-  readonly returnsTo: RefObject<HTMLElement | null>;
+  /** Gives the keyboard back: the list whose choice asked is gone by then. */
+  readonly onCloseAutoFocus: (event: Event) => void;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
@@ -109,10 +112,7 @@ export function SetModeQuestionDialog(props: {
         layout="banded"
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          props.returnsTo.current?.focus();
-        }}
+        onCloseAutoFocus={props.onCloseAutoFocus}
       >
         <div className="flex flex-col gap-1.5 p-5">
           <DialogTitle className="wrap-anywhere">{props.title}</DialogTitle>

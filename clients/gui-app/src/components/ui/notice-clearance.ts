@@ -15,7 +15,10 @@ const NOTICE_FILLS_UP_TO = 600;
 const GAP = 8;
 
 /** A ref for what the notices stay above. */
-export function keepNoticesAbove(element: HTMLElement): () => void {
+export function keepNoticesAbove(
+  element: HTMLElement | null,
+): (() => void) | undefined {
+  if (element === null) return undefined;
   kept.add(element);
   const size = new ResizeObserver(changed);
   size.observe(element);

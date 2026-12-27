@@ -151,11 +151,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
     () => null,
   );
   // The phone app's stand at the top, clear of any foot.
-  const offset = mobileApp
-    ? MOBILE_APP_TOASTER_OFFSET
-    : lift === null
-      ? undefined
-      : { bottom: lift };
+  const lifted = lift === null ? undefined : { bottom: lift };
+  const offset = mobileApp ? MOBILE_APP_TOASTER_OFFSET : lifted;
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;

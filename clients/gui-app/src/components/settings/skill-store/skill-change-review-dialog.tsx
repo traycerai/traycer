@@ -35,6 +35,7 @@ import {
   useSkillWriteOnItsWay,
   type SkillSettlement,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import type { SkillReview } from "@/lib/composer/skill-review";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
@@ -62,6 +63,7 @@ import {
   ownerEnvironmentName,
   possessive,
   reviewSelectedWaitingPrompt,
+  skillsToReview,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { NewSkillAppliesTo } from "./applies-to-panel";
@@ -774,6 +776,9 @@ function CompetingFooter(props: {
       <AgentReviewAction
         label="Merge with an agent"
         request={mergePrompt}
+        attached={skillsToReview(props.environmentName, [
+          { skill: props.skill, changes: props.changes },
+        ])}
         variant="outline"
         quiet={false}
         disabled={props.writing}
@@ -1241,6 +1246,7 @@ function ReviewerFooter(props: {
         <AgentReviewAction
           label="Review with an agent"
           request={singleReviewPrompt}
+          attached={null}
           variant="muted"
           quiet
           disabled={writing}
@@ -1264,6 +1270,9 @@ function ReviewerFooter(props: {
         <AgentReviewAction
           label="Merge with an agent"
           request={mergeRequest(props.change.name, replacedBy)}
+          attached={skillsToReview(props.environmentName, [
+            { skill: props.skill, changes: [props.change] },
+          ])}
           variant="outline"
           quiet={false}
           disabled={unavailable}
@@ -1301,6 +1310,8 @@ function mergeRequest(name: string, publisher: string): string {
 function AgentReviewAction(props: {
   readonly label: string;
   readonly request: string;
+  /** The skill as a card over the request, which says whose it is; null where the request is enough. */
+  readonly attached: SkillReview | null;
   readonly variant: "outline" | "muted";
   readonly quiet: boolean;
   readonly disabled: boolean;
@@ -1319,7 +1330,7 @@ function AgentReviewAction(props: {
     (!props.disabled && agentReview.available ? props.availableTooltip : null);
   const start = (): void => {
     if (props.disabled || movesOn || !agentReview.available) return;
-    if (agentReview.launch(props.request, null)) leave();
+    if (agentReview.launch(props.request, props.attached)) leave();
   };
   return (
     <TooltipWrapper

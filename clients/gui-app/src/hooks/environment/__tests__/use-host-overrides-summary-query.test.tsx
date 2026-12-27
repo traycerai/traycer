@@ -61,6 +61,7 @@ function skillListFixture(): SkillList {
         mode: "self_evolving",
         agentsPropose: false,
         agentsStoppedBy: null,
+        moreWaits: false,
         pullRequests: [],
         source: null,
         reviewer: false,
