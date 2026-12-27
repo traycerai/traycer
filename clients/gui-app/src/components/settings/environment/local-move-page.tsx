@@ -1,11 +1,10 @@
+import { useMoveProgress } from "@/components/settings/move/use-move-progress";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { ReactNode } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
 import { MCP_SERVERS } from "@/components/settings/panels/mcp-servers.definitions";
 import { SECRETS } from "@/components/settings/panels/secrets.definitions";
-import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
-import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   HostMinimumVersionGate,
@@ -17,8 +16,6 @@ import {
 } from "@/components/settings/host-scope/host-scope-status";
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
@@ -160,33 +157,5 @@ function LocalMovePage(props: {
     <HostMinimumVersionGate host={scope.host}>{page}</HostMinimumVersionGate>
   ) : (
     page
-  );
-}
-
-/**
- * While the computer's move runs, or once it stopped, the line the Overview's
- * settings card shows (`MoveProgressLine`), read from that computer's own
- * `environment.status`; `null` otherwise, where the page offers the move.
- * With `live` off (the computer is away) the status is not read again, and
- * the last answer it gave stays on screen.
- */
-function useMoveProgress(
-  hostId: string,
-  hostName: string,
-  live: boolean,
-): ReactNode {
-  const client = useHostClientForHostId(hostId);
-  const status = useEnvironmentStatusRead(client, hostId, live);
-  if (client === null || status.data === null) return null;
-  const state = hostSettingsCardState(status.data);
-  if (state.kind !== "moving" && state.kind !== "move_stopped") return null;
-  return (
-    <MoveProgressLine
-      client={client}
-      hostId={hostId}
-      hostName={hostName}
-      status={status.data}
-      progress={state}
-    />
   );
 }

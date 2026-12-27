@@ -53,6 +53,20 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentTransportAnswer,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  buildServerMovePlanResponse,
+  makeCloudSnapshot,
+  makeEffectiveSnapshot,
+} from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { setPausedServices } from "@/stores/task-bots/paused-services-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -85,6 +99,8 @@ import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-t
 import "@/lib/theme-applier";
 import "@/index.css";
 import { BotDiscordWorld } from "./bot-discord-world";
+import { ConnectorPageRunner } from "./connector-page-runner";
+import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import {
   SharedTaskCollaboratorsContext,
@@ -170,6 +186,8 @@ const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const PARAMS = new URLSearchParams(window.location.search);
 const SETTINGS_MENTIONS = PARAMS.get("settings-mentions");
+const SETTINGS_LOCAL = PARAMS.has("settings-local");
+const SETTINGS_LOCAL_TEAM = PARAMS.has("settings-local-team");
 /** `&settings-gitlab=<scene>` answers the settings from a {@link BotGitlabWorld}. */
 const SETTINGS_GITLAB = PARAMS.get("settings-gitlab");
 /** Settings that draw bots' looks ask for bots that have one. */
@@ -181,6 +199,7 @@ const OWNS_BOTS = PARAMS.get("settings-webhooks") !== "viewer";
 const NOW = Date.now();
 /** The signed-in person: a thread row is under Mine only for the person who started it. */
 const VIEWER_ID = "bot-row-viewer";
+const LOCAL_VIEWER_ID = "user-fixture-1";
 useAuthStore.setState({
   profile: {
     userId: VIEWER_ID,
@@ -638,12 +657,144 @@ const discord =
         },
         IDLE_TITLE,
       );
+const localHostSnapshot: LocalHostSnapshot = {
+  hostId: HOST_ID,
+  websocketUrl: "ws://127.0.0.1:9/local",
+  version: "2.0.0",
+  pid: 1,
+  systemHostName: "macbook-pro",
+  displayName: "MacBook Pro",
+  availability: "available",
+};
+const LOCAL_TEAM: EnvironmentDescriptorV11 = {
+  environmentId: "settings-local-team",
+  ownerKind: "organization",
+  ownerId: "team-a",
+  roomId: "settings-local-team-room",
+  label: "team-a",
+  effectiveRole: "editor",
+  kind: "team",
+  hostCount: 1,
+  providerHandle: "handle-a",
+};
+const LOCAL_PERSONAL: EnvironmentDescriptorV11 = {
+  environmentId: "settings-local-personal",
+  ownerKind: "user",
+  ownerId: LOCAL_VIEWER_ID,
+  roomId: "settings-local-personal-room",
+  label: "Personal",
+  effectiveRole: "owner",
+  kind: "personal",
+  hostCount: 1,
+  providerHandle: null,
+};
+const LOCAL_SOURCE_SNAPSHOT = makeEffectiveSnapshot({
+  hostId: HOST_ID,
+  hostOs: "macos",
+  bindingKind: "local",
+  environmentId: null,
+  teamId: null,
+  declarative: {},
+  detectedPathVersions: {},
+});
+const LOCAL_PERSONAL_SNAPSHOT = makeCloudSnapshot({
+  environmentId: LOCAL_PERSONAL.environmentId,
+  label: LOCAL_PERSONAL.label,
+});
+function localMovePlan(): EnvironmentTransportAnswer {
+  return jsonEnvironmentAnswer(
+    buildServerMovePlanResponse({
+      planIndex: 1,
+      hostId: HOST_ID,
+      hostName: localHostSnapshot.displayName,
+      sourceHostOs: "macos",
+      direction: "local_to_personal",
+      sourceEnvironmentId: null,
+      sourceEnvironmentLabel: null,
+      sourceTeamId: null,
+      sourceSnapshot: LOCAL_SOURCE_SNAPSHOT,
+      destSnapshot: LOCAL_PERSONAL_SNAPSHOT,
+      storedSourceTeamSnapshot: null,
+      isThisHost: true,
+      sourceOnline: true,
+    }).response,
+  );
+}
+function localEnvironmentAnswer(
+  request: EnvironmentTransportRequest,
+): EnvironmentTransportAnswer | null {
+  const url = new URL(request.url);
+  const { pathname } = url;
+  if (
+    request.method === "POST" &&
+    pathname === `/api/v3/hosts/${HOST_ID}/move-plan`
+  ) {
+    return localMovePlan();
+  }
+  if (request.method !== "GET") return null;
+  if (pathname === "/api/v3/environments/me/settings-summary") {
+    return jsonEnvironmentAnswer({
+      version: 1,
+      summaries: [
+        LOCAL_PERSONAL,
+        ...(SETTINGS_LOCAL_TEAM ? [LOCAL_TEAM] : []),
+      ].map((environment) => ({
+        environmentId: environment.environmentId,
+        hostCount: environment.hostCount,
+        effectiveRole: environment.effectiveRole,
+        memberCount: null,
+      })),
+    });
+  }
+  const hostList = /\/api\/v3\/environments\/[^/]+\/hosts$/u.test(pathname);
+  if (hostList) {
+    return jsonEnvironmentAnswer(
+      url.searchParams.get("view") === "count" ? { count: 1 } : { hosts: [] },
+    );
+  }
+  if (/\/api\/v3\/environments\/[^/]+\/members$/u.test(pathname)) {
+    return jsonEnvironmentAnswer({ viewer: { effectiveRole: "editor" } });
+  }
+  if (/\/api\/v3\/environments\/[^/]+\/review$/u.test(pathname)) {
+    return jsonEnvironmentAnswer({ review: null });
+  }
+  return null;
+}
+const localRunnerHost = SETTINGS_LOCAL
+  ? new ConnectorPageRunner({
+      localHost: localHostSnapshot,
+      environments: SETTINGS_LOCAL_TEAM
+        ? [LOCAL_PERSONAL, LOCAL_TEAM]
+        : [LOCAL_PERSONAL],
+      onRequest: localEnvironmentAnswer,
+      answerBots: (request) => Promise.resolve(connectorAnswer(request)),
+    })
+  : null;
 const runnerHost =
   CONNECT_RUNNER?.runner ??
   discord?.runner ??
+  localRunnerHost ??
   (PARAMS.has("settings-triggers")
     ? signInTriggerRunner(HOST_ID)
     : createFixtureRunnerHost());
+if (localRunnerHost !== null) {
+  localRunnerHost.readHostOwnership = () =>
+    Promise.resolve<HostOwnershipResult>({
+      kind: "ok",
+      host: {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: LOCAL_VIEWER_ID },
+        kind: "personal",
+        sharingGeneration: null,
+        environmentId: null,
+      },
+    });
+  useSettingsEnvironmentPickStore.getState().setPick({
+    kind: "local",
+    hostId: HOST_ID,
+    hostName: localHostSnapshot.displayName,
+  });
+}
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-panel-bot-row",
   extra: {
@@ -653,7 +804,12 @@ const messengerFactory = createFixtureMessengerFactory({
       copyDelta: null,
     }),
     "environment.status": () =>
-      environmentStatusFixture({ principal: { kind: "personal" } }),
+      environmentStatusFixture({
+        principal: SETTINGS_LOCAL ? null : { kind: "personal" },
+      }),
+    ...(SETTINGS_LOCAL
+      ? { "host.effectiveSettings.read": () => LOCAL_SOURCE_SNAPSHOT }
+      : {}),
     "host.status": () => ({
       ready: true,
       hostVersion: "2.0.0",
@@ -1510,6 +1666,11 @@ function connectorDescriptorAnswer(
       answer: { op: request.op, descriptors: { providers: [descriptor] } },
     };
   }
+  if (SETTINGS_LOCAL)
+    return {
+      kind: "ok",
+      answer: { op: request.op, descriptors: { providers: [] } },
+    };
   if (PARAMS.has("settings-webhooks"))
     return {
       kind: "ok",
@@ -1679,7 +1840,12 @@ function connectorAnswer(
         kind: "ok",
         answer: {
           op: request.op,
-          channels: connectorChannels(),
+          channels: SETTINGS_LOCAL
+            ? [
+                { provider: "slack", state: "not_connected" },
+                { provider: "telegram", state: "not_connected" },
+              ]
+            : connectorChannels(),
         },
       };
     case "descriptors.list":
@@ -1771,7 +1937,7 @@ if (SETTINGS_CACHED_CHANNELS) {
 
 // Signed in, so the dialog reads the bot's connector settings and draws its
 // Channels section.
-if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null) {
+if (WITH_SETTINGS_DIALOG && SETTINGS_TRIGGERS === null && !SETTINGS_LOCAL) {
   useAuthStore.setState({
     status: "signed-in",
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
@@ -1860,9 +2026,16 @@ recordNegotiatedHostManifest(HOST_ID, {
     : { "environment.status": { major: 1, minor: 4 } }),
   ...(WITH_SETTINGS_DIALOG
     ? {
+        "environment.status": { major: 1, minor: 4 },
         "epic.setChatAppearance": { major: 1, minor: 0 },
         "epic.setChatDescription": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
+      }
+    : {}),
+  ...(SETTINGS_LOCAL
+    ? {
+        "host.effectiveSettings.read": { major: 1, minor: 0 },
+        "environment.move.execute": { major: 1, minor: 0 },
       }
     : {}),
   ...(CONNECT_RUNNER === null
@@ -2058,6 +2231,7 @@ export function BotRowFixture(): ReactNode {
           {CONNECT_RUNNER === null && discord === null ? null : (
             <UnifiedConnectorConnectMount />
           )}
+          {SETTINGS_LOCAL ? <EnvironmentSheetsHost /> : null}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
@@ -2077,4 +2251,5 @@ export function BotRowFixture(): ReactNode {
 
 // The way to Discord's page starts from the runner's own sign-in.
 await discord?.runner.signInFixture();
+await localRunnerHost?.signInFixture();
 mountFixturePage(() => <BotRowFixture />);
