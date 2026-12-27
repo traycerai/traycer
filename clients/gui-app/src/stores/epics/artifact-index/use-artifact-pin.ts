@@ -137,6 +137,22 @@ export function readArtifactPin(
   );
 }
 
+/** A pin can lose or regain confirmation without changing its session or id. */
+export function usePinAnswerConfirmed(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+): boolean {
+  return useSyncExternalStore(
+    session === null || artifactId === null
+      ? NO_SUBSCRIPTION
+      : session.store.subscribe,
+    () =>
+      session !== null &&
+      artifactId !== null &&
+      session.pinAnswerConfirmed(artifactId),
+  );
+}
+
 export function useArtifactPin(
   artifactId: string | null,
   grade: EpicIndexPinGrade,

@@ -16,6 +16,7 @@ import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-i
 import {
   artifactPinView,
   useHeldIndexPin,
+  usePinAnswerConfirmed,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   drawableIndexArtifact,
@@ -89,6 +90,7 @@ export function useArtifactCardFacts(
   const active = useArtifactIndexSession();
   const display = useArtifactIndexDisplaySession();
   const pin = useHeldIndexPin(display, artifactId, "row");
+  const confirmed = usePinAnswerConfirmed(active, artifactId);
   const legacyId = display === null ? artifactId : null;
   const projected = useArtifactById(legacyId);
   const projectedTombstone = useEpicDeletedArtifact(legacyId);
@@ -110,10 +112,6 @@ export function useArtifactCardFacts(
       absenceIsDeletion: holdsWholeList,
     };
   }
-  const confirmed =
-    active !== null &&
-    artifactId !== null &&
-    active.pinAnswerConfirmed(artifactId);
   // While the pin waits, the last answer this device heard draws it.
   const answer = view.state === "pending" ? view.previous : view;
   const marker = answer?.state === "deleted" ? answer.marker : null;

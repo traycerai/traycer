@@ -78,6 +78,7 @@ interface Variant {
   readonly path: string;
   readonly active: SystemModalActive;
   readonly theme: "dark" | "light";
+  readonly finishMoving: boolean;
 }
 
 function readSection(value: string | null): SettingsSectionId | null {
@@ -96,6 +97,7 @@ function readVariant(): Variant {
       section: readSection(params.get("section")),
     },
     theme: params.get("theme") === "light" ? "light" : "dark",
+    finishMoving: params.get("finishMoving") === "1",
   };
 }
 
@@ -108,7 +110,7 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   version: "2.0.0",
   pid: 1,
   systemHostName: "mac-studio.local",
-  displayName: "Mac Studio",
+  displayName: VARIANT.finishMoving ? "Studio" : "Mac Studio",
   availability: "available",
 };
 
@@ -123,6 +125,25 @@ const runnerHost = new MockRunnerHost({
 });
 
 const queryClient = createPageQueryClient();
+
+const FIXTURE_ENVIRONMENT_STATUS = VARIANT.finishMoving
+  ? environmentStatusFixture({
+      principal: null,
+      planes: { records: "moved", broker: "local", room: "local" },
+      pendingUploads: [
+        {
+          uploadId: "fixture-secret-upload",
+          kind: "secret",
+          key: "FIXTURE_KEY",
+          os: "macos",
+          queuedAt: 1,
+          receipt: "pending",
+          code: null,
+        },
+      ],
+      setup: { stage: "moving_settings", state: "stalled" },
+    })
+  : environmentStatusFixture({});
 
 queryClient.setQueryData(listingQueryKeyFor(FIXTURE_LOCAL_HOST.hostId), {
   pages: [
@@ -209,7 +230,7 @@ if (
 if (VARIANT.active.section === "environments") {
   queryClient.setQueryData(
     hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "environment.status", {}),
-    environmentStatusFixture({}),
+    FIXTURE_ENVIRONMENT_STATUS,
   );
 }
 if (
@@ -260,7 +281,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     requestId: () => `settings-modal-only-${String(++requestCounter)}`,
     handlers: {
       ...(VARIANT.active.section === "environments"
-        ? { "environment.status": () => environmentStatusFixture({}) }
+        ? { "environment.status": () => FIXTURE_ENVIRONMENT_STATUS }
         : {}),
       "host.status": () => ({
         ready: true,

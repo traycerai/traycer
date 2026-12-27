@@ -19,6 +19,7 @@ import {
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
@@ -198,11 +199,12 @@ function useArtifactTabPin(
   const active = useArtifactIndexSession();
   const display = useArtifactIndexDisplaySession();
   const view = useArtifactPinOn(display, id, "row");
+  const answered = usePinAnswerConfirmed(active, id);
   const confirmed =
     id !== null &&
     active !== null &&
     active === display &&
-    (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(id));
+    (projectionHasArtifactRecords(null) || answered);
   const pin = useDrawnTabPin(
     display,
     instanceId,

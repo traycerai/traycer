@@ -5196,7 +5196,8 @@ function needsFreshChatAccess(state: ChatSessionState): boolean {
   return (
     state.snapshotLoaded &&
     (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
-      state.fatalClose?.code === "UNAUTHORIZED")
+      state.fatalClose?.code === "UNAUTHORIZED" ||
+      state.fatalClose?.code === "EPIC_ACCESS_DENIED")
   );
 }
 
@@ -8426,6 +8427,55 @@ function buildChatSessionStore(
       }
     };
 
+    const replayAcceptedRestores = (
+      actions: readonly AcceptedChatAction[],
+    ): void => {
+      // The retransmit itself, after the records are re-stamped. The same
+      // frame the action first went out as - same client action id, so the
+      // host's journal recognises the command - through the client's raw send
+      // rather than `sendAction`: this is not a new pending action, and the
+      // accepted ack it earns is a no-op on a record that already exists.
+      if (actions.length > 0 && streamClient !== null) {
+        for (const action of actions) {
+          if (action.checkpointId === null || action.revertArtifacts === null) {
+            continue;
+          }
+          streamClient.sendAction({
+            kind: "restoreCheckpoint",
+            hasBinaryPayload: false,
+            epicId: options.epicId,
+            chatId: options.chatId,
+            clientActionId: action.clientActionId,
+            checkpointId: action.checkpointId,
+            revertArtifacts: action.revertArtifacts,
+          });
+        }
+      }
+    };
+
+    // An updating snapshot can be followed by a grant alone. Read the live
+    // ledger so a completion that arrived during the wait wins.
+    const resumeRestoresOnGrant = (): void => {
+      if (!returningComputer || !canSendAction(get)) return;
+      const state = get();
+      if (state.transcriptBaselineEpoch !== connectionEpoch) return;
+      returningComputer = false;
+      const actions = retransmittableRestoreActions(
+        state.acceptedActions,
+        connectionEpoch,
+        true,
+      );
+      if (actions.length === 0) return;
+      set({
+        acceptedActions: withRetransmittedRestoreActions(
+          state.acceptedActions,
+          actions,
+          connectionEpoch,
+        ),
+      });
+      replayAcceptedRestores(actions);
+    };
+
     /**
      * The authoritative-snapshot fold, shared by BOTH lines.
      *
@@ -9008,28 +9058,7 @@ function buildChatSessionStore(
       settleLostSends(lostSends);
       sendSpokenWhileAway();
       returnReconciledQueueEdits(queueEditSettlement.settlements);
-      // The retransmit itself, after the records are re-stamped. The same
-      // frame the action first went out as - same client action id, so the
-      // host's journal recognises the command - through the client's raw send
-      // rather than `sendAction`: this is not a new pending action, and the
-      // accepted ack it earns is a no-op on a record that already exists.
-      // The client is non-null here: a snapshot only arrives through it.
-      if (retransmitRestoreActions.length > 0 && streamClient !== null) {
-        for (const action of retransmitRestoreActions) {
-          if (action.checkpointId === null || action.revertArtifacts === null) {
-            continue;
-          }
-          streamClient.sendAction({
-            kind: "restoreCheckpoint",
-            hasBinaryPayload: false,
-            epicId: options.epicId,
-            chatId: options.chatId,
-            clientActionId: action.clientActionId,
-            checkpointId: action.checkpointId,
-            revertArtifacts: action.revertArtifacts,
-          });
-        }
-      }
+      replayAcceptedRestores(retransmitRestoreActions);
       // A prompt handed back to the composer takes its staged worktree with
       // it, or the resubmit silently runs against the chat's previous
       // binding.
@@ -16077,6 +16106,7 @@ function buildChatSessionStore(
               current.subscriberMayAct,
             ),
           });
+          resumeRestoresOnGrant();
           return;
         }
         set({ personWrite: nextPersonWrite });
@@ -16106,6 +16136,7 @@ function buildChatSessionStore(
             state.subscriberMayAct,
           ),
         }));
+        resumeRestoresOnGrant();
         setTriggerAccess(triggerGrant(get()));
         waitingTriggers.refresh();
       },
