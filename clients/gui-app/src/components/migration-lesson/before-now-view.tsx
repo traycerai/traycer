@@ -1,4 +1,11 @@
-import { Fragment, useId, useRef, type ReactNode, type RefObject } from "react";
+import {
+  Fragment,
+  useId,
+  useRef,
+  type ComponentType,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
@@ -53,7 +60,10 @@ export interface PhoneRow {
   readonly opens: RefObject<(() => void) | null>;
 }
 
-type NowRowEnd = (chat: BeforeNowChat, phone: PhoneRow | null) => ReactNode;
+type NowRowEnd = ComponentType<{
+  readonly chatId: string;
+  readonly phone: PhoneRow | null;
+}>;
 
 /** Which side a phone shows, where there is room for one. */
 export interface ShownSide {
@@ -555,6 +565,7 @@ function ChatRow(props: {
   const descriptionId = useId();
   const opens = useRef<(() => void) | null>(null);
   const lit = list.lit?.chatId === chat.id;
+  const RowEnd = side === "now" ? list.nowRowEnd : null;
   const phone: PhoneRow | null = list.isPhone
     ? {
         // After the small mark and its gap: only such a chat says something.
@@ -609,7 +620,7 @@ function ChatRow(props: {
           </span>
         )}
       </button>
-      {side === "now" ? list.nowRowEnd?.(chat, phone) : null}
+      {RowEnd === null ? null : <RowEnd chatId={chat.id} phone={phone} />}
     </div>
   );
 }

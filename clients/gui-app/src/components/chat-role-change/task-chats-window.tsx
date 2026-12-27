@@ -21,7 +21,6 @@ import {
 import {
   ArchivedLine,
   NowView,
-  type PhoneRow,
 } from "@/components/migration-lesson/before-now-view";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import { NotKnownChatLine } from "@/components/migration-lesson/not-known-chat-line";
@@ -216,7 +215,7 @@ function Content(props: {
         count={areWhole ? nowCounts(pairs) : null}
         slot={<RoleChangeLine epicId={epicId} />}
         notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
+        nowRowEnd={ChatChangeRowEnd}
       >
         {wanted === "" && areWhole && archived > 0 ? (
           <ArchivedLine count={archived} />
@@ -241,8 +240,4 @@ function Content(props: {
 
 function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
-}
-
-function nowRowEnd(chat: BeforeNowChat, phone: PhoneRow | null): ReactNode {
-  return <ChatChangeRowEnd chatId={chat.id} phone={phone} />;
 }

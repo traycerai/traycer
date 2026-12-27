@@ -11,7 +11,6 @@ import {
 import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import {
   BeforeNowView,
-  type PhoneRow,
   type ShownSide,
 } from "@/components/migration-lesson/before-now-view";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
@@ -68,7 +67,7 @@ export function MigrationLessonContent(props: {
         showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
+        nowRowEnd={ChatChangeRowEnd}
       />
       <LessonBottomLine
         boxLabel="Don't show for other migrated tasks"
@@ -88,8 +87,4 @@ export function MigrationLessonContent(props: {
 
 function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
-}
-
-function nowRowEnd(chat: BeforeNowChat, phone: PhoneRow | null): ReactNode {
-  return <ChatChangeRowEnd chatId={chat.id} phone={phone} />;
 }
