@@ -1,11 +1,17 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   closeBotSettings,
   openBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   asBot,
   asWorkerOf,
@@ -18,6 +24,20 @@ import {
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
+import { RoleChangeQuestions } from "@/components/chat-role-change/role-change-questions";
+import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  roleChangeKey,
+  useRoleChangeStore,
+} from "@/lib/chat-role-change/role-change-store";
+
+beforeEach(() => {
+  useBotSettingsDialogStore.setState(
+    useBotSettingsDialogStore.getInitialState(),
+    true,
+  );
+});
 
 function changeBot(
   rig: RoleChangeRig,
@@ -43,6 +63,27 @@ interface ConnectedCase {
   readonly button: string;
   readonly tab: string;
   readonly botOwnerKey: string | undefined;
+  readonly ownerUserId: string;
+}
+
+function setChatOwner(
+  rig: RoleChangeRig,
+  chatId: string,
+  userId: string | null,
+): void {
+  const store = getOpenEpicRegistry().peek(rig.epicId)?.store;
+  if (store === undefined) throw new Error("task store is not open");
+  act(() =>
+    store.setState(({ chats }) => {
+      const chat = chats.byId[chatId];
+      return {
+        chats: {
+          ...chats,
+          byId: { ...chats.byId, [chatId]: { ...chat, userId } },
+        },
+      };
+    }),
+  );
 }
 
 describe("questions before a role change", () => {
@@ -108,9 +149,7 @@ describe("questions before a role change", () => {
       asBot(thread),
       asBot(archivedThread),
     ]);
-    rig.host.respondNext(
-      changedAnswer(["parent"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["parent"], { statuses: undefined }));
     await started;
     await waitFor(() =>
       expect(
@@ -154,58 +193,6 @@ describe("questions before a role change", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await started;
     expect(rig.host.changeRequests).toHaveLength(0);
-  });
-
-  it("asks once for several bots and uses plural wording", async () => {
-    const rig = await openRoleChangeWindow([
-      roleChangeChat("target", { createdAt: 1, chatKind: "bot" }),
-      roleChangeChat("first", { createdAt: 2, chatKind: "bot" }),
-      roleChangeChat("second", { createdAt: 3, chatKind: "bot" }),
-    ]);
-    const started = changeBot(rig, ["first", "second"], {
-      kind: "agent",
-      botChatId: "target",
-    });
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewChange(rig.epicId, ["first", "second"], {
-        workers: 1,
-        threadsToBots: 0,
-        archivedThreadsToBots: 0,
-      }),
-    );
-    expect(
-      await screen.findByRole("heading", { name: "Make 2 bots workers?" }),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("dialog", { name: "Make 2 bots workers?" }).textContent,
-    ).toContain(
-      "You will write to target instead. Their 2 workers come with them.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Make workers" }));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    expect(rig.host.changeRequests[0]).toMatchObject({
-      kind: "change",
-      chatIds: ["first", "second"],
-    });
-    rig.host.setListChats([
-      roleChangeChat("target", { createdAt: 1, chatKind: "bot" }),
-      asWorkerOf(
-        roleChangeChat("first", { createdAt: 2, chatKind: "bot" }),
-        "target",
-      ),
-      asWorkerOf(
-        roleChangeChat("second", { createdAt: 3, chatKind: "bot" }),
-        "target",
-      ),
-    ]);
-    rig.host.respondNext(
-      changedAnswer(["first", "second"], {
-        statuses: undefined,
-        undo: undefined,
-      }),
-    );
-    await started;
   });
 
   it.each(["Cancel", "Escape"] as const)(
@@ -271,9 +258,7 @@ describe("questions before a role change", () => {
         "target",
       ),
     ]);
-    rig.host.respondNext(
-      changedAnswer(["source"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
     await started;
     expect(
       screen.queryByRole("heading", { name: "Make “source” a worker?" }),
@@ -312,9 +297,7 @@ describe("questions before a role change", () => {
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(screen.queryByRole("button", { name: "Make worker" })).toBeNull();
     rig.host.setListChats([target, asBot(source), asWorkerOf(child, "source")]);
-    rig.host.respondNext(
-      changedAnswer(["source"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
     await started;
     expect(rig.host.asked).toHaveLength(1);
   });
@@ -407,9 +390,7 @@ describe("questions before a role change", () => {
       asBot(thread),
       asBot(archivedThread),
     ]);
-    rig.host.respondNext(
-      changedAnswer(["source"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
     await started;
   });
 
@@ -456,9 +437,7 @@ describe("questions before a role change", () => {
     expect(screen.queryByRole("button", { name: "Make worker" })).toBeNull();
     expect(rig.host.asked).toHaveLength(2);
     rig.host.setListChats([target, asWorkerOf(source, "target")]);
-    rig.host.respondNext(
-      changedAnswer(["source"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
     await started;
   });
 
@@ -526,6 +505,7 @@ describe("questions before a role change", () => {
       button: "Open Channels",
       tab: "channels",
       botOwnerKey: undefined,
+      ownerUserId: ROLE_CHANGE_VIEWER,
     },
     {
       label: "Slack and GitHub channels",
@@ -539,6 +519,7 @@ describe("questions before a role change", () => {
       button: "Open Channels",
       tab: "channels",
       botOwnerKey: undefined,
+      ownerUserId: ROLE_CHANGE_VIEWER,
     },
     {
       label: "a trigger",
@@ -549,6 +530,7 @@ describe("questions before a role change", () => {
       button: "Open Triggers",
       tab: "triggers",
       botOwnerKey: ROLE_CHANGE_VIEWER,
+      ownerUserId: ROLE_CHANGE_VIEWER,
     },
     {
       label: "a channel and a trigger",
@@ -562,15 +544,26 @@ describe("questions before a role change", () => {
       button: "Open Channels",
       tab: "channels",
       botOwnerKey: undefined,
+      ownerUserId: ROLE_CHANGE_VIEWER,
+    },
+    {
+      label: "a trigger owned by the team",
+      connections: [{ provider: "github", kind: "trigger" }],
+      title: "“source” has a trigger.",
+      description:
+        "Only a bot can have a trigger. Remove it first. Then you can change it.",
+      button: "Open Triggers",
+      tab: "triggers",
+      botOwnerKey: "team-owner",
+      ownerUserId: "team-owner",
     },
   ])("shows the connected bot action for $label", async (row) => {
-    useBotSettingsDialogStore.setState({
-      target: null,
-      pendingUsage: null,
-      waiting: null,
-    });
     const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
-    const source = roleChangeChat("source", { createdAt: 2, chatKind: "bot" });
+    const source = roleChangeChat("source", {
+      createdAt: 2,
+      chatKind: "bot",
+      ownerUserId: row.ownerUserId,
+    });
     const rig = await openRoleChangeWindow([target, source]);
     const started = changeBot(rig, ["source"], {
       kind: "agent",
@@ -608,111 +601,6 @@ describe("questions before a role change", () => {
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
-  it("names the connected bot and keeps another bot's busy refusal", async () => {
-    useBotSettingsDialogStore.setState({
-      target: null,
-      pendingUsage: null,
-      waiting: null,
-    });
-    const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
-    const busy = roleChangeChat("busy", { createdAt: 2, chatKind: "bot" });
-    const connected = roleChangeChat("connected", {
-      createdAt: 3,
-      chatKind: "bot",
-    });
-    const rig = await openRoleChangeWindow([target, busy, connected]);
-    const started = changeBot(rig, ["busy", "connected"], {
-      kind: "agent",
-      botChatId: "target",
-    });
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    const connections = [{ provider: "github", kind: "channel" as const }];
-    rig.host.respondNext({
-      kind: "change",
-      epicId: rig.epicId,
-      mark: null,
-      maxChats: 200,
-      stopped: { reason: "connected", connections },
-      chats: [
-        {
-          chatId: "busy",
-          status: "refused",
-          reason: "busy",
-          connections: [],
-        },
-        {
-          chatId: "connected",
-          status: "refused",
-          reason: "connected",
-          connections,
-        },
-      ],
-    });
-    expect(
-      await screen.findByRole("heading", {
-        name: "“connected” is connected to GitHub.",
-      }),
-    ).not.toBeNull();
-    expect(
-      await screen.findByText("Couldn't change: it is busy"),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open Channels" }));
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      taskId: rig.epicId,
-      botChatId: "connected",
-      initialTab: "channels",
-    });
-    await started;
-  });
-
-  it("asks about only the bot that can change and has workers along", async () => {
-    const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
-    const busy = roleChangeChat("busy", { createdAt: 2, chatKind: "bot" });
-    const available = roleChangeChat("available", {
-      createdAt: 3,
-      chatKind: "bot",
-    });
-    const rig = await openRoleChangeWindow([target, busy, available]);
-    const started = changeBot(rig, ["busy", "available"], {
-      kind: "agent",
-      botChatId: "target",
-    });
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext({
-      kind: "change",
-      epicId: rig.epicId,
-      mark: "role-change-mark",
-      maxChats: 200,
-      stopped: null,
-      chats: [
-        {
-          chatId: "busy",
-          status: "refused",
-          reason: "busy",
-          connections: [],
-        },
-        {
-          chatId: "available",
-          status: "can-change",
-          workers: 1,
-          threadsToBots: 0,
-          archivedThreadsToBots: 0,
-          threadsMovedUp: 0,
-        },
-      ],
-    });
-    expect(
-      await screen.findByRole("heading", {
-        name: "Make “available” a worker?",
-      }),
-    ).not.toBeNull();
-    expect(
-      screen.queryByRole("heading", { name: "Make 2 bots workers?" }),
-    ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await started;
-  });
-
   it.each([
     {
       kind: "channel" as const,
@@ -727,11 +615,6 @@ describe("questions before a role change", () => {
   ])(
     "leaves the question and other settings alone while $kind settings are held",
     async ({ kind, button, tab }) => {
-      useBotSettingsDialogStore.setState({
-        target: null,
-        pendingUsage: null,
-        waiting: null,
-      });
       const target = roleChangeChat("target", {
         createdAt: 1,
         chatKind: "bot",
@@ -792,11 +675,6 @@ describe("questions before a role change", () => {
   );
 
   it("opens Channels for a pending Telegram setup, then lets the worker change", async () => {
-    useBotSettingsDialogStore.setState({
-      target: null,
-      pendingUsage: null,
-      waiting: null,
-    });
     const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
     const source = roleChangeChat("source", { createdAt: 2, chatKind: "bot" });
     const rig = await openRoleChangeWindow([target, source]);
@@ -834,14 +712,47 @@ describe("questions before a role change", () => {
 
     act(() => closeBotSettings());
     rig.host.respondNext(previewChange(rig.epicId, ["source"], undefined));
-    rig.host.respondNext(
-      changedAnswer(["source"], { statuses: undefined, undo: undefined }),
-    );
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
     rig.host.setListChats([target, asWorkerOf(source, "target")]);
     fireEvent.click(screen.getByRole("button", { name: "Change to… source" }));
     fireEvent.click(screen.getByRole("option", { name: "target" }));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(await findSentence("source works for target now")).not.toBeNull();
+  });
+
+  it("cancels a pending Telegram question and leaves the row free", async () => {
+    const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
+    const source = roleChangeChat("source", { createdAt: 2, chatKind: "bot" });
+    const rig = await openRoleChangeWindow([target, source]);
+    const started = changeBot(rig, ["source"], {
+      kind: "agent",
+      botChatId: "target",
+    });
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    const connections = [{ provider: "telegram", kind: "channel" as const }];
+    rig.host.respondNext({
+      kind: "change",
+      epicId: rig.epicId,
+      mark: null,
+      maxChats: 200,
+      stopped: { reason: "connected", connections },
+      chats: [
+        {
+          chatId: "source",
+          status: "refused",
+          reason: "connected",
+          connections,
+        },
+      ],
+    });
+    await screen.findByRole("heading", {
+      name: "“source” is connected to Telegram.",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await started;
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    expect(rig.host.changeRequests).toHaveLength(0);
+    await screen.findByRole("button", { name: "Change to… source" });
   });
 
   it("handles a connected refusal in the change answer", async () => {
@@ -879,6 +790,234 @@ describe("questions before a role change", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await started;
     expect(rig.host.changeRequests).toHaveLength(1);
+  });
+
+  it.each(["preview", "change"] as const)(
+    "drops a connected refusal from the old connection during the %s list read",
+    async (phase) => {
+      const target = roleChangeChat("target", {
+        createdAt: 1,
+        chatKind: "bot",
+      });
+      const source = roleChangeChat("source", {
+        createdAt: 2,
+        chatKind: "bot",
+      });
+      const rig = await openRoleChangeWindow([target, source]);
+      const started = changeBot(rig, ["source"], {
+        kind: "agent",
+        botChatId: "target",
+      });
+      await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+      if (phase === "change") {
+        rig.host.respondNext(previewChange(rig.epicId, ["source"], undefined));
+        await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+      }
+      const beforeList = rig.host.listRequests;
+      rig.host.holdNextList();
+      const connections = [{ provider: "github", kind: "channel" as const }];
+      if (phase === "preview") {
+        rig.host.respondNext({
+          kind: "change",
+          epicId: rig.epicId,
+          mark: null,
+          maxChats: 200,
+          stopped: { reason: "connected", connections },
+          chats: [
+            {
+              chatId: "source",
+              status: "refused",
+              reason: "connected",
+              connections,
+            },
+          ],
+        });
+      } else {
+        rig.host.respondNext({
+          results: [
+            {
+              chatId: "source",
+              status: "refused",
+              reason: "connected",
+              connections,
+            },
+          ],
+          stopped: { reason: "connected", connections },
+          undo: null,
+        });
+      }
+      await waitFor(() =>
+        expect(rig.host.listRequests).toBeGreaterThan(beforeList),
+      );
+      rig.reconnect(ROLE_CHANGE_HOST_ID);
+      rig.host.releaseList([target, source]);
+      expect(await screen.findByText(/^Couldn't change/)).not.toBeNull();
+      expect(
+        screen.queryByRole("heading", {
+          name: "“source” is connected to GitHub.",
+        }),
+      ).toBeNull();
+      await started;
+      expect(rig.host.changeRequests).toHaveLength(phase === "change" ? 1 : 0);
+    },
+  );
+
+  it("disables Open Triggers until the list names the bot owner", async () => {
+    const target = roleChangeChat("target", { createdAt: 1, chatKind: "bot" });
+    const source = roleChangeChat("source", { createdAt: 2, chatKind: "bot" });
+    const rig = await openRoleChangeWindow([target, source]);
+    setChatOwner(rig, "source", null);
+    const started = changeBot(rig, ["source"], {
+      kind: "agent",
+      botChatId: "target",
+    });
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    const connections = [{ provider: "github", kind: "trigger" as const }];
+    rig.host.respondNext({
+      kind: "change",
+      epicId: rig.epicId,
+      mark: null,
+      maxChats: 200,
+      stopped: { reason: "connected", connections },
+      chats: [
+        {
+          chatId: "source",
+          status: "refused",
+          reason: "connected",
+          connections,
+        },
+      ],
+    });
+    await screen.findByRole("heading", { name: "“source” has a trigger." });
+    expect(
+      screen
+        .getByRole("button", { name: "Open Triggers" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    rig.host.setListChats([
+      target,
+      roleChangeChat("source", {
+        createdAt: 2,
+        chatKind: "bot",
+        ownerUserId: "team-owner",
+        revision: source.revision + 1,
+      }),
+    ]);
+    invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID);
+    await waitFor(() =>
+      expect(rig.chatRecord("source")?.userId).toBe("team-owner"),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Open Triggers" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Triggers" }));
+    expect(useBotSettingsDialogStore.getState().target?.botOwnerKey).toBe(
+      "team-owner",
+    );
+    await started;
+  });
+
+  it("keeps a question answerable while one of two holders remains", async () => {
+    const rig = await openRoleChangeWindow([
+      roleChangeChat("target", { createdAt: 1, chatKind: "bot" }),
+      roleChangeChat("source", { createdAt: 2, chatKind: "bot" }),
+      roleChangeChat("worker", {
+        createdAt: 3,
+        chatKind: "agent",
+        parentChatId: "source",
+        parentKind: "chat",
+      }),
+    ]);
+    const extra = render(<RoleChangeQuestions epicId={rig.epicId} />, {
+      wrapper: rig.wrapper,
+    });
+    const started = changeBot(rig, ["source"], {
+      kind: "agent",
+      botChatId: "target",
+    });
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(
+      previewChange(rig.epicId, ["source"], {
+        workers: 1,
+        threadsToBots: 0,
+        archivedThreadsToBots: 0,
+      }),
+    );
+    await screen.findByRole("button", { name: "Make worker" });
+    extra.unmount();
+    expect(screen.getByRole("button", { name: "Make worker" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Make worker" }));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([
+      roleChangeChat("target", { createdAt: 1, chatKind: "bot" }),
+      asWorkerOf(
+        roleChangeChat("source", { createdAt: 2, chatKind: "bot" }),
+        "target",
+      ),
+      asWorkerOf(
+        roleChangeChat("worker", {
+          createdAt: 3,
+          chatKind: "agent",
+          parentChatId: "source",
+          parentKind: "chat",
+        }),
+        "target",
+      ),
+    ]);
+    rig.host.respondNext(changedAnswer(["source"], { statuses: undefined }));
+    await started;
+  });
+
+  it("answers an open question with no when its last holder goes", async () => {
+    const rig = await openRoleChangeWindow([
+      roleChangeChat("target", { createdAt: 1, chatKind: "bot" }),
+      roleChangeChat("source", { createdAt: 2, chatKind: "bot" }),
+      roleChangeChat("worker", {
+        createdAt: 3,
+        chatKind: "agent",
+        parentChatId: "source",
+        parentKind: "chat",
+      }),
+    ]);
+    const extra = render(<RoleChangeQuestions epicId={rig.epicId} />, {
+      wrapper: rig.wrapper,
+    });
+    const started = changeBot(rig, ["source"], {
+      kind: "agent",
+      botChatId: "target",
+    });
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(
+      previewChange(rig.epicId, ["source"], {
+        workers: 1,
+        threadsToBots: 0,
+        archivedThreadsToBots: 0,
+      }),
+    );
+    await screen.findByRole("button", { name: "Make worker" });
+    fireEvent.click(screen.getByText("Continue"));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: "What changed in this task" }),
+      ).toBeNull(),
+    );
+    extra.unmount();
+    await started;
+    expect(rig.host.changeRequests).toHaveLength(0);
+    expect(
+      useRoleChangeStore
+        .getState()
+        .questions.some(({ epicId }) => epicId === rig.epicId),
+    ).toBe(false);
+    expect(
+      useRoleChangeStore
+        .getState()
+        .changes.has(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId, "source")),
+    ).toBe(false);
   });
 
   it("closes an open question when a new connection drops its supported change", async () => {

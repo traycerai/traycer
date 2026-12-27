@@ -26,6 +26,8 @@ import {
 import {
   markMayHaveReachedHost,
   markRequestNotSent,
+  markTargetAnswer,
+  HostRpcError,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { unsupportedHostMethodError } from "@traycer-clients/shared/host-transport/unavailable-method-degrade";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -72,14 +74,8 @@ import {
   CHANGE_METHOD,
 } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeStore } from "@/lib/chat-role-change/role-change-store";
-import {
-  changeChatRole,
-  undoRoleChange,
-} from "@/lib/chat-role-change/change-chat-role";
-import type {
-  DoneChange,
-  RoleChange,
-} from "@/lib/chat-role-change/role-change-store";
+import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
+import type { RoleChange } from "@/lib/chat-role-change/role-change-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -134,10 +130,14 @@ export interface RoleChangeHostDouble {
   /** The most change requests that were without an answer at one time. */
   readonly mostChangesAtOnce: number;
   readonly listRequests: number;
+  readonly listeners: number;
+  readonly replaceStream: () => void;
+  readonly reconnectOldStream: () => void;
   readonly respondNext: (answer: RoleChangeHostAnswer) => void;
-  readonly failNext: (kind: "arrived" | "not-sent") => void;
+  readonly failNext: (kind: "arrived" | "not-sent" | "refused") => void;
   readonly setListChats: (chats: readonly ChatRecordSummaryV116[]) => void;
   readonly holdNextList: () => void;
+  readonly failNextList: () => void;
   readonly releaseList: (chats: readonly ChatRecordSummaryV116[]) => void;
   readonly setSupported: (
     epicId: string,
@@ -166,7 +166,6 @@ export interface RoleChangeRig {
   readonly reconnect: (hostId: string) => void;
   readonly startChange: (change: RoleChange) => Promise<void>;
   readonly officeStartChange: (change: RoleChange) => Promise<void>;
-  readonly startUndo: (done: DoneChange) => Promise<void>;
   /** Another program answers on the computer now, with these methods of the two. */
   readonly serveOnly: (
     methods: ReadonlyArray<
@@ -256,7 +255,7 @@ class ComputerRoutingMessenger implements IHostMessenger<HostRpcRegistry> {
 
 interface QueuedAnswer {
   readonly answer: RoleChangeHostAnswer | null;
-  readonly failure: "arrived" | "not-sent" | null;
+  readonly failure: "arrived" | "not-sent" | "refused" | null;
 }
 
 const openRigs = new Set<RoleChangeRig>();
@@ -348,6 +347,21 @@ export async function makeRoleChangeRig(
     else markRequestNotSent(error);
     return error;
   }
+  function throwFailure(
+    kind: "arrived" | "not-sent" | "refused",
+    method: string,
+  ): never {
+    if (kind !== "refused") throw transportFailure(kind, method);
+    const error = new HostRpcError({
+      code: "FORBIDDEN",
+      message: "computer refused the change",
+      requestId: "role-change-refused",
+      method,
+      fatalDetails: null,
+    });
+    markTargetAnswer(error);
+    throw error;
+  }
   function answerList(
     chats: readonly ChatRecordSummaryV116[],
     params: RequestOfMethod<HostRpcRegistry, "epic.listChatRecords"> | null,
@@ -400,18 +414,6 @@ export async function makeRoleChangeRig(
   for (const hostId of [ROLE_CHANGE_HOST_ID, ROLE_CHANGE_OFFICE_HOST_ID]) {
     const listeners = new Set<(kind: "reconnect") => void>();
     availabilityListeners.set(hostId, listeners);
-    availabilityBindings.set(hostId, {
-      client: {
-        subscribeAvailabilityRecovered: (
-          listener: (kind: "reconnect") => void,
-        ) => {
-          listeners.add(listener);
-          return () => listeners.delete(listener);
-        },
-      },
-      pin: () => undefined,
-      unpin: () => undefined,
-    });
   }
   globalThis.__roleChangeAvailability = availabilityBindings;
   function makeComputer(
@@ -434,7 +436,24 @@ export async function makeRoleChangeRig(
     let changesNow = 0;
     let mostChangesAtOnce = 0;
     let supportedMayAnswer: Promise<undefined> = Promise.resolve(undefined);
+    let streamListeners = new Set<(kind: "reconnect") => void>();
+    let previousStreamListeners: Set<(kind: "reconnect") => void> | null = null;
+    const makeStreamBinding = (
+      listeners: Set<(kind: "reconnect") => void>,
+    ) => ({
+      client: {
+        subscribeAvailabilityRecovered: (
+          listener: (kind: "reconnect") => void,
+        ) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+      pin: () => undefined,
+      unpin: () => undefined,
+    });
     let holdList = false;
+    let failList = false;
     let listWaiter:
       | ((answer: readonly ChatRecordSummaryV116[]) => void)
       | null = null;
@@ -467,10 +486,7 @@ export async function makeRoleChangeRig(
           }
           const answer = await takeAnswer();
           if (answer.failure !== null)
-            throw transportFailure(
-              answer.failure,
-              "epic.previewChatRoleChange",
-            );
+            throwFailure(answer.failure, "epic.previewChatRoleChange");
           if (answer.answer === null)
             throw new Error("host answer unavailable");
           return previewChatRoleChangeResponseSchema.parse(answer.answer);
@@ -484,7 +500,7 @@ export async function makeRoleChangeRig(
             changesNow -= 1;
           });
           if (answer.failure !== null)
-            throw transportFailure(answer.failure, "epic.changeChatRole");
+            throwFailure(answer.failure, "epic.changeChatRole");
           if (answer.answer === null)
             throw new Error("host answer unavailable");
           return changeChatRoleResponseSchema.parse(answer.answer);
@@ -493,6 +509,10 @@ export async function makeRoleChangeRig(
         "epic.listChatRecords": (params) => {
           listRequests += 1;
           requests.push({ method: "epic.listChatRecords", params });
+          if (failList) {
+            failList = false;
+            throw transportFailure("arrived", "epic.listChatRecords");
+          }
           if (holdList) {
             holdList = false;
             heldListParams = params;
@@ -506,6 +526,9 @@ export async function makeRoleChangeRig(
       },
     });
     const entry = { ...mockLocalHostEntry, hostId, label };
+    streamListeners = availabilityListeners.get(hostId) ?? new Set();
+    availabilityListeners.set(hostId, streamListeners);
+    availabilityBindings.set(hostId, makeStreamBinding(streamListeners));
     const double: RoleChangeHostDouble = {
       get requests() {
         return requests;
@@ -527,6 +550,19 @@ export async function makeRoleChangeRig(
       get listRequests() {
         return listRequests;
       },
+      get listeners() {
+        return streamListeners.size;
+      },
+      replaceStream: () => {
+        previousStreamListeners = streamListeners;
+        streamListeners = new Set();
+        availabilityListeners.set(hostId, streamListeners);
+        availabilityBindings.set(hostId, makeStreamBinding(streamListeners));
+      },
+      reconnectOldStream: () => {
+        for (const listener of previousStreamListeners ?? [])
+          listener("reconnect");
+      },
       respondNext: (answer) => {
         const waiter = waiters.shift();
         const next = { answer, failure: null } as const;
@@ -544,6 +580,9 @@ export async function makeRoleChangeRig(
       },
       holdNextList: () => {
         holdList = true;
+      },
+      failNextList: () => {
+        failList = true;
       },
       releaseList: (nextChats) => {
         if (listWaiter === null) throw new Error("no list answer is held");
@@ -732,15 +771,6 @@ export async function makeRoleChangeRig(
         queryClient,
         viewerHostId: ROLE_CHANGE_HOST_ID,
       }),
-    startUndo: (done) =>
-      undoRoleChange(epicId, done, {
-        client:
-          done.hostId === ROLE_CHANGE_OFFICE_HOST_ID
-            ? clientForHostId(ROLE_CHANGE_OFFICE_HOST_ID)
-            : client,
-        queryClient,
-        viewerHostId: ROLE_CHANGE_HOST_ID,
-      }),
     serveOnly: (methods) => {
       studio.double.serveOnly(methods);
     },
@@ -833,7 +863,6 @@ export function changedAnswer(
     readonly statuses:
       | readonly ("changed" | "already-there" | "not-known")[]
       | undefined;
-    readonly undo: ChangeChatRoleResponse["undo"] | undefined;
   },
 ): ChangeChatRoleResponse {
   return {
@@ -842,10 +871,7 @@ export function changedAnswer(
       status: options.statuses?.[index] ?? "changed",
     })),
     stopped: null,
-    undo:
-      options.undo === undefined
-        ? { undoId: "role-change-undo", until: Date.now() + 60_000 }
-        : options.undo,
+    undo: null,
   };
 }
 

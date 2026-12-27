@@ -128,73 +128,69 @@ export function useSupportedChanges(
  * versions.
  */
 interface Connection {
-  readonly client: HostStreamClientBinding["client"];
-  /** Aborted by the next connection, or when nobody hears of one any more. */
+  /** The stream that tells of the next one. */
+  client: HostStreamClientBinding["client"] | null;
+  /** Listens to that stream no more, and ends what was said. */
+  leaveStream: () => void;
+  /** Aborted by the next one, or when nobody hears of one any more. */
   current: AbortController;
   holders: number;
-  readonly renew: () => void;
-  readonly stop: () => void;
 }
 
 /** By computer. */
 const connections = new Map<string, Connection>();
 
-function hold(connection: Connection): () => void {
+/** The connection as a signal, `null` for a computer that nobody asks. */
+export function connectionTo(hostId: string): AbortSignal | null {
+  return connections.get(hostId)?.current.signal ?? null;
+}
+
+/** Hears of each new connection, also without the window, until it is called. */
+export function holdConnection(hostId: string): () => void {
+  const connection = connections.get(hostId);
+  if (connection === undefined) return () => undefined;
   connection.holders += 1;
   return () => {
     connection.holders -= 1;
-    if (connection.holders === 0) connection.stop();
+    if (connection.holders > 0) return;
+    connections.delete(hostId);
+    connection.leaveStream();
   };
 }
 
-/** Hears of each new connection to the computer, until the result is called. */
 function watchConnection(
   hostId: string,
   { client, pin, unpin }: HostStreamClientBinding,
   queryClient: QueryClient,
 ): () => void {
-  const known = connections.get(hostId);
-  if (known?.client === client) return hold(known);
-  known?.renew();
-  pin();
-  const connection: Connection = {
-    client,
+  const connection = connections.get(hostId) ?? {
+    client: null,
+    leaveStream: () => undefined,
     current: new AbortController(),
     holders: 0,
-    renew: () => {
-      connection.current.abort();
-      connection.current = new AbortController();
-      void queryClient.resetQueries({
-        queryKey: hostQueryKeys.methodScope(hostId, ASK_METHOD),
-      });
-    },
-    stop: () => {
-      stopListening();
-      connection.renew();
-      if (connections.get(hostId) === connection) connections.delete(hostId);
-      unpin();
-    },
   };
-  const stopListening = client.subscribeAvailabilityRecovered((kind) => {
-    if (kind === "reconnect") connection.renew();
-  });
   connections.set(hostId, connection);
-  return hold(connection);
-}
-
-/**
- * The connection the computer was asked on, as a signal that the next one
- * aborts. It is watched until `over`, also when the window has gone. `null`
- * for a computer that nobody asks, and once it is over.
- */
-export function holdConnection(
-  hostId: string,
-  over: AbortSignal,
-): AbortSignal | null {
-  const connection = connections.get(hostId);
-  if (connection === undefined || over.aborted) return null;
-  over.addEventListener("abort", hold(connection), { once: true });
-  return connection.current.signal;
+  const letGo = holdConnection(hostId);
+  if (connection.client === client) return letGo;
+  const renew = (): void => {
+    connection.current.abort();
+    connection.current = new AbortController();
+    void queryClient.resetQueries({
+      queryKey: hostQueryKeys.methodScope(hostId, ASK_METHOD),
+    });
+  };
+  connection.leaveStream();
+  pin();
+  const stopListening = client.subscribeAvailabilityRecovered((kind) => {
+    if (kind === "reconnect") renew();
+  });
+  connection.client = client;
+  connection.leaveStream = () => {
+    stopListening();
+    unpin();
+    renew();
+  };
+  return letGo;
 }
 
 /** Asks a computer what it can change in the task, once for each connection. */

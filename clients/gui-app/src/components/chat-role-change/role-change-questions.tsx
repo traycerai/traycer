@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   botWindowUp,
@@ -16,13 +17,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { takeRoleChangeQuestions } from "@/lib/chat-role-change/change-chat-role";
 import {
   useRoleChangeStore,
   type GoingAlong,
-  type RoleChange,
   type RoleChangeQuestion,
 } from "@/lib/chat-role-change/role-change-store";
 import { displayTitle } from "@/lib/display-title";
@@ -37,14 +37,13 @@ export function RoleChangeQuestions(props: {
   const { epicId } = props;
   useEffect(() => takeRoleChangeQuestions(epicId), [epicId]);
   const question = useRoleChangeStore(
-    ({ questions }) =>
-      questions.find(({ change }) => change.epicId === epicId) ?? null,
+    ({ questions }) => questions.find((each) => each.epicId === epicId) ?? null,
   );
   return question === null ? null : <Question question={question} />;
 }
 
 function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
-  const { change, about, answer } = props.question;
+  const { epicId, chatId, place, about, answer } = props.question;
   return (
     <Dialog
       open
@@ -55,15 +54,15 @@ function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
       <DialogContent>
         {about.kind === "goes-along" ? (
           <GoesAlong
-            place={change.place}
-            botIds={about.botIds}
+            chatId={chatId}
+            place={place}
             along={about.along}
             answer={answer}
           />
         ) : (
           <Connected
-            epicId={change.epicId}
-            chatId={about.chatId}
+            epicId={epicId}
+            chatId={chatId}
             connections={about.connections}
             answer={answer}
           />
@@ -80,32 +79,29 @@ function useBotName(chatId: string): string {
 }
 
 function GoesAlong(props: {
-  readonly place: RoleChange["place"];
-  readonly botIds: readonly string[];
+  readonly chatId: string;
+  readonly place: RoleChangeQuestion["place"];
   readonly along: GoingAlong;
   readonly answer: RoleChangeQuestion["answer"];
 }): ReactNode {
-  const { place, botIds, answer } = props;
-  const name = useBotName(botIds[0]);
+  const { place, answer } = props;
+  const name = useBotName(props.chatId);
   const newBotName = useBotName(place.kind === "bot" ? "" : place.botChatId);
-  const several = botIds.length > 1;
   return (
     <>
       <DialogHeader>
         <DialogTitle className="wrap-anywhere">
-          {several
-            ? `Make ${countOf(botIds.length, "bot")} workers?`
-            : `Make “${name}” a worker?`}
+          Make “{name}” a worker?
         </DialogTitle>
         <DialogDescription className="wrap-anywhere">
           {[
             `You will write to ${newBotName} instead.`,
-            ...alongSentences(props.along, several),
+            ...alongSentences(props.along),
           ].join(" ")}
         </DialogDescription>
       </DialogHeader>
       <Buttons
-        label={several ? "Make workers" : "Make worker"}
+        label="Make worker"
         disabled={false}
         onCancel={() => {
           answer(false);
@@ -118,17 +114,17 @@ function GoesAlong(props: {
   );
 }
 
-function alongSentences(
-  { workers, threadsToBots, archivedThreadsToBots }: GoingAlong,
-  several: boolean,
-): readonly string[] {
-  const [its, it] = several ? ["Their", "them"] : ["Its", "it"];
+function alongSentences({
+  workers,
+  threadsToBots,
+  archivedThreadsToBots,
+}: GoingAlong): readonly string[] {
   return [
     {
       n: workers,
       noun: "worker",
-      one: `comes with ${it}`,
-      more: `come with ${it}`,
+      one: "comes with it",
+      more: "come with it",
     },
     {
       n: threadsToBots,
@@ -143,7 +139,7 @@ function alongSentences(
       more: "become archived bots",
     },
   ].flatMap(({ n, noun, one, more }) =>
-    n === 0 ? [] : [`${its} ${countOf(n, noun)} ${n === 1 ? one : more}.`],
+    n === 0 ? [] : [`Its ${countOf(n, noun)} ${n === 1 ? one : more}.`],
   );
 }
 
@@ -158,8 +154,13 @@ function Connected(props: {
 }): ReactNode {
   const { epicId, chatId, answer } = props;
   const name = useBotName(chatId);
-  // Only the person's own bots can be changed.
-  const botOwnerKey = useCloudChatViewerId();
+  // On a team's computer the bot belongs to the team, not to the person.
+  const botKey = useEpicStore(
+    useShallow((state) => {
+      const chat = chatRow(state.chats.byId, chatId);
+      return chat === null ? null : connectorBotKeyOf(epicId, chat);
+    }),
+  );
   // Another bot's settings can hold what the person has typed.
   const settingsAreUp = useBotSettingsDialogStore(
     (state) => botWindowUp(state.target) !== null,
@@ -185,19 +186,14 @@ function Connected(props: {
       </DialogHeader>
       <Buttons
         label={inChannels ? "Open Channels" : "Open Triggers"}
-        disabled={settingsAreUp}
+        disabled={settingsAreUp || (!inChannels && botKey === null)}
         onCancel={() => {
           answer(false);
         }}
         onGoOn={(button) => {
           answer(false);
           if (inChannels) openBotTab(epicId, chatId, "channels");
-          else
-            openBotTriggers(
-              { taskId: epicId, botOwnerKey, botChatId: chatId },
-              button,
-              null,
-            );
+          else if (botKey !== null) openBotTriggers(botKey, button, null);
         }}
       />
     </>

@@ -165,9 +165,7 @@ function ChangeButton(
   };
   const name = displayTitle(chat.title, chatKind);
   const again =
-    refused?.refusal.of === "change" && canTryAgain(refused.refusal)
-      ? refused
-      : null;
+    refused !== null && canTryAgain(refused.refusal) ? refused : null;
   const place = again?.place ?? null;
   const tryAgain =
     place !== null && (isOff || offered.some((each) => each === place.kind)) ? (

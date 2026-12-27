@@ -8,6 +8,7 @@ import {
   ROLE_CHANGE_HOST_ID,
 } from "@/components/chat-role-change/__tests__/role-change-rig";
 import {
+  connectionTo,
   holdConnection,
   useAskSupportedChanges,
   useSupportedChanges,
@@ -164,17 +165,56 @@ describe("supported role changes", () => {
       wrapper: rig.wrapper,
     });
     await waitFor(() => expect(support.result.current).not.toBeNull());
-    const over = new AbortController();
-    const connection = holdConnection(ROLE_CHANGE_HOST_ID, over.signal);
+    const release = holdConnection(ROLE_CHANGE_HOST_ID);
+    const connection = connectionTo(ROLE_CHANGE_HOST_ID);
+    expect(connection?.aborted).toBe(false);
     support.unmount();
     expect(connection?.aborted).toBe(false);
-    over.abort();
+    release();
     expect(connection?.aborted).toBe(true);
+    expect(connectionTo(ROLE_CHANGE_HOST_ID)).toBeNull();
     const next = renderHook(() => useTaskSupport(rig.epicId), {
       wrapper: rig.wrapper,
     });
     await waitFor(() => expect(next.result.current).not.toBeNull());
-    expect(holdConnection(ROLE_CHANGE_HOST_ID, over.signal)).toBeNull();
+    expect(connectionTo(ROLE_CHANGE_HOST_ID)?.aborted).toBe(false);
+  });
+
+  it("leaves the replaced stream and ignores its late reconnect", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    const replacement = {
+      kind: "supported" as const,
+      changes: [{ from: "bot" as const, to: "agent" as const }],
+      undo: false,
+    };
+    rig.host.setSupported(rig.epicId, replacement);
+    const support = renderHook(() => useTaskSupport(rig.epicId), {
+      wrapper: rig.wrapper,
+    });
+    await waitFor(() => expect(support.result.current).toEqual(replacement));
+    const oldConnection = connectionTo(ROLE_CHANGE_HOST_ID);
+    const release = holdConnection(ROLE_CHANGE_HOST_ID);
+    expect(rig.host.listeners).toBe(1);
+
+    rig.host.replaceStream();
+    support.rerender();
+    await waitFor(() => expect(rig.host.listeners).toBe(1));
+    await waitFor(() => expect(oldConnection?.aborted).toBe(true));
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+      ).toHaveLength(2),
+    );
+    await waitFor(() => expect(support.result.current).toEqual(replacement));
+    rig.host.reconnectOldStream();
+    await waitFor(() => expect(rig.host.listeners).toBe(1));
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
+    ).toHaveLength(2);
+    expect(support.result.current).toEqual(replacement);
+    support.unmount();
+    release();
+    expect(connectionTo(ROLE_CHANGE_HOST_ID)).toBeNull();
   });
 
   it("does not ask when the computer is off", async () => {

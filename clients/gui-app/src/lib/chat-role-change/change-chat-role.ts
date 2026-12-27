@@ -2,16 +2,18 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  CHAT_ROLE_CHANGE_MAX_CHATS,
   roleChangePreviewFor,
   roleChangeResultsFor,
   type ChangeChatRoleRequest,
   type ChangeChatRoleResponse,
   type ChatRoleChangeResult,
-  type ChatRolePlace,
   type PreviewChatRoleChangeRequest,
 } from "@traycer/protocol/host/epic/chat-role-change";
-import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
+import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
+  rowsAnswerForIds,
+  type ChatKind,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -19,17 +21,15 @@ import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
   COMPUTER_IS_OFF,
   isAtPlace,
-  pressHolding,
+  ONE_AT_A_TIME,
+  putChange,
   roleChangeKey,
   standingOf,
   useRoleChangeStore,
-  type ChangeOnItsWay,
   type DoneChange,
   type ForeseenChange,
   type GoingAlong,
-  type Refusal,
   type RefusalCause,
-  type RefusedChange,
   type RoleChange,
   type RoleChangeQuestion,
 } from "@/lib/chat-role-change/role-change-store";
@@ -37,10 +37,10 @@ import {
   ASK_METHOD,
   CHANGE_METHOD,
   computerIsOff,
+  connectionTo,
   holdConnection,
   readSupportedChanges,
   requiresAlso,
-  type SupportedChanges,
 } from "@/lib/chat-role-change/supported-changes";
 import { invalidateCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -53,7 +53,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 /** Between two tries of one request, and the longest wait for the lists. */
 const AGAIN_AFTER_MS = 5_000;
 /**
- * A row waits no longer for a list to show what was done: another device can
+ * A row waits no longer for the list to show what was done: another device can
  * have put the chat back before any list had it.
  */
 const SHOWN_WITHIN_MS = 60_000;
@@ -64,6 +64,8 @@ const LIST_IS_BEHIND: readonly string[] = [
   "changed-since-asked",
 ];
 
+const LIST_METHOD = "epic.listChatRecords";
+
 const NOTHING_ALONG: GoingAlong = {
   workers: 0,
   threadsToBots: 0,
@@ -72,7 +74,7 @@ const NOTHING_ALONG: GoingAlong = {
 
 /** What a press takes with it from where it is made. */
 export interface RoleChangeWay {
-  /** Reaches the computer of the chats, `null` when nothing does. */
+  /** Reaches the computer of the chat, `null` when nothing does. */
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly queryClient: QueryClient;
   /** The computer whose lists the task shows. */
@@ -84,45 +86,49 @@ type ChangeAsked = Extract<
   { readonly kind: "change" }
 >;
 
-/** How it ended for one chat. */
-interface End {
-  readonly status: Exclude<ChatRoleChangeResult["status"], "not-known">;
-  /** Why nothing was done, `null` when it is where it was to go. */
-  readonly cause: RefusalCause | null;
-  readonly knownAt: number;
-}
+/** Whose row a word is for, and where the chat was to go. */
+type RowOfChange = Pick<RoleChange, "epicId" | "hostId" | "place"> & {
+  readonly personId: string;
+  readonly chatId: string;
+};
 
 /** It outlives the window and the task, and ends with the person's session. */
-interface Press extends RoleChangeWay {
+interface Press extends RoleChangeWay, RowOfChange {
   readonly order: number;
-  readonly personId: string;
-  readonly epicId: string;
-  readonly hostId: string;
-  /** The chats it was made for. An Undo can end for more. */
-  readonly chatIds: readonly string[];
-  /** `null` for an Undo. */
-  readonly place: ChatRolePlace | null;
-  /** Where the chats of the task stood when its last request went out. */
-  stood: ReadonlyMap<string, string>;
-  /** By chat, `null` while the end is not known. A known one never changes. */
-  readonly ends: Map<string, End | null>;
-  /** What takes back all that it changed, once every end is known. */
-  undo: ChangeChatRoleResponse["undo"];
+  /** What the person saw the chat to be. */
+  readonly chatKind: ChatKind;
+  /** Where the chat stood when the last request went out, or at the press. */
+  stood: string | null;
   /** Aborted at its end, or when the person signs out: nothing follows. */
   readonly over: AbortSignal;
 }
 
-/** The tasks where somebody is there to answer. */
-const askingIn = new Set<string>();
+/** Why nothing was done, `null` when the chat is where it was to go. */
+interface End {
+  readonly cause: RefusalCause | null;
+  /** The connection that said it, `null` for the app's own word. */
+  readonly heardOn: AbortSignal | null;
+}
+
+/** By task, how many can put a question to the person. */
+const askingIn = new Map<string, number>();
 let presses = 0;
 
-/** Lets presses in the task ask the person, until the result is called. */
+/**
+ * Lets presses in the task ask the person, until the result is called. The last
+ * one to go answers the open questions with no.
+ */
 export function takeRoleChangeQuestions(epicId: string): () => void {
-  askingIn.add(epicId);
+  askingIn.set(epicId, (askingIn.get(epicId) ?? 0) + 1);
   return () => {
+    const left = (askingIn.get(epicId) ?? 0) - 1;
+    if (left > 0) {
+      askingIn.set(epicId, left);
+      return;
+    }
     askingIn.delete(epicId);
-    for (const { change, answer } of useRoleChangeStore.getState().questions)
-      if (change.epicId === epicId) answer(false);
+    for (const question of useRoleChangeStore.getState().questions)
+      if (question.epicId === epicId) question.answer(false);
   };
 }
 
@@ -138,122 +144,173 @@ export function refuseWhileOff(
   hostId: string,
   chat: ChatProjection,
 ): void {
-  putRefused(roleChangeKey(readCloudChatViewerId(), epicId, chat.id), {
+  putChange(roleChangeKey(readCloudChatViewerId(), epicId, chat.id), {
     kind: "refused",
-    refusal: { of: "change", hostId, reason: COMPUTER_IS_OFF, connections: [] },
+    refusal: { hostId, ...causeOf(COMPUTER_IS_OFF) },
     place: null,
     stood: standingOf(chat),
-  });
-}
-
-/** Asks what would happen, asks the person if need be, and changes the chats. */
-export async function changeChatRole(
-  change: RoleChange,
-  way: RoleChangeWay,
-): Promise<void> {
-  const { epicId, hostId, place } = change;
-  const kinds = new Map(change.chats.map(({ id, kind }) => [id, kind]));
-  const chatIds = [...kinds.keys()];
-  const made = { ...way, epicId, hostId, chatIds, place };
-  await withPress(made, null, async (press) => {
-    if (refusesSelection(press)) return;
-    let connection: AbortSignal | null = null;
-    let accepted = NOTHING_ALONG;
-    for (const mayAskAgain of [true, false]) {
-      if (connection === null || connection.aborted)
-        connection = askingOn(press, ({ changes }) =>
-          change.chats.every(({ kind }) =>
-            changes.some(({ from, to }) => from === kind && to === place.kind),
-          ),
-        );
-      const asked: ChangeAsked = { kind: "change", epicId, chatIds, place };
-      const foreseen =
-        connection === null ? null : await foresee(press, asked, connection);
-      if (connection === null || foreseen === null) {
-        refuseUnsent(press);
-        return;
-      }
-      const { mark } = foreseen;
-      if ((await endsUnsent(press, kinds, foreseen)) || mark === null) {
-        await sayConnected(press, change);
-        return;
-      }
-      const bots = foreseen.chats.flatMap((chat) =>
-        chat.status === "can-change" && kinds.get(chat.chatId) === "bot"
-          ? [chat]
-          : [],
-      );
-      const along = goingAlong(bots);
-      if (bringsMore(along, accepted)) {
-        const botIds = bots.map(({ chatId }) => chatId);
-        const about = { kind: "goes-along", botIds, along } as const;
-        if (!(await askPerson(press, change, about, connection))) return;
-        accepted = along;
-      }
-      const requestId = crypto.randomUUID();
-      const how = await settle(press, {
-        request: { ...asked, requestId, mark },
-        connection,
-        mayAskAgain,
-      });
-      if (how === "not-sent") refuseUnsent(press);
-      if (how === "shown") await sayConnected(press, change);
-      if (how !== "outdated") return;
-      for (const id of chatIds) press.ends.set(id, null);
-      changePress(press, { sentAt: null });
-    }
-  });
-}
-
-/** Takes back a change that is done. */
-export async function undoRoleChange(
-  epicId: string,
-  done: DoneChange,
-  way: RoleChangeWay,
-): Promise<void> {
-  const { hostId, undo } = done;
-  if (undo === null) return;
-  const { chatIds, undoId } = undo;
-  const made = { ...way, epicId, hostId, chatIds, place: null };
-  await withPress(made, undoId, async (press) => {
-    const say = (change: DoneChange | null): void => {
-      if (press.over.aborted) return;
-      putHeading(roleChangeKey(press.personId, epicId), press.order, change);
-    };
-    say({ ...done, undoRefused: null });
-    const connection = askingOn(press, (can) => can.undo);
-    const requestId = crypto.randomUUID();
-    const how =
-      connection === null
-        ? "not-sent"
-        : await settle(press, {
-            request: { kind: "undo", epicId, requestId, undoId },
-            connection,
-            mayAskAgain: false,
-          });
-    if (how === "not-sent") refuseUnsent(press);
-    const cause = [...press.ends.values()].find((end) => end?.cause)?.cause;
-    say(cause ? { ...done, undoRefused: refusalOf(press, cause) } : null);
+    isListLate: false,
   });
 }
 
 /**
- * The connection on which the computer said that it can do it. What it answers
- * there is good for that connection alone. `null` when there is none.
+ * Asks what would happen, asks the person if need be, and changes the chat.
+ * Does nothing while another press has the chat.
  */
-function askingOn(
+export async function changeChatRole(
+  change: RoleChange,
+  way: RoleChangeWay,
+): Promise<void> {
+  const { epicId, hostId, chats, place } = change;
+  const personId = readCloudChatViewerId();
+  const rows = chats
+    .map(({ id }) => ({ epicId, hostId, place, personId, chatId: id }))
+    .filter((row) => !isOnItsWay(row));
+  if (chats.length > 1)
+    for (const row of rows) refuse(row, causeOf(ONE_AT_A_TIME), false);
+  if (chats.length !== 1 || rows.length === 0) return;
+  const over = new AbortController();
+  const stopListening = useAuthStore.subscribe(() => {
+    if (readCloudChatViewerId() !== personId) over.abort();
+  });
+  const letConnectionGo = holdConnection(hostId);
+  presses += 1;
+  const press: Press = {
+    ...way,
+    ...rows[0],
+    order: presses,
+    chatKind: chats[0].kind,
+    stood: standingNow(rows[0]),
+    over: over.signal,
+  };
+  try {
+    const end = await follow(press);
+    if (end !== null) await showEnd(press, end);
+  } finally {
+    stopListening();
+    letConnectionGo();
+    over.abort();
+    if (isOnItsWay(press)) putChange(rowKey(press), null);
+  }
+}
+
+/** Resolves with the end, `null` when the person said no. */
+async function follow(press: Press): Promise<End | null> {
+  let accepted = NOTHING_ALONG;
+  for (let mayAskAnew = true; ; mayAskAnew = false) {
+    putOnItsWay(press, null);
+    const foreseen = await foresee(press);
+    if ("cause" in foreseen) return foreseen;
+    const { along, connection, request } = foreseen;
+    if (bringsMore(along, accepted)) {
+      const about = { kind: "goes-along", along } as const;
+      if (!(await askPerson(press, about, connection))) return null;
+      accepted = along;
+    }
+    const unlike = whyUnlike(press, chatNow(press));
+    if (unlike !== null) return ownEnd(unlike);
+    const { end, wasResent } = await settle(press, request, connection);
+    // A repeat can come after a later choice, which has to stand.
+    const isOutdated = end?.cause?.reason === "changed-since-asked";
+    if (!mayAskAnew || wasResent || !isOutdated) return end;
+    const unlikeThere = await whyUnlikeThere(press);
+    if (unlikeThere !== null) return heardEnd(press, causeOf(unlikeThere));
+  }
+}
+
+interface Foreseen {
+  readonly request: ChangeChatRoleRequest;
+  /** What the person has to know of before it is sent. */
+  readonly along: GoingAlong;
+  /** What the computer said is good on this connection alone. */
+  readonly connection: AbortSignal;
+}
+
+/** What can be sent for the press, or why nothing can. */
+async function foresee(press: Press): Promise<Foreseen | End> {
+  const { chatId, chatKind, epicId, place } = press;
+  const unlike = whyUnlike(press, chatNow(press));
+  if (unlike !== null) return ownEnd(unlike);
+  const asked: ChangeAsked = {
+    kind: "change",
+    epicId,
+    chatIds: [chatId],
+    place,
+  };
+  const connection = askingOn(press);
+  const answer =
+    connection === null ? null : await ask(press, asked, connection);
+  if (connection === null || answer === null) return unsent(press);
+  const { mark, stopped } = answer;
+  const [chat] = answer.chats;
+  if (chat.status !== "can-change")
+    return heardEnd(press, chat.status === "refused" ? chat : null);
+  if (mark === null)
+    return heardEnd(press, stopped ?? causeOf("changed-since-asked"));
+  const request = { ...asked, requestId: crypto.randomUUID(), mark };
+  if (chatKind === "bot") return { request, along: chat, connection };
+  // Only a bot has threads that become bots.
+  return chat.threadsToBots + chat.archivedThreadsToBots > 0
+    ? heardEnd(press, causeOf("changed-since-asked"))
+    : { request, along: NOTHING_ALONG, connection };
+}
+
+/** Why `chat` is not as the person pressed it, `null` while it is. */
+function whyUnlike(
   press: Press,
-  canDoIt: (supported: SupportedChanges) => boolean,
-): AbortSignal | null {
-  const { epicId, hostId, over, personId, queryClient } = press;
+  chat: Pick<ChatProjection, "chatKind" | "hostId"> | null,
+): string | null {
+  if (chat === null) return "not-sent";
+  if (chat.hostId !== press.hostId) return "on-another-computer";
+  return chat.chatKind === press.chatKind ? null : "changed-since-asked";
+}
+
+/** The same by the word of its computer: the task's list can be behind. */
+async function whyUnlikeThere(press: Press): Promise<string | null> {
+  const { chatId, client, epicId, over } = press;
+  try {
+    const answer = await client?.requestWithSignalRequiringHostMethodVersion(
+      LIST_METHOD,
+      {
+        epicId,
+        hasDocReplica: false,
+        knownRevision: null,
+        select: { kind: "ids", ids: [chatId] },
+      },
+      over,
+      {
+        method: LIST_METHOD,
+        version: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR },
+      },
+    );
+    const row = rowsAnswerForIds([chatId], answer)?.chats.at(0);
+    if (row !== undefined)
+      return whyUnlike(press, {
+        chatKind: row.chatKind,
+        hostId: row.originHostId,
+      });
+  } catch {
+    // Then nothing says that it is as it was.
+  }
+  return "changed-since-asked";
+}
+
+/** The connection on which the computer said that it can do it, if any. */
+function askingOn(press: Press): AbortSignal | null {
+  const { chatKind, epicId, hostId, over, personId, place, queryClient } =
+    press;
   const supported = readSupportedChanges(queryClient, personId, epicId, hostId);
-  if (supported === null || !canDoIt(supported)) return null;
-  const connection = holdConnection(hostId, over);
-  return connection === null ? null : AbortSignal.any([over, connection]);
+  const connection = connectionTo(hostId);
+  return connection !== null &&
+    supported?.changes.some(
+      ({ from, to }) => from === chatKind && to === place.kind,
+    ) === true
+    ? AbortSignal.any([over, connection])
+    : null;
 }
 
 /** The answer to "What would happen?", `null` for none that can be used. */
-async function foresee(
+async function ask(
   { client, hostId }: Press,
   asked: ChangeAsked,
   connection: AbortSignal,
@@ -272,128 +329,32 @@ async function foresee(
   }
 }
 
-/** Refuses all of a selection that no one computer takes in one request. */
-function refusesSelection(press: Press): boolean {
-  const { chatIds, epicId, hostId } = press;
-  const elsewhere = chatIds.filter(
-    (id) => (chatNow(epicId, id)?.hostId ?? hostId) !== hostId,
-  );
-  if (elsewhere.length > 0)
-    refuse(press, (id) =>
-      elsewhere.includes(id) ? "on-another-computer" : "not-sent",
-    );
-  else if (chatIds.length > CHAT_ROLE_CHANGE_MAX_CHATS)
-    refuse(press, () => "too-many");
-  else return false;
-  return true;
-}
-
-/** Ends the press where the answer to "What would happen?" sends nothing. */
-async function endsUnsent(
-  press: Press,
-  kinds: ReadonlyMap<string, ChatKind>,
-  foreseen: ForeseenChange,
-): Promise<boolean> {
-  const { chats, mark, maxChats, stopped } = foreseen;
-  if (hasOtherRoles(press, kinds, foreseen)) {
-    await readListsAgain(press);
-    refuse(press, () => "changed-since-asked");
-    return true;
-  }
-  if (mark === null || chats.every(({ status }) => status !== "can-change")) {
-    for (const chat of chats) {
-      const { chatId, status } = chat;
-      const result =
-        status === "can-change"
-          ? ({ chatId, status: "not-tried" } as const)
-          : chat;
-      press.ends.set(chatId, endOf(result, stopped));
-    }
-    await settle(press, null);
-    return true;
-  }
-  if (chats.length <= maxChats) return false;
-  refuse(press, () => "too-many");
-  return true;
-}
-
 /**
- * Whether a chat is something else by now than the person saw. Only a bot has
- * threads that become bots.
- */
-function hasOtherRoles(
-  { epicId }: Press,
-  kinds: ReadonlyMap<string, ChatKind>,
-  { chats }: ForeseenChange,
-): boolean {
-  return chats.some((chat) => {
-    const kind = kinds.get(chat.chatId);
-    return (
-      (chatNow(epicId, chat.chatId)?.chatKind ?? kind) !== kind ||
-      (kind !== "bot" &&
-        chat.status === "can-change" &&
-        chat.threadsToBots + chat.archivedThreadsToBots > 0)
-    );
-  });
-}
-
-interface Sending {
-  readonly request: ChangeChatRoleRequest;
-  /** It goes out first on this connection or not at all. */
-  readonly connection: AbortSignal;
-  /** Whether it can be asked anew when something changed since the asking. */
-  readonly mayAskAgain: boolean;
-}
-
-/**
- * Follows a press until each of its chats has an end that the list shows. The
- * same request goes again, unchanged, while the end of one is not known.
- * Without `sending` all ends are known.
+ * Sends the request, unchanged again and again while its end is not known. It
+ * goes out first on `connection` or not at all.
  */
 async function settle(
   press: Press,
-  sending: Sending | null,
-): Promise<"shown" | "outdated" | "not-sent"> {
-  const { ends, epicId, over } = press;
-  const allShown = new AbortController();
-  const show = (wereRead: boolean): void => {
-    showEnds(press, wereRead);
-    if (waitingOf(press).length === 0) allShown.abort();
-  };
-  const stopFollowing = getOpenEpicRegistry()
-    .peek(epicId)
-    ?.store.subscribe(() => show(false));
-  let wasSent = false;
-  try {
-    while (!over.aborted && !allShown.signal.aborted) {
-      let isNews = [...ends.values()].some((end) => end !== null);
-      if (sending !== null && !isSettled(press)) {
-        const { request, connection, mayAskAgain } = sending;
-        if (!wasSent) {
-          press.stood = standingsNow(epicId);
-          changePress(press, { sentAt: Date.now() });
-        }
-        const answer = await send(press, request, wasSent ? over : connection);
-        if (answer === "not-sent" && !wasSent) return "not-sent";
-        if (typeof answer !== "string") {
-          take(press, request.kind, answer);
-          isNews = true;
-        }
-        // A repeat can come after a later choice, which has to stand.
-        if (!wasSent && mayAskAgain && [...ends.values()].every(isOutdated)) {
-          await readListsAgain(press);
-          return "outdated";
-        }
-        wasSent = true;
-      }
-      if (isNews) await readListsAgain(press);
-      show(true);
-      await pause(AbortSignal.any([over, allShown.signal]));
+  request: ChangeChatRoleRequest,
+  connection: AbortSignal,
+): Promise<{ readonly end: End | null; readonly wasResent: boolean }> {
+  const { chatId, over } = press;
+  press.stood = standingNow(press);
+  putOnItsWay(press, Date.now());
+  for (let wasResent = false; ; wasResent = true) {
+    const answer = await send(press, request, wasResent ? over : connection);
+    if (over.aborted) return { end: null, wasResent };
+    // Nothing is known of an earlier try, whatever became of this one.
+    if (answer === "not-done" && !wasResent)
+      return { end: unsent(press), wasResent };
+    if (typeof answer !== "string") {
+      const [result] = roleChangeResultsFor([chatId], answer, "change");
+      const end = endOf(press, result, answer.stopped);
+      if (end !== null) return { end, wasResent };
+      await readListsAgain(press, over);
     }
-  } finally {
-    stopFollowing?.();
+    await pause(over);
   }
-  return "shown";
 }
 
 /** One try. No answer is no refusal: the computer can have the request. */
@@ -401,9 +362,9 @@ async function send(
   { client, hostId }: Press,
   request: ChangeChatRoleRequest,
   signal: AbortSignal,
-): Promise<ChangeChatRoleResponse | "no-answer" | "not-sent"> {
+): Promise<ChangeChatRoleResponse | "no-answer" | "not-done"> {
   if (client === null || signal.aborted || computerIsOff(hostId))
-    return "not-sent";
+    return "not-done";
   try {
     return await client.requestWithOptions(CHANGE_METHOD, request, {
       idempotencyKey: null,
@@ -413,46 +374,9 @@ async function send(
     });
   } catch (error) {
     const failure = toHostRpcError(error, CHANGE_METHOD);
-    return hostWriteFailureOutcome(failure, hostId) === "not-sent"
-      ? "not-sent"
-      : "no-answer";
-  }
-}
-
-/** Reads an answer. The chats of an earlier one are in it, named or not. */
-function take(
-  press: Press,
-  kind: ChangeChatRoleRequest["kind"],
-  answer: ChangeChatRoleResponse,
-): void {
-  const { ends } = press;
-  const named = [...ends.keys()];
-  for (const result of roleChangeResultsFor(named, answer, kind)) {
-    if (!ends.has(result.chatId))
-      changePress(press, { chatIds: [...waitingOf(press), result.chatId] });
-    ends.set(
-      result.chatId,
-      ends.get(result.chatId) ?? endOf(result, answer.stopped),
-    );
-  }
-  if (isSettled(press)) press.undo = answer.undo;
-}
-
-function endOf(
-  result: ChatRoleChangeResult,
-  stopped: RefusalCause | null,
-): End | null {
-  const { status } = result;
-  const knownAt = Date.now();
-  switch (status) {
-    case "not-known":
-      return null;
-    case "refused":
-      return { status, cause: result, knownAt };
-    case "not-tried":
-      return { status, cause: stopped ?? causeOf(status), knownAt };
-    default:
-      return { status, cause: null, knownAt };
+    return hostWriteFailureOutcome(failure, hostId) === "unknown"
+      ? "no-answer"
+      : "not-done";
   }
 }
 
@@ -460,98 +384,88 @@ function causeOf(reason: string): RefusalCause {
   return { reason, connections: [] };
 }
 
-function isSettled({ ends }: Press): boolean {
-  return ![...ends.values()].includes(null);
+function ownEnd(reason: string): End {
+  return { cause: causeOf(reason), heardOn: null };
 }
 
-function isOutdated(end: End | null): boolean {
-  return end?.cause?.reason === "changed-since-asked";
+function unsent({ hostId }: Press): End {
+  return ownEnd(computerIsOff(hostId) ? COMPUTER_IS_OFF : "not-sent");
 }
 
-/** Lets go each row whose end the list shows, or that says why it has none. */
-function showEnds(press: Press, wereRead: boolean): void {
-  const { ends, epicId, over, personId } = press;
-  if (over.aborted) return;
-  const waiting = waitingOf(press);
-  const left = waiting.filter((id) => {
-    const end = ends.get(id) ?? null;
-    if (end === null) return true;
-    return end.cause === null ? !isShown(press, id, end, wereRead) : !wereRead;
-  });
-  if (left.length === waiting.length) return;
-  const askedAbout = connectedChat(press);
-  for (const id of waiting) {
-    const cause = ends.get(id)?.cause ?? null;
-    if (left.includes(id) || cause === null || id === askedAbout) continue;
-    const stood = standingNow(epicId, id);
-    const refusal = refusalOf(press, cause);
-    const change = { kind: "refused", refusal, place: press.place } as const;
-    const key = roleChangeKey(personId, epicId, id);
-    if (LIST_IS_BEHIND.includes(cause.reason) && stood === press.stood.get(id))
-      refuseWhileListIsLate(key, epicId, id, { ...change, stood: null });
-    else putRefused(key, { ...change, stood });
-  }
-  changePress(press, { chatIds: left });
-  sayDone(press);
+/** To be called as soon as the computer has said it. */
+function heardEnd({ hostId }: Press, cause: RefusalCause | null): End {
+  return { cause, heardOn: connectionTo(hostId) };
 }
 
-function isShown(
+function endOf(
   press: Press,
-  id: string,
-  end: End,
-  wereRead: boolean,
-): boolean {
-  const { chatIds, epicId, place, stood } = press;
-  const chat = chatNow(epicId, id);
-  return (
-    chat === null ||
-    standingOf(chat) !== stood.get(id) ||
-    (place === null
-      ? // Those that came along do not all look different in the list.
-        wereRead && !(end.status === "changed" && chatIds.includes(id))
-      : isAtPlace(chat, place)) ||
-    Date.now() - end.knownAt > SHOWN_WITHIN_MS
-  );
+  result: ChatRoleChangeResult,
+  stopped: RefusalCause | null,
+): End | null {
+  switch (result.status) {
+    case "not-known":
+      return null;
+    case "refused":
+      return heardEnd(press, result);
+    case "not-tried":
+      return heardEnd(press, stopped ?? causeOf(result.status));
+    default:
+      return heardEnd(press, null);
+  }
 }
 
-/** Says which chats are where they were to go. An Undo has nothing to say. */
+/** Lets the row go once the list shows the end, or says why there is none. */
+async function showEnd(press: Press, { cause, heardOn }: End): Promise<void> {
+  const { epicId, over, stood } = press;
+  if (cause === null) {
+    await waitForList(press);
+    if (!over.aborted) sayDone(press);
+    return;
+  }
+  if (heardOn !== null) await readListsAgain(press, over);
+  if (over.aborted) return;
+  const { reason, connections } = cause;
+  const canAsk = heardOn?.aborted === false && askingIn.has(epicId);
+  if (reason === "connected" && canAsk) {
+    await askPerson(press, { kind: "connected", connections }, heardOn);
+    return;
+  }
+  const isListLate =
+    heardOn !== null &&
+    LIST_IS_BEHIND.includes(reason) &&
+    standingNow(press) === stood;
+  refuse(press, cause, isListLate);
+}
+
+/** Resolves when the list shows the chat elsewhere than before the change. */
+async function waitForList(press: Press): Promise<void> {
+  const { epicId, over, stood } = press;
+  const shown = new AbortController();
+  const waiting = AbortSignal.any([over, shown.signal]);
+  const look = (): void => {
+    const chat = chatNow(press);
+    if (chat === null || standingOf(chat) !== stood || isAtPlace(chat, press))
+      shown.abort();
+  };
+  const stopLooking = getOpenEpicRegistry().peek(epicId)?.store.subscribe(look);
+  const until = Date.now() + SHOWN_WITHIN_MS;
+  try {
+    while (!waiting.aborted && Date.now() < until) {
+      await readListsAgain(press, waiting);
+      look();
+      await pause(waiting);
+    }
+  } finally {
+    stopLooking?.();
+  }
+}
+
 function sayDone(press: Press): void {
-  const { ends, epicId, hostId, order, personId, place } = press;
-  if (place === null) return;
-  const waiting = waitingOf(press);
-  const shownAs = (status: End["status"]) =>
-    [...ends].flatMap(([id, end]) =>
-      end?.status === status && !waiting.includes(id) ? [id] : [],
-    );
-  const changed = shownAs("changed");
-  const chatIds = [...changed, ...shownAs("already-there")];
-  const isThere = (id: string): boolean => {
-    const chat = chatNow(epicId, id);
-    return chat !== null && isAtPlace(chat, place);
-  };
-  if (chatIds.length === 0 || !chatIds.every(isThere)) return;
-  const undo =
-    waiting.length > 0 || press.undo === null
-      ? null
-      : { ...press.undo, chatIds: changed };
-  putHeading(roleChangeKey(personId, epicId), order, {
-    order,
-    hostId,
-    chatIds,
-    place,
-    undo,
-    undoRefused: null,
-  });
-}
-
-function goingAlong(bots: readonly GoingAlong[]): GoingAlong {
-  const total = (count: keyof GoingAlong) =>
-    bots.reduce((sum, bot) => sum + bot[count], 0);
-  return {
-    workers: total("workers"),
-    threadsToBots: total("threadsToBots"),
-    archivedThreadsToBots: total("archivedThreadsToBots"),
-  };
+  const { chatId, epicId, hostId, order, personId, place } = press;
+  const chat = chatNow(press);
+  if (chat === null || !isAtPlace(chat, press)) return;
+  const done = { order, hostId, chatId, place };
+  putHeading(roleChangeKey(personId, epicId), order, done);
 }
 
 function bringsMore(along: GoingAlong, accepted: GoingAlong): boolean {
@@ -562,35 +476,17 @@ function bringsMore(along: GoingAlong, accepted: GoingAlong): boolean {
   );
 }
 
-/** The chat that is itself connected, if somebody is there to hear of it. */
-function connectedChat({ ends, epicId, place }: Press): string | null {
-  if (place === null || !askingIn.has(epicId)) return null;
-  const connected = [...ends].find(
-    ([, end]) => end?.status === "refused" && end.cause?.reason === "connected",
-  );
-  return connected?.[0] ?? null;
-}
-
-/** A repeat can be answered on a later connection than the press began on. */
-async function sayConnected(press: Press, change: RoleChange): Promise<void> {
-  const { ends, hostId, over } = press;
-  const chatId = connectedChat(press);
-  const connection = holdConnection(hostId, over);
-  if (chatId === null || connection === null) return;
-  const connections = ends.get(chatId)?.cause?.connections ?? [];
-  const about = { kind: "connected", chatId, connections } as const;
-  await askPerson(press, change, about, AbortSignal.any([over, connection]));
-}
-
-/** Resolves with the answer, a no when nobody is there to give one. */
+/**
+ * Resolves with the answer: a no when nobody is there to give one, and when
+ * `connection` ends, for what is asked was said on it.
+ */
 function askPerson(
-  { epicId, order }: Press,
-  change: RoleChange,
+  { chatId, epicId, order, over, place }: Press,
   about: RoleChangeQuestion["about"],
   connection: AbortSignal,
 ): Promise<boolean> {
-  if (!askingIn.has(epicId) || connection.aborted)
-    return Promise.resolve(false);
+  const stands = AbortSignal.any([over, connection]);
+  if (!askingIn.has(epicId) || stands.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
     const answer = (goOn: boolean): void => {
       useRoleChangeStore.setState(({ questions }) => ({
@@ -598,129 +494,40 @@ function askPerson(
       }));
       resolve(goOn);
     };
+    const question = { press: order, epicId, chatId, place, about, answer };
     useRoleChangeStore.setState(({ questions }) => ({
-      questions: [...questions, { press: order, change, about, answer }],
+      questions: [...questions, question],
     }));
-    connection.addEventListener("abort", () => answer(false), { once: true });
+    stands.addEventListener("abort", () => answer(false), { once: true });
   });
 }
 
-/** Does nothing while another press has one of the chats, or the same Undo. */
-async function withPress(
-  made: Pick<
-    Press,
-    keyof RoleChangeWay | "epicId" | "hostId" | "chatIds" | "place"
-  >,
-  undoId: string | null,
-  work: (press: Press) => Promise<void>,
-): Promise<void> {
-  const personId = readCloudChatViewerId();
-  const { epicId, chatIds } = made;
-  const mine = { personId, epicId, chatIds, undoId };
-  if (pressHolding(useRoleChangeStore.getState(), mine) !== null) return;
-  const over = new AbortController();
-  const stopListening = useAuthStore.subscribe(() => {
-    if (readCloudChatViewerId() !== personId) over.abort();
-  });
-  presses += 1;
-  const press: Press = {
-    ...made,
-    order: presses,
-    personId,
-    stood: standingsNow(epicId),
-    ends: new Map(chatIds.map((id) => [id, null])),
-    undo: null,
-    over: over.signal,
-  };
-  for (const id of chatIds)
-    putRefused(roleChangeKey(personId, epicId, id), null);
-  useRoleChangeStore.setState(({ onTheirWay }) => ({
-    onTheirWay: [
-      ...onTheirWay,
-      { ...mine, kind: "on-its-way", order: press.order, sentAt: null },
-    ],
-  }));
-  try {
-    await work(press);
-  } finally {
-    stopListening();
-    over.abort();
-    useRoleChangeStore.setState(({ onTheirWay }) => ({
-      onTheirWay: onTheirWay.filter(({ order }) => order !== press.order),
-    }));
-  }
+function rowKey({ personId, epicId, chatId }: RowOfChange): string {
+  return roleChangeKey(personId, epicId, chatId);
 }
 
-function changePress(
-  { order }: Press,
-  change: Partial<Pick<ChangeOnItsWay, "chatIds" | "sentAt">>,
-): void {
-  useRoleChangeStore.setState(({ onTheirWay }) => ({
-    onTheirWay: onTheirWay.map((each) =>
-      each.order === order ? { ...each, ...change } : each,
-    ),
-  }));
+function isOnItsWay(row: RowOfChange): boolean {
+  const change = useRoleChangeStore.getState().changes.get(rowKey(row));
+  return change?.kind === "on-its-way";
 }
 
-/** The chats whose rows are not let go yet. */
-function waitingOf({ order }: Press): readonly string[] {
-  const { onTheirWay } = useRoleChangeStore.getState();
-  return onTheirWay.find((each) => each.order === order)?.chatIds ?? [];
+function putOnItsWay(press: Press, sentAt: number | null): void {
+  putChange(rowKey(press), { kind: "on-its-way", order: press.order, sentAt });
 }
 
-/** Ends the press for all its chats with nothing done. */
-function refuse(press: Press, reasonFor: (chatId: string) => string): void {
-  for (const id of press.chatIds)
-    press.ends.set(id, {
-      status: "not-tried",
-      cause: causeOf(reasonFor(id)),
-      knownAt: Date.now(),
-    });
-  showEnds(press, true);
-}
-
-/** The computer is off, or could not be asked. */
-function refuseUnsent(press: Press): void {
-  refuse(press, () =>
-    computerIsOff(press.hostId) ? COMPUTER_IS_OFF : "not-sent",
-  );
-}
-
-function refusalOf(
-  { hostId, place }: Press,
+function refuse(
+  row: RowOfChange,
   { reason, connections }: RefusalCause,
-): Refusal {
-  const of = place === null ? "undo" : "change";
-  return { of, hostId, reason, connections };
-}
-
-function putRefused(key: string, change: RefusedChange | null): void {
-  useRoleChangeStore.setState((state) => {
-    const refused = new Map(state.refused);
-    if (change === null) refused.delete(key);
-    else refused.set(key, change);
-    return { refused };
-  });
-}
-
-/** The list showing the chat's new place at last does not end the refusal. */
-function refuseWhileListIsLate(
-  key: string,
-  epicId: string,
-  chatId: string,
-  change: RefusedChange,
+  isListLate: boolean,
 ): void {
-  const before = standingNow(epicId, chatId);
-  putRefused(key, change);
-  const stopFollowing = getOpenEpicRegistry()
-    .peek(epicId)
-    ?.store.subscribe(() => {
-      const stood = standingNow(epicId, chatId);
-      if (stood === before) return;
-      stopFollowing?.();
-      if (useRoleChangeStore.getState().refused.get(key) === change)
-        putRefused(key, { ...change, stood });
-    });
+  const { hostId, place } = row;
+  putChange(rowKey(row), {
+    kind: "refused",
+    refusal: { hostId, reason, connections },
+    place,
+    stood: standingNow(row),
+    isListLate,
+  });
 }
 
 /** Leaves the word of a press that came after the one counted `order`. */
@@ -732,26 +539,23 @@ function putHeading(key: string, order: number, done: DoneChange | null): void {
   );
 }
 
-/** A chat in the task's list, `null` when it is in none. */
-function chatNow(epicId: string, chatId: string): ChatProjection | null {
+/** The chat in the task's list, `null` when it is in none. */
+function chatNow({ epicId, chatId }: RowOfChange): ChatProjection | null {
   const task = getOpenEpicRegistry().peek(epicId);
   return chatRow(task?.store.getState().chats.byId ?? {}, chatId);
 }
 
-function standingNow(epicId: string, chatId: string): string | null {
-  const chat = chatNow(epicId, chatId);
+function standingNow(row: RowOfChange): string | null {
+  const chat = chatNow(row);
   return chat === null ? null : standingOf(chat);
 }
 
-function standingsNow(epicId: string): ReadonlyMap<string, string> {
-  const task = getOpenEpicRegistry().peek(epicId);
-  const chats = Object.values(task?.store.getState().chats.byId ?? {});
-  return new Map(chats.map((chat) => [chat.id, standingOf(chat)]));
-}
-
-/** Resolves when the lists that show the chats were read, or take too long. */
-async function readListsAgain(press: Press): Promise<void> {
-  const { epicId, hostId, over, personId, queryClient, viewerHostId } = press;
+/** Resolves when the lists that show the chat were read, or take too long. */
+async function readListsAgain(
+  press: Press,
+  signal: AbortSignal,
+): Promise<void> {
+  const { epicId, hostId, personId, queryClient, viewerHostId } = press;
   const listHostId = getOpenEpicRegistry().peek(epicId)?.hostId ?? null;
   const hostIds = [...new Set([hostId, viewerHostId, listHostId])];
   for (const each of hostIds) invalidateEpicChatRecords(queryClient, each);
@@ -764,13 +568,17 @@ async function readListsAgain(press: Press): Promise<void> {
   const reads = hostIds.map((each) =>
     queryClient.refetchQueries(
       {
-        queryKey: hostQueryKeys.methodScope(each, "epic.listChatRecords"),
+        queryKey: hostQueryKeys.methodScope(each, LIST_METHOD),
         type: "active",
       },
       { cancelRefetch: false },
     ),
   );
-  await Promise.race([Promise.all(reads), pause(over)]);
+  const wereRead = new AbortController();
+  void Promise.all(reads).finally(() => {
+    wereRead.abort();
+  });
+  await pause(AbortSignal.any([signal, wereRead.signal]));
 }
 
 /** Resolves after a pause, or at once when `signal` is aborted. */
