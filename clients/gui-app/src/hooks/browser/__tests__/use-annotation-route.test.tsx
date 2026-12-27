@@ -1,3 +1,8 @@
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  PLAIN_LOOK,
+  signInFor,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -34,7 +39,8 @@ import { createAnnotationBridge } from "./annotation-bridge-fixture";
  * task's chats.
  */
 
-const EPIC_ID = "task-annotation-route";
+/** The assistant task of someone only the test of it signs in. */
+const EPIC_ID = assistantTaskIdFor("user-1");
 const BROWSER_HOST_ID = SESSION_HOST_ID;
 const OTHER_HOST_ID = "host-elsewhere";
 
@@ -230,6 +236,19 @@ describe("the route pushed to the annotate layer", () => {
         mascot: mascotOf("bot-beta", null),
       },
     ]);
+  });
+
+  it("draws the assistant task's bot plain", async () => {
+    signInFor("user-1");
+
+    const { pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      InOpenTask,
+    );
+
+    expect(pushedRoute().targets).toContainEqual(
+      expect.objectContaining({ mascot: mascotOf("bot-beta", PLAIN_LOOK) }),
+    );
   });
 
   it("flags the last-focused chat as used last, and follows it when the person uses another", async () => {
