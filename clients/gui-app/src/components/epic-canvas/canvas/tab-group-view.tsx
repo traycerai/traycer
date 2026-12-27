@@ -3373,7 +3373,12 @@ function PublishedFallbackBody(props: {
           />
         ) : null}
         <QualifiedPublishedCopyContext value={qualifiedCopy}>
-          <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+          <SubstitutedChatOccurrenceContext
+            value={{
+              instanceId: activeTab.instanceId,
+              confirmedAbsent: substitutionBanner === "chat-not-on-this-host",
+            }}
+          >
             <EpicNodeTile
               key={poolCopyEpisodeId}
               node={publishedFallbackRef}

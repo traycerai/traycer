@@ -23,9 +23,10 @@ import type { ChatLoadWait } from "./chat-pre-content";
 
 // A substituted copy has its own synthetic ref, but the original tab still
 // owns the wait across the live → copy → live transition.
-export const SubstitutedChatOccurrenceContext = createContext<string | null>(
-  null,
-);
+export const SubstitutedChatOccurrenceContext = createContext<{
+  readonly instanceId: string;
+  readonly confirmedAbsent: boolean;
+} | null>(null);
 
 function elapsedNow(): number {
   return performance.now();

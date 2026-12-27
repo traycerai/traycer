@@ -23,9 +23,6 @@ import {
   useExistingChatSessionHandle,
 } from "@/lib/registries/chat-session-registry";
 
-export const CHAT_COMPUTER_RETURN =
-  "Reconnecting to your computer. Sending is paused.";
-
 /** An open chat that lost its computer, as distinct from opening an offline copy. */
 export function useChatComputerReturn(
   chat: {

@@ -7003,6 +7003,76 @@ describe("<ChatTile />", () => {
     ).toHaveLength(3);
   });
 
+  it.each(["returns", "is missing"] as const)(
+    "waits for the owner's answer over a pool copy when the thread %s",
+    async (result) => {
+      poolChatRoutingTestState.enabled = true;
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(null, "editor");
+      chatHarness.installDeferred();
+      setLegendListScrollContainerScrollHeightOverride(700);
+      poolChatRoutingTestState.directoryEnabled = true;
+      poolChatRoutingTestState.directoryConcluded = true;
+      poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+      const authority = mountTestSelectionAuthority({
+        hosts: [fleetHost(HOST_ID, "local")],
+        localHostId: HOST_ID,
+        authenticatedSessions: true,
+        pool: "ready",
+      });
+      poolChatRoutingTestState.authority = authority;
+      authority.goCold(HOST_ID);
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+      await advanceLegendListTime(0);
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        chatHarness
+          .callbacks()
+          .onWindowedSnapshot(poolWindowedSnapshot(undefined));
+      });
+      expect(screen.getByText("Windowed pool message")).toBeTruthy();
+
+      // Desktop selects the computer before its chat stream answers.
+      act(() => {
+        authority.succeedDial(HOST_ID);
+        authority.connectComputer(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: HOST_ID,
+      });
+      await advanceLegendListTime(0);
+      const owner = chatHarness.callbacks();
+      act(() => owner.onConnectionStatus("open", null, null, null));
+      expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      expect(screen.getByText(/Reconnecting to your computer/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+
+      if (result === "is missing") {
+        act(() => closeComputerStream(owner, "CHAT_NOT_VISIBLE"));
+        expect(screen.getByText(/no longer on this host/)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      } else {
+        act(() =>
+          owner.onWindowedSnapshot(
+            poolWindowedSnapshot({
+              messageText: "Live after restart",
+              messageId: "live-after-restart",
+              epoch: 2,
+              hostId: HOST_ID,
+              canAct: true,
+            }),
+          ),
+        );
+        await settleLegendList();
+        expect(screen.getByText("Live after restart")).toBeTruthy();
+        expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      }
+    },
+  );
+
   it("holds the pool transcript through a proven owner return while composing", async () => {
     poolChatRoutingTestState.enabled = true;
     harness.teardown();
@@ -18702,6 +18772,7 @@ describe("<ChatTile />", () => {
   function closeComputerStream(
     owner: ChatStreamCallbacks,
     code:
+      | "CHAT_NOT_VISIBLE"
       | "UNAUTHORIZED"
       | "TEAM_MEMBER_REMOVED"
       | "EPIC_ACCESS_DENIED"
