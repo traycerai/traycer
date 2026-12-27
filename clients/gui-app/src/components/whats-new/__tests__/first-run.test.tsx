@@ -173,6 +173,7 @@ const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateMock,
+  useRouter: () => ({ state: { location: { pathname: "/" } } }),
 }));
 
 function setupScope(selection: HostScopeSelection): HostScope {

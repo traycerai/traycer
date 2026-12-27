@@ -7,7 +7,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
+import {
+  useNavigate,
+  useRouter,
+  type UseNavigateResult,
+} from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   FLOOR,
@@ -44,6 +48,7 @@ import {
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
@@ -58,10 +63,14 @@ import {
 } from "@/stores/onboarding/whats-new-progress-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { isSettingsPath } from "@/stores/tabs/kinds/settings";
+import { tabResolveIntent } from "@/stores/tabs/registry";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import {
   activateTabIntent,
   openExactEpicTabIntent,
 } from "@/lib/tab-navigation";
+import { LANDING_ROUTE } from "@/lib/routes";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import "@/styles/pixel-font.css";
@@ -457,6 +466,7 @@ function Telling(props: {
   const { visit, opening, bot, own, making } = props;
   const { step, leave } = visit;
   const navigate = useNavigate();
+  const router = useRouter();
   const userId = useAuthStore(accountUserId);
   const dressed = useRef(false);
   const screen = step === "end" && making ? "making" : step;
@@ -495,6 +505,9 @@ function Telling(props: {
               // A bot the person made is kept for their next task.
               if (dressed.current) takeWhatsNewBot(userId);
               leaveForApp();
+              if (isSettingsPath(router.state.location.pathname)) {
+                leaveSettingsPage(navigate);
+              }
             }}
             onStart={() => {
               takeWhatsNewBot(userId);
@@ -549,6 +562,19 @@ function openChat(
     }),
     undefined,
   );
+}
+
+/** On a phone, and as a tab, Settings is a page of its own, not a window over one. */
+function leaveSettingsPage(navigate: UseNavigateResult<string>): void {
+  const settings = getHeaderTabs().find(({ kind }) => kind === "settings");
+  if (settings === undefined) {
+    void navigate(LANDING_ROUTE);
+    return;
+  }
+  // The start route would show the tab that is active: Settings.
+  const last = pickNeighborForClose(settings);
+  if (last === null) startNewTask({ replace: false });
+  else activateTabIntent(navigate, tabResolveIntent(last), undefined);
 }
 
 /** What moves a window without a title bar. */

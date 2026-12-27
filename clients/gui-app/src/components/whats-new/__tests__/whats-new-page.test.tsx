@@ -29,12 +29,17 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useTabsStore } from "@/stores/tabs/store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 const navigate = vi.hoisted(() => vi.fn());
+const router = vi.hoisted(() => ({
+  state: { location: { pathname: "/" } },
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
+  useRouter: () => router,
 }));
 const activateTabIntent = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
@@ -78,6 +83,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   window.localStorage.clear();
   navigate.mockClear();
+  router.state.location.pathname = "/";
   startNewTask.mockClear();
   toast.mockClear();
   scenes.length = 0;
@@ -458,6 +464,51 @@ describe("WhatsNewPage", () => {
     press("Make a new bot");
     press("Start its first task");
     expect(close).toHaveBeenCalledTimes(2);
+    expect(startNewTask).toHaveBeenCalledOnce();
+  });
+
+  it("leads away from a Settings page of its own", () => {
+    onTestFinished(() => {
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+    });
+    router.state.location.pathname = "/settings/getting-started";
+    openTour("from-v1");
+    press("Start working esc");
+    cleanup();
+    expect(navigate).not.toHaveBeenCalled();
+
+    const goToMyTasks = (): void => {
+      act(() => useWhatsNewStore.getState().openAgain("user-1"));
+      render(<WhatsNewPage setup={null} rides />);
+      press("See what moved");
+      press("Go to my tasks");
+      cleanup();
+    };
+    goToMyTasks();
+    expect(navigate.mock.calls).toEqual([[{ to: "/" }]]);
+
+    // As a tab, it gives way to the one that was in view before it.
+    useTabsStore.getState().openSystemTab({
+      kind: "settings",
+      name: "Settings",
+      lastPath: "/settings/getting-started",
+    });
+    goToMyTasks();
+    expect(startNewTask).toHaveBeenCalledOnce();
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
+    useTabsStore.setState({
+      stripOrder: [
+        { kind: "epic", id: tabId },
+        { kind: "settings", id: "settings" },
+      ],
+    });
+    goToMyTasks();
+    expect(activateTabIntent.mock.calls.at(-1)?.[1]).toMatchObject({
+      kind: "epic",
+      epicId: "epic-a",
+      tabId,
+    });
+    expect(navigate).toHaveBeenCalledOnce();
     expect(startNewTask).toHaveBeenCalledOnce();
   });
 
