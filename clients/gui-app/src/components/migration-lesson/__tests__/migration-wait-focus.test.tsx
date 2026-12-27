@@ -254,10 +254,15 @@ describe("migration wait focus", () => {
     const { task, window } = await waitTask();
     // The list read before the migration is old by the time it ends.
     await pass(15_000);
-    task.setListAnswer(() => Promise.reject(new Error("The list is broken")));
+    const refusal = Promise.withResolvers<void>();
+    task.setListAnswer(async () => {
+      await refusal.promise;
+      throw new Error("The list is broken");
+    });
 
     await sayDueWithLoss(task, 76);
     expect(task.windowNode()).toBe(window);
+    refusal.resolve();
     await listFails(task);
 
     await vi.waitFor(() =>
