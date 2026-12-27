@@ -43,7 +43,8 @@ import { createPageQueryClient } from "./page-query-client";
  * asked, stand on `<body data-places-asked>`.
  *
  * With `?many` there are 200 skills more, older than these, in a pane as the
- * Settings window has it; a mode set on one of them makes it the newest.
+ * Settings window has it. Each can be turned off; a mode set on one of them
+ * makes it the newest, and a deleted one is gone.
  *
  * With `?notices` the app's `Toaster` is on the page, and the window event
  * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
@@ -207,6 +208,8 @@ function oneOfMany(index: number) {
       description: "One of many.",
       places: PLACES,
       changedAt: set?.at ?? NOW - (300 + index) * MINUTE,
+      on: true,
+      mayTurn: true,
     },
     waiting: [],
   };
@@ -232,6 +235,8 @@ function settle(operation: unknown): object {
     throw new Error("A write names its skill.");
   const skillId = String(operation.skillId);
   if ("appliesTo" in operation) return place(operation.appliesTo);
+  if ("kind" in operation && operation.kind === "turn" && "on" in operation)
+    return { outcome: "turned", skillId, on: operation.on };
   // A decision on a waiting change carries a mode too.
   if (
     "kind" in operation &&
@@ -304,7 +309,9 @@ function answerTo(route: SkillsRoute, body: object): object {
       skills: [
         ...WAITING.map(listedSkill),
         runbook(),
-        ...Array.from({ length: MANY_SKILLS }, (_, index) => oneOfMany(index)),
+        ...Array.from({ length: MANY_SKILLS }, (_, index) =>
+          oneOfMany(index),
+        ).filter(({ skillId }) => !settled.has(skillId)),
       ],
     };
   if (route === "version" && "version" in body) {
