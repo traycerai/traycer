@@ -247,6 +247,10 @@ import {
   epicIndexDeleteSubtreeResponseSchema,
 } from "@traycer/protocol/host/epic/index-delete";
 import {
+  epicIndexReadRequestSchema,
+  epicIndexReadResponseSchema,
+} from "@traycer/protocol/host/epic/index-read";
+import {
   epicIndexCanExportSelectionRequestSchema,
   epicIndexCanExportSelectionResponseSchema,
   epicIndexFirstOpenableRequestSchema,
@@ -2223,6 +2227,13 @@ export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
 // computer serving the task's index. Optional and off the released floor: a
 // host that predates them answers `E_HOST_UNSUPPORTED`, and still serves the
 // whole index on `epic.state.subscribe@1`.
+export const epicIndexReadV10 = defineRpcContract({
+  method: "epic.index.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: epicIndexReadRequestSchema,
+  responseSchema: epicIndexReadResponseSchema,
+});
+
 export const epicIndexResolvePathsV10 = defineRpcContract({
   method: "epic.index.resolvePaths",
   schemaVersion: { major: 1, minor: 0 } as const,

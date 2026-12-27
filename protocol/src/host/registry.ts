@@ -1114,6 +1114,7 @@ import {
   epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
   epicReadThreadStartsV11,
+  epicIndexReadV10,
   epicIndexResolvePathsV10,
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
@@ -11023,6 +11024,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // (`epic/index-questions.ts`), answered by the computer serving the task's
   // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
   // index on `epic.state.subscribe@1`.
+  "epic.index.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexReadV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.index.resolvePaths": {
     1: {
       latestMinor: 0,

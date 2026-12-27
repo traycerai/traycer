@@ -135,6 +135,7 @@
  * remains for cold reads and for surfaces that never open the lane.
  */
 import { z } from "zod";
+import { epicArtifactsChangedSchema } from "@traycer/protocol/host/epic/index-read";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   epicLaneAuthorityEpochSchema,
@@ -1508,6 +1509,7 @@ type EmptinessCheckedFrameV20 =
   | { readonly kind: "snapshot" }
   | { readonly kind: "resumed" }
   | { readonly kind: "trustChanged" }
+  | { readonly kind: "artifactsChanged" }
   | { readonly kind: "pong" };
 
 /** As on `@1`: an empty envelope would consume a position for no commit. */
@@ -1535,6 +1537,7 @@ export const epicStateSubscribeServerFrameSchemaV20 = lazySchema(() =>
     .discriminatedUnion("kind", [
       epicStateSubscribeSnapshotFrameSchemaV20,
       epicStateSubscribeResumedFrameSchemaV10,
+      epicArtifactsChangedSchema,
       epicStateSubscribeDeltaFrameSchemaV20,
       epicStateSubscribeTrustChangedFrameSchemaV10,
       z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
