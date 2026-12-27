@@ -2309,18 +2309,10 @@ export function releaseAutomaticDraftProfile(id: string): void {
     .getState()
     .drafts.find((draft) => draft.id === id);
   if (!row || row.closed) return;
-  const key = row.runSettingsKey ?? id;
-  const selection = selectLandingDraftRunSelection(
-    useComposerRunSettingsStore.getState(),
-    key,
-  );
-  if (!selection?.followsDefault || selection.settings.profileId === null)
-    return;
-  writeDesktopDraftRunSelection(
-    key,
-    { ...selection.settings, profileId: null },
-    true,
-  );
+  if (boundAccountPreferences() === null) return;
+  useComposerRunSettingsStore
+    .getState()
+    .releaseLandingDraftProfile(row.runSettingsKey ?? row.id);
 }
 
 function writeDesktopDraftRunSelection(
