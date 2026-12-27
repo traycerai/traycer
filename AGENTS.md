@@ -61,7 +61,11 @@ While you work, check only what you touched:
 
 **Commits** need DCO (`git commit -s`) and nothing run by hand first. The
 hook lints the changed files, formats, and type-checks the affected projects,
-inside one machine-wide slot. Tests and builds run in CI. nx runs without its
+inside one machine-wide slot. A merge commit gets the same checks, on the files
+the merged result changes against the parent it is compared with: the one
+MERGE_HEAD names when you finish a two-parent merge with `git commit`, or
+the first parent for an automatic or octopus merge. Git has not recorded the
+incoming parents when the automatic hook runs. Tests and builds run in CI. nx runs without its
 daemon (`useDaemonProcess: false`): leave it off.
 
 ## When CI runs
