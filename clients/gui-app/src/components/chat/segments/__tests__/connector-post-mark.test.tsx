@@ -337,6 +337,65 @@ describe("ConnectorPostMark", () => {
   );
 
   it.each<{
+    readonly provider: string;
+    readonly kind: ConnectorPostStamp["place"]["kind"];
+    readonly line: string;
+  }>([
+    {
+      provider: "discord",
+      kind: "public",
+      line: "Couldn’t find that channel in Discord. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "teams",
+      kind: "team",
+      line: "Couldn’t find that team in Teams. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "slack",
+      kind: "group",
+      line: "Couldn’t find that group message in Slack.",
+    },
+    {
+      provider: "jira",
+      kind: "issue",
+      line: "Couldn’t find that issue in Jira.",
+    },
+    {
+      provider: "gitlab",
+      kind: "project",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "github",
+      kind: "project",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "slack",
+      kind: "direct",
+      line: "Not in a direct message. Add Reviewer there in Slack.",
+    },
+  ])(
+    "reports a failed post to an unnamed place ($provider, $kind)",
+    ({ provider, kind, line }) => {
+      renderInBotChat(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...FAILED,
+            provider,
+            cause: "not_in_place",
+            place: { id: "404", name: "", kind },
+          }}
+        />,
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(line);
+    },
+  );
+
+  it.each<{
     readonly line: string;
     readonly place: ConnectorPostStamp["place"];
   }>([
