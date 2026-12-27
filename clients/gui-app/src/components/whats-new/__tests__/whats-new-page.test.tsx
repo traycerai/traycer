@@ -300,7 +300,7 @@ describe("WhatsNewPage", () => {
     press("Wake the bot");
     expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
     expect(screen.getByRole("status").textContent).toBe(
-      "Passed. You can retry without reloading.",
+      "You asked it to test a wrong password. Passed. You can retry without reloading.",
     );
     expect(
       screen.getByRole("button", { name: "Light it all up" }),

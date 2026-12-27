@@ -102,6 +102,16 @@ async function expectPictureFits(page: Page): Promise<void> {
   expect(spill).toEqual([]);
 }
 
+/** What plays in a floor's picture is made of CSS animations: this ends them. */
+async function endPicture(page: Page): Promise<void> {
+  await page.locator(".whats-new-window").evaluate((node) => {
+    for (const animation of node.getAnimations({ subtree: true })) {
+      if (animation.effect?.getComputedTiming().endTime !== Infinity)
+        animation.finish();
+    }
+  });
+}
+
 async function picture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`${name}.png`) });
 }
@@ -335,9 +345,12 @@ test("the message on the Sandboxes floor wakes its bot", async ({
   await page.getByRole("button", { name: "All floors" }).click();
   await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
   const reply = page.locator(".whats-new-reply");
-  await expect(page.locator(".whats-new-asleep")).toHaveCSS("opacity", "1", {
-    timeout: 10_000,
-  });
+  await expect(page.locator(".whats-new-window")).toHaveAttribute(
+    "data-lamp",
+    "on",
+  );
+  await endPicture(page);
+  await expect(page.locator(".whats-new-asleep")).toHaveCSS("opacity", "1");
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
   await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
@@ -357,14 +370,8 @@ test("the telephones on the Calls floor play the call again", async ({
   await page.locator(".whats-new-telephone").click();
   await expect(first).toHaveCSS("opacity", "0");
   await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });
-  // The one in the message box is back once the call is over. The call is made
-  // of CSS animations, so ending them ends it.
-  await page.locator(".whats-new-window").evaluate((node) => {
-    for (const animation of node.getAnimations({ subtree: true })) {
-      if (animation.effect?.getComputedTiming().endTime !== Infinity)
-        animation.finish();
-    }
-  });
+  // The one in the message box is back once the call is over.
+  await endPicture(page);
   await page.locator(".whats-new-phone > button").click();
   await expect(first).toHaveCSS("opacity", "0");
   await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });

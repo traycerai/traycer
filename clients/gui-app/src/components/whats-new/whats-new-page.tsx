@@ -698,7 +698,9 @@ function WayUp(props: {
       {floor === null ? null : props.where}
       {floor === FLOOR.sandboxes ? (
         <p role="status" className="sr-only">
-          {visit.woken ? SANDBOX_REPLY : null}
+          {visit.woken
+            ? `You asked it to test a wrong password. ${SANDBOX_REPLY}`
+            : null}
         </p>
       ) : null}
       {step === "intro" && opening === "from-v1" && !setsUp ? (
