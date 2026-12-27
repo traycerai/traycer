@@ -1,3 +1,4 @@
+import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   isRestore,
@@ -71,14 +72,14 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-/** The one question before "Who gets it" narrows a skill; the line under it says who loses it. */
-export function narrowTitle(name: string): string {
-  return `Narrow ${name}?`;
-}
-
 /** Under Add skill's drop area, for anything given that is not one skill. */
 export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
+}
+
+/** In the same place, for a skill that the store would not take. */
+export function tooLargeLine(label: string): string {
+  return `${label} is too large. A skill can have up to ${String(SKILL_MAX_MEGABYTES)} MB.`;
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */

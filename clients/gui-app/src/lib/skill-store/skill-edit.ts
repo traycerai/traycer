@@ -48,9 +48,11 @@ export async function editedFiles(
       }),
     },
   ]);
-  if (skill.kind === "not-a-skill")
+  if (skill.kind !== "skill")
     throw new Error(
-      "SKILL.md has to start with a name and a description between two lines of ---.",
+      skill.kind === "too-large"
+        ? "The skill is too large."
+        : "SKILL.md has to start with a name and a description between two lines of ---.",
     );
   return skill.files.map(({ path, bytes }) => ({
     path,

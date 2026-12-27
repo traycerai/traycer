@@ -675,21 +675,27 @@ export function isGone({ undo }: HistoryItem): boolean {
  * What a row is called: its repository, its skill, or how many it was about,
  * with one that `search` looks for by its name.
  */
-export function nameOf(
+export function nameOf(entry: HistoryEntry, search: string): string {
+  const { name, others } = nameParts(entry, search);
+  return others === null ? name : `${name} ${others}`;
+}
+
+/** `others`: "and 2 more", beside the one that `search` looks for; null otherwise. */
+export function nameParts(
   { repository, items }: HistoryEntry,
   search: string,
-): string {
-  if (repository !== null) return repository;
-  if (items.length === 0) return SOURCES.label;
-  if (items.length === 1) return items[0].name;
+): { readonly name: string; readonly others: string | null } {
+  if (repository !== null) return { name: repository, others: null };
+  if (items.length === 0) return { name: SOURCES.label, others: null };
+  if (items.length === 1) return { name: items[0].name, others: null };
   const needle = search.trim().toLowerCase();
   const hit =
     needle === ""
       ? undefined
       : items.find(({ name }) => name.toLowerCase().includes(needle));
   return hit === undefined
-    ? skillCount(items.length)
-    : `${hit.name} and ${String(items.length - 1)} more`;
+    ? { name: skillCount(items.length), others: null }
+    : { name: hit.name, others: `and ${String(items.length - 1)} more` };
 }
 
 /** What the search looks in: the skills, what happened to them and who did it. */

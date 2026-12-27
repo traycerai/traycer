@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import { authorValue } from "./author-value";
 import {
   canBeRestored,
-  nameOf,
+  nameParts,
   type HistoryEntry,
   type LinkedPullRequest,
 } from "./history-entries";
@@ -37,11 +37,21 @@ export function HistoryRow(props: {
 }): ReactNode {
   const { entry, onOpen } = props;
   const { items, repository } = entry;
-  const name = (
-    <TruncatedTextWithTooltip
-      text={nameOf(entry, props.search)}
-      className="block min-w-0 truncate"
-    />
+  const { name, others } = nameParts(entry, props.search);
+  const named = (
+    <span className="flex min-w-0 flex-wrap gap-x-1">
+      <TruncatedTextWithTooltip
+        text={name}
+        className="block min-w-0 truncate"
+      />
+      {/* Whole, on a line of its own where the two do not fit one. */}
+      {others === null ? null : (
+        <>
+          {" "}
+          <span className="whitespace-nowrap">{others}</span>
+        </>
+      )}
+    </span>
   );
   const pullRequest = items.length === 1 ? items[0].pullRequest : null;
   return (
@@ -64,7 +74,7 @@ export function HistoryRow(props: {
         {repository === null ? null : (
           <SkillValueMark mark={{ kind: "repository" }} />
         )}
-        {onOpen === null ? name : <RowOpener className="">{name}</RowOpener>}
+        {onOpen === null ? named : <RowOpener className="">{named}</RowOpener>}
       </span>
       <span
         role="cell"

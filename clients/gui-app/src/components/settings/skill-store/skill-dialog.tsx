@@ -258,7 +258,6 @@ function CopyAppliesTo(props: {
   const base = changeableSkill(skill)?.base ?? null;
   return (
     <SkillHeaderAppliesTo
-      name={skill.inUse.name}
       environment={environment}
       places={skill.inUse.places}
       base={base}
