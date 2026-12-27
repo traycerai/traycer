@@ -1647,6 +1647,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.recordDialDisposition(report, "suppressed-live-session");
       return;
     }
+    // A failed upgrade may be our own network. Once any window lost the
+    // last session, let its deadline decide. On first contact there is no
+    // deadline, so retain the usual fallback after three failed attempts.
+    if (
+      report.beforeRelayOpen &&
+      parkId === null &&
+      evidence.sessionDeadline !== null
+    ) {
+      this.recordDialDisposition(report, "inert-indeterminate");
+      return;
+    }
     evidence.refusalStreak += 1;
     this.recordDialDisposition(
       report,
