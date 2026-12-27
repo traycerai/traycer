@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
@@ -152,7 +153,9 @@ function drawStamped(
         {/* Only a bot's conversation has marks. */}
         <CourierThreadContext value={view.bubbles ? MARKS : null}>
           <CourierSkinContext value={view.bubbles}>
-            <UserMessageBody actions={null} message={message} />
+            <QueryClientProvider client={new QueryClient()}>
+              <UserMessageBody actions={null} message={message} />
+            </QueryClientProvider>
           </CourierSkinContext>
         </CourierThreadContext>
       </LayoutOverrideContext>
@@ -173,6 +176,118 @@ function countedPart(message: ChatMessageModel): HTMLElement {
 afterEach(() => {
   cleanup();
   openLink.mockClear();
+});
+
+describe("outside message links", () => {
+  it.each([true, false])(
+    "opens written web addresses without changing the text (bubbles=%s)",
+    (bubbles) => {
+      const url = "https://example.org/Help_(desk)?a=1&b=2";
+      const other = "http://example.org/items/42";
+      const text = `See (${url}), then ${other}. Keep javascript:alert(1) as text.`;
+      const message: ChatMessageModel = {
+        ...plainUserMessage(text),
+        externalMessage: {
+          sender: { displayName: "Maya", provider: "discord" },
+          replyable: false,
+          late: false,
+        },
+        structuredContent: {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        },
+      };
+      drawStamped(message, { bubbles, hidden: false });
+      expect(countedPart(message).textContent).toContain(text);
+      const links = screen.queryAllByRole("link");
+      expect(links.map((link) => link.getAttribute("href"))).toEqual([
+        url,
+        other,
+      ]);
+      fireEvent.click(links[0]);
+      expect(openLink).toHaveBeenCalledWith(url, "markdown", expect.anything());
+    },
+  );
+
+  const task = "https://example.org/tasks/17";
+  it.each([
+    [`Read “${task}” today.`, task],
+    [`See [${task}] for details.`, task],
+    [`请看：${task}。下一条`, task],
+    [`‘${task}’`, task],
+    [`{${task}}！`, task],
+    [`[{${task}/(a)[b]{c}}].`, task + "/(a)[b]{c}"],
+    ["[http://[::1]:3000/]", "http://[::1]:3000/"],
+    ["http://[::1]", "http://[::1]"],
+  ])("opens only the address in %s", (text, href) => {
+    const message = {
+      ...eventMessage(undefined),
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    };
+    draw(message);
+    expect(countedPart(message).textContent).toContain(text);
+    fireEvent.click(screen.getByRole("link"));
+    expect(openLink).toHaveBeenCalledWith(href, "markdown", expect.anything());
+  });
+
+  it("links prose inside lists and quotes but skips code blocks", () => {
+    const paragraph = (text: string) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const code = "https://example.org/snippet";
+    draw({
+      ...eventMessage(undefined),
+      structuredContent: {
+        type: "doc",
+        content: [
+          ...["bulletList", "orderedList"].map((type) => ({
+            type,
+            content: [
+              { type: "listItem", content: [paragraph(task + "/" + type)] },
+            ],
+          })),
+          { type: "blockquote", content: [paragraph(task)] },
+          { type: "codeBlock", content: [{ type: "text", text: code }] },
+        ],
+      },
+    });
+    expect(screen.getByText(code).closest("a")).toBeNull();
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+    ).toEqual([task + "/bulletList", task + "/orderedList", task]);
+  });
+
+  it("leaves an existing link and inline code alone", () => {
+    const url = "https://example.org/already";
+    const code = "https://example.org/code";
+    draw({
+      ...eventMessage(undefined),
+      structuredContent: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: url,
+                marks: [{ type: "link", attrs: { href: url } }],
+              },
+              { type: "text", text: code, marks: [{ type: "code" }] },
+            ],
+          },
+        ],
+      },
+    });
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(
+      [url],
+    );
+    expect(screen.getByText(code).closest("a")).toBeNull();
+  });
 });
 
 describe("<UserMessageBody /> on an event a trigger brought", () => {
