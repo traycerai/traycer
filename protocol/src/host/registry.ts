@@ -11020,10 +11020,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional (non-floor) capabilities: the artifact index questions
-  // (`epic/index-questions.ts`), answered by the computer serving the task's
-  // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
-  // index on `epic.state.subscribe@1`.
+  // Optional read from the task's selected artifact index.
   "epic.index.read": {
     1: {
       latestMinor: 0,
@@ -11037,6 +11034,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capabilities: the artifact index questions
+  // (`epic/index-questions.ts`), answered by the computer serving the task's
+  // index. An old peer answers E_HOST_UNSUPPORTED and still serves the whole
+  // index on `epic.state.subscribe@1`.
   "epic.index.resolvePaths": {
     1: {
       latestMinor: 0,

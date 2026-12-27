@@ -2223,10 +2223,7 @@ export const epicListChatRecordsUpgradeV117ToV118 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-// The artifact index questions (`index-questions.ts`), answered by the
-// computer serving the task's index. Optional and off the released floor: a
-// host that predates them answers `E_HOST_UNSUPPORTED`, and still serves the
-// whole index on `epic.state.subscribe@1`.
+// Bounded windows and ids read from the selected task's artifact index.
 export const epicIndexReadV10 = defineRpcContract({
   method: "epic.index.read",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -2234,6 +2231,10 @@ export const epicIndexReadV10 = defineRpcContract({
   responseSchema: epicIndexReadResponseSchema,
 });
 
+// The artifact index questions (`index-questions.ts`), answered by the
+// computer serving the task's index. Optional and off the released floor: a
+// host that predates them answers `E_HOST_UNSUPPORTED`, and still serves the
+// whole index on `epic.state.subscribe@1`.
 export const epicIndexResolvePathsV10 = defineRpcContract({
   method: "epic.index.resolvePaths",
   schemaVersion: { major: 1, minor: 0 } as const,

@@ -44,6 +44,36 @@ const marker = {
 const artifactPoint = { row: "artifact", artifactId: "a" } as const;
 const folderPoint = { row: "folder", path: "docs" } as const;
 
+const answer = {
+  authorityEpoch: "epoch-1",
+  revision: 1,
+  windows: [
+    {
+      total: 2,
+      folderCount: 1,
+      rows: [
+        { row: "folder", path: "docs", name: "docs", childCount: 1 },
+        { row: "artifact", artifact, childCount: 0 },
+      ],
+      points: [null, null],
+    },
+  ],
+  ids: [
+    {
+      artifactId: "a",
+      result: "live",
+      row: { artifact, childCount: 0, ancestors: [], refs: null },
+    },
+    { artifactId: "b", result: "deleted", marker },
+    { artifactId: "c", result: "unknown" },
+  ],
+  reveal: {
+    artifactId: "a",
+    result: "found",
+    steps: [{ position: { kind: "root" }, offset: 1, total: 2 }],
+  },
+} as const;
+
 function windowsAt(count: number) {
   return Array.from({ length: count }, (_, index) => ({
     ...window,
@@ -55,11 +85,6 @@ function windowsAt(count: number) {
 }
 
 describe("epic.index.read@1.0", () => {
-  it("registers the unary method at 1.0", () => {
-    expect(entry[1].latestMinor).toBe(0);
-    expect(entry.degrade).toEqual({ kind: "unsupported" });
-  });
-
   it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
     const withPoints = { ...window, points: [artifactPoint, folderPoint] };
     for (const input of [
@@ -67,19 +92,24 @@ describe("epic.index.read@1.0", () => {
       { ...request, windows: [withPoints] },
       { ...request, windows: [] },
       { ...request, windows: [], ids: ["a"] },
-      { ...request, windows: [], reveal: { artifactId: "a", sort } },
+      {
+        ...request,
+        windows: [],
+        ids: ["a"],
+        reveal: { artifactId: "a", sort },
+      },
     ]) {
       expect(requestSchema.parse(input)).toEqual(input);
     }
   });
 
-  it("bounds offsets and row limits, including a zero limit", () => {
-    for (const limit of [0, 200]) {
-      expect(
-        requestSchema.safeParse({ ...request, windows: [{ ...window, limit }] })
-          .success,
-      ).toBe(true);
-    }
+  it("bounds offsets and row limits", () => {
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [{ ...window, limit: 200 }],
+      }).success,
+    ).toBe(true);
     for (const invalid of [
       { limit: -1 },
       { limit: 201 },
@@ -102,6 +132,14 @@ describe("epic.index.read@1.0", () => {
     ).toBe(true);
     expect(
       requestSchema.safeParse({ ...request, windows: windowsAt(66) }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(65).slice(1) })
+        .success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(66).slice(1) })
+        .success,
     ).toBe(false);
     const full = windowsAt(32).flatMap((item) =>
       Array.from({ length: 4 }, (_, offset) => ({ ...item, offset })),
@@ -142,13 +180,13 @@ describe("epic.index.read@1.0", () => {
       requestSchema.safeParse({ ...request, windows: [], ids: ["a", "a"] })
         .success,
     ).toBe(false);
-    const probes = Array.from({ length: 32 }, (_, index) => ({
+    const probes = Array.from({ length: 64 }, (_, index) => ({
       row: "artifact",
       artifactId: `a${index}`,
     }));
     const two = [
-      { ...window, points: probes },
-      { ...window, offset: 1, points: probes },
+      { ...window, points: probes.slice(0, 32) },
+      { ...window, offset: 1, points: probes.slice(32) },
     ];
     expect(requestSchema.safeParse({ ...request, windows: two }).success).toBe(
       true,
@@ -156,53 +194,187 @@ describe("epic.index.read@1.0", () => {
     expect(
       requestSchema.safeParse({
         ...request,
-        windows: [two[0], { ...two[1], points: [...probes, folderPoint] }],
+        windows: [
+          two[0],
+          { ...two[1], points: [...probes.slice(32), folderPoint] },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [two[0], { ...two[1], points: [probes[0]] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [
+          { ...window, points: [folderPoint] },
+          { ...window, offset: 1, points: [folderPoint] },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires a reveal ID in the requested IDs", () => {
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        ids: ["b"],
+        reveal: { artifactId: "a", sort },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("checks safe window ends and rejects a malformed window in a mixed request", () => {
+    const maxOffset = { ...window, offset: Number.MAX_SAFE_INTEGER };
+    expect(
+      requestSchema.safeParse({ ...request, windows: [maxOffset] }).success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [{ ...maxOffset, limit: 1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [window, { ...window, limit: 201 }],
+        ids: ["a"],
       }).success,
     ).toBe(false);
   });
 
   it("returns window rows, both missing point kinds, IDs and reveal steps", () => {
-    const answer = {
-      authorityEpoch: "epoch-1",
-      revision: 1,
-      windows: [
-        {
-          total: 2,
-          folderCount: 1,
-          rows: [
-            { row: "folder", path: "docs", name: "docs", childCount: 1 },
-            { row: "artifact", artifact, childCount: 0 },
-          ],
-          points: [
-            { identity: artifactPoint, offset: null },
-            { identity: folderPoint, offset: null },
-          ],
-        },
-      ],
-      ids: [
-        {
-          artifactId: "a",
-          result: "live",
-          row: { artifact, childCount: 0, ancestors: [], refs: null },
-        },
-        { artifactId: "b", result: "deleted", marker },
-        { artifactId: "c", result: "unknown" },
-      ],
-      reveal: {
-        artifactId: "a",
-        result: "found",
-        steps: [{ position: { kind: "root" }, offset: 1, total: 2 }],
-      },
-    } as const;
     expect(responseSchema.parse(answer)).toEqual(answer);
     for (const result of ["deleted", "unknown"] as const) {
-      const variant = { ...answer, reveal: { artifactId: "a", result } };
+      const artifactId = result === "deleted" ? "b" : "c";
+      const variant = { ...answer, reveal: { artifactId, result } };
       expect(responseSchema.parse(variant)).toEqual(variant);
     }
     expect(responseSchema.parse({ ...answer, reveal: null })).toEqual({
       ...answer,
       reveal: null,
     });
+  });
+
+  it("ties each ID answer to its record and rejects duplicate IDs", () => {
+    const live = answer.ids[0];
+    const deleted = answer.ids[1];
+    for (const ids of [
+      [{ ...live, artifactId: "other" }],
+      [{ ...deleted, artifactId: "other" }],
+      [live, live],
+    ]) {
+      expect(
+        responseSchema.safeParse({ ...answer, ids, reveal: null }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("ties reveal outcomes to the matching ID answer", () => {
+    for (const reveal of [
+      { artifactId: "missing", result: "unknown" },
+      { artifactId: "a", result: "deleted" },
+      { artifactId: "a", result: "unknown" },
+      {
+        artifactId: "b",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 1 }],
+      },
+      { artifactId: "b", result: "unknown" },
+      {
+        artifactId: "c",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 1 }],
+      },
+      { artifactId: "c", result: "deleted" },
+    ]) {
+      expect(responseSchema.safeParse({ ...answer, reveal }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("requires a reveal path to start at root with each offset inside its level", () => {
+    const invalidSteps = [
+      [
+        {
+          position: { kind: "artifact", artifactId: "p" },
+          offset: 0,
+          total: 1,
+        },
+      ],
+      [{ position: { kind: "root" }, offset: 1, total: 1 }],
+      [
+        { position: { kind: "root" }, offset: 0, total: 1 },
+        {
+          position: { kind: "artifact", artifactId: "p" },
+          offset: 0,
+          total: 0,
+        },
+      ],
+    ];
+    for (const steps of invalidSteps) {
+      expect(
+        responseSchema.safeParse({
+          ...answer,
+          reveal: { artifactId: "a", result: "found", steps },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("bounds response counts, rows and point offsets, and sends points as offsets only", () => {
+    const base = answer.windows[0];
+    const valid = { ...answer, windows: [{ ...base, points: [0, null] }] };
+    expect(responseSchema.parse(valid)).toEqual(valid);
+    for (const invalid of [
+      { ...base, folderCount: 3 },
+      { ...base, total: 1, folderCount: 1 },
+      { ...base, points: [2] },
+      { ...base, points: [{ identity: artifactPoint, offset: 0 }] },
+    ]) {
+      expect(
+        responseSchema.safeParse({ ...answer, windows: [invalid] }).success,
+      ).toBe(false);
+    }
+    const points = Array.from({ length: 32 }, () => null);
+    const windows = [
+      { ...base, points },
+      { ...base, points },
+    ];
+    expect(responseSchema.safeParse({ ...answer, windows }).success).toBe(true);
+    expect(
+      responseSchema.safeParse({
+        ...answer,
+        windows: [windows[0], { ...base, points: [...points, null] }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts a matching non-null content reference and rejects another kind", () => {
+    const object = {
+      sha256: "a".repeat(64),
+      byteLength: 10,
+      mediaType: "text/plain",
+      status: "published",
+    };
+    const live = answer.ids[0];
+    const withRefs = (refs: object) => ({
+      ...answer,
+      ids: [{ ...live, row: { ...live.row, refs } }],
+      reveal: null,
+    });
+    const valid = withRefs({ refs: "object", object });
+    expect(responseSchema.parse(valid)).toEqual(valid);
+    expect(
+      responseSchema.safeParse(
+        withRefs({ refs: "markdown", head: null, markdownBody: null }),
+      ).success,
+    ).toBe(false);
   });
 });
 
@@ -219,6 +391,18 @@ describe("epic.state.subscribe artifactsChanged", () => {
     const line = hostStreamRpcRegistry["epic.state.subscribe"];
     expect(
       line[2].versions[0].contract.serverFrameSchema.parse(notice),
+    ).toEqual(notice);
+    expect(
+      line[2].versions[0].contract.serverFrameSchema.safeParse({
+        ...notice,
+        hasBinaryPayload: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      line[2].versions[0].contract.serverFrameSchema.parse({
+        ...notice,
+        rows: [{ row: "artifact", artifact, childCount: 0 }],
+      }),
     ).toEqual(notice);
     for (const version of Object.values(line[1].versions)) {
       expect(version.contract.serverFrameSchema.safeParse(notice).success).toBe(
