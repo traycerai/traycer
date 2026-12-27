@@ -23,7 +23,7 @@ export const landingMain = await LandingSendsTestMain.attachWithDraftAccount(
 );
 
 await launchDesktopDraftWindow(desktopMain, WINDOW_ID, null);
-const { landingSends } = landingMain.openWindow(WINDOW_ID);
+export const { landingSends } = landingMain.openWindow(WINDOW_ID);
 export const landingRequests: LandingSendsRequest[] = [];
 const port = await import("@/lib/persist/landing-sends-port");
 port.installDesktopLandingSends({

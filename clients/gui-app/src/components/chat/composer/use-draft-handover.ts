@@ -65,7 +65,9 @@ export function useDraftHandover(
       clear();
       const press = takePress();
       const before = readComposerDraftSnapshot(address);
+      // A suspended renderer can pause the monotonic clock on some systems.
       const deadline = performance.now() + 2000;
+      const wallDeadline = Date.now() + 2000;
       const outcome = { refused: false, blocked: false };
       const input = {
         ...message,
@@ -116,6 +118,11 @@ export function useDraftHandover(
             before.draftId !== draft.draftId ||
             before.revision !== draft.revision
           ) {
+            stop();
+            return;
+          }
+          if (performance.now() >= deadline || Date.now() >= wallDeadline) {
+            refuse();
             stop();
             return;
           }

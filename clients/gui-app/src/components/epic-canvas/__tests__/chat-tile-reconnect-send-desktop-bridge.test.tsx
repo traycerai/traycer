@@ -1,7 +1,9 @@
 import {
   closeReconnectDesktopBridge,
+  desktopMain,
   landingMain,
   landingRequests,
+  landingSends,
 } from "./chat-tile-reconnect-send-desktop-bridge-setup";
 import "./chat-tile-evicted-send-stubs";
 import {
@@ -12,6 +14,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from "vitest";
 import {
   act,
@@ -21,7 +24,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
+import {
+  parseMirroredDraftRow,
+  type LandingSendsRequest,
+} from "@traycer-clients/shared/landing-send-operations";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
@@ -69,6 +75,15 @@ function refusedDrafts(): RefuseChatDraft[] {
 
 function waitingRows(): HTMLElement[] {
   return screen.queryAllByText("Sends when reconnected");
+}
+
+function mainDraftContent(tracked: TrackChatDraft): unknown {
+  const address = tracked.send.drafts[0]?.source?.address;
+  if (!address) throw new Error("expected a desktop draft address");
+  const id = desktopMain.service.currentDraftSlotId(address);
+  if (id === null) return null;
+  return parseMirroredDraftRow(desktopMain.service.composerSlotRow(address, id))
+    ?.content;
 }
 
 function draftParagraphText(
@@ -257,18 +272,31 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     expect(sendFramesOf(streams[0])).toEqual([]);
   });
 
-  it("keeps a refused Edit available to Remove with the exact retry sentence", async () => {
+  it("keeps Edit and Remove available when the restore cannot reach main", async () => {
     const tracked = await parkFromEnter(FIRST_TEXT);
-    landingMain.loseNextReply(WINDOW_ID, "restore-draft");
+    const before = mainDraftContent(tracked);
     const row = rowFor(FIRST_TEXT);
-
-    fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    const call = landingSends.call.bind(landingSends);
+    const refusal = vi
+      .spyOn(landingSends, "call")
+      .mockImplementation((request) =>
+        request.kind === "restore-draft"
+          ? { kind: "unavailable", reason: "main unavailable" }
+          : call(request),
+      );
+    try {
+      fireEvent.click(within(row).getByRole("button", { name: "Edit" }));
+    } finally {
+      refusal.mockRestore();
+    }
+    expect(mainDraftContent(tracked)).toEqual(before);
     await waitFor(() => {
       expect(
         within(row).getByText("Couldn’t open it to edit. Try again."),
       ).not.toBeNull();
     });
     expect(waitingRows()).toHaveLength(1);
+    expect(within(row).getByRole("button", { name: "Edit" })).not.toBeNull();
     expect(within(row).getByRole("button", { name: "Remove" })).not.toBeNull();
 
     fireEvent.click(within(row).getByRole("button", { name: "Remove" }));
@@ -278,6 +306,47 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     expect(
       refusedDrafts().filter(
         (request) => request.messageId === tracked.send.messageId,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps one desktop draft and never dispatches the row if Edit loses the reply after main saved it", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    landingMain.loseNextReply(WINDOW_ID, "restore-draft");
+    fireEvent.click(
+      within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
+    );
+    await waitFor(() => expect(waitingRows()).toHaveLength(0));
+    const expected = {
+      type: "doc",
+      content: [
+        ...(textOnlyDraftOf(FIRST_TEXT).content ?? []),
+        { type: "paragraph" },
+        ...(textOnlyDraftOf(SECOND_TEXT).content ?? []),
+      ],
+    };
+    expect(mainDraftContent(tracked)).toEqual(expected);
+    await waitFor(() => {
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(expected);
+    });
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await settleLegendList();
+    expect(sendFramesOf(streams[0])).toEqual([]);
+    expect(mainDraftContent(tracked)).toEqual(expected);
+    expect(
+      refusedDrafts().filter(
+        (request) =>
+          request.messageId === tracked.send.messageId &&
+          request.savedHandBack === true,
       ),
     ).toHaveLength(1);
   });

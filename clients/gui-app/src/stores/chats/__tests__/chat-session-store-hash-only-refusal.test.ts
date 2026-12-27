@@ -704,8 +704,12 @@ describe("a resent message refused for its missing image", () => {
     emitOwnerSnapshot(target.callbacks(), []);
     const { clientActionId, messageId } = retryLostImage(target, hash);
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    const recoveries = () =>
+      Object.keys(target.handle.store.getState().hashOnlyRecoveries);
+    expect(recoveries()).toEqual([clientActionId]);
     target.callbacks().onConnectionStatus("reconnecting", null, null, null);
-    await vi.waitFor(() => expectUnsent(target, messageId));
+    await vi.waitFor(() => expect(recoveries()).toEqual([]));
+    expectUnsent(target, messageId);
     expect(target.sent).toHaveLength(2);
   });
 });

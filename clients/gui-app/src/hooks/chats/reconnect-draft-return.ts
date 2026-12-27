@@ -1,11 +1,15 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
+import type {
+  ChatDraftRestoreClaim,
+  ChatDraftSendScope,
+} from "@traycer-clients/shared/landing-send-operations";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { contentHasInput } from "@/lib/composer/composer-blocks";
 import { releaseComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
+  acknowledgeDesktopDraftRestore,
   returnDesktopDraftTake,
   trackDesktopChatDraftSend,
   useLandingDraftRetirements,
@@ -13,7 +17,12 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatSendRestore } from "@/stores/chats/chat-session-store";
+import {
+  chatSendConfirmed,
+  retireSendReturnedToDraft,
+  type ChatSendRestore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   readComposerDraftSnapshot,
   restoreComposerDraft,
@@ -21,7 +30,6 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
-import { dropUnsentMessages } from "@/stores/chats/unsent-message-store";
 import { markUnconfirmedDraft } from "./reconnect-draft-notice";
 import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 
@@ -90,11 +98,14 @@ interface DraftReturn {
   readonly address: ChatDraftAddress;
   readonly messages: readonly ChatSendRestore[];
   readonly refusedHead: JsonContent | null;
-  readonly uncertainId: string | null;
+  readonly uncertain: {
+    readonly session: ChatSessionStoreHandle["store"];
+    readonly messageId: string;
+  } | null;
 }
 
 function restoreWaiting(batch: DraftReturn): boolean {
-  const { address, owner, messages, refusedHead } = batch;
+  const { address, owner, uncertain, refusedHead } = batch;
   const auth = useAuthStore.getState();
   if (
     auth.status !== "signed-in" ||
@@ -102,39 +113,56 @@ function restoreWaiting(batch: DraftReturn): boolean {
     currentDraftOwner() !== owner
   )
     return false;
-  const result = restoreComposerDraft(
-    address,
-    () => {
-      const drafts = useComposerDraftStore.getState();
-      const { content } = readComposerDraftSnapshot(address);
-      const docs = messages.map((message) => message.content);
-      // The failed-send driver may already have put the refused head back.
-      if (refusedHead !== null && sameJsonContent(content, refusedHead))
-        docs.unshift(content);
-      else if (contentHasInput(content)) docs.push(content);
-      drafts.replaceDraft(
-        address,
-        {
-          type: "doc",
-          content: docs.flatMap((doc, index) => [
-            ...(index === 0 ? [] : [{ type: "paragraph" }]),
-            ...(doc.content ?? []),
-          ]),
-        },
-        null,
-      );
-      drafts.restoreBrowserAnnotations(
-        address,
-        messages.flatMap((message) => message.browserAnnotations),
-      );
-    },
-    null,
-  );
-  if (result === "restored" && batch.uncertainId !== null) {
+  // A deferred restore may now have a host answer. The uncertain prompt,
+  // when present, is the first in the batch, ahead of the unsent text.
+  const confirmed =
+    uncertain !== null &&
+    chatSendConfirmed(uncertain.session.getState(), uncertain.messageId);
+  const messages = confirmed ? batch.messages.slice(1) : batch.messages;
+  if (messages.length === 0) return true;
+  const take = messages
+    .map((message) => desktopTakes.get(message))
+    .find((entry) => entry !== undefined);
+  const claim: ChatDraftRestoreClaim | null = take
+    ? { ...take.scope, kind: "refused-send", id: take.transferId }
+    : null;
+  const write = (): void => {
+    const drafts = useComposerDraftStore.getState();
+    const { content } = readComposerDraftSnapshot(address);
+    const docs = messages.map((message) => message.content);
+    // The failed-send driver may already have put the refused head back.
+    if (refusedHead !== null && sameJsonContent(content, refusedHead))
+      docs.unshift(content);
+    else if (contentHasInput(content)) docs.push(content);
+    drafts.replaceDraft(
+      address,
+      {
+        type: "doc",
+        content: docs.flatMap((doc, index) => [
+          ...(index === 0 ? [] : [{ type: "paragraph" }]),
+          ...(doc.content ?? []),
+        ]),
+      },
+      null,
+    );
+    drafts.restoreBrowserAnnotations(
+      address,
+      messages.flatMap((message) => message.browserAnnotations),
+    );
+  };
+  // Main saves the claim with the merged row. Ask once more under that
+  // same claim if the answer was lost before leaving Edit dispatchable.
+  let result = restoreComposerDraft(address, write, claim);
+  if (result === "refused" && claim !== null)
+    result = restoreComposerDraft(address, write, claim);
+  if (result === "refused") return false;
+  if (claim !== null && result !== "claimed")
+    acknowledgeDesktopDraftRestore(claim);
+  if (!confirmed && uncertain !== null) {
     markUnconfirmedDraft(owner, address);
-    dropUnsentMessages([batch.uncertainId]);
+    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
   }
-  return result === "restored";
+  return true;
 }
 
 /** Edit leaves the waiting row in place if its box cannot take it now. */
@@ -150,7 +178,7 @@ export function editReconnectDraft(
       address,
       messages: [send.input.restore],
       refusedHead: null,
-      uncertainId: null,
+      uncertain: null,
     })
   );
 }
@@ -209,9 +237,9 @@ export function returnReconnectDrafts(
       {
         owner,
         address,
-        uncertainId:
-          uncertain !== null && rows.includes(uncertain)
-            ? uncertain.row.messageId
+        uncertain:
+          uncertain?.session !== undefined && rows[0] === uncertain
+            ? { session: uncertain.session, messageId: uncertain.row.messageId }
             : null,
         messages: rows.map((send) => send.input.restore),
         refusedHead:

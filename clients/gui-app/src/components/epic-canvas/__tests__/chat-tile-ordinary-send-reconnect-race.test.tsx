@@ -224,4 +224,35 @@ describe("ordinary Send during a connection drop", () => {
       remainingDraft === undefined ? "" : textInContent(remainingDraft.content),
     ).toBe("");
   });
+
+  it("does not retry a hand-over after a suspended renderer passes the wall-clock deadline", async () => {
+    let accepts = false;
+    const requests = installSendTrackingBridge(() =>
+      accepts
+        ? { kind: "chat-draft-send-tracked" }
+        : { kind: "unavailable", reason: "main did not answer" },
+    );
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    putInComposer(FIRST_TEXT);
+    vi.useFakeTimers();
+    const wallStart = Date.now();
+
+    clickSend();
+    const sendButton = screen.getByRole("button", { name: "Send" });
+    expect(sendButton.getAttribute("aria-busy")).toBe("true");
+    expect(requests).toHaveLength(1);
+
+    vi.setSystemTime(wallStart + 5_000);
+    accepts = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+
+    expect(requests).toHaveLength(1);
+    expect(sendFramesOf(streams[0])).toEqual([]);
+    expect(screen.getByText(RETRY_NOTICE)).not.toBeNull();
+  });
 });
