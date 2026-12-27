@@ -1,3 +1,5 @@
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { openMessageSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { describe, expect, it } from "vitest";
 import {
   chatSubscribeV174,
@@ -86,10 +88,8 @@ function indexFrames(
   ];
 }
 
-function replyFrames(
-  stamps: Record<string, unknown>,
-): readonly ProjectedChatSubscribeServerFrame[] {
-  const block = toolCallBlock("reply-1", {
+function replyBlock(stamps: Record<string, unknown>): Record<string, unknown> {
+  return toolCallBlock("reply-1", {
     toolName: "traycer_reply",
     agentMessageSend: {
       receiverAgentId: COURIER_PERSON_RECIPIENT,
@@ -99,6 +99,12 @@ function replyFrames(
     },
     ...stamps,
   });
+}
+
+function replyFrames(
+  stamps: Record<string, unknown>,
+): readonly ProjectedChatSubscribeServerFrame[] {
+  const block = replyBlock(stamps);
   const message = assistantRow([block]);
   return [
     snapshotFrame(message),
@@ -144,6 +150,32 @@ describe("chat.subscribe outside activity", () => {
       expect(
         skeletonResumeBlockDigest(rowSkeletonEntriesForLine([ROW], version)),
       ).toBe(skeletonResumeBlockDigest([expected]));
+    },
+  );
+  it.each(["must_read", "skippable"])(
+    "keeps a %s reply reusable across 1.75 and 1.76 while charging its full size",
+    (reading) => {
+      const entry = (stamps: Record<string, unknown>) => {
+        const message = openMessageSchema.parse(
+          assistantRow([replyBlock(stamps)]),
+        );
+        return buildRowSkeleton(
+          {
+            chatId: "chat-1",
+            messages: [message],
+            events: [],
+            activeTurnId: null,
+          },
+          () => "",
+          null,
+        )[0];
+      };
+      const plain = entry({});
+      const stamped = entry({ reading });
+      expect(stamped.bodyDigest).toBe(plain.bodyDigest);
+      expect(stamped.byteLength - plain.byteLength).toBe(
+        `,"reading":"${reading}"`.length,
+      );
     },
   );
   it.each([74, 75, 76])(

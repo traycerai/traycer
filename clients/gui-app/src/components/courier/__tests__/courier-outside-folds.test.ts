@@ -1,3 +1,11 @@
+import { projectActivityTranscript } from "../courier-transcript-projection";
+import { rowSkeletonEntrySchemaV172 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  sliceTranscriptTail,
+  buildTranscriptRecordLookup,
+  TRANSCRIPT_TAIL_MAX_BYTES,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
 import { describe, expect, it } from "vitest";
 import {
   buildRowSkeleton,
@@ -483,6 +491,104 @@ describe("outside activity intervals", () => {
             : [],
         ),
       ).toEqual([DAY_ONE + 5]);
+    },
+  );
+
+  it.each(["large call", "queued arrivals"])(
+    "keeps a stopped turn when the 1.75 opening tail omits its starter after %s",
+    (reason) => {
+      const queued = reason === "queued arrivals";
+      const ask = outsideRow(priya("ask", DAY_ONE - 851));
+      if (ask.message.kind !== "external")
+        throw new Error("Expected a Slack question");
+      const messages: Message[] = [
+        {
+          ...ask,
+          message: {
+            ...ask.message,
+            content: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "x".repeat(10000) }],
+                },
+              ],
+            },
+          },
+        },
+        ...Array.from({ length: queued ? 850 : 0 }, (_, i) =>
+          outsideRow(priya("arrival-" + String(i), DAY_ONE - 850 + i)),
+        ),
+        turn("t", DAY_ONE + 1, [
+          {
+            ...call("read", DAY_ONE + 1),
+            inputSummary: queued ? null : "x".repeat(255000),
+          },
+        ]),
+        outsideRow(priya("next", DAY_ONE + 4)),
+      ];
+      const events = [
+        event("turn.started", "t", "ask", DAY_ONE + 1),
+        event("turn.stopped", "t", null, DAY_ONE + 2),
+      ];
+      const source = { messages, events, chatId: "chat", activeTurnId: null };
+      const rows = projectTranscriptRows(source);
+      const tail = sliceTranscriptTail(
+        rows,
+        buildTranscriptRecordLookup(messages, events),
+        TRANSCRIPT_TAIL_MAX_BYTES,
+        null,
+      );
+      expect(tail.fromOrdinal).toBeGreaterThan(0);
+      const skeleton = buildRowSkeleton(
+        source,
+        transcriptPreviewProjection,
+        null,
+      );
+      const legacy = skeleton.map((entry) =>
+        rowSkeletonEntrySchemaV172.parse(entry),
+      );
+      if (queued) {
+        const window = windowOf({
+          rowCount: rows.length,
+          spans: [tail],
+          skeleton: legacy,
+          skeletonComplete: true,
+          invalidated: false,
+        });
+        const opening = openingScreenOrdinals({
+          window,
+          index: "focused",
+          opening: { savedPlace: null, oldHistory: null },
+          screenHeightPx: 900,
+          exchangePeers: NO_EXCHANGE_PEERS,
+        });
+        expect(opening?.[0]).toBeGreaterThanOrEqual(tail.fromOrdinal);
+      }
+      const { rendered } = drawRun(
+        tail.messages,
+        { events: tail.events, activeTurn: null },
+        [],
+        asListed,
+      );
+      const input = {
+        messages: rendered,
+        exchangePeers: NO_EXCHANGE_PEERS,
+        judgingApprovalIds: new Set<string>(),
+      };
+      const stop = (
+        index: typeof skeleton,
+        outsideView: "focused" | undefined,
+      ) =>
+        projectActivityTranscript({
+          ...input,
+          skeleton: index,
+          outsideView,
+        }).find((row) => row.stopped)?.stopped?.stoppedAt;
+      expect(stop(skeleton, "focused")).toBe(DAY_ONE + 2);
+      expect(stop(legacy, undefined)).toBe(DAY_ONE + 2);
+      expect(stop(legacy, "focused")).toBeUndefined();
     },
   );
 

@@ -31,6 +31,27 @@ export function activityTargetKey(rowId: string, part: string): string {
   return rowId === part ? rowId : JSON.stringify([rowId, part]);
 }
 
+export function activityTargetOrdinal(
+  ordinals: ReadonlyMap<string, number>,
+  key: string,
+): number | undefined {
+  const direct = ordinals.get(key);
+  if (direct !== undefined || !key.startsWith("[")) return direct;
+  try {
+    const pair: unknown = JSON.parse(key);
+    if (
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      typeof pair[0] === "string" &&
+      typeof pair[1] === "string"
+    )
+      return ordinals.get(pair[0]);
+  } catch {
+    // A raw row id may also start with a bracket.
+  }
+  return undefined;
+}
+
 export function activityLineForRow(
   targets: ReadonlyMap<string, { readonly line: string }>,
   rowId: string,
