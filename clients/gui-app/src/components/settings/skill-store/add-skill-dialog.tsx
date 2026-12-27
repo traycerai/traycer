@@ -325,6 +325,7 @@ function RepositoryForm(props: {
         found={found}
         environment={environment}
         followed={followed}
+        refusal={writes.refusal}
         onChangeSource={props.onChangeSource}
         onClose={props.onCancel}
       />

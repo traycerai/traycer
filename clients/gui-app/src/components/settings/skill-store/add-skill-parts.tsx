@@ -125,6 +125,20 @@ export function ModeField(props: {
   );
 }
 
+/** Over the window's buttons: why the last press failed, or that nobody knows; null for nothing. */
+export function RefusalLine(props: {
+  readonly words: string | null;
+}): ReactNode {
+  return props.words === null ? null : (
+    <p
+      role="alert"
+      className="px-5 pb-4 text-ui-xs text-destructive wrap-anywhere"
+    >
+      {props.words}
+    </p>
+  );
+}
+
 export function AddSkillFooter(props: {
   /** Why the last press added nothing; null until one fails. */
   readonly refusal: string | null;
@@ -142,14 +156,7 @@ export function AddSkillFooter(props: {
   }, [refusal, pending]);
   return (
     <>
-      {refusal === null ? null : (
-        <p
-          role="alert"
-          className="px-5 pb-4 text-ui-xs text-destructive wrap-anywhere"
-        >
-          {refusal}
-        </p>
-      )}
+      <RefusalLine words={refusal} />
       <DialogFooter ref={keepNoticesAbove}>
         <Button
           type="button"
