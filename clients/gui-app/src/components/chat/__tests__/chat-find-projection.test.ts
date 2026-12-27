@@ -2945,7 +2945,7 @@ describe("chat find projection: repository connector proposal", () => {
     )[0];
   }
 
-  it("indexes the repository card title, hides a dismissed card in plain chat, and keeps it in a bot conversation", () => {
+  it("keeps the repository card title searchable after dismissal in both chat views", () => {
     const expectedUnit = {
       unitId: proposalFindUnitId("repo-proposal"),
       text: "Add billing to acme",
@@ -2956,7 +2956,7 @@ describe("chat find projection: repository connector proposal", () => {
 
     expect(proposalRow("asked", false, false)?.units).toEqual([expectedUnit]);
     expect(proposalRow("added", false, false)?.units).toEqual([expectedUnit]);
-    expect(proposalRow("asked", true, false)?.units).toEqual([]);
+    expect(proposalRow("asked", true, false)?.units).toEqual([expectedUnit]);
     expect(proposalRow("asked", true, true)?.units).toEqual([expectedUnit]);
     expect(proposalRow("added", false, true)?.units).toEqual([expectedUnit]);
   });

@@ -132,6 +132,59 @@ async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
+for (const width of [158, 390, 1280]) {
+  test(`dismissed card status and Ask again do not overlap at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "dismissed-cards");
+    await nextFrames(page, 2);
+
+    for (const testId of [
+      "dismissed-webhook",
+      "dismissed-connector",
+      "dismissed-trigger",
+      "dismissed-channel",
+    ]) {
+      const card = page.getByTestId(testId);
+      const status = card.getByText("Dismissed", { exact: true });
+      const askAgain = card.getByRole("button", {
+        name: "Ask again",
+        exact: true,
+      });
+      await expect(status).toBeAttached();
+      await expect(askAgain).toBeVisible();
+
+      const statusText = await status.evaluate((element) => {
+        const text = [...element.childNodes].find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE &&
+            node.textContent?.trim() === "Dismissed",
+        );
+        if (text === undefined)
+          throw new Error("dismissed status text is missing");
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const rect = range.getBoundingClientRect();
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      });
+      const button = await askAgain.boundingBox();
+      if (button === null) throw new Error("Ask again has no drawn box");
+      const overlaps =
+        statusText.left < button.x + button.width &&
+        statusText.right > button.x &&
+        statusText.top < button.y + button.height &&
+        statusText.bottom > button.y;
+      expect.soft(overlaps, `${testId} at ${String(width)}px`).toBe(false);
+    }
+  });
+}
+
 for (const form of [
   { width: 1200, height: 760, touch: false },
   { width: 390, height: 844, touch: true },

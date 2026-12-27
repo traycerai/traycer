@@ -1,7 +1,9 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { domMax, LazyMotion } from "motion/react";
+import { Toaster } from "@/components/ui/sonner";
 import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { setMobileApp } from "@/lib/mobile-app";
 
 const nativeOffsetWidth = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
@@ -10,6 +12,7 @@ const nativeOffsetWidth = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
   if (nativeOffsetWidth === undefined) {
     Reflect.deleteProperty(HTMLElement.prototype, "offsetWidth");
     return;
@@ -105,5 +108,28 @@ describe("MobileNavDrawerSurface document marker", () => {
     rerender(<Harness open />);
     unmount();
     expect(isMarked()).toBe(false);
+  });
+});
+
+describe("MobileNavDrawerSurface notice containment", () => {
+  it("keeps the installed app toaster reachable while the app is inert", async () => {
+    setMobileApp(true);
+    const { container } = render(
+      <>
+        <div data-testid="app-content">App</div>
+        <Toaster />
+        <Harness open />
+      </>,
+    );
+
+    await waitFor(() => {
+      expect(container.inert).toBe(true);
+      const toaster = document.querySelector<HTMLElement>(
+        '[data-slot="toaster-branch"]',
+      );
+      if (toaster === null) throw new Error("the toaster is not mounted");
+      expect(container.contains(toaster)).toBe(false);
+      expect(toaster.inert).toBeFalsy();
+    });
   });
 });

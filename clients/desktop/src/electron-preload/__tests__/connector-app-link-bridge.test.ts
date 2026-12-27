@@ -74,6 +74,21 @@ describe("buildConnectorAppLinkBridge", () => {
     expect(observed).toEqual([TICKET_LINK, SETTINGS_LINK]);
   });
 
+  it.each(["Acme & Friends / Support", null])(
+    "hands a Discord new-bot link with server %s to the app",
+    (server) => {
+      fake.takes.push({ kind: "discord-new-bot", server });
+      const handler = vi.fn();
+
+      buildConnectorAppLinkBridge().onConnectorAppLink(handler);
+
+      expect(handler).toHaveBeenCalledExactlyOnceWith({
+        kind: "discord-new-bot",
+        server,
+      });
+    },
+  );
+
   it.each([
     ["an unknown kind", { kind: "other", ticket: TICKET_LINK.ticket }],
     ["a ticket link without its ticket", { kind: "telegram-ticket" }],

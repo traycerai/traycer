@@ -841,7 +841,6 @@ function courierRequestItem(
           catalogueId={connector.catalogueId}
           channel={connector.channel}
           dismissed={connector.dismissed}
-          keepsDismissed
           renderRequest={renderRequest}
         />
       );

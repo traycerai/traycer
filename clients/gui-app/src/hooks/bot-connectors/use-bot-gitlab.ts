@@ -100,8 +100,8 @@ function isKnownOnGitlab(
 }
 
 export type GitlabWrite =
-  /** Adds the bot to the connection there is now, and tries again what failed. */
-  | { readonly op: "add" }
+  /** A follow-up to Connect is bound to the install that was approved. */
+  | { readonly op: "add"; readonly approvedInstallKey?: string }
   | { readonly op: "rename"; readonly base: string; readonly version: string }
   | { readonly op: "mentions"; readonly scopes: GitlabBotScopes }
   | {
@@ -150,9 +150,15 @@ async function sendGitlabWrite(
         origin,
       );
       const { connection } = read.gitlab;
+      if (
+        write.approvedInstallKey !== undefined &&
+        (connection?.installKey !== write.approvedInstallKey ||
+          connection.state === "ended")
+      )
+        throw new BotConnectorSettingsError({ kind: "stale" });
       if (connection === null || connection.state === "ended")
         return read.gitlab;
-      const { installKey } = connection;
+      const installKey = write.approvedInstallKey ?? connection.installKey;
       await sendRecordedPicture({
         viewer,
         bot,
@@ -236,7 +242,13 @@ function isDoneAnyway(
   wasOn: boolean,
   read: GitlabBotResponse,
 ): boolean {
-  if (write.op === "add") return !wasOn && read.bot !== null;
+  if (write.op === "add")
+    return (
+      !wasOn &&
+      read.bot !== null &&
+      (write.approvedInstallKey === undefined ||
+        read.connection?.installKey === write.approvedInstallKey)
+    );
   return write.op === "remove" && read.bot === null;
 }
 
@@ -287,7 +299,9 @@ export interface BotGitlabWrites {
    * Adds the bot once a Connect pressed for it has ended. The editor may be
    * closed by then, and the server may have added the bot already.
    */
-  readonly addConnected: () => Promise<BotConnectorSettingsFailure | null>;
+  readonly addConnected: (
+    installKey: string,
+  ) => Promise<BotConnectorSettingsFailure | null>;
 }
 
 /** One write at a time for a bot on GitLab, each acting at once. */
@@ -328,7 +342,8 @@ export function useBotGitlabWrites(
   return {
     holder,
     write: (write) => (mayWrite() ? send(write) : Promise.resolve(null)),
-    addConnected: () => send({ op: "add" }),
+    addConnected: (approvedInstallKey) =>
+      send({ op: "add", approvedInstallKey }),
   };
 }
 
@@ -374,8 +389,6 @@ export function useGitlabForBot(
   if (bot === null) return null;
   return {
     bot,
-    ended: (end) => {
-      if (end === "connected") void addConnected();
-    },
+    approvedInstall: (installKey) => void addConnected(installKey),
   };
 }
