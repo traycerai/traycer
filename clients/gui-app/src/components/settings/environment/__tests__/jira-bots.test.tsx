@@ -738,6 +738,47 @@ describe("Atlassian with no bot in Jira yet", () => {
     expect(screen.getByRole("dialog")).toBe(picker);
   });
 
+  it("asks when the servers' read ends before the page heard of it", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const botsRead = queryClient.getQueryCache().find({
+      queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+      exact: false,
+      fetchStatus: "fetching",
+    })?.promise;
+    expect(botsRead).toBeDefined();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    page.harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, async () => {
+      asked.resolve();
+      await answer.promise;
+      return { status: 200, text: JSON.stringify({ servers: [] }) };
+    });
+
+    // No turn in between, or the page would hear that the read has started.
+    const reread = queryClient.invalidateQueries({ predicate: isServerList });
+    await asked.promise;
+    bots.resolve();
+    await botsRead;
+    answer.resolve();
+    await reread;
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    await settled(page.harness);
+
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
   it.each([
     ["the connectors", SERVICES_ROUTE],
     ["the servers", `GET ${MCP_SERVERS_PATH}`],

@@ -393,6 +393,11 @@ function useServerListReading(
     },
     [queries, entryHash, readingNow, drawsStart],
   );
+  // A read can start and end before the notice of its start: then only what it
+  // left behind tells that there was one.
+  const entryNow = () =>
+    drawsStart ? queries.getQueryCache().get(entryHash)?.state : undefined;
+  useSyncExternalStore(subscribe, entryNow, entryNow);
   return useSyncExternalStore(subscribe, readingNow, readingNow);
 }
 
