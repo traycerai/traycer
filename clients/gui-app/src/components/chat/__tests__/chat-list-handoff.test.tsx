@@ -6,8 +6,10 @@ import { ChatListHandoff } from "../chat-list-handoff";
 function measure(node: HTMLDivElement | null) {
   if (!node) return;
   node.getBoundingClientRect = () => new DOMRect(0, 0, 300, 120);
-  node.checkVisibility = () =>
-    !node.hidden && !node.classList.contains("measuring");
+  // WebView 119 only understands the original visibility options.
+  node.checkVisibility = (options) =>
+    !(options?.checkVisibilityCSS && node.hidden) &&
+    !(options?.checkOpacity && node.classList.contains("measuring"));
 }
 
 function setup(fold: boolean) {

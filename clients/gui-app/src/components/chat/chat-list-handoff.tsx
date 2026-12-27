@@ -30,8 +30,8 @@ function visibleRows(container: HTMLElement): Row[] {
       box.bottom > view.top &&
       box.top < view.bottom &&
       element.checkVisibility({
-        opacityProperty: true,
-        visibilityProperty: true,
+        checkOpacity: true,
+        checkVisibilityCSS: true,
       })
     ) {
       rows.push({ element, box });
