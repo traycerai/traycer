@@ -69,6 +69,222 @@ import {
 
 const midnight = new Date(2026, 11, 12).getTime();
 
+type PickIndex = (n: number) => number;
+type Base = { blockId: string; timestamp: number };
+
+function addDelivery(
+  blocks: ContentBlock[],
+  kind: number,
+  base: Base,
+  stamp: string | null,
+  target: string | null,
+  pick: PickIndex,
+) {
+  const { blockId, timestamp: at } = base;
+  switch (kind) {
+    case 0:
+    case 1:
+      blocks.push(words(blockId, at, null));
+      break;
+    case 2:
+      blocks.push(words(blockId, at, target));
+      break;
+    case 3:
+      blocks.push({
+        type: "reasoning",
+        ...base,
+        startedAt: at,
+        status: "completed",
+        content: "thinking",
+      });
+      break;
+    case 4:
+      blocks.push(call(blockId, at));
+      break;
+    case 5:
+      blocks.push(
+        contentBlockSchema.parse({
+          ...call(blockId, at),
+          artifact: ARTIFACT_STAMP,
+        }),
+      );
+      break;
+    case 6: {
+      const held = posted(blockId, at, stamp);
+      if (!held.connectorPost) throw new Error("no stamp");
+      blocks.push({
+        ...held,
+        connectorPost: {
+          ...held.connectorPost,
+          place: {
+            ...held.connectorPost.place,
+            id: "C-support",
+            name: "#support",
+          },
+        },
+      });
+      break;
+    }
+    case 7:
+    case 8:
+      blocks.push(posted(blockId, at, stamp));
+      break;
+    case 9:
+      blocks.push(
+        post(blockId, at, stamp, {
+          status: "checking",
+          cause: null,
+          dismissed: false,
+        }),
+      );
+      break;
+    case 10:
+      blocks.push(
+        post(blockId, at, stamp, {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: pick(2) === 0,
+        }),
+      );
+      break;
+    case 11:
+      blocks.push({ ...reply(blockId, at, stamp), reading: "skippable" });
+      break;
+    case 12:
+      blocks.push({ ...reply(blockId, at, stamp), reading: "must_read" });
+      break;
+    case 13:
+      blocks.push(reply(blockId, at, stamp));
+      break;
+  }
+}
+function addWork(blocks: ContentBlock[], kind: number, base: Base, i: number) {
+  switch (kind) {
+    case 14:
+      blocks.push(contentBlockSchema.parse(approval(base)));
+      break;
+    case 15:
+      blocks.push(contentBlockSchema.parse(planBlock(base)));
+      break;
+    case 16:
+      blocks.push(contentBlockSchema.parse(errorBlock(base)));
+      break;
+    case 17:
+      blocks.push(
+        contentBlockSchema.parse(
+          interview({ ...base, status: i % 2 ? "streaming" : "completed" }),
+        ),
+      );
+      break;
+    case 18:
+      blocks.push(contentBlockSchema.parse(artifactOperation(base)));
+      break;
+    case 19:
+      blocks.push(contentBlockSchema.parse(commandBlock(base)));
+      break;
+    case 20:
+      blocks.push(contentBlockSchema.parse(fileChange(base)));
+      break;
+    case 21:
+      blocks.push({
+        type: "todo",
+        ...base,
+        status: "completed",
+        items: [],
+      });
+      break;
+    case 22:
+      blocks.push({
+        type: "compaction",
+        ...base,
+        status: "completed",
+        trigger: "auto",
+        preTokens: 1,
+        postTokens: 1,
+        durationMs: 10,
+        summary: null,
+        error: null,
+        notApplied: false,
+      });
+      break;
+    case 23:
+      blocks.push({
+        type: "autonomous_resume",
+        ...base,
+        status: "completed",
+        deliveryPlacement: null,
+        triggers: [],
+      });
+      break;
+  }
+}
+function bodyOf({
+  seed,
+  id,
+  time,
+  target,
+  earlier,
+  empty,
+  pick,
+}: {
+  seed: number;
+  id: string;
+  time: number;
+  target: string | null;
+  earlier: string | null;
+  empty: boolean;
+  pick: PickIndex;
+}) {
+  const blocks: ContentBlock[] = [];
+  const additions: Message[] = [];
+  const length = empty ? 0 : 1 + pick(5);
+  for (let i = 0; i < length; i++) {
+    const blockId = `${pick(3) === 0 ? "reuse" : id}-${i}`;
+    time += 1 + pick(1500);
+    const at = time;
+    const recipient = (seed + i) % 3 === 0 && earlier ? earlier : target;
+    const stamp = pick(2) ? recipient : null;
+    const base = { blockId, timestamp: at };
+    const kind = pick(26);
+    if (kind < 14) {
+      addDelivery(blocks, kind, base, stamp, target, pick);
+    } else if (kind < 24) {
+      addWork(blocks, kind, base, i);
+    } else {
+      const parent = pick(2) === 0;
+      if (parent) blocks.push(contentBlockSchema.parse(subagent(base)));
+      if (!parent || pick(2) === 0) {
+        const s = `${id}-s${i}`;
+        additions.push(
+          pick(2) ? ownerRow(s, ++time) : outsideRow(priya(s, ++time)),
+        );
+        blocks.push(steer(s, time));
+      }
+      const childId = blockId + "-child";
+      const child = pick(2)
+        ? posted(childId, ++time, stamp)
+        : words(childId, ++time, null);
+      blocks.push(parent ? { ...child, parentBlockId: blockId } : child);
+    }
+  }
+  return { blocks, additions, time };
+}
+
+function starter(mode: number, ask: UserRow): UserRow {
+  const { messageId, timestamp } = ask;
+  if (mode === 0) return ownerRow(messageId, timestamp);
+  if (mode === 1) return { ...ask, providerHistory: "excluded" };
+  if (mode === 2) return requestRow(alert(messageId, timestamp, "Alert"));
+  return ask;
+}
+function ending(
+  last: boolean,
+  pick: PickIndex,
+): "active" | "turn.stopped" | "turn.completed" {
+  if (last && pick(4) === 0) return "active";
+  return pick(8) === 0 ? "turn.stopped" : "turn.completed";
+}
+
 function generate(seed: number) {
   let state = seed;
   const pick = (n: number) => {
@@ -78,27 +294,16 @@ function generate(seed: number) {
   const store = new RowFoldStore("chat");
 
   let activeTurn: Run["activeTurn"] = null;
+  let earlier: string | null = null;
   const turns = 1 + pick(3);
   let time = midnight - pick(12000);
   for (let t = 0; t < turns; t++) {
     const id = `t${t}`;
     const first = `m${t}`;
-    const end =
-      t === turns - 1 && pick(4) === 0
-        ? "active"
-        : pick(8) === 0
-          ? "turn.stopped"
-          : "turn.completed";
+    const end = ending(t === turns - 1, pick);
     const ask = outsideRow({ ...priya(first, time), ended: end !== "active" });
     const mode = pick(8);
-    const start: UserRow =
-      mode === 0
-        ? ownerRow(first, time)
-        : mode === 1
-          ? { ...ask, providerHistory: "excluded" }
-          : mode === 2
-            ? requestRow(alert(first, time, "Alert"))
-            : ask;
+    const start = starter(mode, ask);
     const target = mode < 2 ? null : first;
     time += 1 + pick(3000);
     const startedAt = time;
@@ -114,164 +319,17 @@ function generate(seed: number) {
       activeTurnId: id,
       removes: [],
     });
-    const blocks: ContentBlock[] = [];
-    const additions: Message[] = [];
-    const length = (seed + t) % 11 === 0 ? 0 : 1 + pick(5);
-    for (let i = 0; i < length; i++) {
-      const blockId = `${pick(3) === 0 ? "reuse" : id}-${i}`;
-      time += 1 + pick(1500);
-      const at = time;
-      const stamp = pick(2) ? target : null;
-      const base = { blockId, timestamp: at };
-      switch (pick(26)) {
-        case 0:
-        case 1:
-          blocks.push(words(blockId, at, null));
-          break;
-        case 2:
-          blocks.push(words(blockId, at, target));
-          break;
-        case 3:
-          blocks.push({
-            type: "reasoning",
-            ...base,
-            startedAt: at,
-            status: "completed",
-            content: "thinking",
-          });
-          break;
-        case 4:
-          blocks.push(call(blockId, at));
-          break;
-        case 5:
-          blocks.push(
-            contentBlockSchema.parse({
-              ...call(blockId, at),
-              artifact: ARTIFACT_STAMP,
-            }),
-          );
-          break;
-        case 6: {
-          const held = posted(blockId, at, stamp);
-          if (!held.connectorPost) throw new Error("no stamp");
-          blocks.push({
-            ...held,
-            connectorPost: {
-              ...held.connectorPost,
-              place: {
-                ...held.connectorPost.place,
-                id: "C-support",
-                name: "#support",
-              },
-            },
-          });
-          break;
-        }
-        case 7:
-        case 8:
-          blocks.push(posted(blockId, at, stamp));
-          break;
-        case 9:
-          blocks.push(
-            post(blockId, at, stamp, {
-              status: "checking",
-              cause: null,
-              dismissed: false,
-            }),
-          );
-          break;
-        case 10:
-          blocks.push(
-            post(blockId, at, stamp, {
-              status: "failed",
-              cause: "no_answer",
-              dismissed: pick(2) === 0,
-            }),
-          );
-          break;
-        case 11:
-          blocks.push({ ...reply(blockId, at, stamp), reading: "skippable" });
-          break;
-        case 12:
-          blocks.push({ ...reply(blockId, at, stamp), reading: "must_read" });
-          break;
-        case 13:
-          blocks.push(reply(blockId, at, stamp));
-          break;
-        case 14:
-          blocks.push(contentBlockSchema.parse(approval(base)));
-          break;
-        case 15:
-          blocks.push(contentBlockSchema.parse(planBlock(base)));
-          break;
-        case 16:
-          blocks.push(contentBlockSchema.parse(errorBlock(base)));
-          break;
-        case 17:
-          blocks.push(
-            contentBlockSchema.parse(
-              interview({ ...base, status: i % 2 ? "streaming" : "completed" }),
-            ),
-          );
-          break;
-        case 18:
-          blocks.push(contentBlockSchema.parse(artifactOperation(base)));
-          break;
-        case 19:
-          blocks.push(contentBlockSchema.parse(commandBlock(base)));
-          break;
-        case 20:
-          blocks.push(contentBlockSchema.parse(fileChange(base)));
-          break;
-        case 21:
-          blocks.push({
-            type: "todo",
-            ...base,
-            status: "completed",
-            items: [],
-          });
-          break;
-        case 22:
-          blocks.push({
-            type: "compaction",
-            ...base,
-            status: "completed",
-            trigger: "auto",
-            preTokens: 1,
-            postTokens: 1,
-            durationMs: 10,
-            summary: null,
-            error: null,
-            notApplied: false,
-          });
-          break;
-        case 23:
-          blocks.push({
-            type: "autonomous_resume",
-            ...base,
-            status: "completed",
-            deliveryPlacement: null,
-            triggers: [],
-          });
-          break;
-        default: {
-          const parent = pick(2) === 0;
-          if (parent) blocks.push(contentBlockSchema.parse(subagent(base)));
-          if (!parent || pick(2) === 0) {
-            const s = `${id}-s${i}`;
-            additions.push(
-              pick(2) ? ownerRow(s, ++time) : outsideRow(priya(s, ++time)),
-            );
-            blocks.push(steer(s, time));
-          }
-          const childId = blockId + "-child";
-          const child = pick(2)
-            ? posted(childId, ++time, stamp)
-            : words(childId, ++time, null);
-          blocks.push(parent ? { ...child, parentBlockId: blockId } : child);
-        }
-      }
-    }
+    const next = bodyOf({
+      seed,
+      id,
+      time,
+      target,
+      earlier,
+      empty: (seed + t) % 11 === 0,
+      pick,
+    });
+    const { blocks, additions } = next;
+    time = next.time;
     additions.unshift({ ...turn(id, startedAt, blocks), timestamp: ++time });
     const done = end === "active" ? [] : [event(end, id, null, ++time)];
     if (end === "active")
@@ -295,6 +353,7 @@ function generate(seed: number) {
         activeTurnId: null,
         removes: [],
       });
+    if (target) earlier = target;
     time += 1000;
   }
   return { store, activeTurn };
@@ -410,6 +469,7 @@ function compare(
   const opened = new Set<string>();
   const indexed = summary(
     foldOutsideActivity({
+      focused,
       rows: placeholders,
       turnEvents: new Map(),
       skeleton,
@@ -418,6 +478,7 @@ function compare(
   );
   const hydrated = summary(
     foldOutsideActivity({
+      focused,
       rows: loaded,
       turnEvents: outsideTurnEvents(rendered),
       skeleton,
@@ -463,3 +524,28 @@ it.each([10000, 10500, 11000, 11500, 24000])(
     }
   },
 );
+
+it("retracts an unposted draft when another turn posts its answer", () => {
+  const messages = [
+    outsideRow(priya("ask", midnight - 10000)),
+    turn("draft", midnight + 500, [words("words", midnight + 1000, null)]),
+    ownerRow("person", midnight + 3000),
+    turn("answer", midnight + 4000, [posted("real", midnight + 4100, "ask")]),
+  ];
+  const events = [
+    event("turn.started", "draft", "ask", midnight + 500),
+    event("turn.completed", "draft", null, midnight + 2000),
+    event("turn.started", "answer", "person", midnight + 4000),
+    event("turn.completed", "answer", null, midnight + 5000),
+  ];
+  const input = { messages, events, activeTurnId: null, chatId: "chat" };
+  const skeleton = buildRowSkeleton(input, transcriptPreviewProjection, null);
+  const rendered = renderHook(() =>
+    useRenderedMessages(
+      renderedInput(messages, { events, activeTurn: null }),
+      DISPLAY,
+    ),
+  ).result.current;
+  compare(skeleton, rendered, true, 0);
+  compare(skeleton, rendered, false, 0);
+});

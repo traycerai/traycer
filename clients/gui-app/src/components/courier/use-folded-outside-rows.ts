@@ -11,7 +11,7 @@ import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 export function useFoldedOutsideRows(input: {
-  readonly enabled: boolean;
+  readonly view: "focused" | "worker" | undefined;
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
   readonly skeleton: TranscriptWindow["skeleton"] | undefined;
@@ -20,7 +20,7 @@ export function useFoldedOutsideRows(input: {
   readonly openStore: StoreApi<ActivityGroupOpenState>;
 }): FoldedOutsideRows {
   const {
-    enabled,
+    view,
     rows,
     turnEvents,
     skeleton,
@@ -32,8 +32,9 @@ export function useFoldedOutsideRows(input: {
   const opened = useOpenActivity(openStore);
   return useMemo(
     () =>
-      enabled
+      view
         ? project({
+            focused: view === "focused",
             rows,
             turnEvents,
             skeleton: skeleton ?? [],
@@ -48,15 +49,6 @@ export function useFoldedOutsideRows(input: {
             targets: new Map(),
             lines: new Map(),
           },
-    [
-      enabled,
-      rows,
-      turnEvents,
-      skeleton,
-      opened,
-      project,
-      carried,
-      awaitingIndex,
-    ],
+    [view, rows, turnEvents, skeleton, opened, project, carried, awaitingIndex],
   );
 }

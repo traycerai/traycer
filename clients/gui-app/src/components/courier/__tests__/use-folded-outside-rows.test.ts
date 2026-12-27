@@ -44,7 +44,7 @@ function mountRows(initialProps: readonly ChatMessage[]) {
         part: null,
       }));
       const folded = useFoldedOutsideRows({
-        enabled: true,
+        view: "focused",
         rows,
         turnEvents: outsideTurnEvents(messages),
         openStore,

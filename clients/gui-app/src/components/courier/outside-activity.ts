@@ -267,10 +267,6 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
   }
-  if (!places.size) {
-    for (const group of groups.values())
-      if (group.provider) places.set(group.place, group);
-  }
   for (const incident of incidents.values()) {
     if (incident.active) incident.group.active++;
     if (knownResolution && incident.resolved) incident.group.resolved++;
@@ -285,7 +281,12 @@ function activityCounts(
 ) {
   const sum = (
     field:
-      "resolved" | "answered" | "unanswered" | "count" | "active" | "failed",
+      | "resolved"
+      | "answered"
+      | "unanswered"
+      | "count"
+      | "active"
+      | "failed",
   ) => conversations.reduce((n, group) => n + group[field], 0);
   const count = sum("count"),
     resolved = sum("resolved"),
@@ -310,6 +311,10 @@ export function activityLine(
   index: Delivery,
 ): ActivityLine {
   const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
+  if (!places.size) {
+    for (const group of groups.values())
+      if (group.provider) places.set(group.place, group);
+  }
   const providers = [
     ...new Set([...places.values()].map((place) => place.provider)),
   ];

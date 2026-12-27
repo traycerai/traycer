@@ -186,6 +186,14 @@ const cases: Case[] = [
     ends: [2, "important", "legacy", 1],
   },
   {
+    name: "an outside note between a required and an unmarked send",
+    running: [important],
+    ended: [important, small, legacy],
+    arrives: [2],
+    runs: [2, "important"],
+    ends: [2, "important", 0, "legacy", 1],
+  },
+  {
     name: "steer",
     running: [early, correction, small],
     ended: [early, correction, small],
@@ -517,6 +525,9 @@ describe.each(["focused", "worker"])("%s chat", (mode) => {
       });
       const current = warm.result.current;
       expect(current.mode).toBe(mode);
+      expect(current.lines).toHaveLength(
+        current.list.filter((item) => typeof item === "number").length,
+      );
       expect(current.list, step).toEqual(expected(test, step));
       if (test.name === "queued" && (step === "arrives" || step === "runs")) {
         expect(current.visible, step).toContainEqual(

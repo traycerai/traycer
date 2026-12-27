@@ -366,6 +366,8 @@ export const outsideRowSchema = lazySchema(() =>
       kind: z.enum(["work", "mixed"]),
       outsideOnly: z.boolean(),
       workerOnly: z.literal(true).optional(),
+      // Another turn can post the answer after this row was indexed.
+      proseOnly: z.literal(true).optional(),
       target: outsideKey.optional(),
       at: z.number().optional(),
       posts: z.array(outsidePostSchema).max(OUTSIDE_POST_LIMIT).optional(),

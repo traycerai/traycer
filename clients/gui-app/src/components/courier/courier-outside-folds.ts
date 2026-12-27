@@ -72,6 +72,7 @@ interface Interval {
   complete: boolean;
 }
 interface Inputs {
+  readonly focused?: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
   readonly skeleton: TranscriptWindow["skeleton"];
@@ -172,9 +173,13 @@ type Decision = (
       readonly kind: "activity";
       readonly row: TranscriptListRow;
       readonly actions: readonly Action[];
+      readonly proseFor?: string;
       readonly pieces?: readonly Loaded[];
     }
-) & { readonly posted?: readonly string[] };
+) & {
+  readonly posted?: readonly string[];
+  readonly personReplies?: readonly string[];
+};
 
 interface Walk {
   readonly index: Delivery;
@@ -201,7 +206,9 @@ function lineAnchor(walk: Walk, part: OutsidePart): string {
   }
   if (!walk.after) return "";
   const key = sourceKey(walk.after);
-  return key === sourceKey(part.row) ? walk.after.key : key;
+  return key === sourceKey(part.row)
+    ? JSON.stringify([key, walk.after.key])
+    : key;
 }
 
 function addPart(walk: Walk, part: OutsidePart): void {
@@ -238,6 +245,10 @@ function isPerson(
   return entry.role === "user" && !entry.sentByAgent && !entry.personReaction;
 }
 
+function proseTarget(fact: OutsideRow | undefined): string | undefined {
+  return fact?.kind === "work" && fact.proseOnly ? fact.target : undefined;
+}
+
 function cold(
   row: Extract<ActivitySource, { kind: "placeholder" }>,
   indexed: boolean,
@@ -263,6 +274,7 @@ function cold(
     return {
       row,
       kind: "activity",
+      proseFor: proseTarget(fact),
       actions: [{ ...part, answers: fact.target }],
     };
   const actions = fact.posts.map((post, index) => ({
@@ -413,6 +425,7 @@ function assistant(
   input: Inputs,
 ): Decision {
   let posted: string[] | undefined;
+  let personReplies: string[] | undefined;
   const model = row.model;
   const segments = assistantTurnPartSegments(model.segments, row.part);
   // Every list part starts a fresh walk. A continuation without a clock
@@ -421,7 +434,10 @@ function assistant(
     (fact?.kind === "work" ? fact.at : undefined) ?? courierRowTime(model);
   const parts = activitySegments(segments).map((segment) => {
     const { outsideOnly, target } = inputsAt(input, row, segment, fact);
-    const answers = courierAnsweredEvent(segment) ?? target;
+    const stamped = courierAnsweredEvent(segment);
+    if (stamped && isCourierPersonSend(segment))
+      (personReplies ??= []).push(stamped);
+    const answers = stamped ?? target;
     if (
       answers &&
       (segment.kind === "text" || segment.kind === "tool") &&
@@ -438,13 +454,13 @@ function assistant(
       kind: disposition(segment, outsideOnly),
     };
   });
-  if (fact?.kind === "end") return { row, kind: "end", posted };
+  if (fact?.kind === "end") return { row, kind: "end", posted, personReplies };
   if (!parts.some((p) => p.kind === "fold")) {
     const end =
       parts.some((p) => p.kind === "end") ||
       model.stopped ||
       model.manualRungAnchorId;
-    return { row, kind: end ? "end" : "quiet", posted };
+    return { row, kind: end ? "end" : "quiet", posted, personReplies };
   }
   const pieces: Loaded[] = [];
   const actions: Action[] = [];
@@ -463,7 +479,15 @@ function assistant(
     pieces.push(stop);
     actions.push({ kind: "end", row: stop });
   }
-  return { row, kind: "activity", pieces, actions, posted };
+  return {
+    row,
+    kind: "activity",
+    pieces,
+    actions,
+    posted,
+    personReplies,
+    proseFor: proseTarget(fact),
+  };
 }
 
 function factFor(row: Loaded, input: Inputs): OutsideRow | undefined {
@@ -610,7 +634,12 @@ export function heldLineRows(
   opened: ReadonlySet<string>,
 ): readonly TranscriptListRow[] {
   const output = newOutput();
-  materialize(line, opened, output, line.conversations.flatMap(group => group.parts));
+  materialize(
+    line,
+    opened,
+    output,
+    line.conversations.flatMap((group) => group.parts),
+  );
   return output.rows;
 }
 
@@ -660,6 +689,31 @@ function drawPreview(
   );
 }
 
+// Match unpostedOutsideTexts even when the delivery and the original
+// prose are on opposite sides of the loaded window.
+function postedTargets(decisions: readonly Decision[]): ReadonlySet<string> {
+  const answers = new Set<string>();
+  const requests = new Set<string>();
+  for (const decision of decisions) {
+    if (decision.posted) for (const id of decision.posted) answers.add(id);
+    if (decision.kind !== "activity") continue;
+    for (const action of decision.actions) {
+      if ("kind" in action) continue;
+      if (action.post?.answers) answers.add(action.post.answers);
+      if (action.arrival?.category === "request")
+        requests.add(action.arrival.messageId);
+    }
+  }
+  if (requests.size) {
+    for (const { personReplies } of decisions) {
+      if (!personReplies) continue;
+      for (const target of personReplies)
+        if (requests.has(target)) answers.add(target);
+    }
+  }
+  return answers;
+}
+
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
     pieces: new Map(),
@@ -670,10 +724,15 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     day: 0,
     uncertain: false,
   };
+  let posted: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
     if (decision.posted)
       for (const id of decision.posted) walk.index.posted.add(id);
     if (decision.kind === "activity") {
+      if (input.focused && decision.proseFor) {
+        posted ??= postedTargets(decisions);
+        if (posted.has(decision.proseFor)) continue;
+      }
       if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
       for (const action of decision.actions) applyAction(walk, action);
     } else applyAction(walk, decision);
@@ -885,6 +944,8 @@ function patchable(old: Decision, next: Decision): boolean {
   return (
     old.kind !== "activity" &&
     old.kind === next.kind &&
+    !old.personReplies &&
+    !next.personReplies &&
     !old.posted &&
     !next.posted
   );
@@ -892,6 +953,7 @@ function patchable(old: Decision, next: Decision): boolean {
 
 function sameLayout(input: Inputs, before: Inputs): boolean {
   return (
+    input.focused === before.focused &&
     input.rows.length === before.rows.length &&
     input.awaitingIndex === before.awaitingIndex &&
     Boolean(input.carried?.length) === Boolean(before.carried?.length) &&

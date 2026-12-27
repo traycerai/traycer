@@ -367,7 +367,7 @@ function RestoredActivity({
   const openStore = useActivityGroupStoreFromContext();
   const worker = useChatTitleKind(chatId) === "agent";
   const { lines } = useFoldedOutsideRows({
-    enabled: outsideActivityView(worker, projectBotRows) !== undefined,
+    view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
     skeleton,

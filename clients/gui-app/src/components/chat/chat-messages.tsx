@@ -3811,8 +3811,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     committedEndInsetRef.current = endInset;
   }, [endInset]);
   const worker = useChatTitleKind(taskId) === "agent";
-  const foldsActivity =
-    outsideActivityView(worker, projectBotRows) !== undefined;
+  const activityView = outsideActivityView(worker, projectBotRows);
   const {
     rows: projectedRows,
     closedOver: closedOutsideRows,
@@ -3820,7 +3819,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     pieces: activityPieces,
     lines: activityLines,
   } = useFoldedOutsideRows({
-    enabled: foldsActivity,
+    view: activityView,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
     skeleton: transcriptWindow?.skeleton,
@@ -3832,6 +3831,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openStore: activityGroupOpenStore,
   });
   usePublishActivityLines(instanceId, activityLines);
+  const foldsActivity = activityView !== undefined;
   const outsideIndex = foldsActivity ? transcriptWindow?.skeleton : undefined;
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =

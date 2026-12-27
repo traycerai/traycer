@@ -161,6 +161,20 @@ describe("outside activity index records", () => {
     ).toEqual(old);
   });
 
+  it("preserves the conditional prose marker and invalidates a changed resume prefix", () => {
+    const draft = entry({
+      kind: "work",
+      outsideOnly: true,
+      target: "ask",
+      proseOnly: true,
+    });
+    const visible = entry({ kind: "work", outsideOnly: true, target: "ask" });
+    const parsed = rowSkeletonEntrySchemaV176.parse(draft);
+    expect(skeletonResumeBlockDigest([parsed])).not.toBe(
+      skeletonResumeBlockDigest([visible]),
+    );
+  });
+
   it("changes the resume digest for late post and incident updates without a new body", () => {
     const posted = entry({ kind: "work", outsideOnly: true, posts: [post] });
     const checking = entry({

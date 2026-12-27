@@ -10,6 +10,7 @@ import {
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "./row-projection";
+import { personMessageOf } from "./person-message";
 import { isOutsideProse, leavesRequestOpen } from "./focused-outside";
 import type { TranscriptRecordLookup } from "./read-range";
 import type { OpenMessage, OpenChatEvent } from "../epic/open-harness-records";
@@ -437,6 +438,7 @@ function workOf(
   let end = last && turn.stopped;
   let fold = false;
   let visibleInFocused = false;
+  let unpostedWords = false;
   let quiet = false;
   let at: number | undefined;
   let time = rowTime;
@@ -462,7 +464,7 @@ function workOf(
         if (isOutsideProse(block)) {
           const target = block.answersEvent?.messageId ?? inputs.target;
           if (source.split || !target || target !== inputs.target) mixed = true;
-          else if (turn.finished) visibleInFocused = true;
+          else if (turn.finished) unpostedWords = true;
         }
       } else if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;
@@ -475,6 +477,14 @@ function workOf(
     if (
       (block.type === "tool_call" || block.type === "text") &&
       block.externalReply !== undefined
+    )
+      mixed = true;
+    // A later person send can finish an earlier webhook's draft.
+    if (
+      block.type === "tool_call" &&
+      block.answersEvent !== undefined &&
+      block.answersEvent.messageId !== inputs.target &&
+      personMessageOf(block)?.reached
     )
       mixed = true;
     if (block.type === "tool_call" && block.connectorPost !== undefined) {
@@ -503,7 +513,8 @@ function workOf(
   return {
     kind: "work",
     ...inputs,
-    ...(!visibleInFocused ? { workerOnly: true } : {}),
+    ...(!visibleInFocused && !unpostedWords ? { workerOnly: true } : {}),
+    ...(!visibleInFocused && unpostedWords ? { proseOnly: true } : {}),
     ...(at === undefined ? {} : { at }),
     ...(posts.length === 0 ? {} : { posts }),
   };
