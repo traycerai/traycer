@@ -72,6 +72,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       historySettled: false,
       historyRead: false,
       pending: false,
+      failed: false,
       arrivals: [],
     });
 
@@ -330,6 +331,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       historySettled: true,
       historyRead: true,
       pending: false,
+      failed: false,
       arrivals: [],
     });
   });
