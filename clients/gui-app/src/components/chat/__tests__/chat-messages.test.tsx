@@ -4551,6 +4551,59 @@ describe("ChatMessages scroll policy", () => {
       ).toBeLessThanOrEqual(1);
     });
 
+    it("lands the New line when earlier replies resize under successive commands", async () => {
+      const messages = makeCompletedTranscript(30);
+      const index = 10;
+      const settled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        messages,
+        scrollStateKey: "moving-unread-boundary",
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+
+      const list = requireList();
+      const getState = list.getState.bind(list);
+      const top = getState().positionAtIndex(index);
+      if (top === undefined) throw new Error("Missing boundary");
+      // Each page replaces an estimate above New after the list has taken
+      // the command's offset. Even the fourth write lands on an old target.
+      let remaining = 4;
+      const sizes = vi.spyOn(list, "getState").mockImplementation(() => {
+        const state = getState();
+        return {
+          ...state,
+          positionAtIndex: (i) =>
+            i === index ? top + remaining * 11 : state.positionAtIndex(i),
+        };
+      });
+      const scroll = list.scrollToOffset.bind(list);
+      const writes = vi
+        .spyOn(list, "scrollToOffset")
+        .mockImplementation((options) => {
+          const done = scroll(options);
+          if (remaining > 0) remaining -= 1;
+          return done;
+        });
+      try {
+        rerenderWith({
+          scrollRequest: {
+            kind: "boundary",
+            rowId: messages[index].id,
+            requestId: 52,
+          },
+        });
+        await waitFor(() => expect(settled).toHaveBeenCalled());
+        expect(top + LEGEND_LIST_HEADER_PX - getScrollNode().scrollTop).toBe(
+          72,
+        );
+        expect(settled).toHaveBeenCalledWith(52, "landed");
+      } finally {
+        writes.mockRestore();
+        sizes.mockRestore();
+      }
+    });
+
     it("lands a boundary request on the row it names and paints no highlight on it", async () => {
       const messages = makeCompletedTranscript(30);
       const target = messages[10];

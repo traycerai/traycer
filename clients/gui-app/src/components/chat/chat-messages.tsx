@@ -7919,8 +7919,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           viewOffset(),
           listTopOffsetAdjustmentRef.current,
         );
+      let issuedTarget: number | null = null;
       const issue = (index: number): Promise<void> => {
         const target = issueTarget(index);
+        issuedTarget = target;
         if (target === null) return Promise.resolve();
         return list.scrollToOffset({ offset: target, animated: false });
       };
@@ -8141,7 +8143,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
         shouldYieldToReader: () => false,
-        isStillSettling: () => false,
+        // A deferred scroll can land exactly where New was before earlier
+        // replies were measured. A moving boundary is not a missed command.
+        isStillSettling: () => {
+          if (
+            request.kind !== "boundary" ||
+            lastSettleTimedOut ||
+            issuedTarget === null
+          )
+            return false;
+          const index = targetIndex();
+          const target = index === null ? null : issueTarget(index);
+          return (
+            target !== null &&
+            Math.abs(target - issuedTarget) >
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX &&
+            Math.abs(target - scrollNode.scrollTop) >
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
+          );
+        },
         validate: () =>
           !lastSettleTimedOut &&
           // A reindexed reply can be aligned against the old row sizes.
