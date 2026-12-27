@@ -50,6 +50,7 @@ import {
   settle,
   userRow,
 } from "./chat-messages-old-history-helpers";
+import { issueMessage } from "@/components/courier/__tests__/issue-message-fixture";
 import { makeMessageAt } from "./chat-message-fixtures";
 
 /**
@@ -137,7 +138,7 @@ function offerRecovery(routing: boolean): void {
 }
 
 describe("failed turns in a row, in a bot's focused view", () => {
-  it("shows the stop when Focused hides the turn's only tool", async () => {
+  it("shows the stop when Focused hides the only tool in a reply to an outside event", async () => {
     const read: ToolSegment = {
       ...sendTool("read", ""),
       toolName: "Read",
@@ -147,8 +148,14 @@ describe("failed turns in a row, in a bot's focused view", () => {
       startedAt: FAILED_AT,
     };
     const stoppedAt = FAILED_AT + 2;
+    const issue = issueMessage(0, "CHECKOUT-1", FAILED_AT - SECOND);
+    const reply = makeMessageAt(1, "assistant", FAILED_AT);
     const row: ChatMessage = {
-      ...makeMessageAt(1, "assistant", FAILED_AT),
+      ...reply,
+      outsideInputs: {
+        origins: undefined,
+        byRow: new Map([[reply.id, { outsideOnly: true, target: issue.id }]]),
+      },
       segments: [read],
       completedAt: stoppedAt,
       stopped: {
@@ -158,7 +165,7 @@ describe("failed turns in a row, in a bot's focused view", () => {
         turnReplySegments: [read],
       },
     };
-    mount(scene(null, movedOnFrom([row])));
+    mount(scene(null, movedOnFrom([issue, row])));
     await settle();
     expect(screen.getByTestId("assistant-elapsed-footer").textContent).toBe(
       "Stopped · <1s",

@@ -983,24 +983,6 @@ function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
   return segment.status === "errored" && !segment.stopped ? "failed" : null;
 }
 
-function projectedStop(
-  row: ChatMessage,
-  boundary: TurnBoundary,
-  visibleSegments: number,
-): ChatMessage["stopped"] {
-  if (boundary !== "none") return row.stopped;
-  // When Focused hides all the work, the footer is the only indication
-  // that the person interrupted a tool.
-  if (
-    visibleSegments === 0 &&
-    row.stopped?.turnReplySegments.some(
-      (part) => part.kind === "tool" && part.status === "interrupted",
-    )
-  )
-    return row.stopped;
-  return null;
-}
-
 function projectRow(
   row: ChatMessage,
   decision: RowDecision,
@@ -1045,7 +1027,7 @@ function projectRow(
       ),
     ),
   );
-  const stopped = projectedStop(row, decision.boundary, segments.length);
+  const stopped = decision.boundary === "none" ? null : row.stopped;
   if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
