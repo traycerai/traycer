@@ -73,10 +73,7 @@ export interface MigrationLessonWindow {
   readonly visit: LessonVisit;
   /** Saves that it was seen, with the box, and closes once that is saved. */
   readonly proceed: () => void;
-  /**
-   * Closes at once, and saves that it was seen. While several chats are lit it
-   * only puts them out.
-   */
+  /** Closes at once, and saves that it was seen. */
   readonly dismiss: () => void;
   /** Closes at once and saves nothing. */
   readonly close: () => void;
@@ -169,11 +166,6 @@ export function useMigrationLessonWindow(
       });
     },
     dismiss: () => {
-      const { view } = visit;
-      if (view.lit !== null && view.lit.chatIds.length > 1) {
-        changeLesson(visit, { view: { ...view, lit: null } });
-        return;
-      }
       changeLesson(visit, { openIn: null, save: null });
       if (visit.save instanceof AbortController) return;
       closeLesson.mutate({

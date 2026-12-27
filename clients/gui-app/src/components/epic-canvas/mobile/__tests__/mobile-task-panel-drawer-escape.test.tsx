@@ -86,11 +86,6 @@ vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
   useTabPresented: () => true,
 }));
 
-// The menu asks the chats' computers what they can change; this test mounts no host runtime.
-vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
-  AskWhatCanChange: () => null,
-}));
-
 // The panel's connection status reads host runtimes this test does not mount.
 vi.mock(
   "@/components/epic-canvas/panels/epic-connection-pill",

@@ -1453,9 +1453,9 @@ describe("the migration lesson window", () => {
     await task.say(dueLesson(FIRST_MIGRATED_AT + 30, "off"), EPOCH_ONE);
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
     fireEvent.click(screen.getByRole("button", { name: /remote unknown/ }));
-    expect(
-      screen.getAllByRole("status").map((status) => status.textContent),
-    ).toContain("remote unknown is not updated yet.");
+    expect(screen.getByRole("status").textContent).toBe(
+      "remote unknown is not updated yet.",
+    );
   });
 
   it("stays open when the role changes, and closes on lost access without saving", async () => {

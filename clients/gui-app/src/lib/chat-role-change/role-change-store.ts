@@ -15,6 +15,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 export interface RoleChange {
   readonly epicId: string;
   readonly hostId: string;
+  /** More than one is refused for now. */
   readonly chats: readonly { readonly id: string; readonly kind: ChatKind }[];
   readonly place: ChatRolePlace;
 }
@@ -29,6 +30,9 @@ export type RefusalCause = NonNullable<ForeseenChange["stopped"]>;
 
 /** The app's own reason: the computer is known to be off, nothing was sent. */
 export const COMPUTER_IS_OFF = "computer-is-off";
+
+/** The app's own reason: several chats were picked, nothing was sent. */
+export const ONE_AT_A_TIME = "one-at-a-time";
 
 export interface Refusal extends RefusalCause {
   readonly hostId: string;
@@ -57,35 +61,26 @@ export interface RefusedChange {
 /** What the row of one chat says of its last press. */
 export type ChatChange = ChangeOnItsWay | RefusedChange;
 
-/** What the last press in a task has changed. It grows until the press ends. */
+/** The last change of a task that is done. */
 export interface DoneChange {
   /** The `order` of its press. */
   readonly order: number;
-  /** The computer of `chatId`. */
   readonly hostId: string;
   readonly chatId: string;
-  /** The other picked chats that are there now. */
-  readonly others: readonly string[];
   readonly place: ChatRolePlace;
-}
-
-/** What the heading over the chats of a task says. */
-export interface HeadingWord {
-  /**
-   * The last press that had a say, also when it left nothing to say: one before
-   * it has none any more.
-   */
-  readonly order: number;
-  readonly done: DoneChange | null;
-  /** Why none of several picked chats was changed. */
-  readonly stopped: "too-many" | "picked-together" | null;
 }
 
 interface RoleChangeState {
   /** By person, task and chat. */
   readonly changes: ReadonlyMap<string, ChatChange>;
-  /** By person and task. */
-  readonly headings: ReadonlyMap<string, HeadingWord>;
+  /**
+   * By person and task. `order` is the last press that had a say, also when it
+   * left nothing to say: one before it has none any more.
+   */
+  readonly headings: ReadonlyMap<
+    string,
+    { readonly order: number; readonly done: DoneChange | null }
+  >;
 }
 
 export const useRoleChangeStore = create<RoleChangeState>(() => ({
@@ -158,12 +153,11 @@ export function useChatChange(
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {
-  return useHeadingWord(epicId)?.done ?? null;
-}
-
-export function useHeadingWord(epicId: string): HeadingWord | null {
-  const key = roleChangeKey(useCloudChatViewerId(), epicId);
-  return useRoleChangeStore((state) => state.headings.get(key) ?? null);
+  const personId = useCloudChatViewerId();
+  return useRoleChangeStore(
+    (state) =>
+      state.headings.get(roleChangeKey(personId, epicId))?.done ?? null,
+  );
 }
 
 /** Says nothing of `done` any more, also when its chat comes back. */
@@ -178,10 +172,7 @@ export function dropDoneChange(epicId: string, done: DoneChange): void {
   });
 }
 
-/**
- * Calls `onDone` with each change of the task that is done from now on, and
- * again when the same press has changed more.
- */
+/** Calls `onDone` with each change of the task that is done from now on. */
 export function subscribeDoneChange(
   epicId: string,
   onDone: (done: DoneChange) => void,
@@ -189,6 +180,7 @@ export function subscribeDoneChange(
   return useRoleChangeStore.subscribe((now, before) => {
     const key = roleChangeKey(readCloudChatViewerId(), epicId);
     const done = now.headings.get(key)?.done ?? null;
-    if (done !== null && done !== before.headings.get(key)?.done) onDone(done);
+    if (done !== null && done.order !== before.headings.get(key)?.done?.order)
+      onDone(done);
   });
 }

@@ -1,6 +1,7 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   COMPUTER_IS_OFF,
+  ONE_AT_A_TIME,
   type Refusal,
 } from "@/lib/chat-role-change/role-change-store";
 import { ownValue } from "@/lib/own-value";
@@ -34,6 +35,7 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
   "under-itself": BOT_CANNOT,
   "on-another-computer": "it is on another computer now",
   "changed-since-asked": "it was changed somewhere else",
+  [ONE_AT_A_TIME]: "only one chat can be changed at a time",
 };
 
 function causeWords(
@@ -64,6 +66,7 @@ export function canTryAgain({ reason }: Refusal): boolean {
     case "bot-on-another-computer":
     case "under-itself":
     case "on-another-computer":
+    case ONE_AT_A_TIME:
       return false;
     default:
       return true;

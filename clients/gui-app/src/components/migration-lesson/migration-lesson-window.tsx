@@ -1,16 +1,14 @@
 import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
-import { ChatsHeading } from "@/components/chat-role-change/chats-heading";
-import {
-  useChatPicking,
-  type ChatPicking,
-} from "@/components/chat-role-change/use-chat-picking";
+import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
+import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import {
   archivedChats,
   beforeNowPairs,
   type BeforeNowChat,
 } from "@/components/migration-lesson/before-now-pairs";
+import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { BeforeNowView } from "@/components/migration-lesson/before-now-view";
 import { LessonBottomLine } from "@/components/migration-lesson/lesson-bottom-line";
 import { lessonChats } from "@/components/migration-lesson/lesson-chats";
@@ -41,9 +39,10 @@ export function MigrationLessonContent(props: {
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
   );
-  const picking = useChatPicking(epicId, visit.view, (view) => {
+  const changeView = (view: BeforeNowState): void => {
     changeLesson(visit, { view });
-  });
+  };
+  useLightDoneChange(epicId, visit.view, changeView);
   const failed = visit.save === "failed";
   return (
     <>
@@ -58,13 +57,12 @@ export function MigrationLessonContent(props: {
       <BeforeNowView
         pairs={pairs}
         state={visit.view}
-        onStateChange={picking.change}
-        pickable={picking.pickable}
-        nowSlot={<ChatsHeading epicId={epicId} picking={picking} />}
+        onStateChange={changeView}
+        nowSlot={<RoleChangeHeading epicId={epicId} />}
         showsNumbers={areWhole}
         archived={archived}
         notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEndWith(picking)}
+        nowRowEnd={nowRowEnd}
       />
       <LessonBottomLine
         boxLabel="Don't show for other migrated tasks"
@@ -86,8 +84,6 @@ function notKnownLine(chat: BeforeNowChat): ReactNode {
   return <NotKnownChatLine chatId={chat.id} />;
 }
 
-function nowRowEndWith(
-  picking: ChatPicking,
-): (chat: BeforeNowChat) => ReactNode {
-  return (chat) => <ChatChangeRowEnd chatId={chat.id} picking={picking} />;
+function nowRowEnd(chat: BeforeNowChat): ReactNode {
+  return <ChatChangeRowEnd chatId={chat.id} />;
 }

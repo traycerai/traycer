@@ -21,10 +21,14 @@ import {
 import { noticeLift } from "@/components/ui/notice-clearance";
 import {
   asBot,
+  asWorkerOf,
+  changedAnswer,
   chooseFor,
   findSentence,
+  makeRoleChangeRig,
   openRoleChangeWindow,
   openWorkers,
+  previewChange,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_OFFICE_HOST_ID,
@@ -37,17 +41,11 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useRoleChangeStore } from "@/lib/chat-role-change/role-change-store";
-import {
-  changedIds,
-  openTaskChats as prepareTaskChats,
-  pickRows,
-  previewSeveral,
-  rowIsPressed,
-  resultSeveral,
-  supportAnswer,
-} from "./several-chats-support";
 
+const assistantTask = vi.hoisted(() => ({ active: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
+  useIsAssistantTask: () => assistantTask.active,
+}));
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
   useHostStreamClientBindingFor: (entry: { readonly hostId: string } | null) =>
     entry === null
@@ -73,12 +71,19 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   }),
 }));
 
-const supported = supportAnswer([
-  { from: "agent", to: "bot" },
-  { from: "agent", to: "agent" },
-]);
+const parent = roleChangeChat("parent", {
+  chatKind: "bot",
+  createdAt: 1,
+});
+const worker = roleChangeChat("worker", {
+  chatKind: "agent",
+  parentChatId: "parent",
+  parentKind: "chat",
+  createdAt: 2,
+});
 
 afterEach(() => {
+  assistantTask.active = false;
   if (rememberedOrder !== null) {
     rememberBotOrders(ROLE_CHANGE_VIEWER, [rememberedOrder], []);
     rememberedOrder = null;
@@ -93,13 +98,14 @@ let rememberedOrder: {
 
 interface OpenedTaskChats {
   readonly rig: RoleChangeRig;
+  readonly tabId: string;
   readonly onClose: () => void;
 }
 
 async function renderTaskWindow(
   rig: RoleChangeRig,
   tabId: string,
-): Promise<OpenedTaskChats> {
+): Promise<() => void> {
   let unmount = (): void => undefined;
   const onClose = vi.fn(() => unmount());
   const view = render(
@@ -108,13 +114,32 @@ async function renderTaskWindow(
   );
   unmount = view.unmount;
   await screen.findByRole("dialog", { name: "Bots, threads and workers" });
-  return { rig, onClose };
+  return onClose;
+}
+
+async function closeLessonWindow(): Promise<void> {
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "What changed in this task" }),
+    ).toBeNull(),
+  );
+}
+
+function taskTab(rig: RoleChangeRig): string {
+  return useEpicCanvasStore
+    .getState()
+    .openEpicTabInBackground(rig.epicId, undefined);
 }
 
 async function openTaskChats(
   chats: readonly ChatRecordSummaryV116[],
 ): Promise<OpenedTaskChats> {
-  return prepareTaskChats(chats, renderTaskWindow);
+  const rig = await openRoleChangeWindow(chats);
+  await closeLessonWindow();
+  const tabId = taskTab(rig);
+  const onClose = await renderTaskWindow(rig, tabId);
+  return { rig, tabId, onClose };
 }
 
 function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
@@ -130,60 +155,43 @@ function chatTile(chat: ChatRecordSummaryV116): EpicCanvasTileRef {
   };
 }
 
-function renderMenu(rig: RoleChangeRig, onSelect: () => void): void {
+function renderMenu(rig: RoleChangeRig, tabId: string): void {
   render(
     <DropdownMenu open>
       <DropdownMenuContent>
-        <TaskChatsMenuItem epicId={rig.epicId} onSelect={onSelect} />
+        <TaskChatsMenuItem
+          epicId={rig.epicId}
+          onSelect={() => {
+            void renderTaskWindow(rig, tabId);
+          }}
+        />
       </DropdownMenuContent>
     </DropdownMenu>,
     { wrapper: rig.wrapper },
   );
 }
 
+async function reopenThroughMenu(rig: RoleChangeRig): Promise<void> {
+  const tabId = taskTab(rig);
+  renderMenu(rig, tabId);
+  fireEvent.click(
+    await screen.findByRole("menuitem", {
+      name: "Bots, threads and workers",
+    }),
+  );
+  await screen.findByRole("dialog", { name: "Bots, threads and workers" });
+}
+
 describe("the bots, threads and workers task window", () => {
-  it.each([
-    {
-      label: "only a thread has a role",
-      chats: [
-        roleChangeChat("thread", {
-          chatKind: "thread",
-          parentKind: "none",
-          createdAt: 1,
-        }),
-      ],
-    },
-    {
-      label: "only a teammate has a bot",
-      chats: [
-        roleChangeChat("teammate", {
-          chatKind: "bot",
-          ownerUserId: "teammate",
-          createdAt: 1,
-        }),
-      ],
-    },
-    {
-      label: "only an archived chat has a bot",
-      chats: [
-        roleChangeChat("archived", {
-          chatKind: "bot",
-          archived: true,
-          archivedAt: 1,
-          createdAt: 1,
-        }),
-      ],
-    },
-  ])("does not offer the window when $label", async ({ chats }) => {
-    const rig = await openRoleChangeWindow(chats);
-    rig.host.setSupported(rig.epicId, supported);
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "What changed in this task" }),
-      ).toBeNull(),
-    );
-    renderMenu(rig, vi.fn());
+  it("does not offer the window without an own worker, then offers it when one arrives", async () => {
+    const thread = roleChangeChat("thread", {
+      chatKind: "thread",
+      parentKind: "none",
+      createdAt: 1,
+    });
+    const rig = await openRoleChangeWindow([thread]);
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -198,9 +206,30 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 21,
     });
-    rig.host.setListChats([...chats, ownBot, ownWorker]);
-    invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID);
+    rig.host.setListChats([thread, ownBot, ownWorker]);
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
+  });
+
+  it("does not offer the window in an assistant task", async () => {
+    assistantTask.active = true;
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
+    expect(
+      screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
+    ).toBeNull();
+  });
+
+  it("does not offer the window when the computer does not support role changes", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    rig.serveOnly([]);
+    await rig.render();
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
+    expect(
+      screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
+    ).toBeNull();
   });
 
   it("offers the entry after one computer answers while another is still checking", async () => {
@@ -211,23 +240,37 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 2,
     });
-    const remote = roleChangeChat("remote", {
+    const office = roleChangeChat("office", {
       chatKind: "bot",
       originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
       createdAt: 3,
     });
-    const rig = await openRoleChangeWindow([local, localWorker, remote]);
-    rig.host.setListChats([local, localWorker, remote]);
-    rig.office.setListChats([remote]);
-    rig.host.setSupported(rig.epicId, supported);
+    const officeWorker = roleChangeChat("office worker", {
+      chatKind: "agent",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      parentChatId: "office",
+      parentKind: "chat",
+      createdAt: 4,
+    });
+    const rig = await makeRoleChangeRig([
+      local,
+      localWorker,
+      office,
+      officeWorker,
+    ]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [
+        { from: "agent", to: "bot" },
+        { from: "agent", to: "agent" },
+      ],
+      undo: true,
+    });
+    rig.office.setListChats([office, officeWorker]);
     const releaseOffice = rig.office.holdSupported();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "What changed in this task" }),
-      ).toBeNull(),
-    );
-    renderMenu(rig, vi.fn());
+    await rig.render();
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
     expect(
       rig.office.previewRequests.some(({ kind }) => kind === "supported"),
@@ -235,117 +278,11 @@ describe("the bots, threads and workers task window", () => {
     releaseOffice();
   });
 
-  it("offers the entry for an owned chat on another computer before opening it", async () => {
-    const remote = roleChangeChat("remote", {
-      chatKind: "bot",
-      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
-      createdAt: 1,
-    });
-    const remoteWorker = roleChangeChat("remote worker", {
-      chatKind: "agent",
-      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
-      parentChatId: "remote",
-      parentKind: "chat",
-      createdAt: 2,
-    });
-    const rig = await openRoleChangeWindow([remote, remoteWorker]);
-    rig.office.setSupported(rig.epicId, supported);
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "What changed in this task" }),
-      ).toBeNull(),
-    );
-    renderMenu(rig, vi.fn());
-    await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
-  });
-
-  it("clears the first window's completed heading when the menu entry opens", async () => {
-    const parent = roleChangeChat("parent", { chatKind: "bot", createdAt: 1 });
-    const worker = roleChangeChat("worker", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 2,
-    });
-    const remaining = roleChangeChat("remaining worker", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 3,
-    });
-    const rig = await openRoleChangeWindow([parent, worker, remaining]);
-    await openWorkers(2);
-    await chooseFor("worker", "A bot of its own");
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewSeveral(rig.epicId, ["worker"], []));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([parent, asBot(worker), remaining]);
-    rig.host.respondNext(resultSeveral(["worker"], []));
-    await findSentence("worker is a bot now");
-
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "What changed in this task" }),
-      ).toBeNull(),
-    );
-    expect(
-      [...useRoleChangeStore.getState().headings.values()].some(
-        (word) => word.done?.chatId === "worker",
-      ),
-    ).toBe(true);
-    renderMenu(rig, () => {
-      const tabId = useEpicCanvasStore
-        .getState()
-        .openEpicTabInBackground(rig.epicId, undefined);
-      void renderTaskWindow(rig, tabId);
-    });
-    fireEvent.click(
-      await screen.findByRole("menuitem", {
-        name: "Bots, threads and workers",
-      }),
-    );
-    await screen.findByRole("dialog", { name: "Bots, threads and workers" });
-    expect(
-      [...useRoleChangeStore.getState().headings.values()].some(
-        (word) => word.done?.chatId === "worker",
-      ),
-    ).toBe(false);
-    expect(screen.queryByText("worker is a bot now")).toBeNull();
-  });
-
-  it("opens the bots with their workers folded and searches a folded worker", async () => {
+  it("opens with workers folded, finds a folded worker, and shows the counts and archived line", async () => {
     const parent = roleChangeChat("parent", { chatKind: "bot", createdAt: 1 });
     const worker = roleChangeChat("Worker needle", {
       chatKind: "agent",
       parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 2,
-    });
-    const target = roleChangeChat("target", { chatKind: "bot", createdAt: 3 });
-    await openTaskChats([parent, worker, target]);
-    expect(screen.queryByRole("button", { name: "Worker needle" })).toBeNull();
-
-    const search = screen.getByRole("searchbox", { name: "Find a chat" });
-    fireEvent.change(search, { target: { value: "WORKER NEEDLE" } });
-    await screen.findByRole("button", { name: "Worker needle" });
-    screen.getByRole("button", { name: "parent" });
-    fireEvent.change(search, { target: { value: "no match" } });
-    await screen.findByText("No chat with that name.");
-    fireEvent.change(search, { target: { value: "" } });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Worker needle" }),
-      ).toBeNull(),
-    );
-  });
-
-  it("opens the front worker's bot, follows the person's bot order, and counts archived chats once", async () => {
-    const front = roleChangeChat("front", { chatKind: "bot", createdAt: 1 });
-    const worker = roleChangeChat("worker", {
-      chatKind: "agent",
-      parentChatId: "front",
       parentKind: "chat",
       createdAt: 2,
     });
@@ -362,124 +299,163 @@ describe("the bots, threads and workers task window", () => {
       archivedAt: 5,
       createdAt: 5,
     });
-    const chats = [front, worker, next, nextWorker, archived];
-    await prepareTaskChats(chats, async (rig, tabId) => {
-      const entries = ["me:next", "me:front"];
-      rememberedOrder = { taskId: rig.epicId, entries };
-      rememberBotOrders(ROLE_CHANGE_VIEWER, undefined, [rememberedOrder]);
-      act(() => {
-        useEpicCanvasStore
-          .getState()
-          .openBotsPaneTileInTab(tabId, chatTile(worker));
-      });
-      return renderTaskWindow(rig, tabId);
+    await openTaskChats([parent, worker, next, nextWorker, archived]);
+    expect(screen.queryByRole("button", { name: "Worker needle" })).toBeNull();
+    screen.getByText("2 bots, 2 workers");
+    expect(screen.getAllByText("1 archived")).toHaveLength(1);
+
+    const search = screen.getByRole("searchbox", { name: "Find a chat" });
+    fireEvent.change(search, { target: { value: "WORKER NEEDLE" } });
+    await screen.findByRole("button", { name: "Worker needle" });
+    screen.getByRole("button", { name: "parent" });
+    fireEvent.change(search, { target: { value: "no match" } });
+    await screen.findByText("No chat with that name.");
+  });
+
+  it("lights the worker in front and opens its bot in the person's order", async () => {
+    const front = roleChangeChat("front", { chatKind: "bot", createdAt: 1 });
+    const worker = roleChangeChat("worker", {
+      chatKind: "agent",
+      parentChatId: "front",
+      parentKind: "chat",
+      createdAt: 2,
     });
-    expect(rowIsPressed("worker")).toBe(true);
+    const next = roleChangeChat("next", { chatKind: "bot", createdAt: 3 });
+    const nextWorker = roleChangeChat("next worker", {
+      chatKind: "agent",
+      parentChatId: "next",
+      parentKind: "chat",
+      createdAt: 4,
+    });
+    const rig = await openRoleChangeWindow([front, worker, next, nextWorker]);
+    await closeLessonWindow();
+    const entries = ["me:next", "me:front"];
+    rememberedOrder = { taskId: rig.epicId, entries };
+    rememberBotOrders(ROLE_CHANGE_VIEWER, undefined, [rememberedOrder]);
+    const tabId = taskTab(rig);
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .openBotsPaneTileInTab(tabId, chatTile(worker));
+    });
+    await renderTaskWindow(rig, tabId);
+
+    expect(
+      screen
+        .getAllByRole("button", { name: "worker" })
+        .map((row) => row.getAttribute("aria-pressed")),
+    ).toEqual(["true"]);
     expect(
       screen
         .getAllByRole("button", { name: "1 worker" })
         .map((row) => row.getAttribute("aria-expanded")),
     ).toEqual(["false", "true"]);
-    expect(screen.getAllByText("1 archived")).toHaveLength(1);
     const nextRow = screen.getByRole("button", { name: "next" });
     const frontRow = screen.getByRole("button", { name: "front" });
     expect(
       nextRow.compareDocumentPosition(frontRow) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    screen.getByText("2 bots, 2 workers");
   });
 
-  it("changes a picked worker after search hides it", async () => {
-    const parent = roleChangeChat("parent", { chatKind: "bot", createdAt: 1 });
-    const worker = roleChangeChat("hidden worker", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
+  it("shows a completed change when its worker finishes after the window reopens", async () => {
+    const source = roleChangeChat("source", {
+      chatKind: "bot",
+      createdAt: 1,
+    });
+    const target = roleChangeChat("target", {
+      chatKind: "bot",
       createdAt: 2,
     });
-    const otherWorker = roleChangeChat("other worker", {
+    const moving = roleChangeChat("moving", {
       chatKind: "agent",
-      parentChatId: "parent",
+      parentChatId: "source",
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([parent, worker, otherWorker]);
-    const search = screen.getByRole("searchbox", { name: "Find a chat" });
-    fireEvent.change(search, { target: { value: "hidden worker" } });
-    const row = await screen.findByRole("button", { name: "hidden worker" });
-    fireEvent.click(row);
-    fireEvent.change(search, { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "other worker" }), {
-      ctrlKey: true,
-    });
-    fireEvent.change(search, { target: { value: "no result" } });
-    await screen.findByText("No chat with that name.");
-    await screen.findAllByText("2 selected");
-    fireEvent.click(screen.getByRole("button", { name: "Change to…" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Bots of their own" }),
-    );
+    const { rig } = await openTaskChats([source, target, moving]);
+    await openWorkers(1);
+    await chooseFor("moving", "target");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["hidden worker", "other worker"], []),
-    );
+    rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([parent, asBot(worker), asBot(otherWorker)]);
-    rig.host.respondNext(resultSeveral(["hidden worker", "other worker"], []));
-    await screen.findAllByText("2 chats changed");
-    expect(changedIds(rig)).toEqual([["hidden worker", "other worker"]]);
-  });
 
-  it("closes the window with Done while its change continues", async () => {
-    const parent = roleChangeChat("parent", { chatKind: "bot", createdAt: 1 });
-    const worker = roleChangeChat("worker", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 2,
-    });
-    const otherWorker = roleChangeChat("other worker", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 3,
-    });
-    const { rig, onClose } = await openTaskChats([parent, worker, otherWorker]);
-    fireEvent.click(screen.getByRole("button", { name: /workers?/i }));
-    pickRows(["worker", "other worker"], false);
-    fireEvent.click(screen.getByRole("button", { name: "Change to…" }));
-    fireEvent.click(
-      await screen.findByRole("option", { name: "Bots of their own" }),
-    );
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["worker", "other worker"], []),
-    );
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    rig.host.setListChats([parent, asBot(worker), asBot(otherWorker)]);
-    rig.host.respondNext(resultSeveral(["worker", "other worker"], []));
-    await waitFor(() =>
-      expect(rig.chatRecord("other worker")?.chatKind).toBe("bot"),
+    await reopenThroughMenu(rig);
+    rig.host.setListChats([source, target, asWorkerOf(moving, "target")]);
+    rig.host.respondNext(changedAnswer(["moving"], { statuses: undefined }));
+    await findSentence("moving works for target now");
+    expect(
+      screen
+        .getByRole("button", { name: "moving" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("button", { name: "1 worker" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("does not say a finished change when the menu entry opens the window", async () => {
+    const remaining = roleChangeChat("remaining", {
+      chatKind: "agent",
+      parentChatId: "parent",
+      parentKind: "chat",
+      createdAt: 3,
+    });
+    const { rig } = await openTaskChats([parent, worker, remaining]);
+    await openWorkers(2);
+    await chooseFor("worker", "A bot of its own");
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([parent, asBot(worker), remaining]);
+    rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
+    await findSentence("worker is a bot now");
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await reopenThroughMenu(rig);
+    expect(
+      screen.queryByText(
+        (_, element) =>
+          element?.tagName === "P" &&
+          element.textContent === "worker is a bot now",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps an offline worker's change button in the window but offers no menu entry", async () => {
+    const unavailable = await openRoleChangeWindow([parent, worker]);
+    await closeLessonWindow();
+    const asksBeforeMenu = unavailable.host.previewRequests.filter(
+      ({ kind }) => kind === "supported",
+    ).length;
+    unavailable.turnComputerOff();
+    renderMenu(unavailable, taskTab(unavailable));
+    expect(
+      screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
+    ).toBeNull();
+    expect(
+      unavailable.host.previewRequests.filter(
+        ({ kind }) => kind === "supported",
+      ),
+    ).toHaveLength(asksBeforeMenu);
+
+    unavailable.dispose();
+    const { rig } = await openTaskChats([parent, worker]);
+    await openWorkers(1);
+    act(() => rig.turnComputerOff());
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change to… worker" }),
     );
+    await screen.findByText("Couldn't change: Studio Mac is offline");
   });
 
   it("lifts a bottom notice above Done and clears the lift when the window closes", async () => {
     vi.stubGlobal("innerWidth", 1200);
     vi.stubGlobal("innerHeight", 800);
     try {
-      const parent = roleChangeChat("parent", {
-        chatKind: "bot",
-        createdAt: 1,
-      });
-      const worker = roleChangeChat("worker", {
-        chatKind: "agent",
-        parentChatId: "parent",
-        parentKind: "chat",
-        createdAt: 2,
-      });
       const { onClose } = await openTaskChats([parent, worker]);
       const done = screen.getByRole("button", { name: "Done" });
       const footer = done.parentElement;
@@ -497,44 +473,30 @@ describe("the bots, threads and workers task window", () => {
     }
   });
 
-  it("uses Escape to dismiss the change list, clear the selection, then close", async () => {
-    const parent = roleChangeChat("parent", { chatKind: "bot", createdAt: 1 });
-    const first = roleChangeChat("first", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 2,
+  it("closes the change list first, returns focus, then closes the window with Escape", async () => {
+    const { rig } = await openTaskChats([parent, worker]);
+    await openWorkers(1);
+    const change = await screen.findByRole("button", {
+      name: "Change to… worker",
     });
-    const second = roleChangeChat("second", {
-      chatKind: "agent",
-      parentChatId: "parent",
-      parentKind: "chat",
-      createdAt: 3,
-    });
-    const { rig } = await openTaskChats([parent, first, second]);
-    fireEvent.click(screen.getByRole("button", { name: /workers?/i }));
-    pickRows(["first", "second"], false);
-    fireEvent.click(screen.getByRole("button", { name: "Change to…" }));
-    await screen.findByRole("option", { name: "Bots of their own" });
+    fireEvent.click(change);
+    await screen.findByRole("dialog", { name: "Change worker to" });
     const user = userEvent.setup();
     await user.keyboard("{Escape}");
     expect(
-      screen.queryByRole("option", { name: "Bots of their own" }),
+      screen.queryByRole("dialog", { name: "Change worker to" }),
     ).toBeNull();
-    await screen.findAllByText("2 selected");
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByText("2 selected", { exact: true })).toBeNull(),
-    );
     expect(
       screen.getByRole("dialog", { name: "Bots, threads and workers" }),
     ).toBeTruthy();
+    expect(document.activeElement).toBe(change);
+
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(
         screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
       ).toBeNull(),
     );
-    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.host.changeRequests).toHaveLength(0);
   });
 });
