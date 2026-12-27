@@ -14,7 +14,7 @@ function isSaveChannel(value: unknown): value is RecordingSaveChannel {
 
 /**
  * Where a recording is saved: the desktop bridge's `soundtrackRecording`
- * member, which only a dev or staging desktop build carries. A web or mobile
+ * member, which only a staging desktop build carries. A web or mobile
  * build has no bridge, any other desktop answers null for the member, and an
  * older desktop has none, so each answers null and nothing to record with is
  * drawn. Read from the global, at render, as the track set's bridge is

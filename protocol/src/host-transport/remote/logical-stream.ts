@@ -1,3 +1,4 @@
+import { HOST_TUNNEL_OPEN_METHOD } from "@traycer/protocol/host/tunnel-stream";
 import type { StreamWebSocketLike } from "../stream-websocket";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -39,6 +40,8 @@ export interface LogicalStreamPort {
   ): void;
   /** Sends a logical close intent for this stream, then forgets it. */
   closeStream(streamId: number, reason: string): void;
+  /** A remote session can retire one failed delivery and replay its subscription. */
+  reopenAfterHandlerFailure?(streamId: number): void;
   /**
    * Asks the SHARED session to drop its socket and re-dial through its own
    * backoff state machine. Per-stream by API (`IStreamSession.requestReconnect`)
@@ -341,17 +344,24 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     if (handler === null) {
       return false;
     }
+    const wireId = this.streamId;
     // A straggler the host sent before it left says nothing about the host
     // being back, so a held stream stays held.
     if (!this.held) {
       this.transition("open", null, null, null);
     }
-    // The status handler runs inside that transition and may close the stream.
-    if (this.isDisposed()) {
+    // An open callback can close the stream or retire just this wire id.
+    if (this.isDisposed() || wireId !== this.streamId) {
       return false;
     }
-    handler(envelope, binaryPayload);
-    return true;
+    try {
+      handler(envelope, binaryPayload);
+      return true;
+    } catch (error) {
+      this.logHandlerFailure(error);
+      if (!this.disposed) this.port.reopenAfterHandlerFailure?.(wireId);
+      return false;
+    }
   }
 
   /**
@@ -488,7 +498,42 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
     this.statusReason = reason;
     const handler = this.statusHandler;
     if (handler !== null) {
-      handler(next, reason, retryCause, continuity);
+      try {
+        handler(next, reason, retryCause, continuity);
+      } catch (error) {
+        this.logHandlerFailure(error);
+        // A failing reconnecting callback must not recurse into another reopen.
+        if (next === "open" && !this.disposed) {
+          this.port.reopenAfterHandlerFailure?.(this.streamId);
+        }
+      }
     }
+  }
+
+  private logHandlerFailure(error: unknown): void {
+    // Host-to-host tunnels retain their transport's failure handling.
+    if (this.method === HOST_TUNNEL_OPEN_METHOD) throw error;
+    // Messages, computed function names and URL paths can all contain private data.
+    const frames: string[] = [];
+    try {
+      if (error instanceof Error) {
+        const stack = (error.stack ?? "").replace(error.message, "");
+        for (const line of stack.split("\n")) {
+          const frame =
+            /^\s+at (?:.* \()?(.+):(\d+):(\d+)\)?$/.exec(line) ??
+            /^[^@]*@(.+):(\d+):(\d+)$/.exec(line);
+          if (!frame) continue;
+          const [, source, lineNumber, column] = frame;
+          const [path] = source.split(/[?#]/, 1);
+          const file = /(?:^|[/\\])([\w.-]+\.[cm]?[jt]sx?)$/.exec(path);
+          if (file) frames.push([file[1], lineNumber, column].join(":"));
+        }
+      }
+    } catch {
+      // Even a thrown object's stack accessor can throw.
+    }
+    console.error(
+      `[remote-session] stream handler threw method=${this.method} streamId=${this.streamId}\n${frames.join("\n")}`,
+    );
   }
 }

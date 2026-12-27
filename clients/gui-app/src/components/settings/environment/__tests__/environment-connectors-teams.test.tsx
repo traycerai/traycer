@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
@@ -281,6 +282,7 @@ class UsageClient implements BotConnectorSettingsClient {
         },
       };
     if (call.op !== "usage.list") return { kind: "not_found" };
+    if (call.part === "github") return emptyConnectorUsage(call.environmentId);
     return {
       kind: "ok",
       answer: {
@@ -1127,7 +1129,12 @@ describe("an administrator's approval while the page is open", () => {
         surface: "chat",
         onReturn,
       });
-      await screen.findByText(line);
+      await waitFor(() =>
+        expect(
+          document.querySelector('[data-connector-status="Teams"]')
+            ?.textContent,
+        ).toBe(line),
+      );
       await settled(page.harness);
 
       await approve(page);

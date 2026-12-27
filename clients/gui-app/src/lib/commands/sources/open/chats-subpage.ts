@@ -21,7 +21,6 @@ import {
   useMemo,
   type ReactNode,
 } from "react";
-import { v4 as uuidv4 } from "uuid";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -60,7 +59,9 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
+  makeBoundChatTileRef,
   makeCloudChatOpenTileRef,
+  cloudChatIdentity,
 } from "@/lib/chats/chat-open-tile-ref";
 import { readChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { hostRefusesEpicStore } from "@/lib/chats/host-older-than-data-refusals";
@@ -321,15 +322,16 @@ function classifyLocalChats(
     const baseItem = openerExistingLeaf(
       "chats",
       ctx,
-      {
-        id: chat.id,
-        instanceId: uuidv4(),
+      makeBoundChatTileRef({
+        taskId: ctx.activeEpicId ?? "",
+        chatId: chat.id,
         type: "chat",
-        // Preserve existing tile ref name contract regardless of picker display fallback.
         name: refName,
         hostId: chat.hostId ?? defaultHostId,
-        ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
-      },
+        ownerHostId: chat.hostId,
+        ownerUserId: chat.userId,
+        ownerTag: publishedOwner ?? undefined,
+      }),
       hostBadge,
     );
     classified.push({
@@ -833,7 +835,7 @@ export function poolChatOpenerRef(args: {
   const owner = readHostDirectoryEntry(chat.ownerHostId);
   return makeChatOpenTileRef({
     taskId: chat.identity.taskId,
-    chatId: chat.identity.chatId,
+    ...cloudChatIdentity(chat),
     ownerUserId: chat.identity.ownerUserId,
     ownerHostId: chat.ownerHostId,
     ownerIsUnreachable: !cloudChatOpensLive(owner),

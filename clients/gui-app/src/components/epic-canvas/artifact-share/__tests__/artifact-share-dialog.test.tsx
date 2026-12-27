@@ -244,6 +244,40 @@ describe("a personal task's public link", () => {
 const commentsSwitch = (): HTMLElement =>
   screen.getByRole("switch", { name: "Comments" });
 
+describe("what the dialog warns a reader will see", () => {
+  const usual = `Anyone you share with can read all available versions and comments, including older text you've since removed. Future changes appear automatically.`;
+
+  it.each([
+    {
+      what: "a canvas",
+      artifacts: [
+        { ...seededSpec(ARTIFACT_ID, 1, null), kind: "canvas" as const },
+      ],
+      warning:
+        "Anyone you share with can see every page of this canvas and read its comments. Future changes appear automatically.",
+    },
+    {
+      what: "another kind",
+      artifacts: [seededSpec(ARTIFACT_ID, 1, null)],
+      warning: usual,
+    },
+    {
+      what: "an artifact the task doesn't list yet",
+      artifacts: [seededSpec("another", 1, null)],
+      warning: usual,
+    },
+  ])("fits $what", async ({ artifacts, warning }) => {
+    addSeededArtifacts(handle, artifacts);
+    openServedDialog({});
+
+    await publicLink();
+
+    expect(screen.getByText(/^Anyone you share with/).textContent).toBe(
+      warning,
+    );
+  });
+});
+
 describe("a personal task's Comments switch", () => {
   it("shows the stored setting, and turning it off and on sends only that", async () => {
     addSeededArtifacts(handle, [seededSpec(ARTIFACT_ID, 1, null)]);

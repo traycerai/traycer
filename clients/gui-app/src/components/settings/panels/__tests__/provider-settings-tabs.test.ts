@@ -49,6 +49,16 @@ describe("supportedTabsFor", () => {
     );
   });
 
+  it("draws nothing for the skills a computer advertises for released apps", () => {
+    expect(
+      supportedTabsFor({
+        apiKeySupported: false,
+        autoModeSupported: false,
+        advertised: ["env", "mcp", "skills"],
+      }),
+    ).toEqual(["env", "mcp"]);
+  });
+
   it("honors the host's advertisement rather than showing every tab", () => {
     expect(
       supportedTabsFor({

@@ -52,7 +52,6 @@ import {
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import { ServiceBotList } from "./service-bot-list";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -69,10 +68,9 @@ const MAY_CHANGE = { add: true, remove: true };
 
 function useJiraAppOf(bot: JiraAppBot): BotJiraApp {
   const { taskId, botOwnerKey, botChatId, canEdit } = bot;
-  const appearance = bot.appearance ?? null;
   return useBotJiraApp({
     bot: { taskId, botOwnerKey, botChatId },
-    saved: { appearance, look: chatMascot(botChatId, appearance) },
+    saved: { appearance: bot.appearance ?? null },
     canEdit,
   });
 }

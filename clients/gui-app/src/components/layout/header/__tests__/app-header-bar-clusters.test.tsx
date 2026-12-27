@@ -9,6 +9,7 @@ import {
   DEFAULT_ARRANGEMENT,
   type LayoutArrangement,
 } from "@/lib/layout/layout-arrangement";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -94,7 +95,6 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  vi.unstubAllEnvs();
 });
 
 function place(patch: Partial<LayoutArrangement>): void {
@@ -310,7 +310,7 @@ describe("the header while a call runs", () => {
 
 describe("the header in a build that offers the soundtrack", () => {
   it("draws no soundtrack or music control", () => {
-    vi.stubEnv("MODE", "development");
+    vi.stubGlobal("runnerHost", sourceBridge(null));
     render(
       <TooltipProvider>
         <AppHeader variant="app" />

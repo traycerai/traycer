@@ -43,6 +43,8 @@ vi.mock("@/components/layout/shell/use-edge-nav-swipe", () => ({
 
 vi.mock("@/components/layout/tabs/mobile-strip-form-context", () => ({
   useMobileStripForm: () => "compact",
+  useMobileSidebarButton: () => null,
+  useSetMobileSidebarDocked: () => () => undefined,
 }));
 
 afterEach(() => {

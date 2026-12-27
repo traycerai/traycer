@@ -1,6 +1,5 @@
 import { useLandingDecision } from "../first-landing-state";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
-import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
 import {
   publishedChatOwner,
   type PublishedChatRecords,
@@ -29,14 +28,12 @@ import {
 } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  useChatLookupRevision,
   useRequestedChat,
   type RequestedChat,
 } from "@/hooks/chats/use-chat-lookups";
 import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
-import { chatFactClosesTab, chatGoneFact } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
@@ -59,10 +56,10 @@ import {
   type AgentFocusTarget,
 } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
-import type {
-  EpicCanvasState,
-  EpicCanvasTileRef,
-  TileLayoutNode,
+import {
+  type EpicCanvasState,
+  type EpicCanvasTileRef,
+  type TileLayoutNode,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -80,6 +77,7 @@ import {
 import {
   MANUAL_TILE_OPEN,
   openTileExistingInstanceId,
+  openTileExistingInstanceIn,
   opensPendingMove,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
@@ -143,7 +141,6 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import {
   cloudRowIsViewersOwn,
-  cloudRowKeepsChatTileLive,
   landingCloudChat,
   landingCloudChatKey,
 } from "@/lib/chats/unified-chat-list";
@@ -1433,52 +1430,14 @@ export function useEpicRouteSynchronization(
     handle.store.getState().setLastFocusedArtifactId(activeArtifactId);
   }, [snapshotLoaded, activeArtifactId, handle]);
 
-  // Close any open tab whose underlying record was removed (sidebar delete,
-  // server-side cascade, or remote delete by another collaborator). The
-  // sidebar's optimistic Y.Doc delete unmounts the row before the mutation's
-  // per-call `onSuccess` can fire (TanStack Query v5 drops observer-attached
-  // callbacks on unmount), so the close has to be driven by record→canvas
-  // sync rather than by mutation callbacks. `isTileRefRecordLive` is the same
-  // predicate back/forward's preview-reopen path uses before restoring a
-  // closed tile, so "is this tile's record gone" is answered in one place.
-  // An UNANSWERED cloud list is not an empty one, and this decision cannot
-  // tell the difference from `data` alone: while the list is in flight (or
-  // after it FAILED on a transient transport error) every cloud row reads as
-  // absent, which is exactly the never-adopted same-host chat the exemption
-  // below exists for - and closing its tab is not undoable by the response
-  // that would have saved it.
-  //
-  // The predicate is the query's own, not flags spelled out here, and it is
-  // the sweep-authorizing one rather than plain settledness: a transiently
-  // failed list is settled but has produced no evidence about any chat, so it
-  // must not authorize closing tabs. `E_HOST_UNSUPPORTED` and a DISABLED
-  // query DO authorize - nothing will ever answer through either, and record
-  // policing on local records alone is the correct degraded behavior.
-  //
-  // An UNVERIFIED session does not. Its list is disabled because it may not
-  // spend the account's cloud capability, not because there is nothing to
-  // learn - the cloud rows are there and this session simply cannot look - so
-  // the guard fails closed on the authorization arm and no CHAT tab is closed
-  // on that ignorance.
-  //
-  // Only the chat verdict is withheld, though, not the sweep. Artifacts are
-  // doc-shared; an absent artifact outside a body hold can be closed without
-  // consulting the cloud list. This keeps local deletion working for an
-  // unverified user. The sweep runs for an unauthorized session
-  // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
-  // every record-less chat on that flag alone, and the cloud-known set is
-  // empty by construction. An authorized session whose list has not answered
-  // is a different ignorance and still stops the projection's verdicts, as
-  // before. An artifact tab's pin is not one of them: where the task has an
-  // index session, its `deleted` answer closes the tab whatever the list says.
+  // Only artifacts can be swept by omission. Chat tabs retire separately on
+  // positive evidence, including on background surfaces (HeldChatDeletions).
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
   );
   const recordSweepRuns =
     cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
-  const cloudChatsAnswered = cloudChats.isSuccess;
-  const chatLookups = useChatLookupRevision(handle);
   useEffect(() => {
     const projectionDecides = snapshotLoaded && recordSweepRuns;
     if (!projectionDecides && indexSession === null) return;
@@ -1495,33 +1454,6 @@ export function useEpicRouteSynchronization(
         deletedArtifacts.byId,
       ).forEach(unmarkArtifactSelfDeleted);
     }
-    // Only rows that prove a same-host tile's chat, the predicate
-    // `usePublishedChatFallbackRef` gates on too: `chatId` is host-minted and
-    // the list carries collaborators' rows, so an id-only set could keep a
-    // deleted viewer-owned tab open on the strength of another host's chat
-    // that shares its id. Tiles bound to another host returned above in
-    // `isTileRefRecordLive`, so the projection host is the tile's host here.
-    const cloudKnownIds = new Set(
-      activeHostId === null
-        ? []
-        : (cloudChats.data?.chats ?? [])
-            .filter((chat) => cloudRowKeepsChatTileLive(chat, activeHostId))
-            .map((chat) => chat.identity.chatId),
-    );
-    // A tab opened by address is evidence too while its expectation is held,
-    // as in `chat-tile.tsx`'s gate. Asked only for a same-host ref, so the
-    // projection's host is the tab's.
-    const isCloudKnown = (id: string) =>
-      cloudKnownIds.has(id) ||
-      (activeHostId !== null &&
-        readChatOpenExpectation({
-          epicId,
-          chatId: id,
-          hostId: activeHostId,
-        }) !== null);
-    const isChatGone = (id: string) =>
-      cloudChatsAuthorizeSweep &&
-      chatFactClosesTab(chatGoneFact(handle, id), cloudChatsAnswered);
     // Where the task is read through the index lane, the projection holds no
     // artifact rows: an artifact tab closes only on its pin's `deleted`
     // answer. One not answered yet, or unknown to the computer, stays and its
@@ -1542,7 +1474,7 @@ export function useEpicRouteSynchronization(
         isTileRefRecordLive(
           tile,
           pendingCreateArtifactIds,
-          { hasLiveRecord, isCloudKnown, isChatGone },
+          { hasLiveRecord, isCloudKnown: () => false, isChatGone: () => false },
           activeHostId,
         )
       );
@@ -1587,14 +1519,9 @@ export function useEpicRouteSynchronization(
   }, [
     snapshotLoaded,
     recordSweepRuns,
-    chatRecordListAuthoritative,
-    cloudChatsAuthorizeSweep,
-    cloudChatsAnswered,
-    chatLookups,
     canvas,
     records,
     heldRecordIds,
-    cloudChats.data,
     pendingCreateArtifactIds,
     activeHostId,
     epicId,
@@ -1754,12 +1681,14 @@ function reconcileMovedChatTabsInCanvas(input: {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
       if (tile?.type !== "chat") continue;
+      const publicId = tile.publicId;
       const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
         ? epicState.chats.byId[tile.id]
         : null;
       const movedHostId = resolveMovedChatOwnerHostId({
         epicId,
         chatId: tile.id,
+        publicId,
         tileHostId: tile.hostId,
         tileOwnerUserId: tile.ownerUserId,
         viewerUserId,
@@ -1774,6 +1703,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         replaceMovedChatTabsInEpic({
           epicId,
           chatId: tile.id,
+          publicId,
           ownerHostId: movedHostId,
           sourceHostId: tile.hostId,
           ownerUserId: tile.ownerUserId,
@@ -1784,6 +1714,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         const refetchKey = unseenTransferDeltaRefetchKey({
           epicId,
           chatId: tile.id,
+          publicId,
           tileOwnerUserId: tile.ownerUserId,
           viewerUserId,
           chatRecordRefs: epicState.chatRecordRefs.byKey,
@@ -3233,7 +3164,11 @@ function routeOpenIntent(
   tabId: string,
   answer: AgentFocusOpen | null,
 ): TileOpenIntent {
-  const intent = tileIntent(target, { tabId }, "single", "deep_link");
+  const node =
+    target.type === "chat" && typeof answer?.publicId === "string"
+      ? { ...target, publicId: answer.publicId }
+      : target;
+  const intent = tileIntent(node, { tabId }, "single", "deep_link");
   return answer === null
     ? intent
     : { ...intent, addressOwnerUserId: answer.ownerUserId };
@@ -3293,11 +3228,10 @@ function installAnswerExpectation(
   if (answer.joinConnection)
     return checkRouteFocusReuse(address, answer, intent, readListed);
   if (
-    hasUnprovenChatOccupant(
-      useEpicCanvasStore.getState(),
-      address,
-      answer.ownerUserId,
-    )
+    hasUnprovenChatOccupant(useEpicCanvasStore.getState(), address, {
+      ownerUserId: answer.ownerUserId,
+      publicId: answer.publicId,
+    })
   ) {
     return CHAT_OPEN_EXPECTATION_REFUSED;
   }
@@ -3522,12 +3456,10 @@ function withRoutePlacementAuthority(
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
         if (placement.kind === "created") return !listedRefusesNewOpen(listed);
-        const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&
-          canvas !== undefined &&
           placement.instanceId === existing &&
-          openTileHit(intent, canvas)?.instanceId === existing
+          openTileExistingInstanceIn(intent, state, tabId) === existing
         );
       },
     }),

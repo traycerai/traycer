@@ -137,6 +137,8 @@ function serverRowUnder(): { readonly hold: () => void } {
     canEdit: true,
     held: false,
     usage: undefined,
+    githubUsage: undefined,
+    usageRefused: false,
     providers: [],
     overrideHosts: new Map(),
     differences: new Map(),

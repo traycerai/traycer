@@ -6,6 +6,9 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
+import { WebhookCopyExampleItem } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-example-item";
 import type { WebhookDialog } from "@/components/task-bots/bot-triggers/webhook/webhook-dialogs";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,14 +20,14 @@ import {
 
 /** The ⋯ of a webhook's row in Triggers. */
 export function WebhookMenu(props: {
-  readonly name: string;
+  readonly webhook: ConnectorWebhook;
+  readonly actions: WebhookActions;
   /** The bot's sandbox is gone: only Remove still works. */
   readonly removalsOnly: boolean;
-  /** Another write of the webhook is under way. */
-  readonly busy: boolean;
   readonly onRequests: (opener: HTMLElement) => void;
   readonly onDialog: (dialog: WebhookDialog, opener: HTMLElement) => void;
 }) {
+  const { webhook, actions } = props;
   const trigger = useRef<HTMLButtonElement | null>(null);
   // What a choice opens takes the focus itself, and gives it back.
   const chose = useRef(false);
@@ -48,8 +51,8 @@ export function WebhookMenu(props: {
             type="button"
             size="icon"
             variant="muted"
-            disabled={props.busy}
-            aria-label={`More for ${props.name}`}
+            disabled={actions.writing !== null}
+            aria-label={`More for ${webhook.name}`}
             className="pointer-coarse:size-11"
           >
             <MoreHorizontal aria-hidden />
@@ -73,6 +76,7 @@ export function WebhookMenu(props: {
               <KeyRound aria-hidden />
               Key
             </DropdownMenuItem>
+            <WebhookCopyExampleItem webhook={webhook} actions={actions} />
             <DropdownMenuItem onSelect={() => open("replace-address")}>
               <RefreshCw aria-hidden />
               Replace address

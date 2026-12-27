@@ -468,6 +468,9 @@ export interface ChatTimelineFollowLatch {
   /** Arms an explicit programmatic navigation to publish free-scrolling only
    *  if its live geometry actually leaves the strict bottom. */
   readonly beginOwnedFreeNavigation: () => void;
+  /** Records the strict-bottom `maxScroll` an owned free navigation's latest
+   *  command clamped to, or `null` when its target lies above the tail. */
+  readonly noteOwnedFreeNavigationTargetEnd: (targetEnd: number | null) => void;
   /** Keep the block at this landing's reading line until the reader moves. */
   readonly completeOwnedFreeNavigation: (
     readingOffsetPx: number | undefined,
@@ -553,7 +556,14 @@ interface ChatTimelineReaderAnchorReading {
   readonly rowWidth: number;
 }
 
+interface ReaderView {
+  readonly focused: boolean;
+  readonly index: ReadonlyMap<string, number>;
+}
+
 export interface ChatTimelineReaderAnchorCapture {
+  /** The last drawn order and viewport before a late change of view. */
+  readonly view?: ReaderView & { readonly top: number };
   /** The owner generation it was taken under. */
   readonly generation: number;
   /** Null when the reading line falls on no row a re-index keeps. */
@@ -769,6 +779,7 @@ type ArmedReaderDeparture =
 export const CHAT_TIMELINE_FOLLOW_CORRECTION_MAX_ATTEMPTS = 5;
 
 interface ChatTimelineFollowLatchOptions {
+  readonly readerView?: ReaderView | undefined;
   /** Whether the current reader anchor and rendered transcript prove the tail. */
   readonly isPassiveReattachProven?: (anchorKey: string) => boolean;
   readonly onFollowIntentChange: ((isFollowing: boolean) => void) | undefined;
@@ -2073,6 +2084,7 @@ function captureReaderAnchor(
   list: LegendListRef,
   generation: number,
   landingOffset: number | null,
+  view: ReaderView | undefined,
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
   if (node.clientHeight <= 0) return null;
@@ -2130,7 +2142,16 @@ function captureReaderAnchor(
   }
   if (rows.length === 0) return null;
   rows.sort((a, b) => a.screenTop - b.screenTop);
-  return { generation, reading, rows };
+  return {
+    generation,
+    reading,
+    rows,
+    ...capturedView(view, viewport.top),
+  };
+}
+
+function capturedView(view: ReaderView | undefined, top: number) {
+  return view ? { view: { ...view, top } } : {};
 }
 
 interface ReaderAnchorStore {
@@ -2231,6 +2252,45 @@ function armCarriedBy(
         };
   }
   return cause === "range" ? touchArmCarriedBy(arm, delta) : arm;
+}
+
+function clampOwnedFreeNavigationTargetEnd(
+  targetEnd: number | null,
+  geometry: ChatTimelineScrollGeometry,
+): number | null {
+  return targetEnd === null
+    ? null
+    : Math.min(targetEnd, maxScrollTop(geometry));
+}
+
+function carryOwnedFreeNavigationTargetEnd(
+  ownsFreeNavigation: boolean,
+  targetEnd: number | null,
+  delta: number,
+  cause: ChatTimelineScrollerMoveCause,
+): number | null {
+  return ownsFreeNavigation && cause === "range" && targetEnd !== null
+    ? targetEnd + delta
+    : targetEnd;
+}
+
+function classifyOwnedFreeNavigationEndLanding(
+  geometry: ChatTimelineScrollGeometry | null,
+  targetEnd: number | null,
+): "none" | "at-end" | "tail-grew-past-end" {
+  if (geometry === null || !isChatTimelineGeometryMeasurable(geometry)) {
+    return "none";
+  }
+  if (isChatTimelineAtStrictBottom(geometry)) return "at-end";
+  if (
+    targetEnd !== null &&
+    restingScrollTop(geometry) >=
+      targetEnd - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX &&
+    maxScrollTop(geometry) >= targetEnd
+  ) {
+    return "tail-grew-past-end";
+  }
+  return "none";
 }
 
 /**
@@ -2391,6 +2451,10 @@ export function useChatTimelineFollowLatch(
   } = options;
   const permissionRef = useRef(initialScrollAtEnd);
   const onReaderContactRef = useRef(onReaderContact);
+  const readerViewRef = useRef(options.readerView);
+  useLayoutEffect(() => {
+    readerViewRef.current = options.readerView;
+  }, [options.readerView]);
   const [scrollNode, setScrollNode] = useState<HTMLElement | null>(null);
   const onFollowIntentChangeRef = useRef(onFollowIntentChange);
   const onReaderGestureRef = useRef(onReaderGesture);
@@ -2506,6 +2570,9 @@ export function useChatTimelineFollowLatch(
   // until its completion, reader input, an end navigation or unmount. Its
   // arm cannot say so - the navigation's own first report may consume it.
   const ownsFreeNavigationRef = useRef(false);
+  // The strict end an owned free navigation's latest offset write aimed at,
+  // carried with range moves until the navigation finishes or changes hands.
+  const ownedFreeNavigationTargetEndRef = useRef<number | null>(null);
   // The send's void and replacement hold automatic correction: while the
   // transcript window is voided, and through its replacement row-shape commit
   // and the frame after it. The list's content is estimates then, and WebKit reverts,
@@ -2573,6 +2640,7 @@ export function useChatTimelineFollowLatch(
   useLayoutEffect(
     () => () => {
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       if (readerAnchorSettleFrameRef.current !== null) {
         cancelAnimationFrame(readerAnchorSettleFrameRef.current);
         readerAnchorSettleFrameRef.current = null;
@@ -2648,6 +2716,7 @@ export function useChatTimelineFollowLatch(
       list,
       ownerGenerationRef.current,
       readerLandingOffsetRef.current,
+      readerViewRef.current,
     );
     if (capture === null) return;
     expectedScrollTopRef.current ??= restingScrollTop(
@@ -3273,6 +3342,7 @@ export function useChatTimelineFollowLatch(
       );
       const readerGestureGeneration = readerGestureGenerationRef.current;
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       cancelActiveCorrection();
       const isTouchContact =
         armedReaderDepartureRef.current?.source === "touch";
@@ -3591,6 +3661,9 @@ export function useChatTimelineFollowLatch(
         delta,
         "range",
       );
+      if (ownedFreeNavigationTargetEndRef.current !== null) {
+        ownedFreeNavigationTargetEndRef.current += delta;
+      }
       // The lift a momentum travels from, as at an announced write: the clamp
       // moved the view it is read against, so travel across the clamp is the
       // same travel it was. Left behind, the clamp's own pixels would come off
@@ -3807,6 +3880,7 @@ export function useChatTimelineFollowLatch(
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
+    ownedFreeNavigationTargetEndRef.current = null;
     if (grantFollow("owned-end-navigation")) createActiveCorrection();
   }, [createActiveCorrection, grantFollow, listRef]);
 
@@ -3819,8 +3893,17 @@ export function useChatTimelineFollowLatch(
     readerEndCandidateRef.current = null;
     readerMomentumEndRef.current = null;
     armedReaderDepartureRef.current = { source: "owned-navigation" };
+    ownedFreeNavigationTargetEndRef.current = null;
     ownsFreeNavigationRef.current = true;
   }, [cancelActiveCorrection, retireReaderAnchorForMove]);
+
+  const noteOwnedFreeNavigationTargetEnd = useCallback(
+    (targetEnd: number | null): void => {
+      if (!ownsFreeNavigationRef.current) return;
+      ownedFreeNavigationTargetEndRef.current = targetEnd;
+    },
+    [],
+  );
 
   const completeOwnedEndNavigation = useCallback(
     (didLandAtEnd: boolean): void => {
@@ -3900,7 +3983,14 @@ export function useChatTimelineFollowLatch(
       // animated jump's first frame, a landing clamped at the tail), and its
       // arm may already be spent on a report that arrived late. While it owns
       // the view, its completion reconciles the geometry it settles on.
-      if (ownsFreeNavigationRef.current && !isOwnedLanding) return;
+      if (ownsFreeNavigationRef.current && !isOwnedLanding) {
+        ownedFreeNavigationTargetEndRef.current =
+          clampOwnedFreeNavigationTargetEnd(
+            ownedFreeNavigationTargetEndRef.current,
+            geometry,
+          );
+        return;
+      }
       const isTouchContact = armedDeparture?.source === "touch";
       const touchArrived =
         armedDeparture?.source === "touch" &&
@@ -4004,22 +4094,34 @@ export function useChatTimelineFollowLatch(
     (readingOffsetPx: number | undefined): void => {
       if (!ownsFreeNavigationRef.current) return;
       ownsFreeNavigationRef.current = false;
+      const targetEnd = ownedFreeNavigationTargetEndRef.current;
+      ownedFreeNavigationTargetEndRef.current = null;
       if (armedReaderDepartureRef.current?.source === "owned-navigation") {
         armedReaderDepartureRef.current = null;
       }
-      const node = listRef.current?.getScrollableNode();
+      const list = listRef.current;
+      const node = list?.getScrollableNode();
       const geometry = node ? readScrollGeometry(node) : null;
-      if (
-        geometry !== null &&
-        isChatTimelineGeometryMeasurable(geometry) &&
-        isChatTimelineAtStrictBottom(geometry)
-      ) {
+      const endLanding = classifyOwnedFreeNavigationEndLanding(
+        geometry,
+        targetEnd,
+      );
+      if (endLanding !== "none" && geometry !== null) {
         reconcileStrictBottom(
           geometry,
           true,
           "free-navigation-landed-at-end",
           false,
         );
+        if (
+          endLanding === "tail-grew-past-end" &&
+          permissionRef.current &&
+          isCorrectionSuppressed?.() !== true &&
+          list !== null &&
+          node !== undefined
+        ) {
+          startEndCorrection(list, node);
+        }
         return;
       }
       setFollowIntent(false);
@@ -4032,17 +4134,20 @@ export function useChatTimelineFollowLatch(
     [
       captureReaderAnchorIfFree,
       hasCurrentReaderAnchor,
+      isCorrectionSuppressed,
       listRef,
       noteReaderAnchorActivity,
       oweDepartureAtView,
       reconcileStrictBottom,
       setFollowIntent,
+      startEndCorrection,
     ],
   );
 
   const cancelOwnedFreeNavigation = useCallback((): void => {
     if (!ownsFreeNavigationRef.current) return;
     ownsFreeNavigationRef.current = false;
+    ownedFreeNavigationTargetEndRef.current = null;
     if (armedReaderDepartureRef.current?.source === "owned-navigation") {
       armedReaderDepartureRef.current = null;
     }
@@ -4153,6 +4258,18 @@ export function useChatTimelineFollowLatch(
         readerDepartureScrollTopRef.current = geometry.scrollTop;
         departureAwaitsReportRef.current = null;
         supersedePendingEndCorrection();
+      } else {
+        // A command explicitly clamped to the tail never departs from it when
+        // streaming grows `maxScroll` past `targetEnd` before its report arrives.
+        const targetEnd = ownedFreeNavigationTargetEndRef.current;
+        if (
+          targetEnd !== null &&
+          restingScrollTop(geometry) >=
+            targetEnd - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+        ) {
+          return false;
+        }
+        ownedFreeNavigationTargetEndRef.current = null;
       }
       return true;
     },
@@ -4214,6 +4331,13 @@ export function useChatTimelineFollowLatch(
         delta,
         move.cause,
       );
+      ownedFreeNavigationTargetEndRef.current =
+        carryOwnedFreeNavigationTargetEnd(
+          ownsFreeNavigationRef.current,
+          ownedFreeNavigationTargetEndRef.current,
+          delta,
+          move.cause,
+        );
       const momentum = readerMomentumEndRef.current;
       if (momentum !== null) {
         readerMomentumEndRef.current = {
@@ -5495,6 +5619,7 @@ export function useChatTimelineFollowLatch(
       readerGestureGenerationRef.current += 1;
       lastReaderInputAtRef.current = performance.now();
       ownsFreeNavigationRef.current = false;
+      ownedFreeNavigationTargetEndRef.current = null;
       cancelActiveCorrection();
       readerEndCandidateRef.current = null;
       readerMomentumEndRef.current = null;
@@ -6036,6 +6161,7 @@ export function useChatTimelineFollowLatch(
       noteReaderKeyAtEnd,
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
+      noteOwnedFreeNavigationTargetEnd,
       completeOwnedFreeNavigation,
       cancelOwnedFreeNavigation,
       completeOwnedEndNavigation,
@@ -6059,6 +6185,7 @@ export function useChatTimelineFollowLatch(
     [
       beginOwnedEndNavigation,
       beginOwnedFreeNavigation,
+      noteOwnedFreeNavigationTargetEnd,
       cancelOwnedFreeNavigation,
       canHoldReaderAnchor,
       closeStructuralHold,

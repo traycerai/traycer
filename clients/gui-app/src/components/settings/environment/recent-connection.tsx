@@ -29,7 +29,11 @@ function ConnectedBy({ service, environmentId }: Props): ReactNode {
   const install = serviceInstall(service);
   const provider = connectorCatalogueProvider(service.catalogueId);
   const { userId } = useBotConnectorViewer();
-  const usage = useConnectorUsageQuery(environmentId, false);
+  const usage = useConnectorUsageQuery(
+    environmentId,
+    false,
+    provider === "github" ? "github" : "others",
+  );
   const actor =
     usage === "loading" || usage?.environmentId !== environmentId
       ? null

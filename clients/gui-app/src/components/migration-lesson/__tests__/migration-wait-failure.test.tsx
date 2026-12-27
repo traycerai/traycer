@@ -10,6 +10,7 @@ import {
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
@@ -25,11 +26,20 @@ import {
 const EPOCH = "failure-epoch-1";
 const NEXT_EPOCH = "failure-epoch-2";
 const FINAL_EPOCH = "failure-epoch-3";
+// The migration's Close action uses the same live strip as the tab header.
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
-  useRouter: () => null,
+  useRouter: () => ({
+    state: {
+      location: {
+        pathname: `/epics/${useEpicCanvasStore.getState().tabsById["lesson-tab"]?.epicId}/lesson-tab`,
+      },
+    },
+  }),
 }));
 
 const FAILURE_CASES = [

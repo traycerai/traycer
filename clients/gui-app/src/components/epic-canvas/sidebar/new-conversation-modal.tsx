@@ -303,6 +303,7 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send";
 import {
   ACCOUNTS_LOADING_HINT,
+  accountPrestartHostId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useProfilePinRemoved } from "@/hooks/providers/use-profile-pin-removed";
@@ -656,7 +657,7 @@ function refuseModalCreate(
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
-      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId);
+      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId, null);
 }
 
 /** What the preparation of a document settled for the create it goes out in. */
@@ -1678,7 +1679,7 @@ function ComputerNewConversationModalBody(
     toolbarStore,
     surfaceActive,
     hostClient,
-    resolvedHostId,
+    { hostId: resolvedHostId, waitFrom: "first-list" },
   );
   const harnessId = useStore(
     toolbarStore,
@@ -1846,7 +1847,10 @@ function ComputerNewConversationModalBody(
   });
   const prestart = useNewConversationPrestart({
     epicId,
-    hostId: props.sendHeld ? null : submitTarget.resolvedHostId,
+    hostId: accountPrestartHostId(
+      props.sendHeld ? null : submitTarget.resolvedHostId,
+      defaultAccountReady,
+    ),
     hasSubmittableContent,
     stagedSurfaceKey: stagingSurfaceKey(sandboxStaging),
     toolbarStore,

@@ -222,20 +222,6 @@ export const providersNativeQueryKeys = {
     return key.includes("pluginIcon");
   },
 
-  skillsList: (
-    hostId: string | null,
-    params: NativeListScopeParams,
-  ): QueryKey => [
-    ...hostQueryKeys.method<HostRpcRegistry, "providers.list">(
-      hostId,
-      "providers.list",
-      nativeSkillsListParams(params),
-    ),
-    "providers",
-    "native",
-    "skills",
-  ],
-
   /** Invalidate every mcp list entry for a host (all scopes/providers). */
   mcpKindScope: (hostId: string | null): QueryKey => [
     ...hostQueryKeys.methodScope(hostId, "providers.list"),
@@ -261,15 +247,5 @@ export function isNativePluginsListQueryKey(
     queryKey.includes("providers") &&
     queryKey.includes("native") &&
     queryKey.includes("plugins")
-  );
-}
-
-export function isNativeSkillsListQueryKey(
-  queryKey: readonly unknown[],
-): boolean {
-  return (
-    queryKey.includes("providers") &&
-    queryKey.includes("native") &&
-    queryKey.includes("skills")
   );
 }

@@ -20,6 +20,10 @@ import {
   type HideKind,
 } from "./chat-scroll-model-support";
 import "@/index.css";
+import {
+  APP_FONT_WAIT_LIMIT_MS,
+  waitForAppFonts,
+} from "@/lib/wait-for-app-fonts";
 
 /**
  * The real `ChatMessages` on the legacy line, for the counterexamples of
@@ -516,11 +520,14 @@ export function Fixture() {
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const root = createRoot(container);
-// Imported only on its own line: that module opens a session store at load.
-if (new URLSearchParams(window.location.search).get("line") === "windowed") {
-  void import("./chat-scroll-model-windowed").then(({ WindowedFixture }) => {
-    root.render(<WindowedFixture />);
-  });
-} else {
-  root.render(<Fixture />);
-}
+// The app renders only once its font is ready, so the fixture does too.
+void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
+  // Imported only on its own line: that module opens a session store at load.
+  if (new URLSearchParams(window.location.search).get("line") === "windowed") {
+    void import("./chat-scroll-model-windowed").then(({ WindowedFixture }) => {
+      root.render(<WindowedFixture />);
+    });
+  } else {
+    root.render(<Fixture />);
+  }
+});

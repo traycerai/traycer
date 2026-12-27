@@ -1,4 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { ChatBotMenu } from "./chat-bot-menu";
+import { Copy } from "lucide-react";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
+import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
@@ -7,23 +10,11 @@ import {
   gitlabFailureLine,
   gitlabHandle,
   gitlabView,
-  type GitlabBot,
   type GitlabConnection,
 } from "@/components/task-bots/bot-channels/gitlab/gitlab-channel-model";
-import { GitlabRemoveQuestion } from "@/components/task-bots/bot-channels/gitlab/gitlab-remove-question";
-import { useGitlabTriggers } from "@/components/task-bots/bot-channels/gitlab/use-gitlab-triggers";
-import {
-  useBotGitlabQuery,
-  useBotGitlabWrites,
-  type BotGitlabWrites,
-} from "@/hooks/bot-connectors/use-bot-gitlab";
+import { useBotGitlabQuery } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import {
-  ConnectorLine,
-  ConnectorMenu,
-  type ConnectorMenuItem,
-  type ConnectorTone,
-} from "./connector-list-row";
+import { ConnectorLine, type ConnectorTone } from "./connector-list-row";
 
 function botKey(bot: ConnectorUsageBot): ConnectorBotKey {
   const { taskId, botOwnerKey, botChatId } = bot;
@@ -70,88 +61,38 @@ export function GitlabUsingBotLine(props: {
   );
 }
 
-/** Drawn from the first press on: its reads would be made for every bot. */
-function RemoveQuestion(props: {
-  readonly bot: ConnectorUsageBot;
-  readonly connection: GitlabConnection | null;
-  readonly onGitlab: GitlabBot;
-  readonly writes: BotGitlabWrites;
-  readonly open: boolean;
-  readonly askedFrom: HTMLElement | null;
-  readonly onClose: () => void;
-}): ReactNode {
-  const triggers = useGitlabTriggers(botKey(props.bot), props.connection);
-  return (
-    <GitlabRemoveQuestion
-      open={props.open}
-      writes={props.writes}
-      bot={props.onGitlab}
-      name={props.bot.title}
-      triggers={triggers}
-      returnFocusTo={props.askedFrom}
-      onClose={props.onClose}
-    />
-  );
-}
-
 /** What can be done with a bot on GitLab beside opening its settings. */
 export function GitlabUsingBotMenu(props: {
+  readonly pause?: ServicePause;
   readonly bot: ConnectorUsageBot;
 }): ReactNode {
-  const { title, canEdit } = props.bot;
-  const key = botKey(props.bot);
-  const { data } = useBotGitlabQuery(key, true);
-  // An older server doesn't say who may change it; it refuses the write then.
-  const removable = canEdit !== false;
-  const writes = useBotGitlabWrites(key, removable);
-  const [question, setQuestion] = useState<{
-    readonly open: boolean;
-    readonly askedFrom: HTMLElement | null;
-  } | null>(null);
+  const { data } = useBotGitlabQuery(botKey(props.bot), true);
+  const handle = data?.bot && gitlabHandle(data.bot);
   const { copy } = useClipboardCopy({
     resetMs: 2_000,
     onSuccess: null,
     onError: null,
   });
-  const bot = data?.bot ?? null;
-  if (bot === null) return null;
-  const asking = question?.open === true && removable;
-  const handle = gitlabHandle(bot);
-  const item = { opensPanel: false, apart: false };
-  const items: ConnectorMenuItem[] = [];
-  if (handle !== null)
-    items.push({
-      ...item,
-      label: `Copy ${handle}`,
-      destructive: false,
-      onSelect: () => copy(handle),
-    });
-  if (removable)
-    items.push({
-      ...item,
-      label: "Remove from GitLab",
-      destructive: true,
-      onSelect: (askedFrom) => setQuestion({ open: true, askedFrom }),
-    });
+  if (!props.pause && !data?.bot) return null;
   return (
-    <>
-      <ConnectorMenu
-        name={title}
-        items={items}
-        pending={writes.holder !== null}
-        held={false}
-      />
-      {question === null ? null : (
-        <RemoveQuestion
-          bot={props.bot}
-          connection={data?.connection ?? null}
-          onGitlab={bot}
-          writes={writes}
-          open={asking}
-          askedFrom={question.askedFrom}
-          onClose={() => setQuestion({ ...question, open: false })}
-        />
-      )}
-    </>
+    <ChatBotMenu
+      provider="gitlab"
+      bot={props.bot}
+      pause={props.pause ?? null}
+      installKey={null}
+      {...(handle
+        ? {
+            handle,
+            copy: {
+              icon: Copy,
+              external: false,
+              destructive: false,
+              disabled: props.pause?.pending === true,
+              label: `Copy ${handle}`,
+              onSelect: () => copy(handle),
+            },
+          }
+        : {})}
+    />
   );
 }

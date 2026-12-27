@@ -10,6 +10,7 @@ import {
 } from "@/components/settings/environment/connector-return-broker";
 import {
   useBotDiscordQuery,
+  useMayRemoveDiscordBot,
   type DiscordRead,
 } from "@/hooks/bot-connectors/use-bot-discord";
 import {
@@ -61,6 +62,7 @@ export function discordRowsRead(
 }
 
 export interface DiscordRows {
+  readonly reading: boolean;
   readonly read: DiscordRowsRead;
   readonly rows: readonly DiscordRow[];
   /** The first add: asks which server only where there is one to choose. */
@@ -136,6 +138,8 @@ function draftOf(
   if (work?.kind === "add") {
     const { botName, name, rowId, server } = work.request;
     return {
+      canEdit: true,
+      installKey: null,
       id: rowId ?? NEW_ROW,
       server,
       name: name ?? botName,
@@ -148,6 +152,8 @@ function draftOf(
   return trip === null
     ? null
     : {
+        canEdit: true,
+        installKey: null,
         id: trip.id,
         server: null,
         name: trip.botName,
@@ -174,6 +180,7 @@ export function useDiscordRows(args: {
 }): DiscordRows {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
+  const mayRemove = useMayRemoveDiscordBot(bot);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const namedSince = useBotRenameStore((state) => state.namedSince);
   const noteRowName = useBotRenameStore((state) => state.noteRowName);
@@ -201,6 +208,8 @@ export function useDiscordRows(args: {
       : unlisted;
   const entries = draft === null ? listed : [...listed, draft];
 
+  const editable = (entry: BotInDiscord) =>
+    canEdit && entry.canEdit && !query.isError;
   const workOn = (entry: BotInDiscord): DiscordWork | null =>
     work !== null && isRowOf(entry, refOf(work)) ? work : null;
   /** The name that the row's last add asked for. */
@@ -289,6 +298,7 @@ export function useDiscordRows(args: {
     ({ serverId, state }) => state === "connected" && !held.has(serverId),
   );
   return {
+    reading: query.isFetching || query.isPending,
     read: discordRowsRead(query),
     rows: entries.map((entry) => {
       const mine = workOn(entry);
@@ -296,7 +306,7 @@ export function useDiscordRows(args: {
       const pending = pendingOf(mine, onTrip);
       const state = discordRowState({
         entry,
-        canEdit,
+        canEdit: editable(entry),
         pending,
         failed: mine?.state === "failed" ? mine.kind : null,
         askedName: askedName(entry),
@@ -310,6 +320,7 @@ export function useDiscordRows(args: {
         name: entry.name,
         server: entry.server?.name ?? null,
         serverId: entry.server?.serverId ?? null,
+        installKey: entry.installKey,
         hears:
           heard === undefined || pending === "remove"
             ? null
@@ -341,7 +352,10 @@ export function useDiscordRows(args: {
           setOpener(menu);
           setPicking(true);
         },
-        remove: () => connect.remove(bot, entry.id),
+        remove: () =>
+          editable(entry) && mayRemove(entry.id)
+            ? connect.remove(bot, entry.id)
+            : Promise.resolve(false),
       };
     }),
     tile: {

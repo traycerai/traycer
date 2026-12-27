@@ -238,6 +238,50 @@ describe("reopening a closed task whose bot moved computers", () => {
     expect(holdsCachedChatSession(destination)).toBe(false);
   });
 
+  it("focuses the identified destination of a moved id-less tab when reopening the task", async () => {
+    const stale = { ...CHAT_A, ownerUserId: VIEWER_ID };
+    const current = {
+      ...stale,
+      instanceId: "inst-chat-current",
+      hostId: "host-new",
+      publicId: "claimed-chat",
+    };
+    const tabId = closeTaskHolding([stale, current]);
+
+    await reopenClosedTab(router);
+
+    const canvas = restoredCanvas(tabId);
+    expect(canvas.tilesByInstanceId).toEqual({ [current.instanceId]: current });
+    expect(canvas.root).toMatchObject({
+      tabInstanceIds: [current.instanceId],
+      activeTabId: current.instanceId,
+    });
+  });
+
+  it("reuses the moved tab's destination with the same stated ID and no owner tag", async () => {
+    const stale = {
+      ...CHAT_A,
+      ownerUserId: VIEWER_ID,
+      publicId: "claimed-chat",
+    };
+    const current = {
+      ...CHAT_A,
+      instanceId: "inst-chat-current",
+      hostId: "host-new",
+      publicId: "CLAIMED-CHAT",
+    };
+    const tabId = closeTaskHolding([stale, current]);
+
+    await reopenClosedTab(router);
+
+    const canvas = restoredCanvas(tabId);
+    expect(canvas.tilesByInstanceId).toEqual({ [current.instanceId]: current });
+    expect(canvas.root).toMatchObject({
+      tabInstanceIds: [current.instanceId],
+      activeTabId: current.instanceId,
+    });
+  });
+
   it("keeps one tab for the bot when another pane already holds it on the new computer", async () => {
     const current = {
       ...CHAT_A,

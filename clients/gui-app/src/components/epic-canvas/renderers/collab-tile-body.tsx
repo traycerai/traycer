@@ -1,3 +1,5 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
@@ -148,6 +150,11 @@ import {
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactSendTo } from "./artifact-quote/artifact-send-to";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import {
+  ARTIFACT_IMAGE_ATTRIBUTE,
+  dropsOtherTaskPicture,
+  reportOtherTaskPicture,
+} from "@/editor-core/extensions/artifact-image-clipboard";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 
@@ -188,11 +195,15 @@ type ArtifactPasteHandlers = Pick<
 };
 
 function containsImageTransfer(data: DataTransfer): boolean {
-  return (
+  if (
     data.files.length > 0 ||
-    Array.from(data.items).some((item) => item.kind === "file") ||
-    /<img(?:\s|>)/i.test(data.getData("text/html"))
-  );
+    Array.from(data.items).some((item) => item.kind === "file")
+  )
+    return true;
+  // The clipboard parser checks task membership. Reusing an existing picture
+  // needs no server write, even while a task moves between computers.
+  const html = data.getData("text/html");
+  return /<img(?:\s|>)/i.test(html) && !html.includes(ARTIFACT_IMAGE_ATTRIBUTE);
 }
 
 function containsImageFile(data: DataTransfer): boolean {
@@ -205,13 +216,32 @@ function artifactPasteHandlers(
   enabled: boolean,
   paste: UseComposerPasteResult | null,
   canInsert: () => boolean,
-  editor: Editor | null,
+  { editor, epicId }: { editor: Editor | null; epicId: string },
 ): Partial<ArtifactPasteHandlers> {
-  if (!enabled) return {};
   // A pasted or dropped image file waits in the image hook until the server
   // that holds the task can take it, so it is not stripped while the task moves.
   const waitsForMove = (data: DataTransfer): boolean =>
     paste !== null && containsImageFile(data);
+  // Tiptap schedules deletion in the source before the target decides whether
+  // to accept a drop. Its handler runs even on a read-only page.
+  const onDropCapture: ArtifactPasteHandlers["onDropCapture"] = (event) => {
+    const otherTask = dropsOtherTaskPicture(
+      event.dataTransfer.getData("text/html"),
+      epicId,
+    );
+    if (
+      otherTask ||
+      (enabled &&
+        !canInsert() &&
+        !waitsForMove(event.dataTransfer) &&
+        containsImageTransfer(event.dataTransfer))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (otherTask) reportOtherTaskPicture();
+    }
+  };
+  if (!enabled) return { onDropCapture };
   return {
     onPasteCapture: (event) => {
       if (
@@ -235,16 +265,7 @@ function artifactPasteHandlers(
         }
       }
     },
-    onDropCapture: (event) => {
-      if (
-        !canInsert() &&
-        !waitsForMove(event.dataTransfer) &&
-        containsImageTransfer(event.dataTransfer)
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    },
+    onDropCapture,
     onPaste: (event) => {
       if (canInsert() || waitsForMove(event.clipboardData))
         paste?.onPaste(event);
@@ -444,6 +465,8 @@ function CollabTileSkeleton(props: {
   readonly budgetElapsed: boolean;
 }) {
   const readingWidth = useReadingWidthStyle();
+  const signIn = useHostNeedsSignIn(useTabHostId());
+  if (signIn) return <DocumentSignInRequired />;
   const testIdSuffix =
     props.subscribeAnswered && props.bodyAvailability === "unavailable"
       ? "unavailable"
@@ -1459,7 +1482,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 editable,
                 artifactImagePaste.supported ? artifactImagePaste.paste : null,
                 canInsertImage,
-                editor,
+                { editor, epicId },
               )}
             >
               {editor !== null && isMarkdownArtifactKind(node.type) ? (

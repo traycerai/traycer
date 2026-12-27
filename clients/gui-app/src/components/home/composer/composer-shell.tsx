@@ -199,10 +199,9 @@ function useComposerPull(expansion: ComposerExpansion | null): ComposerPull {
  * there is no top padding to cover, so the zone is the gap under the
  * transcript's jump pill and the row's dead strip down to Send's top, which
  * sits higher in the row than the draft's first line; `ComposerDraftGrabber`
- * carries it down to that line over the draft's side. An attachment's chips
- * sit at the row's top instead, so over them the zone ends at the card's
- * edge. It is hidden from assistive technology; `ComposerExpandButton` is its
- * accessible twin.
+ * carries it down to that line over the draft's side. With attachments, whose
+ * chips sit near the row's top, the zone ends at the card's edge. It is hidden
+ * from assistive technology; `ComposerExpandButton` is its accessible twin.
  *
  * The bar is the handle: a pill on the edge, which says the card can be
  * pulled and, on the open sheet, is the only visible way back. The compact
@@ -527,6 +526,9 @@ function DesktopComposerSheetHeader({
  * than two fifths of the row, which still leaves the model its icon in the
  * narrowest pane of a phone on its side. In the sheet the column takes the
  * scroll, so the toolbar stays put.
+ *
+ * The row is one line tall until the draft needs more: it then grows to a
+ * third of what the keyboard leaves, five lines at most, and scrolls past that.
  */
 function ComposerEditorFrame(props: {
   readonly ref: RefCallback<HTMLDivElement>;
@@ -547,7 +549,7 @@ function ComposerEditorFrame(props: {
       data-layout-passive
       className={cn(
         focusRow
-          ? "relative min-w-2/5 flex-1 px-3 [&_[data-composer-editor]]:max-h-10 [&_[data-composer-editor]]:py-2 [&_[data-composer-editor]]:no-scrollbar"
+          ? "relative min-w-2/5 flex-1 px-3 [&_[data-composer-editor]]:max-h-[max(2.5rem,min(calc(var(--spacing-safe-dvh)*0.35),8.5rem))] [&_[data-composer-editor]]:py-2 [&_[data-composer-editor]]:no-scrollbar"
           : "px-4 pt-4",
         !focusRow && reserveCornerSpace && "pr-10",
         expanded &&
@@ -556,7 +558,10 @@ function ComposerEditorFrame(props: {
     >
       <div
         data-composer-attachment-rail=""
-        className="peer flex min-w-0 items-start gap-2 pb-2 empty:hidden"
+        className={cn(
+          "peer flex min-w-0 items-start gap-2 pb-2 empty:hidden",
+          focusRow && "pt-2",
+        )}
       >
         {props.attachmentsStrip}
       </div>

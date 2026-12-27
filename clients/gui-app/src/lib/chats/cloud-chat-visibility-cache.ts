@@ -5,8 +5,10 @@ import type {
 } from "@traycer/protocol/host/epic/cloud-chat";
 import type {
   CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
+  CloudChatSummaryV17,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { publicIdOfHeldChat } from "@/lib/chats/chat-open-tile-ref";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 
@@ -27,11 +29,26 @@ function sameCloudChatIdentity(
  * the chat is, whose thread) must survive that.
  */
 function upsertCloudChat(
-  chats: readonly CloudChatSummaryV16[],
+  chats: readonly CloudChatSummaryV17[],
   chat: CloudChatSummaryV16,
-): CloudChatSummaryV16[] {
+  taskId: string,
+): CloudChatSummaryV17[] {
   const index = chats.findIndex((row) => sameCloudChatIdentity(row, chat));
-  if (index === -1) return [...chats, chat];
+  if (index === -1) {
+    const publicId =
+      chat.identity.taskId === taskId
+        ? publicIdOfHeldChat(
+            {
+              taskId,
+              ownerUserId: chat.identity.ownerUserId,
+              ownerHostId: chat.ownerHostId,
+              chatId: chat.identity.chatId,
+            },
+            undefined,
+          )
+        : null;
+    return [...chats, { ...chat, publicId }];
+  }
   return chats.map((row, rowIndex) =>
     rowIndex === index ? { ...row, ...chat } : row,
   );
@@ -53,7 +70,7 @@ export function reconcileCloudChatSummary(
   },
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponseV16>(
+  queryClient.setQueryData<ListCloudChatsResponseV17>(
     cloudChatListQueryKey({
       hostId: args.hostId,
       viewerUserId: args.viewerUserId,
@@ -63,9 +80,10 @@ export function reconcileCloudChatSummary(
       if (previous === undefined) return previous;
       return {
         ...previous,
-        chats: args.chats.reduce<CloudChatSummaryV16[]>(upsertCloudChat, [
-          ...previous.chats,
-        ]),
+        chats: args.chats.reduce(
+          (chats, chat) => upsertCloudChat(chats, chat, args.taskId),
+          previous.chats,
+        ),
       };
     },
   );
@@ -87,7 +105,7 @@ export function applyCloudChatSharingDefault(
   },
 ): void {
   if (args.hostId === null || args.viewerUserId.length === 0) return;
-  queryClient.setQueryData<ListCloudChatsResponseV16>(
+  queryClient.setQueryData<ListCloudChatsResponseV17>(
     cloudChatListQueryKey({
       hostId: args.hostId,
       viewerUserId: args.viewerUserId,

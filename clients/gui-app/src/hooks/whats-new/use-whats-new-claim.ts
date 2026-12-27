@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import type { WhatsNewClaim } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
+import type { WhatsNewOpening } from "@/components/whats-new/building/scene";
 import {
   WHATS_NEW_ANNOUNCEMENT,
   useWhatsNewOwed,
@@ -9,7 +10,10 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { useAuthService } from "@/lib/host";
 import { authQueryKeys } from "@/lib/query-keys";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import {
+  useOnboardingStore,
+  wasSetUpByVersion1,
+} from "@/stores/onboarding/onboarding-store";
 import {
   leaveWhatsNew,
   recordWhatsNewOpening,
@@ -23,18 +27,16 @@ export const ANSWER_WAIT_MS = 3_000;
 const UNVERIFIED_WAIT_MS = 800;
 
 /**
- * Version 1 is shown only to somebody who used it: their account had a
- * computer before the release, or it is an older account and this device
- * finished its own setup before the release.
+ * Version 1 is shown only to somebody who used it: a computer of their account
+ * ran it, or this device was set up by it.
  */
-export function openingFor(
-  claim: WhatsNewClaim,
-  setupFinishedAt: number | null,
-): "from-v1" | "new" {
-  if (claim.earlierUse === "computer") return "from-v1";
-  const usedHere =
-    setupFinishedAt !== null && setupFinishedAt < Date.parse(claim.releasedAt);
-  return claim.earlierUse === "account" && usedHere ? "from-v1" : "new";
+export function openingFor(claim: WhatsNewClaim): WhatsNewOpening {
+  return claim.earlierUse === "computer" ? "from-v1" : openingOnThisDevice();
+}
+
+/** What this device knows of it by itself, as long as nobody has answered. */
+export function openingOnThisDevice(): WhatsNewOpening {
+  return wasSetUpByVersion1(useOnboardingStore.getState()) ? "from-v1" : "new";
 }
 
 function claimOptions(auth: AuthService, userId: string | null) {
@@ -50,10 +52,8 @@ function claimOptions(auth: AuthService, userId: string | null) {
 /** Opens the tour, or leaves the window to the app. */
 async function settle(userId: string, claim: WhatsNewClaim): Promise<void> {
   const announcements = useFeatureAnnouncementsStore.getState();
-  recordWhatsNewOpening(
-    userId,
-    openingFor(claim, useOnboardingStore.getState().completedAt),
-  );
+  const { completedAt } = useOnboardingStore.getState();
+  recordWhatsNewOpening(userId, openingFor(claim));
   if (!claim.show) {
     announcements.consume(WHATS_NEW_ANNOUNCEMENT);
     useWhatsNewStore.getState().close();
@@ -61,7 +61,9 @@ async function settle(userId: string, claim: WhatsNewClaim): Promise<void> {
   }
   // Two windows of one install get the same yes, and one of them shows it.
   if (!useWhatsNewStore.getState().beginClaim(userId)) return;
-  const won = await announcements.claim(WHATS_NEW_ANNOUNCEMENT);
+  // With the setup in it, the tour counts as seen once that is done.
+  const won =
+    completedAt === null || (await announcements.claim(WHATS_NEW_ANNOUNCEMENT));
   const tour = useWhatsNewStore.getState();
   // Another account took the window in the meantime.
   if (tour.userId !== userId) return;

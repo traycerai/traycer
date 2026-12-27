@@ -26,6 +26,7 @@ import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -85,6 +86,51 @@ function ids(recipients: ReadonlyArray<Recipient>): string[] {
 }
 
 describe("taskRecipients", () => {
+  it("visits the saved tiles at most once each per recipient", () => {
+    const chats = Array.from({ length: 20 }, (_, i) =>
+      bot(`recipient-${i}`, { hostId: HERE }),
+    );
+    const task = openTask(chats);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    try {
+      for (const chat of chats) {
+        store.openTileInTab(tabId, {
+          id: chat.id,
+          type: "chat",
+          instanceId: chat.id,
+          hostId: HERE,
+          name: chat.title,
+          ownerUserId: chat.userId ?? "viewer",
+        });
+      }
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected a task canvas");
+      let visits = 0;
+      const tilesByInstanceId = new Proxy(canvas.tilesByInstanceId, {
+        get(target, key) {
+          if (typeof key !== "string") return undefined;
+          if (Object.hasOwn(target, key)) visits += 1;
+          return target[key];
+        },
+      });
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: { ...canvas, tilesByInstanceId },
+        },
+      }));
+      visits = 0;
+      const recipients = taskRecipients(task.store.getState(), HERE, null);
+      expect(ids(recipients).sort()).toEqual(
+        chats.map((chat) => chat.id).sort(),
+      );
+      expect(visits).toBeLessThanOrEqual(chats.length ** 2);
+    } finally {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    }
+  });
+
   it("keeps the full task census stable across a Send to projection", () => {
     const task = openTask([
       bot("stated", { hostId: HERE }),

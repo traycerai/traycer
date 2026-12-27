@@ -1,3 +1,6 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 /**
  * The real `ObjectArtifactTile` with a canvas on a task read through the
  * index lane: its boards come from the content pin's head, mounted at the
@@ -7,8 +10,15 @@
  * mounts; the layout is the task's records session, as on any task, and is
  * opened only for a canvas the app draws.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useContext, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -18,6 +28,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { CanvasShareButtonContext } from "@/components/canvas-artifact/canvas-surface-context";
 import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import {
   createIndexLaneRig,
@@ -80,7 +91,22 @@ const mocks = vi.hoisted(() => ({
   layoutStore: null as RecordsCanvasLayoutStore | null,
   tabHostReads: [] as unknown[],
   sessionClient: null as HostClient<HostRpcRegistry> | null,
+  shareOffered: false,
 }));
+
+// Whether the host offers sharing; how it is asked is the Share action's own.
+vi.mock(
+  "@/hooks/epic/use-epic-artifact-share-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-artifact-share-query")
+    >()),
+    useArtifactShareOffer: () => ({
+      offered: mocks.shareOffered,
+      reason: null,
+    }),
+  }),
+);
 
 vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
   CanvasArtifactEditor: (props: EditorProps) => {
@@ -91,7 +117,11 @@ vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
         mocks.editorUnmounts += 1;
       };
     }, []);
-    return <div data-testid="canvas-editor" />;
+    return (
+      <div data-testid="canvas-editor">
+        {useContext(CanvasShareButtonContext)}
+      </div>
+    );
   },
 }));
 vi.mock(
@@ -361,6 +391,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     mocks.layoutOpens = [];
     mocks.layoutStore = new RecordsCanvasLayoutStore(EPIC_ID, "board");
     mocks.tabHostReads = [];
+    mocks.shareOffered = false;
     resetSessionReads();
     payloads.set(SHA_A, BOARD_A);
     payloads.set(SHA_B, BOARD_B);
@@ -377,8 +408,38 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     cleanup();
     mocks.layoutStore?.dispose();
     mocks.layoutStore = null;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     disposeIndexLaneRig();
     mocks.sessionClient = null;
+  });
+
+  it("offers sign-in while a named canvas has no boards to show", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    rig.lane.upsert(placement(null, AT_DESIGNS));
+    mountCanvas();
+    await screen.findByText("Its content can't be shown here yet.");
+    computer.report("needs-reauth", false);
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    expect(screen.getByText("board")).toBeTruthy();
+    computer.report("active", false);
+    expect(
+      screen.getByText("Its content can't be shown here yet."),
+    ).toBeTruthy();
+  });
+
+  it("offers sign-in after the boards arrive while the task still owes the layout", async () => {
+    const computer = localHostCredential(mockLocalHostEntry.hostId);
+    mocks.layoutStore?.dispose();
+    mocks.layoutStore = null;
+    rig.lane.upsert(placement(confirmedHead(HEAD_ONE, 1), AT_DESIGNS));
+    mountCanvas();
+    await screen.findByText("Opening canvas…");
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    computer.report("active", false);
+    expect(screen.getByText("Opening canvas…")).toBeTruthy();
   });
 
   it("names a canvas whose first answer has no content and draws nothing, then draws its boards from the head the index confirms, read through the session", async () => {
@@ -423,6 +484,17 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     ).toContain(MARKER_A);
     expect(readsOf(SHA_A)).toHaveLength(1);
     expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("hands the canvas's controls the tile's Share button once sharing is offered", async () => {
+    mocks.shareOffered = true;
+    await showBoards();
+
+    expect(
+      within(screen.getByTestId("canvas-editor")).getByRole("button", {
+        name: "Share",
+      }),
+    ).toBeTruthy();
   });
 
   describe("a board shown through a gap", () => {

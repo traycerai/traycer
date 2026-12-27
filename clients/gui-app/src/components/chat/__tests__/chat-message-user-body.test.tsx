@@ -67,7 +67,10 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
@@ -767,6 +770,23 @@ describe("<UserMessageBody /> agent messages", () => {
     });
   });
 
+  it("updates Show more when the same message changes text before a resize notification", () => {
+    const prompt = (content: string) => (
+      <UserMessageBody
+        actions={null}
+        message={{ ...plainUserMessage(content), structuredContent: null }}
+      />
+    );
+    const { rerender } = render(prompt("Short"));
+    withOverflowingContent(() => {
+      rerender(prompt("A much longer replacement."));
+      screen.getByRole("button", { name: "Show more" });
+    });
+
+    rerender(prompt("Short again"));
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
   it("opens a folded prompt for a find match, until Show less closes it", () => {
     const message = plainUserMessage("A very tall prompt.");
     let forceOpen: ForceOpen | null = null;
@@ -1136,19 +1156,19 @@ describe("<UserMessageBody /> agent messages", () => {
       const editor = await screen.findByRole("textbox", {
         name: "Edit message",
       });
-      // Mount focus restores the scroller's mount-time offset on every frame
-      // it asks for; run them all before the offset is replaced so a late
-      // restore neither throws nor overwrites it.
-      drainFrames();
-      // Each restore is the app's write to the transcript's scroller, and is
-      // announced as the list announces its own.
-      expect(moves).not.toHaveLength(0);
-      moves.length = 0;
+      // Older rows loaded above the editor after its first focus. Each
+      // remaining attempt must preserve the list's adjusted offset.
       Object.defineProperty(scroller, "scrollTop", {
         configurable: true,
         writable: true,
         value: 300,
       });
+      drainFrames();
+      expect(scroller.scrollTop).toBe(300);
+      // Each restore is the app's write to the transcript's scroller, and is
+      // announced as the list announces its own.
+      expect(moves).not.toHaveLength(0);
+      moves.length = 0;
       // A real scroller lands on the offset it is asked for, so the announced
       // move's end is the write's own target.
       scrollTo.mockImplementation((options: ScrollToOptions) => {
@@ -4229,7 +4249,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      const time = within(stamp).getByText(
+        courierBubbleTimeLabel(SENT_AT, Date.now()),
+      );
       expect(time.tagName).toBe("TIME");
       expect(time.getAttribute("datetime")).toBe(
         new Date(SENT_AT).toISOString(),
@@ -4258,7 +4280,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(document.querySelectorAll("time")).toHaveLength(1);
       expect(
         within(screen.getByTestId("courier-bubble-stamp")).getByText(
-          courierClockLabel(SENT_AT),
+          courierBubbleTimeLabel(SENT_AT, Date.now()),
         ).tagName,
       ).toBe("TIME");
 

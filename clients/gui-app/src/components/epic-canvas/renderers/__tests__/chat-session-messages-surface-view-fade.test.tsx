@@ -20,6 +20,7 @@ import {
   installLegendListTestClock,
   restoreLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
@@ -137,6 +138,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
   beforeEach(() => {
     installLegendListTestClock();
+    setCourierDetailedView(CHAT_ID, false);
     initialPanelAnimations = useThemeLibraryStore.getState().panelAnimations;
     useThemeLibraryStore.setState({ panelAnimations: true });
     recorder = installAnimateRecorder();
@@ -196,6 +198,24 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     expect(recorder.calls).toHaveLength(0);
   });
 
+  it("keeps the transcript visible when the presentation changes without a local pick", () => {
+    const surface = (focused: boolean) => (
+      <FadeHarness
+        queryClient={queryClient}
+        epicHandle={epicHandle}
+        chatId={CHAT_ID}
+        courierSkin={focused}
+        snapshotLoaded
+        surfaceVisible
+      />
+    );
+    const view = render(surface(true));
+    const original = screen.getByTestId("chat-transcript-container");
+    view.rerender(surface(false));
+    expect(screen.getByTestId("chat-transcript-container")).toBe(original);
+    expect(recorder.calls).toHaveLength(0);
+  });
+
   it("animates the new transcript container once from opacity 0 to 1 over 150 ms on a view switch", () => {
     const view = render(
       <FadeHarness
@@ -210,6 +230,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     const initialContainer = screen.getByTestId("chat-transcript-container");
     expect(recorder.calls).toHaveLength(0);
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -251,6 +272,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
     const initialContainer = screen.getByTestId("chat-transcript-container");
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -279,6 +301,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -317,6 +340,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -356,6 +380,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     );
 
     // First switch starts the fade (playState === "running").
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -371,6 +396,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
     expect(firstFade.playState).toBe("running");
 
     // Second switch while still running: no new animate call.
+    act(() => setCourierDetailedView(CHAT_ID, false));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -385,6 +411,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
 
     // Once the first fade finishes, the next switch starts a new fade on the new container.
     firstFade.playState = "finished";
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -413,6 +440,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -466,6 +494,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}
@@ -527,6 +556,7 @@ describe("ChatSessionMessagesSurface view-switch transcript fade", () => {
       />,
     );
 
+    act(() => setCourierDetailedView(CHAT_ID, true));
     view.rerender(
       <FadeHarness
         queryClient={queryClient}

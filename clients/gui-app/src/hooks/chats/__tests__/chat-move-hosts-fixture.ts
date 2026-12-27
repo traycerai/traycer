@@ -50,6 +50,9 @@ export const ENVIRONMENTS: EnvironmentListResponse["environments"] = [
   TEAM_ENVIRONMENT,
 ];
 
+/** What a move's answer says of the chat's stay on its `ownerHostId`. */
+export const MOVED_STAY = { ownerEpoch: 1, ownerUserId: VIEWER_ID };
+
 /** A host client that answers every request with `request`. */
 export function chatMoveClient(
   request: () => Promise<ChatContinueHereResponse>,

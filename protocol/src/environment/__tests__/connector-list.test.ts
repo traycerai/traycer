@@ -430,6 +430,12 @@ describe("CONNECTOR_LIST_SERVICES", () => {
       CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
     ).toBe("Development");
   });
+
+  it("does not offer Traycer", () => {
+    expect(CONNECTOR_LIST_SERVICES.map(({ id }) => id)).not.toContain(
+      "traycer",
+    );
+  });
 });
 
 describe("the line of a connector whose access ended", () => {

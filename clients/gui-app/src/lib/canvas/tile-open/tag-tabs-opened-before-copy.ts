@@ -23,5 +23,10 @@ export function tagTabsOpenedBeforeTheirCopy(
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   // Only an untagged chat tile at this address takes the owner.
   for (const instanceId of Object.keys(canvas?.tilesByInstanceId ?? {}))
-    tagRecordedChatTile({ address, instanceId, ownerUserId: node.ownerUserId });
+    tagRecordedChatTile({
+      address,
+      instanceId,
+      ownerUserId: node.ownerUserId,
+      publicId: node.publicId,
+    });
 }

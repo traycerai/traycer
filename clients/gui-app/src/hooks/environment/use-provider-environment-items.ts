@@ -112,19 +112,11 @@ export type ModelProviderConfigValue = z.infer<
   typeof modelProviderConfigValueSchema
 >;
 
-export const skillProviderToggleValueSchema = z.object({
-  enabled: z.boolean(),
-});
-export type SkillProviderToggleValue = z.infer<
-  typeof skillProviderToggleValueSchema
->;
-
 export type ProviderEnvironmentItemKind =
   | "provider_enabled"
   | "provider_auto_judge"
   | "provider_options"
-  | "model_provider_config"
-  | "skill_provider_toggle";
+  | "model_provider_config";
 
 export function findProviderEnvironmentItem(
   items: readonly ConfigurationItem[],
@@ -216,23 +208,6 @@ export function readModelProviderHidden(
   return { hidden: false, item };
 }
 
-export function readSkillProviderToggle(
-  items: readonly ConfigurationItem[],
-  providerId: ProviderId,
-  skillKeySuffix: string,
-): {
-  readonly enabled: boolean | null;
-  readonly item: ConfigurationItem | null;
-} {
-  const key = `${harnessIdOfProvider(providerId)}:${skillKeySuffix}`;
-  const item = findProviderEnvironmentItem(items, "skill_provider_toggle", key);
-  if (item !== null) {
-    const parsed = skillProviderToggleValueSchema.safeParse(item.value);
-    if (parsed.success) return { enabled: parsed.data.enabled, item };
-  }
-  return { enabled: null, item };
-}
-
 /**
  * A computer's page: its variables, its environment's providers, and the
  * accounts, which decide whether a provider without a row of its own is on. The
@@ -252,7 +227,6 @@ const COMPUTER_PAGE: ItemsPage = {
     "provider_auto_judge",
     "provider_options",
     "model_provider_config",
-    "skill_provider_toggle",
   ],
 };
 
@@ -324,7 +298,7 @@ function rejectUnwritable(captured: ItemPress): EnvironmentCloud {
 }
 
 /**
- * Writes one of the five cloud provider/skill item kinds through authn,
+ * Writes one of the four cloud provider item kinds through authn,
  * gated by `usePressCapturedMutation` + `useCanEditConfigurationNow()`,
  * and invalidates both configuration items and host-override summaries.
  */

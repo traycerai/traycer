@@ -1,3 +1,4 @@
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   acceptedCreateOpenAck,
@@ -549,6 +550,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useAuthService: () => ({ signIn: vi.fn() }),
     useHostClient: () =>
       canvasCloneWire === null
         ? actual.useHostClient()
@@ -3715,13 +3717,15 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     /** The open tab's chat, refused by its own host, over a held cloud read. */
-    function renderRefusedChat(): PromiseWithResolvers<void> {
+    function renderRefusedChat(
+      tile: EpicArtifactRef,
+    ): PromiseWithResolvers<void> {
       const answer = Promise.withResolvers<void>();
       testState.refetchCloudChats = vi.fn(() => answer.promise);
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
       testState.fatalCloseHostId = CHAT.hostId;
       testState.sessionHostId = "host-B";
-      seedCanvas([CHAT], CHAT.instanceId);
+      seedCanvas([tile], tile.instanceId);
       render(
         <QueryClientProvider client={routingMenuQueryClient}>
           <TooltipProvider>
@@ -3753,35 +3757,50 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      renderRefusedChat();
+      renderRefusedChat(CHAT);
 
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
       expect(testState.refetchCloudChats).not.toHaveBeenCalled();
     });
 
-    it("follows it to the new computer without ever drawing the published copy", async () => {
-      const answer = renderRefusedChat();
-      expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
+    it.each([undefined, "claimed-chat-id"])(
+      "follows it with public ID %s without ever drawing the published copy",
+      async (publicId) => {
+        const answer = renderRefusedChat({
+          ...CHAT,
+          ...(publicId === undefined ? {} : { publicId }),
+        });
+        expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
-      testState.otherCloudRows.push(
-        cloudRow(CHAT.id, "user-1", NEW_HOST, true),
-      );
-      await act(async () => {
-        answer.resolve();
-        await answer.promise;
-      });
+        const moved = {
+          ...cloudRow(CHAT.id, "user-1", NEW_HOST, true),
+          publicId,
+        };
+        testState.otherCloudRows.push(moved);
+        await act(async () => {
+          answer.resolve();
+          await answer.promise;
+        });
 
-      await waitFor(() => {
-        expect(tabHostIds()).toEqual([NEW_HOST]);
-      });
-      expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
-      expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
-      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-    });
+        await waitFor(() => {
+          expect(tabHostIds()).toEqual([NEW_HOST]);
+        });
+        expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
+        expect(screen.queryByTestId(`chat-dead-tile-${CHAT.id}`)).toBeNull();
+        expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+        expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual([
+          expect.objectContaining({
+            hostId: NEW_HOST,
+            ...(publicId === undefined ? {} : { publicId }),
+          }),
+        ]);
+      },
+    );
 
     it("draws the published copy only once the read finds no other owner", async () => {
-      const answer = renderRefusedChat();
+      const answer = renderRefusedChat(CHAT);
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
 
       await act(async () => {
@@ -7782,6 +7801,55 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
+  function pendingArtifactTask() {
+    taskSelection.enabled = true;
+    const task = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      task.dispose();
+    });
+    task.store.setState({
+      snapshotLoaded: true,
+      artifactRecordMode: {
+        pair: "state2Index1",
+        authorityEpoch: "epoch-1",
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    return task;
+  }
+
+  it("offers sign-in while the task computer has not answered a saved tab", () => {
+    const computer = localHostCredential("task-computer");
+    testState.sessionHostId = "task-computer";
+    onTestFinished(() => {
+      testState.sessionHostId = null;
+    });
+    const task = pendingArtifactTask();
+    testState.missingArtifactIds.add(SPEC.id);
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(
+      <EpicSessionContext.Provider value={task}>
+        {groupView([SPEC], SPEC.instanceId, true)}
+      </EpicSessionContext.Provider>,
+    );
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    computer.report("active", false);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("Sign in again")).toBeNull();
+  });
+
   it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
@@ -7822,6 +7890,23 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     ).toBeNull();
   });
 
+  it("offers sign-in for an id the serving computer does not know while this computer's own sign-in is lost", async () => {
+    const computer = localHostCredential("this-computer");
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(laneGroupView(laneSession(lane)));
+    await screen.findByText("This artifact no longer exists.");
+
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.queryByText("This artifact no longer exists.")).toBeNull();
+
+    computer.report("active", false);
+    expect(screen.getByText("This artifact no longer exists.")).toBeTruthy();
+  });
+
   it("draws the tile while the pin has no answer, though the projection lacks the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
@@ -7846,26 +7931,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
   it.each(["live", "deleted"] as const)(
     "waits for confirmed paged records before showing a %s artifact",
     async (indexAnswer) => {
-      taskSelection.enabled = true;
-      const task = openStoreForTest({
-        epicId: "epic-1",
-        userId: "user-1",
-        factories: silentLaneFactories(),
-        writeCommand: null,
-      });
-      onTestFinished(() => {
-        taskSelection.enabled = false;
-        task.dispose();
-      });
-      task.store.setState({
-        snapshotLoaded: true,
-        artifactRecordMode: {
-          pair: "state2Index1",
-          authorityEpoch: "epoch-1",
-          replicaGeneration: 1,
-          cycle: 1,
-        },
-      });
+      const task = pendingArtifactTask();
       testState.missingArtifactIds.add(SPEC.id);
       seedCanvas([SPEC], SPEC.instanceId);
       const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });

@@ -890,6 +890,7 @@ function triggerProposalCopy(
     ...triggerRuleCopy(stamp),
     dismissed: stamp.dismissed,
     scopeLabel: stamp.scopeLabel,
+    instruction: stamp.instruction,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
     to:
       stamp.to === undefined || stamp.to === "bot"
@@ -1802,6 +1803,36 @@ export function noticeCopy(
     text: "",
     providerNotice: noticeFields,
     browserSession: undefined,
+    externalReply: undefined,
+    answersEvent: undefined,
+  };
+  return copy;
+}
+
+/** Keep the original reference for the viewer’s inventory, without copying prose. */
+export function browserSessionCopy(
+  block: TextBlock,
+  session: NonNullable<TextBlock["browserSession"]>,
+): TextBlock {
+  const reference: Every<typeof session> = {
+    hostId: session.hostId,
+    sessionId: session.sessionId,
+    tabId: session.tabId,
+    profile: session.profile,
+    title: session.title,
+  };
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text:
+      session.profile === "primary"
+        ? "Browser · Primary"
+        : "Browser · Isolated",
+    providerNotice: null,
+    browserSession: reference,
     externalReply: undefined,
     answersEvent: undefined,
   };
