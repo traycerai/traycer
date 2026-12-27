@@ -6098,7 +6098,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       const seededMessage =
         usePendingSandboxSendStore.getState().sends[seededId]?.dispatch?.input
           .initialMessage;
-      if (seededMessage === undefined)
+      if (seededMessage === undefined || seededMessage === null)
         throw new Error("expected the seeded dispatch message");
       expect(seeded.messageId).toBe(seededMessage.messageId);
       expect(seeded.clientActionId).toBe(seededActionId);
@@ -6120,7 +6120,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(second.clientActionId).toBe(later.clientActionId);
       expect(second.content).toEqual(sendable(MESSAGE_CONTENT));
       expect(
-        sendFrames().filter((frame) => frame.messageId === seededMessage.messageId),
+        sendFrames().filter(
+          (frame) => frame.messageId === seededMessage.messageId,
+        ),
       ).toHaveLength(1);
     });
 
