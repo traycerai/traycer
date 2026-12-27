@@ -23,6 +23,12 @@ interface WhatsNewState {
   readonly phase: WhatsNewPhase;
   /** The account the tour is claimed or open for. */
   readonly userId: string | null;
+  /**
+   * Whether the tour itself is mounted. A tour asked for during the setup is
+   * `over-app` and not drawn.
+   */
+  readonly drawn: boolean;
+  readonly setDrawn: (drawn: boolean) => void;
   /** Whether the window still waits, and so may claim the tour. */
   readonly beginClaim: (userId: string) => boolean;
   /**
@@ -40,6 +46,8 @@ interface WhatsNewState {
 export const useWhatsNewStore = create<WhatsNewState>((set, get) => ({
   phase: "undecided",
   userId: null,
+  drawn: false,
+  setDrawn: (drawn) => set({ drawn }),
   beginClaim: (userId) => {
     if (get().phase !== "undecided") return false;
     set({ phase: "claiming", userId });

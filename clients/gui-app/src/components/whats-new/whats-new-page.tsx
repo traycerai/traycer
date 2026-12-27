@@ -97,6 +97,7 @@ export function WhatsNewPage(): ReactNode {
   const [opening] = useState(progress.opening ?? "new");
   const { bot } = progress;
   const setTourOpen = useOnboardingTourOpenStore((state) => state.setOpen);
+  const setDrawn = useWhatsNewStore((state) => state.setDrawn);
   const [calm] = useState(
     () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
@@ -121,11 +122,16 @@ export function WhatsNewPage(): ReactNode {
   /** The floor in view still shows version 1. */
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
 
-  // Holds the notices that would float over the tour.
+  // Holds the notices that would float over the tour, and the cards about a
+  // missing computer, which the tour doesn't need.
   useEffect(() => {
     setTourOpen(true);
-    return () => setTourOpen(false);
-  }, [setTourOpen]);
+    setDrawn(true);
+    return () => {
+      setTourOpen(false);
+      setDrawn(false);
+    };
+  }, [setTourOpen, setDrawn]);
 
   const goTo = (next: TourStep): void => {
     setLight("off");

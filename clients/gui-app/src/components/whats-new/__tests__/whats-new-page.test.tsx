@@ -296,9 +296,11 @@ describe("WhatsNewPage", () => {
   it("is left from the first screen, from a floor, with Escape and from the end", () => {
     const leaveWith = (leave: () => void): void => {
       openTour("from-v1");
+      expect(useWhatsNewStore.getState().drawn).toBe(true);
       leave();
       expect(useWhatsNewStore.getState().phase).toBe("closed");
       cleanup();
+      expect(useWhatsNewStore.getState().drawn).toBe(false);
     };
     leaveWith(() => press("Start working esc"));
     leaveWith(() => {
