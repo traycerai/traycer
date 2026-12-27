@@ -26,9 +26,7 @@ export function BrandEntrance(props: {
     <BrandMark
       className={cn(
         "brand-entrance-mark h-auto",
-        props.size === "boot"
-          ? "w-[clamp(2.25rem,8vw,3.25rem)]"
-          : "w-[clamp(3.75rem,8vw,5.4rem)]",
+        props.size === "boot" ? "w-17" : "w-[clamp(3.75rem,8vw,5.4rem)]",
         props.size === "hero"
           ? "drop-shadow-[0_1.5rem_2.5rem_rgba(0,0,0,0.42)]"
           : "text-foreground [&_g>path]:fill-current",
@@ -39,7 +37,7 @@ export function BrandEntrance(props: {
     <div
       className={cn(
         "flex flex-col items-center",
-        props.size === "boot" ? "gap-2" : "gap-[clamp(1.2rem,2.8vh,2rem)]",
+        props.size === "boot" ? "gap-3.5" : "gap-[clamp(1.2rem,2.8vh,2rem)]",
       )}
       data-testid="brand-entrance"
       data-size={props.size}
