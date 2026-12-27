@@ -251,6 +251,8 @@ export type ListedSkill = {
   readonly owner: Owner;
   readonly mode: SkillMode;
   readonly agentsPropose?: boolean;
+  /** Whose switch keeps agents from changing it now; a server from before the switch leaves it out. */
+  readonly agentsStoppedBy?: "environment" | "owner" | null;
   readonly pullRequests?: readonly PullRequest[];
   readonly customized?: boolean;
   /** Optional external repo source metadata for imported skills. */
