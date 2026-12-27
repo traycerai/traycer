@@ -3,6 +3,7 @@ import { FilterIcon } from "lucide-react";
 
 import type { GithubMentionRepository } from "@traycer/protocol/host/mention-schemas";
 
+import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -70,14 +71,29 @@ export interface GithubMentionFilterPopoverProps {
   readonly onReturnFocus: (resumeText: string | null) => void;
 }
 
+/** Whether `target` sits inside the menu that owns this filter popover. */
+function isInsideSameMenu(
+  target: EventTarget | null,
+  composerId: string | null,
+): boolean {
+  if (!(target instanceof Node)) return false;
+  const element = target instanceof Element ? target : target.parentElement;
+  const menu = element?.closest<HTMLElement>('[data-slot="composer-menu"]');
+  if (menu === null || menu === undefined) return false;
+  if (composerId === null) return true;
+  return menu.getAttribute("data-composer-menu-owner") === composerId;
+}
+
 export function GithubMentionFilterPopover(
   props: GithubMentionFilterPopoverProps,
 ): ReactNode {
   const { filter: chrome, onReturnFocus } = props;
+  const composerId = useComposerFocusSurfaceId();
   const [open, setOpen] = useState(false);
-  // Not state: this is a handoff between one event and the close that follows
-  // it in the same interaction, and re-rendering on it would be noise.
-  const resumeTypingRef = useRef<string | null>(null);
+  // Not state: tracks that a printable key already handed focus and its
+  // character straight to the editor, so `onCloseAutoFocus` skips its own
+  // focus restoration once Radix finishes closing.
+  const handedFocusToEditorRef = useRef(false);
   // Whether the close now in progress came from an OUTSIDE interaction. Same
   // event-to-close handoff shape as `resumeTypingRef`: `onInteractOutside`
   // fires before Radix closes, `onCloseAutoFocus` consumes and resets it.
@@ -159,8 +175,10 @@ export function GithubMentionFilterPopover(
       </TooltipWrapper>
       <PopoverContent
         // Part of the menu that opens it, so a tap in here is not a tap
-        // outside that menu (`use-dismiss-menu-on-phone.ts`).
+        // outside that menu (`use-dismiss-menu-on-phone.ts`), and focus moves
+        // inside the popover stay within the owning answer editor surface.
         data-text-entry-popup=""
+        data-composer-menu-owner={composerId ?? undefined}
         layout="bare"
         align="end"
         side="bottom"
@@ -170,11 +188,15 @@ export function GithubMentionFilterPopover(
           // An outside interaction moves focus where the user POINTED, and
           // returning the caret to the composer over it would steal focus
           // from the control they just chose - the next keystrokes would land
-          // in the mention query instead of their target. The trigger is
-          // exempt: closing from the funnel button is a return-to-composer
-          // path, like Escape and the typing handoff.
+          // in the mention query instead of their target. The trigger and
+          // other controls inside the same menu (Refresh, mention rows) are
+          // exempt: they prevent mousedown focus, so closing from them still
+          // returns focus to the editor instead of stranding it on body.
           const target = event.target;
           if (target instanceof Node && triggerRef.current?.contains(target)) {
+            return;
+          }
+          if (isInsideSameMenu(target, composerId)) {
             return;
           }
           closedByOutsideInteractionRef.current = true;
@@ -184,34 +206,32 @@ export function GithubMentionFilterPopover(
           // is right for neither path - a return-to-composer close wants the
           // caret, and an outside click already focused its own target.
           event.preventDefault();
-          const typed = resumeTypingRef.current;
-          resumeTypingRef.current = null;
+          if (handedFocusToEditorRef.current) {
+            handedFocusToEditorRef.current = false;
+            return;
+          }
           if (closedByOutsideInteractionRef.current) {
             closedByOutsideInteractionRef.current = false;
             return;
           }
           queueMicrotask(() => {
-            onReturnFocus(typed);
+            onReturnFocus(null);
           });
         }}
         onKeyDown={(event) => {
           // A printable character means the user has gone back to querying:
-          // close and hand the keystroke's intent back to the composer rather
-          // than swallowing it inside a radio group.
+          // close and hand focus + the character straight to the composer now,
+          // instead of waiting for the close animation, so subsequent Spaces,
+          // Backspaces and letters flow natively into ProseMirror without
+          // hitting the animating-out radio group.
           //
-          // Space is NOT that. `event.key` for the space bar is `" "` - length
-          // 1, no modifiers - so it reads as printable, but inside a radio
-          // group it is the ACTIVATION key. Treating it as "resume typing"
-          // both failed to select the option and dismissed the popover.
+          // Space is NOT that while the user is still choosing a filter: inside
+          // a radio group it is the activation key.
           if (event.key === " ") return;
           if (event.key.length !== 1 || event.metaKey || event.ctrlKey) return;
-          // The character is CARRIED rather than replayed. By the time this
-          // runs the key event has already been delivered to the radio group,
-          // and focus does not return to the editor until a microtask after
-          // the content unmounts - so the editor never sees this keystroke and
-          // the first letter of the resumed query was silently lost. Closing
-          // is not enough; the character has to be handed over with it.
-          resumeTypingRef.current = event.key;
+          event.preventDefault();
+          handedFocusToEditorRef.current = true;
+          onReturnFocus(event.key);
           setOpen(false);
         }}
       >

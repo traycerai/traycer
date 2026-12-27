@@ -140,6 +140,31 @@ describe("GithubMentionFilterPopover", () => {
     expect(onReturnFocus).toHaveBeenCalledWith(null);
   });
 
+  it("hands focus and the first typed character to the editor immediately without double-firing on close", async () => {
+    const onReturnFocus = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <GithubMentionFilterPopover
+        filter={{
+          section: "pull-requests",
+          epicId: "epic-1",
+          repositories: [],
+          selected: DEFAULT_PULL_REQUEST_MENTION_FILTER,
+        }}
+        onReturnFocus={onReturnFocus}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Filter" }));
+    const radio = await screen.findByRole("radio", { name: "Open" });
+
+    fireEvent.keyDown(radio, { key: "a" });
+    expect(onReturnFocus).toHaveBeenCalledExactlyOnceWith("a");
+    await flush();
+
+    expect(screen.queryByRole("radiogroup", { name: "State" })).toBeNull();
+    expect(onReturnFocus).toHaveBeenCalledExactlyOnceWith("a");
+  });
+
   it("does not return focus to the composer when the close came from an outside interaction", async () => {
     // An outside interaction moves focus where the user POINTED (a target
     // rendered outside the popover). Returning the caret to the composer over
