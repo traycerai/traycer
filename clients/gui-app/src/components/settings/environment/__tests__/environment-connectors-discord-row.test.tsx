@@ -232,7 +232,9 @@ function isTinted(row: HTMLElement): boolean {
 
 /** A trip to Discord's page that didn't go through. */
 function failedTrip(
-  about: Partial<Pick<ReturnView, "discord" | "discordInstall" | "bots">>,
+  about: Partial<
+    Pick<ReturnView, "discord" | "discordInstall" | "bots" | "ownReturn">
+  >,
 ): ReturnView {
   return {
     github: false,
@@ -563,6 +565,30 @@ describe("connecting Discord from the list", () => {
 
     await rowSaying("Connected · Acme HQ · 1 bot");
     expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+  });
+
+  it("keeps its own refusal when the same bot appears on a newly read server", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+    if (!trip) throw new Error("the Discord trip was not started");
+    discord.join(ACME, 1, {});
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip, ownReturn: true }),
+      failure: {
+        code: "connector_access_denied",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
   });
 
   it.each(["restored", "Channels"])(

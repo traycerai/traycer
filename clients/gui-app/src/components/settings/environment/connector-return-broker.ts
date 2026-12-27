@@ -282,6 +282,8 @@ export interface ReturnView {
   readonly state: State;
   readonly busy: boolean;
   readonly doing: Doing | null;
+  /** This attempt submitted a proof or received its own connection result. */
+  readonly ownReturn?: boolean;
   /** Why it failed, for a surface with words of its own. */
   readonly failure: ConnectorFailure | null;
   /** The sign-in page never opened, so only a copied link reaches it. */
@@ -1316,6 +1318,14 @@ class Connection {
       }, due - now);
     return true;
   }
+  /** From submission on, only this return can settle the attempt. A status
+   * read can also deliver its result after a restart or a lost response. */
+  private takeOwnReturn(): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    this.view = { ...this.view, ownReturn: true };
+  }
+
   /** Only a first connection can be satisfied by the service alone. Another
    * account, a bot's own app or a personal sign-in needs its own return. */
   private watchService(selection: Attempt["selection"]): void {
@@ -1324,6 +1334,7 @@ class Connection {
     const { catalogueId } = selection;
     const { origin } = this.subject;
     if (
+      this.view.ownReturn ||
       catalogueId === null ||
       !firstConnection(origin, selection, this.view.bots)
     )
@@ -1392,6 +1403,8 @@ class Connection {
 
   private retain(attempt: Attempt): void {
     forgetEndedAttempt(attempt.attemptId);
+    if (this.attempt !== attempt)
+      this.view = { ...this.view, ownReturn: false };
     this.attempt = attempt;
     if (!this.restored || firstConnectMarker(attempt, this.app.scope).matches())
       this.watchService(attempt.selection);
@@ -1610,8 +1623,7 @@ class Connection {
     const teams = attempt?.provider === "teams";
     if (attempt) this.rememberEnded(attempt, attempt.expiresAtMs);
     if (this.gaveWay()) return;
-    // The credential and retry timer end here. The failure line remains
-    // until dismissed or a fresh read shows the service has connected.
+    // Keep an outside connection watcher only if no return took over.
     this.forget(true);
     this.queuedReceipt = null;
     let line: string;
@@ -2171,6 +2183,13 @@ class Connection {
     source: ReturnSource,
   ) {
     const { result, phaseId, expiresAtMs } = envelope;
+    // After a restart, status may be the first we hear of our own return.
+    // Expiry alone says nothing about whether the person came back.
+    if (
+      result.kind === "connected" ||
+      (source === "status" && bringsBack(result))
+    )
+      this.takeOwnReturn();
     const samePhase = attempt.phaseId === phaseId;
     if (!samePhase) {
       // A browser that went on to its next approval takes no code field from
@@ -2828,11 +2847,10 @@ class Connection {
     }
     const epoch = ++this.epoch;
     this.claimingReceipt = action.kind === "receipt" ? action.receipt : null;
-    if (
-      attempt.selection.part === "tools" &&
-      (action.kind === "receipt" || action.kind === "code")
-    )
-      this.proof = action;
+    if (action.kind === "receipt" || action.kind === "code") {
+      this.takeOwnReturn();
+      if (attempt.selection.part === "tools") this.proof = action;
+    }
     const source = claimSource(action, this.app);
     this.update(state, claimDoing(action), null);
     void runConnectorOperation(this.app.client, async () => {
@@ -2923,6 +2941,7 @@ export function returnActions(view: ReturnView) {
       const owner = current();
       if (
         owner?.view === view &&
+        !view.ownReturn &&
         view.catalogueId === "discord" &&
         view.discordInstall === null &&
         !view.busy &&
