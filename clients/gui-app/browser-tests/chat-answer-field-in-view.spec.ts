@@ -718,8 +718,9 @@ test.describe("answer field stays in view while the chat grows", () => {
     await streamUntilGrowth(page);
     await expectHeld(page, "reader scroll then send");
     await page.evaluate(() => window.__chatScrollProbe.stopStream());
-    const node = page.locator(SCROLL);
-    const beforeScroll = await node.evaluate((element) => element.scrollTop);
+    // Measuring older rows can change scrollTop without moving the answer.
+    // Take both sides of the wheel gesture from a settled view.
+    const { scrollTop: beforeScroll } = await settle(page, 12);
     await page.mouse.move(400, 500);
     await page.mouse.wheel(0, -180);
     const moved = await settle(page, 12);
