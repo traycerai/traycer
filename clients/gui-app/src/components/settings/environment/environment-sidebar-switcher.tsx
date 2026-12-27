@@ -303,7 +303,7 @@ function useSwitcherDisplay(input: {
   return {
     tileKind: "personal",
     titleNode: "Personal",
-    subtitle: "Cloud",
+    subtitle: "Individual",
   };
 }
 
@@ -437,11 +437,12 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
     disabled: boolean,
   ): ReactNode => {
     const id = environmentPickValue(target);
+    const kindWord = target.kind === "personal" ? "individual" : target.kind;
     return (
       <CommandItem
         key={id}
         value={id}
-        keywords={[name, target.kind]}
+        keywords={[name, kindWord]}
         data-checked={selected === id}
         disabled={disabled}
         onSelect={() => props.onPick(target)}
@@ -473,7 +474,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       <CommandList>
         <CommandEmpty>No matching environments</CommandEmpty>
         <CommandGroup>
-          {item({ kind: "personal" }, "Personal", null, false)}
+          {item({ kind: "personal" }, "Personal", "Individual", false)}
         </CommandGroup>
         {teams.length === 0 ? null : (
           <CommandGroup heading="Teams">

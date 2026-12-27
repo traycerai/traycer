@@ -566,6 +566,16 @@ export function useBotChannelsForm(args: {
   };
 }
 
+export function offersNoChatService(form: BotChannelsForm): boolean {
+  const { channels, slackApp, teamsApp } = form;
+  return (
+    !slackApp.own &&
+    !teamsApp.own &&
+    !channels.data?.failed?.length &&
+    channels.data?.channels.length === 0
+  );
+}
+
 export function chatMembershipUnread(
   { channels, slackApp }: BotChannelsForm,
   mentions: BotMentionsForm,

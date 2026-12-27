@@ -924,7 +924,7 @@ describe("MCP server and tool switches", () => {
       ]);
     });
 
-    it("says there are no tools listed yet when the read answers without the server", async () => {
+    it("says the server is not connected when the current read omits it", async () => {
       negotiateMethods(ALL_METHODS);
       const harness = mountSignedInTeamPage(
         poolSource("editor"),
@@ -937,7 +937,8 @@ describe("MCP server and tool switches", () => {
 
       await press("github", "Tools");
 
-      expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+      expect(await screen.findByText("Not connected")).toBeTruthy();
+      expect(screen.queryByText("No tools listed yet")).toBeNull();
     });
   });
 });

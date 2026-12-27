@@ -1,3 +1,4 @@
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import {
   useEffect,
   useRef,
@@ -32,7 +33,7 @@ export type ConnectorCategory = (typeof CONNECTOR_CATEGORIES)[number] | null;
 export type AddCustom = (
   /** What the form starts with. */
   text: string,
-  button: HTMLButtonElement,
+  activation: OverlayActivation,
 ) => void;
 
 /** Beside the page's title. */
@@ -61,7 +62,12 @@ export function ConnectorListControls(props: {
         <Button
           type="button"
           variant="outline"
-          onClick={(event) => onAddCustom("", event.currentTarget)}
+          onClick={(event) =>
+            onAddCustom("", {
+              opener: event.currentTarget,
+              focusVisible: event.detail === 0,
+            })
+          }
         >
           {COPY.addCustom}
         </Button>
@@ -188,15 +194,17 @@ function PartTab(props: {
   return (
     <TabsTrigger
       value={props.part}
-      className="min-w-0"
+      className="w-1/2 min-w-0 @max-[18rem]:w-full"
       onKeyDown={(event) => {
         const part = partOfKey(event, props.part);
         if (part !== null) props.onKey(part);
       }}
     >
-      {props.title}{" "}
-      <span className="rounded-full bg-foreground/8 px-1.5 text-ui-xs tabular-nums @max-[300px]:bg-transparent @max-[300px]:px-0">
-        {props.count}
+      <span className="min-w-0 whitespace-normal">
+        {props.title}{" "}
+        <span className="inline-block rounded-full bg-foreground/8 px-1.5 text-ui-xs tabular-nums @max-[300px]:bg-transparent @max-[300px]:px-0">
+          {props.count}
+        </span>
       </span>
     </TabsTrigger>
   );
@@ -247,7 +255,7 @@ export function ConnectorParts(props: {
       {open === null ? null : (
         // Wider than the list by the focus ring of what passes under it.
         <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pt-2 pb-3">
-          <TabsList className="w-full">
+          <TabsList size="wrap" className="w-full">
             <PartTab
               part="yours"
               title={COPY.yours}
@@ -402,7 +410,12 @@ export function NoConnectorMatches(props: {
           type="button"
           variant="outline"
           className="max-w-full"
-          onClick={(event) => onAddCustom(search, event.currentTarget)}
+          onClick={(event) =>
+            onAddCustom(search, {
+              opener: event.currentTarget,
+              focusVisible: event.detail === 0,
+            })
+          }
         >
           <Plus aria-hidden />
           <span className="truncate">{COPY.addAsCustom(search)}</span>

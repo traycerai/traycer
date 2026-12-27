@@ -106,7 +106,7 @@ function followRows({
     const { left, top, width, height } = list.getBoundingClientRect();
     const hit = document.elementFromPoint(left + width / 2, top + height / 2);
     if (
-      hit?.matches('[data-testid="chat-tile-preparing"]') &&
+      hit?.closest('[data-testid="chat-tile-preparing"]') &&
       list.closest('[data-testid="chat-tile"][inert]')
     ) {
       return "chat-cover";

@@ -1207,6 +1207,58 @@ describe("<ProviderMcpTab />", () => {
     });
   });
 
+  it.each([
+    {
+      name: "disabled server",
+      server: connectedServer({
+        name: "disabled",
+        enabled: false,
+        status: "disconnected",
+        statusDetail: "disabled",
+        tools: [],
+      }),
+      instruction: "Enable this server to discover tools.",
+    },
+    {
+      name: "disconnected server",
+      server: connectedServer({
+        name: "offline",
+        status: "disconnected",
+        statusDetail: null,
+        tools: [],
+      }),
+      instruction: "Tools are unavailable until this server is connected.",
+    },
+    {
+      name: "disconnected server with discovery pending",
+      server: connectedServer({
+        name: "checking",
+        status: "disconnected",
+        statusDetail: "The server is not running.",
+        discoveryPending: true,
+        tools: [],
+      }),
+      instruction: null,
+    },
+  ])("keeps provider MCP guidance for a $name", ({ server, instruction }) => {
+    mcpMocks.listResult.data = { servers: [server] };
+    renderTab(FULL_CAPS, "codex");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: new RegExp(`Expand ${server.name}`) }),
+    );
+
+    if (instruction !== null) {
+      expect(screen.getByText(instruction)).toBeDefined();
+      return;
+    }
+
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
   it("shows shadowed by project badge on global rows", () => {
     mcpMocks.listResult.data = { servers: [connectedServer({})] };
     mcpMocks.projectListResult.data = {

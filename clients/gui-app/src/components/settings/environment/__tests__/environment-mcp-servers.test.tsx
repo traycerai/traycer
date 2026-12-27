@@ -11,6 +11,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import { Profiler } from "react";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   BotConnectorSettingsClient,
   BotConnectorSignIn,
@@ -101,6 +102,22 @@ const LINEAR_USAGE: ConnectorUsageResponse = {
     },
   ],
 };
+
+function isForcedDocsDiscovery(params: unknown): boolean {
+  if (typeof params !== "object" || params === null || !("native" in params))
+    return false;
+  const native = params.native;
+  return (
+    typeof native === "object" &&
+    native !== null &&
+    "kind" in native &&
+    "serverName" in native &&
+    "forceRefresh" in native &&
+    native.kind === "mcpDiscover" &&
+    native.serverName === "docs" &&
+    native.forceRefresh === true
+  );
+}
 
 const LINEAR_SERVICE = {
   catalogueId: "linear",
@@ -562,7 +579,7 @@ describe("The MCP servers page", () => {
     ]);
   });
 
-  it("lists no tools for a server every provider is off for", async () => {
+  it("asks to enable a server every provider is off for", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -586,8 +603,251 @@ describe("The MCP servers page", () => {
 
     await press("github", "Tools");
 
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("keeps the no-tools line when an older host omits the native MCP response", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [],
+        legacyNoNativeMcp: true,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      state: "stopped",
+      status: "disconnected" as const,
+      statusDetail: "The server is not running.",
+      reason: "Stopped",
+    },
+    {
+      state: "404",
+      status: "error" as const,
+      statusDetail: "The server returned 404.",
+      reason: "HTTP 404",
+    },
+    {
+      state: "timeout",
+      status: "error" as const,
+      statusDetail: "Connection timed out.",
+      reason: "Timed out",
+    },
+    {
+      state: "unreachable",
+      status: "error" as const,
+      statusDetail: "Host is unreachable.",
+      reason: "Couldn’t reach this address",
+    },
+  ])(
+    "shows a $state reason and retries tools with a forced discovery",
+    async ({ status, statusDetail, reason }) => {
+      negotiateMethods(ALL_METHODS);
+      const stopped = {
+        ...hostMcpServer("docs", []),
+        status,
+        statusDetail,
+      };
+      const discovered = hostMcpServer("docs", ["search"]);
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+          hostServers: [stopped],
+          discoverServer: () => discovered,
+        }),
+      );
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+      await press("docs", "Tools");
+      expect(await screen.findByText(reason)).toBeTruthy();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      await setupConnectorUser().click(retry);
+
+      await waitFor(() =>
+        expect(
+          harness.paramsOf("providers.list").some(isForcedDocsDiscovery),
+        ).toBe(true),
+      );
+      expect(await screen.findByText("search")).toBeTruthy();
+      expect(screen.queryByText(reason)).toBeNull();
+    },
+  );
+
+  it("does not display an error's server-supplied detail", async () => {
+    negotiateMethods(ALL_METHODS);
+    const secretDetail = "Invalid X-Workspace: demo-value-for-review";
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "error",
+            statusDetail: secretDetail,
+          },
+        ],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText(secretDetail)).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
+
+  it("uses the connection fallback for a server missing from the current host list", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("uses approval wording for an unloaded Cursor server", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "unknown",
+            statusDetail: "not loaded (needs approval)",
+          },
+        ],
+        providers: ["cursor"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Needs approval")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("asks to enable a disabled server instead of listing no tools", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [{ ...hostMcpServer("docs", []), enabled: false }],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+  });
+
+  it("keeps the no-tools line for a connected server with an empty current list", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [hostMcpServer("docs", [])],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  });
+
+  it("shows discovery checking instead of an earlier failure while Retry's discovery is pending", async () => {
+    negotiateMethods(ALL_METHODS);
+    const discovery = Promise.withResolvers<ProviderMcpServer>();
+    const staleFailure = {
+      ...hostMcpServer("docs", []),
+      status: "error" as const,
+      statusDetail: "HTTP 404",
+    };
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [staleFailure],
+        discoverServer: () => discovery.promise,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+    expect(await screen.findByText("HTTP 404")).toBeTruthy();
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Retry" }),
+    );
+
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("HTTP 404")).toBeNull();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    await act(async () => {
+      discovery.resolve(hostMcpServer("docs", ["search"]));
+      await discovery.promise;
+    });
+    expect(await screen.findByText("search")).toBeTruthy();
+  });
+
+  it("shows that a connected tool read is still checking instead of saying no tools exist", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "connecting",
+            discoveryPending: true,
+          },
+        ],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
   });
 
   it("offers Tools on a custom connector that is switched off, and its panel lists none and writes nothing", async () => {
@@ -614,7 +874,10 @@ describe("The MCP servers page", () => {
 
     await press("docs", "Tools");
 
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(
+      await screen.findByText("Enable this server to discover tools."),
+    ).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(authnWritesSince(harness, fetchStart)).toEqual([]);
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
@@ -637,7 +900,8 @@ describe("The MCP servers page", () => {
     await press("github", "Tools");
     expect(await screen.findByText("1 of 1")).toBeTruthy();
     await press("docs", "Tools");
-    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+    expect(await screen.findByText("Not connected")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
   });
 
   it("stops the tools spinner once the enabled reads answer, though Antigravity's read is off, and saves a tool under its own provider", async () => {
