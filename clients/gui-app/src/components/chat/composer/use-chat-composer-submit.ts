@@ -97,7 +97,10 @@ import {
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type {
+  ComposerToolbarStore,
+  ComposerToolbarState,
+} from "@/stores/composer/composer-toolbar-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -344,7 +347,20 @@ interface SteerConflictAsked {
   readonly agentSwitch: AgentSwitch | null;
 }
 
+// An explicit pick while files load must not turn the original automatic
+// choice into an explicit one when desktop first sees the draft.
+function automaticAccountAtPress(
+  toolbar: ComposerToolbarState,
+  hostId: string | null,
+): ComposerSubmitAccount | null {
+  return toolbar.catalog.defaultsSignedOutAccount === true &&
+    !toolbar.accountChosen
+    ? { ...toolbar.selection, hostId }
+    : null;
+}
+
 interface PendingSteerConflict {
+  readonly automaticAccount: ComposerSubmitAccount | null;
   readonly press: WritePress;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
   // policy is re-resolved from the CURRENT connection/turn state at confirmation
@@ -588,6 +604,7 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
     readonly source: ChatComposerSubmitSource;
     readonly account: ComposerSubmitAccount | null;
@@ -646,13 +663,16 @@ export function useChatComposerSubmit(
   const handover = useDraftHandover(
     draftAddress,
     onSubmitMessage,
-    targetHostId,
     draftStored && queueEditTargetId === null,
+    { hostId: targetHostId, blocked: gate !== null, toolbarStore },
   );
   const { attempt, busy } = handover;
 
   const finalizeSend = useCallback(
-    (input: ChatComposerSubmitInput): boolean => {
+    (
+      input: ChatComposerSubmitInput,
+      automaticAccount: ComposerSubmitAccount | null,
+    ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
       const submit =
@@ -675,7 +695,7 @@ export function useChatComposerSubmit(
           : input;
       const accepted =
         onSubmitMessage !== null
-          ? attempt(submit)
+          ? attempt(submit, automaticAccount)
           : (appendMessage(taskId, {
               role: "user",
               content: input.content,
@@ -878,13 +898,15 @@ export function useChatComposerSubmit(
       startingReentry.current = null;
       if (busy) return;
       // Re-enter the same press with its original account and send time.
+      const toolbar = toolbarStore.getState();
       const sendPress = reentry ?? {
+        automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
         account: null,
         press: takeWritePress(),
       };
-      const { submittedAt, press } = sendPress;
+      const { submittedAt, press, automaticAccount } = sendPress;
       // The checks that decide whether there is a message to send at all. A
       // blocked submit runs them too, so an empty composer raises no notice.
       //
@@ -893,7 +915,6 @@ export function useChatComposerSubmit(
       // nothing about whether the user typed a message, and a refused send
       // with a typed message is exactly what the notice is for.
       pendingPress.current = null;
-      const toolbar = toolbarStore.getState();
       const editor = editorRef.current;
       const { annotationRecords } = readDraftSidecars(storedDraft);
       const editorContent = contentAtPress(editor, storedDraft);
@@ -1143,7 +1164,10 @@ export function useChatComposerSubmit(
             });
             // Not asking ends the turn this press was made against.
             if (question === null) {
-              finalizeSend({ ...sendInput, restartConfirmed: true });
+              finalizeSend(
+                { ...sendInput, restartConfirmed: true },
+                automaticAccount,
+              );
               return;
             }
             setConflictAsked({
@@ -1152,6 +1176,7 @@ export function useChatComposerSubmit(
               agentSwitch: decision.agentSwitch,
             });
             setPendingConflict({
+              automaticAccount,
               press,
               content: submittedContent,
               files,
@@ -1165,7 +1190,7 @@ export function useChatComposerSubmit(
             return;
           }
         }
-        finalizeSend(sendInput);
+        finalizeSend(sendInput, automaticAccount);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1464,12 +1489,7 @@ export function useChatComposerSubmit(
           // existed to produce - one send, current text. Recorded because the
           // direct call this replaced could not be dropped, so the property is
           // new.
-          submitReentry.current = {
-            submittedAt,
-            source,
-            account: submittedAccount,
-            press,
-          };
+          submitReentry.current = { ...sendPress, account: submittedAccount };
           setSubmitReentryTick((tick) => tick + 1);
         },
       ).catch((error: unknown) => {
@@ -1643,16 +1663,19 @@ export function useChatComposerSubmit(
           })
         : "auto";
       if (
-        finalizeSend({
-          content: pendingConflict.content,
-          files: pendingConflict.files,
-          contentText: pendingConflict.contentText,
-          attachments: pendingConflict.attachments,
-          settings: pendingConflict.settings,
-          deliveryPolicy,
-          restore: pendingConflict.restore,
-          restartConfirmed: restart,
-        })
+        finalizeSend(
+          {
+            content: pendingConflict.content,
+            files: pendingConflict.files,
+            contentText: pendingConflict.contentText,
+            attachments: pendingConflict.attachments,
+            settings: pendingConflict.settings,
+            deliveryPolicy,
+            restore: pendingConflict.restore,
+            restartConfirmed: restart,
+          },
+          pendingConflict.automaticAccount,
+        )
       ) {
         setPendingConflict(null);
       }

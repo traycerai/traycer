@@ -6,7 +6,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { TourScene } from "@/components/whats-new/building/scene";
 import type { TourSetup } from "@/components/whats-new/tour-setup";
 import { WhatsNewNotice } from "@/components/whats-new/whats-new-notice";
@@ -21,6 +29,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
 const navigate = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -237,7 +246,7 @@ describe("WhatsNewPage", () => {
     expect(lampSwitch()?.getAttribute("aria-checked")).toBe("false");
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: false });
     expect(document.body.textContent).toContain(
-      "Agents could start agents, but each was just a line in a list.",
+      "Agents could start agents, and you found them all in one list.",
     );
     press("Turn on the light");
     expect(lampSwitch()?.getAttribute("aria-checked")).toBe("true");
@@ -420,6 +429,36 @@ describe("WhatsNewPage", () => {
     expect(toast).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(startNewTask).not.toHaveBeenCalled();
+  });
+
+  it("closes the Settings it was opened from when a button leads to the app", () => {
+    const close = vi.fn();
+    setSystemTabModalApi({
+      active: { kind: "settings", section: "getting-started" },
+      openSettings: vi.fn(),
+      openHistory: vi.fn(),
+      close,
+      setSection: vi.fn(),
+      isOverlayActive: (kind) => kind === "settings",
+    });
+    onTestFinished(() => setSystemTabModalApi(null));
+
+    openTour("from-v1");
+    press("Start working esc");
+    expect(close).not.toHaveBeenCalled();
+    cleanup();
+
+    openTour("from-v1");
+    press("See what moved");
+    press("Go to my tasks");
+    expect(close).toHaveBeenCalledOnce();
+    cleanup();
+
+    openTour("from-v1");
+    press("Make a new bot");
+    press("Start its first task");
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(startNewTask).toHaveBeenCalledOnce();
   });
 
   it("comes back to the floor it was left on, from the start page", () => {

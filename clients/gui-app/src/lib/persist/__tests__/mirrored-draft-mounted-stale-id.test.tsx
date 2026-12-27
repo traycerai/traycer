@@ -6,7 +6,7 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Selection } from "@tiptap/pm/state";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
@@ -75,7 +75,9 @@ async function openWindows() {
   return { main, one, two, projections, first, second };
 }
 
-async function mountSubmit(two: Renderer) {
+async function mountSubmit(
+  two: Renderer & { readonly retryDesktopTake?: true },
+) {
   const { beginComposerInput } =
     await import("@/lib/composer/composer-authored-edit");
   const { ComposerDraftEditorHarness } =
@@ -152,6 +154,10 @@ async function mountSubmit(two: Renderer) {
           attachments: [],
           deliveryPolicy: "auto",
           restore: input.restore,
+          // Only the timer case holds Enter busy after a refused take.
+          desktopAttempt: two.retryDesktopTake
+            ? input.desktopAttempt
+            : undefined,
         });
         results.push(dispatched?.messageId ?? null);
         return dispatched !== null;
@@ -206,15 +212,19 @@ async function sendBaseThenType(
 
 it("refuses held and undrawn sends from a retired id, including a same-text successor", async () => {
   const { main, one, two, projections } = await openWindows();
-  const mounted = await mountSubmit(two);
+  const mounted = await mountSubmit({ ...two, retryDesktopTake: true });
   try {
     projections.hold();
     await sendBaseThenType(main, one, "new base");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     expect(mounted.box.textContent).toBe("base");
     act(() => mounted.result.current.submitDraft("enter"));
     expect(mounted.results.at(-1)).toBeNull();
     projections.release();
     await act(async () => main.flush());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
     expectDraft(one, lines("new base"));
     expectDraft(two, lines("new base"));
     expect(mounted.box.textContent).toBe("new base");
@@ -228,13 +238,24 @@ it("refuses held and undrawn sends from a retired id, including a same-text succ
     const successorId = one.composer.readComposerDraftSnapshot(address).draftId;
     expect(successorId).not.toBe(priorId);
     act(() => mounted.result.current.submitDraft("enter"));
+    expect(mounted.result.current.handover.busy).toBe(true);
     expect(mounted.results.at(-1)).toBeNull();
     projections.release();
     await act(async () => main.flush());
+    expect(two.composer.readComposerDraftSnapshot(address).draftId).toBe(
+      successorId,
+    );
+    const sends = () =>
+      two.session.sent.filter((frame) => frame.kind === "send");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(sends()).toHaveLength(0);
     expectDraft(one, lines("base"));
     expectDraft(two, lines("base"));
     expect(mounted.box.textContent).toBe("base");
     act(() => mounted.result.current.submitDraft("enter"));
+    expect(sends()).toHaveLength(1);
     expect(mounted.sentContents.at(-1)).toBe("base");
     const accepted = mounted.results.at(-1);
     if (accepted === null || accepted === undefined)
@@ -257,6 +278,7 @@ it("refuses held and undrawn sends from a retired id, including a same-text succ
     expectDraft(two, lines("new base"));
     expect(mounted.box.textContent).toBe("new base");
   } finally {
+    vi.useRealTimers();
     projections.release();
     cleanup();
   }
