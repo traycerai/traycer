@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import { installFrameReader } from "./painted-frames";
 
 /**
  * What a reader sees break when the transcript list's size bookkeeping goes
@@ -38,7 +39,8 @@ declare global {
 }
 
 export async function startOverlapWatch(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  await installFrameReader(page);
+  await page.evaluate((threshold) => {
     window.__chatScrollOverlapStop?.();
     const isRecord = (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null;
@@ -93,7 +95,7 @@ export async function startOverlapWatch(page: Page): Promise<void> {
     };
 
     let context: ListContext | null = null;
-    let running = true;
+    let readError: Error | null = null;
     let frames = 0;
     let negativeAverageFrames = 0;
     let overlapFrames = 0;
@@ -167,13 +169,6 @@ export async function startOverlapWatch(page: Page): Promise<void> {
             row.viewportTop < clientHeight && row.viewportTop + row.height > 0,
         )
         .sort((a, b) => a.index - b.index);
-      for (let i = 1; i < visible.length; i += 1) {
-        const above = visible[i - 1];
-        const below = visible[i];
-        if (below.top + 0.5 < above.top) {
-          return `order ${describeRow(above)} then ${describeRow(below)}`;
-        }
-      }
       // Rows far apart in the transcript can be stacked too: compare every
       // pair, not just neighbours.
       for (let i = 0; i < visible.length; i += 1) {
@@ -183,9 +178,16 @@ export async function startOverlapWatch(page: Page): Promise<void> {
           const overlap =
             Math.min(a.top + a.height, b.top + b.height) -
             Math.max(a.top, b.top);
-          if (overlap > OVERLAP_PX) {
+          if (overlap > threshold) {
             return `overlap ${overlap.toFixed(0)}px ${describeRow(a)} and ${describeRow(b)}`;
           }
+        }
+      }
+      for (let i = 1; i < visible.length; i += 1) {
+        const above = visible[i - 1];
+        const below = visible[i];
+        if (below.top + 0.5 < above.top) {
+          return `order ${describeRow(above)} then ${describeRow(below)}`;
         }
       }
       return null;
@@ -201,9 +203,7 @@ export async function startOverlapWatch(page: Page): Promise<void> {
       return sum;
     };
 
-    const tick = (): void => {
-      if (!running) return;
-      requestAnimationFrame(tick);
+    const sample = (frame: number): void => {
       const scrollNode = document.querySelector<HTMLElement>(
         '[data-testid="chat-messages-scroll"]',
       );
@@ -213,13 +213,12 @@ export async function startOverlapWatch(page: Page): Promise<void> {
       }
       if (context === null) return;
       const list = context;
-      frames += 1;
       const where = `scrollTop=${scrollNode.scrollTop.toFixed(0)} scrollHeight=${String(scrollNode.scrollHeight)} clientHeight=${String(scrollNode.clientHeight)}`;
 
       const negative = negativeAverages(list.state);
       if (negative.length > 0) {
         negativeAverageFrames += 1;
-        firstNegativeAverage ??= `frame ${String(frames)} averages ${negative.join(" ")} ${where}`;
+        firstNegativeAverage ??= `frame ${String(frame)} averages ${negative.join(" ")} ${where}`;
       }
 
       const problem = visibleProblem(
@@ -228,20 +227,33 @@ export async function startOverlapWatch(page: Page): Promise<void> {
       );
       if (problem !== null) {
         overlapFrames += 1;
-        firstOverlap ??= `frame ${String(frames)} ${problem} ${where}`;
+        firstOverlap ??= `frame ${String(frame)} ${problem} ${where}`;
       }
 
       const totalSize = numberOf(list.values.get("totalSize"));
       const measured = sumOf(list.state.sizesKnown);
       if (totalSize !== null && measured !== null && totalSize + 1 < measured) {
         shortContentFrames += 1;
-        firstShortContent ??= `frame ${String(frames)} totalSize=${totalSize.toFixed(0)} below measured ${measured.toFixed(0)} ${where}`;
+        firstShortContent ??= `frame ${String(frame)} totalSize=${totalSize.toFixed(0)} below measured ${measured.toFixed(0)} ${where}`;
       }
+      frames += 1;
     };
-    requestAnimationFrame(tick);
+
+    // A row may grow before the list repositions its neighbours in the
+    // same frame. Read once, after the size observers have run.
+    const stop = window.__inEveryFrame((frame, finalLayout) => {
+      if (!finalLayout || readError !== null) return;
+      try {
+        sample(frame);
+      } catch (error) {
+        // A failed observer must fail the test, even after a clean frame.
+        readError = error instanceof Error ? error : new Error(String(error));
+      }
+    });
 
     window.__chatScrollOverlapStop = () => {
-      running = false;
+      stop();
+      if (readError !== null) throw readError;
       return {
         frames,
         negativeAverageFrames,
@@ -252,7 +264,7 @@ export async function startOverlapWatch(page: Page): Promise<void> {
         firstShortContent,
       };
     };
-  });
+  }, OVERLAP_PX);
 }
 
 export async function stopOverlapWatch(page: Page): Promise<OverlapReport> {

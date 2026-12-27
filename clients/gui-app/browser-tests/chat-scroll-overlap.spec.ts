@@ -153,6 +153,49 @@ async function expectNoBrokenFrames(
     .toBe(0);
 }
 
+test("the watch detects two rows stacked for a single painted frame", async ({
+  page,
+}) => {
+  await open(page);
+  await pickAndRest(page, 28);
+  await startOverlapWatch(page);
+  await page.evaluate(async (selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller === null) throw new Error("no scroll node");
+    const viewport = scroller.getBoundingClientRect();
+    const rows = Array.from(
+      scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
+      (row) => row.closest<HTMLElement>('[style*="position: absolute"]'),
+    );
+    const [first, second] = [...new Set(rows)].filter((row) => {
+      if (row === null) return false;
+      const rect = row.getBoundingClientRect();
+      return (
+        rect.height > 1 &&
+        rect.top >= viewport.top &&
+        rect.top < viewport.bottom
+      );
+    });
+    if (!first || !second) throw new Error("need two visible list containers");
+
+    // Keep both row sizes intact so the list has no reason to lay them out.
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        const top = second.style.top;
+        second.style.top = first.style.top;
+        requestAnimationFrame(() => {
+          second.style.top = top;
+          resolve();
+        });
+      });
+    });
+  }, SCROLL);
+  await nextFrames(page, 2);
+  const report = await stopOverlapWatch(page);
+  expect(report.overlapFrames, report.firstOverlap ?? "missed overlap").toBe(1);
+  expect(report.firstOverlap).toContain("overlap");
+});
+
 test("a flick from the tail to the top keeps every row apart", async ({
   page,
 }) => {
