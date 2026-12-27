@@ -3102,7 +3102,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
           timers: [b.id],
           listeners: [0, 1],
         });
-        await step(21000);
+        await advanceUntil(() => relay.requestStreamIds.length > 0, 21_000);
         expect(relay.requestStreamIds).toHaveLength(1);
       },
     );

@@ -546,7 +546,6 @@ import {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
-import { useReconnectStop } from "@/hooks/chats/use-reconnect-stop";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
@@ -3066,7 +3065,6 @@ function reconnectRelease(input: {
   readonly first: ParkedEvictedSend;
   readonly session: ChatSessionStoreHandle["store"];
   readonly permitted: boolean;
-  readonly stopping: boolean;
   readonly live: ChatSessionState;
 }): string {
   const { first, live, session } = input;
@@ -3074,7 +3072,7 @@ function reconnectRelease(input: {
     return CHAT_CLOSED;
   if (!input.permitted || evictedSendAccessDisposition(live) === "refuse")
     return CHAT_ACCESS_LOST;
-  if (input.stopping || waitingForTurnDecision(live)) return "wait";
+  if (waitingForTurnDecision(live)) return "wait";
   return "release";
 }
 
@@ -8203,21 +8201,8 @@ function useChatTileSessionViewModel(
     props.liveMoveInPlace !== true &&
     props.readOnlyNotice === null;
   const captureConnection = canHoldHere && waitingForChatConnection(state);
-  const deferredStop = useReconnectStop({
-    session: handle.store,
-    turnId: activeTurnId,
-    capturing: captureConnection,
-    allowed: canAct && connectionAccessVerdict.kind === "allowed",
-    refused:
-      !canHoldHere ||
-      state.fatalClose !== null ||
-      accessRefusesSend(accessVerdict),
-    stop: chatActions.stopTurn,
-  });
   const stopDisabled =
-    turnStopBusy ||
-    deferredStop.waiting ||
-    (!canAct && !drawsOpening && !deferredStop.canDefer);
+    turnStopBusy || !canAct || connectionAccessVerdict.kind === "pending";
 
   const unsentSends = useMemo(() => {
     const waiting = evictedSend !== null && reconnectingQueue;
@@ -8468,7 +8453,6 @@ function useChatTileSessionViewModel(
         first: firstWaiting,
         session: handle.store,
         permitted: canHoldHere,
-        stopping: deferredStop.waiting,
         live,
       });
       if (decision === "wait") return;
@@ -8526,7 +8510,6 @@ function useChatTileSessionViewModel(
   }, [
     evictedSend,
     canHoldHere,
-    deferredStop.waiting,
     firstWaiting,
     dropArmedEvictedSend,
     state.activeTurn,
@@ -9150,7 +9133,7 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      onStopTurn: stopInert ? null : deferredStop.press,
+      onStopTurn: stopInert ? null : chatActions.stopTurn,
     }),
     [
       composerActiveTurnStatus,
@@ -9165,7 +9148,7 @@ function useChatTileSessionViewModel(
       getStopConfirmationTarget,
       stopDisabled,
       stopInert,
-      deferredStop.press,
+      chatActions.stopTurn,
     ],
   );
 

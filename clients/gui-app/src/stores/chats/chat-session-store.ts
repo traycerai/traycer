@@ -8157,8 +8157,7 @@ function buildChatSessionStore(
       offer: UnsentMessage,
       saved: UnsentMessage | null,
     ): ChatDraftRestoreClaim | null {
-      if ((!desktopLandingSends() && saved === null) || offer.userId === null)
-        return null;
+      if (offer.userId === null) return null;
       return {
         kind: "refused-send",
         accountId: offer.userId,
@@ -8182,7 +8181,7 @@ function buildChatSessionStore(
         Object.values(get().pendingActions).find(
           (entry) => entry.action === "send" && entry.messageId === messageId,
         );
-      const pending = pendingForId();
+      let pending = pendingForId();
       let saved = readUnsentMessage(messageId);
       const local = pending && recoverableSend(pending, null);
       const offer = local
@@ -8229,13 +8228,16 @@ function buildChatSessionStore(
           );
         }
 
+        const withdrawPending = () => {
+          if (!pending) return;
+          pending.withdrawal?.abort();
+          pending = undefined;
+          store.setState((state) => withoutLocalSendCopies(state, messageId));
+          observeDesktopChatDraftSends(chatDraftScope, [messageId]);
+        };
         const finish = (claim: ChatDraftRestoreClaim | null) => {
           if (!current()) return false;
-          if (pending) {
-            pending.withdrawal?.abort();
-            store.setState((state) => withoutLocalSendCopies(state, messageId));
-            observeDesktopChatDraftSends(chatDraftScope, [messageId]);
-          }
+          withdrawPending();
           withdrawUnsentMessage(messageId);
           if (claim && desktopLandingSends())
             acknowledgeDesktopDraftRestore(claim);
@@ -8245,9 +8247,12 @@ function buildChatSessionStore(
         const restore = action.prepareRestore(offer);
         if (!restore || !current()) return false;
         const claim = recoveryClaim(offer, saved);
-        if (claim && saved) {
-          saved = beginUnsentEdit(saved);
+        if (claim && (saved || !desktopLandingSends())) {
+          saved = beginUnsentEdit(saved ?? offer);
           if (!saved) throw new Error("The draft transfer could not be saved");
+          // The durable Edit marker now owns the text. Withdraw synchronously
+          // before waiting for the browser's account-wide journal grant.
+          if (!desktopLandingSends()) withdrawPending();
         }
         const result = restore(claim, current);
         return typeof result === "boolean"

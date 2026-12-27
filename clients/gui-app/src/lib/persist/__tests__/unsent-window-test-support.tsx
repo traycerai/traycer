@@ -1,3 +1,5 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { renderHook } from "@testing-library/react";
 import { expect, onTestFinished } from "vitest";
 import { useStore } from "zustand";
@@ -123,4 +125,35 @@ export async function twoWindows(storage: "desktop" | "browser") {
   expect(first.read()?.messageId).toBe(id);
   expect(second.read()?.messageId).toBe(id);
   return { a, b, first, second, locks, saved, main, ledger, id };
+}
+
+export async function waitingEdit(
+  renderer: Pick<Renderer, "session">,
+  content: JsonContent,
+) {
+  const { parkedSend } = await import("@/hooks/chats/use-evicted-chat-send");
+  const { editReconnectDraft } =
+    await import("@/hooks/chats/reconnect-draft-return");
+  const parked = parkedSend(
+    {
+      content,
+      contentText: "message",
+      restartConfirmed: false,
+      files: NO_FILES,
+      settings: PICKED_SETTINGS,
+      deliveryPolicy: "auto",
+      attachments: [],
+      restore: { content, browserAnnotations: [] },
+    },
+    { type: "user", userId: identity.userId },
+    () => true,
+  );
+  return {
+    id: parked.row.messageId,
+    edit: () =>
+      editReconnectDraft(
+        { ...address, hostId: identity.hostId },
+        { ...parked, session: renderer.session.handle.store },
+      ),
+  };
 }

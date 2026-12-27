@@ -221,13 +221,19 @@ function storedOffer(messageId: string): string | null {
  * two stores must leave an offer that can only finish the same transfer. */
 export function beginUnsentEdit(message: UnsentMessage): UnsentMessage | null {
   const state = useUnsentMessageStore.getState();
-  if (message.editing || state.unsavedIds.has(message.messageId))
-    return message;
-  const editing = { ...message, editing: true as const };
+  const { messageId } = message;
+  if (message.editing && !state.unsavedIds.has(messageId)) return message;
+  const editing = {
+    ...message,
+    editing: true as const,
+    content: withImagesByHash(message.content, message.restoreContent),
+  };
   if (
     saved({
-      messages: { ...state.messages, [message.messageId]: editing },
-      unsavedIds: state.unsavedIds,
+      messages: { ...state.messages, [messageId]: editing },
+      unsavedIds: new Set(
+        [...state.unsavedIds].filter((id) => id !== messageId),
+      ),
     }) &&
     unsentOfferCurrent(editing)
   )

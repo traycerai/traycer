@@ -1601,7 +1601,9 @@ export class LandingSendStore {
       state.deliveryRevision,
       this.inMemoryDeliveryRevision,
     );
-    for (const send of state.chatSends) {
+    // A failed tracking write still owns the draft. Its later replay skips
+    // takes retired by this same receipt, even after the renderer exits.
+    for (const send of this.chatSendsWithHeldChanges()) {
       if (
         send.queueEdit ||
         send.messageId !== messageId ||

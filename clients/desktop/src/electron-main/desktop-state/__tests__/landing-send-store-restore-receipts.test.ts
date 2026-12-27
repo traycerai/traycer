@@ -102,6 +102,7 @@ class WriteDeniedFs implements UndeliveredSendsFs {
 }
 
 interface Process {
+  readonly clock: FakeClock;
   readonly service: DesktopStateService;
   readonly store: LandingSendStore;
 }
@@ -152,7 +153,7 @@ async function startProcessSeeded(
     ledger: service,
   });
   if (load) store.load();
-  const started = { service, store };
+  const started = { service, store, clock };
   processes.push(started);
   return started;
 }
@@ -544,65 +545,82 @@ it.each(["refused-send", "handoff-follow-ups"] as const)(
   },
 );
 
-it("commits Edit over newer text with the live take retired even if the renderer dies before confirmation", async () => {
-  const first = await startProcess();
-  const { store } = first;
-  const draftId = allocateDraft(store);
-  const target = { hostId: CLAIM.hostId, accountId: ACCOUNT };
-  answer(store, {
-    kind: "track-chat-draft-send",
-    send: {
-      ...target,
-      epicId: CLAIM.epicId,
-      chatId: CLAIM.chatId,
-      messageId: CLAIM.id,
-      drafts: [
-        {
-          draftId,
-          target,
-          source: {
-            address: ADDRESS,
-            draftId,
-            row: JSON.stringify({ draftId, content: "A" }),
-            clearRevision: 0,
-            observedEditId: null,
-          },
-        },
-      ],
-    },
-  });
-  const read = { kind: "read-chat-draft-takes", accountId: ACCOUNT } as const;
-  expect(answer(store, read)).toMatchObject({
-    takes: [{ messageId: CLAIM.id, resumed: false }],
-  });
-  const newer = allocateDraft(store);
-  expect(
+it.each(["persisted", "held"] as const)(
+  "commits Edit over newer text with the %s take retired even if the renderer dies before confirmation",
+  async (source) => {
+    const first = await startProcess();
+    const { store } = first;
+    const draftId = allocateDraft(store);
+    const target = { hostId: CLAIM.hostId, accountId: ACCOUNT };
+    fs.denied = source === "held";
     answer(store, {
+      kind: "track-chat-draft-send",
+      send: {
+        ...target,
+        epicId: CLAIM.epicId,
+        chatId: CLAIM.chatId,
+        messageId: CLAIM.id,
+        drafts: [
+          {
+            draftId,
+            target,
+            source: {
+              address: ADDRESS,
+              draftId,
+              row: JSON.stringify({ draftId, content: "A" }),
+              clearRevision: 0,
+              observedEditId: null,
+            },
+          },
+        ],
+      },
+    });
+    const read = { kind: "read-chat-draft-takes", accountId: ACCOUNT } as const;
+    if (source === "held") {
+      first.clock.advance(30000);
+      fs.denied = false;
+    } else
+      expect(answer(store, read)).toMatchObject({
+        takes: [{ messageId: CLAIM.id, resumed: false }],
+      });
+    const newer = allocateDraft(store);
+    expect(
+      answer(store, {
+        kind: "restore-draft",
+        accountId: ACCOUNT,
+        edit: editOf(newer, "writer", 1, "B"),
+        expected: EMPTY_SLOT,
+      }),
+    ).toMatchObject({ kind: "draft-restored" });
+    const live = slotOf(first);
+    const edit = {
       kind: "restore-draft",
       accountId: ACCOUNT,
-      edit: editOf(newer, "writer", 1, "B"),
-      expected: EMPTY_SLOT,
-    }),
-  ).toMatchObject({ kind: "draft-restored" });
-  const live = slotOf(first);
-  const edit = {
-    kind: "restore-draft",
-    accountId: ACCOUNT,
-    edit: editOf(live.draftId, "writer", 2, "A+B"),
-    expected: { kind: "row", draftId: live.draftId, editId: live.editId },
-    claim: { ...CLAIM, kind: "refused-send", id: "unsent:" + CLAIM.id },
-  } as const;
-  expect(answer(store, edit)).toMatchObject({ kind: "draft-restored" });
-  // No confirm-chat-draft-sends or receipt acknowledgement from this renderer.
-  store.dispose();
-  await first.service.flush();
-  const second = await startProcess();
-  expect(slotOf(second).row).toContain("A+B");
-  expect(answer(second.store, read)).toEqual({
-    kind: "chat-draft-takes",
-    takes: [],
-  });
-  expect(answer(second.store, edit)).toMatchObject({
-    kind: "draft-restore-claimed",
-  });
-});
+      edit: editOf(live.draftId, "writer", 2, "A+B"),
+      expected: { kind: "row", draftId: live.draftId, editId: live.editId },
+      claim: { ...CLAIM, kind: "refused-send", id: "unsent:" + CLAIM.id },
+    } as const;
+    expect(answer(store, edit)).toMatchObject({ kind: "draft-restored" });
+    // No confirm-chat-draft-sends or receipt acknowledgement from this renderer.
+    if (source === "held") {
+      store.documentEnded("w1");
+      first.clock.advance(60000);
+      expect(slotOf(first).row).toContain("A+B");
+      expect(answer(store, read)).toEqual({
+        kind: "chat-draft-takes",
+        takes: [],
+      });
+    }
+    store.dispose();
+    await first.service.flush();
+    const second = await startProcess();
+    expect(slotOf(second).row).toContain("A+B");
+    expect(answer(second.store, read)).toEqual({
+      kind: "chat-draft-takes",
+      takes: [],
+    });
+    expect(answer(second.store, edit)).toMatchObject({
+      kind: "draft-restore-claimed",
+    });
+  },
+);

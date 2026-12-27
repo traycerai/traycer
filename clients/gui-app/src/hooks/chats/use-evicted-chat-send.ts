@@ -334,7 +334,8 @@ export function useEvictedChatSend(input: {
     (send: ParkedEvictedSend, edit: boolean) => {
       if (!send.onOriginSignIn() || !parkedRef.current.includes(send))
         return false;
-      if (edit && !editReconnectDraft({ epicId, chatId }, send)) return false;
+      if (edit && !editReconnectDraft({ epicId, chatId, hostId }, send))
+        return false;
       takenRef.current.delete(send);
       finishReconnectDraft(send.input.restore);
       send.turn?.finish("removed");
@@ -343,7 +344,7 @@ export function useEvictedChatSend(input: {
       releaseIfIdle();
       return true;
     },
-    [chatId, epicId, releaseIfIdle, replaceParked],
+    [chatId, epicId, hostId, releaseIfIdle, replaceParked],
   );
 
   const resumeLater = useCallback(

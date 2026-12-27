@@ -74,12 +74,17 @@ it.each(["original", "edited", "removed", "parked above"] as const)(
       .getByText(FIRST_TEXT)
       .closest<HTMLElement>("[data-row-key]");
     if (!row) throw new Error("expected original row");
-    fireEvent.click(
-      within(row).getByRole("button", {
-        name: variant === "removed" ? "Remove" : "Edit",
-      }),
-    );
-    expect(hostWithdrawal(frame)?.aborted).toBe(true);
+    await act(async () => {
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: variant === "removed" ? "Remove" : "Edit",
+        }),
+      );
+      expect(hostWithdrawal(frame)?.aborted).toBe(true);
+      await vi.waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Send again" })).toBeNull(),
+      );
+    });
     const draft = () =>
       useComposerDraftStore
         .getState()
@@ -89,7 +94,6 @@ it.each(["original", "edited", "removed", "parked above"] as const)(
     expect(draft()).toBe(
       variant === "removed" ? SECOND_TEXT : FIRST_TEXT + "\n\n" + SECOND_TEXT,
     );
-    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
     if (variant === "edited") {
       const row =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];

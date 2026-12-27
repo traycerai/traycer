@@ -1,87 +1,20 @@
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { snapshotStorage } from "./per-account-task-drafts-phone.fixture";
+import { controls } from "./unsent-window-test-support";
+import { locks, openTab, start } from "./unsent-browser-test-support";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import { persistKey, recordMapStorageKey, STORE_KEYS } from "../keys";
-import {
-  installFakeWebLocks,
-  nextFakeWebLocksClient,
-  type FakeWebLocks,
-} from "../test-support/fake-web-locks";
 import {
   address,
   composerDoc,
-  dispatchCaptured,
   identity,
 } from "./mirrored-draft-delivery-test-support";
-import { snapshotStorage } from "./per-account-task-drafts-phone.fixture";
-import { controls, lose, snapshot } from "./unsent-window-test-support";
-
-let locks: FakeWebLocks;
-const close: Array<() => void> = [];
-beforeEach(() => {
-  localStorage.clear();
-  locks = installFakeWebLocks();
-});
-afterEach(() => {
-  cleanup();
-  for (const dispose of close.splice(0)) dispose();
-  vi.restoreAllMocks();
-  locks.releaseAll();
-  nextFakeWebLocksClient();
-  locks.restore();
-  localStorage.clear();
-});
-
-async function openTab(userId: string) {
-  vi.resetModules();
-  const { useAuthStore } = await import("@/stores/auth/auth-store");
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId, username: "tester" },
-    profile: { userId, userName: "tester", email: "tester@example.test" },
-  });
-  const { draftsServedByMainProcess } = await import("../desktop-drafts");
-  const { desktopLandingSends } = await import("../landing-sends-port");
-  const { desktopUndeliveredSends } = await import("../undelivered-sends-port");
-  expect([
-    draftsServedByMainProcess(),
-    desktopLandingSends(),
-    desktopUndeliveredSends(),
-  ]).toEqual([false, false, false]);
-  const chat =
-    await import("@/stores/chats/__tests__/chat-session-test-support");
-  const composer = await import("@/stores/composer/composer-draft-store");
-  const mirror = await import("@/lib/drafts/draft-mirror-coordinator");
-  const session = chat.createLegacyChatSessionHarness({ ...identity, userId });
-  const { requireAccountStorageLock } = await import("../account-storage-lock");
-  const idle = () => requireAccountStorageLock(() => undefined);
-  const tab = { chat, composer, mirror, session, idle, useAuthStore };
-  close.push(() => session.handle.dispose());
-  await composer.useComposerDraftStore.persist.rehydrate();
-  await idle();
-  snapshot(tab);
-  return tab;
-}
-
-async function start() {
-  const a = await openTab(identity.userId);
-  const id = dispatchCaptured(a);
-  lose(a);
-  const row = await controls(a, id);
-  expect(row.canRetry()).toBe(true);
-  return {
-    a,
-    id,
-    row,
-    key: recordMapStorageKey(persistKey(STORE_KEYS.unsentMessages), id),
-  };
-}
 
 it.each(["crash", "delete failure"] as const)(
   "a web Edit survives %s between draft commit and row retirement",
   async (fault) => {
-    const { a, id, row, key } = await start();
+    const { a, id, row, key } = await start("saved");
     const newer = composerDoc("newer");
     act(() =>
       a.composer.useComposerDraftStore
@@ -137,46 +70,10 @@ it.each(["crash", "delete failure"] as const)(
   },
 );
 
-it("keeps the saved text if the editing tab dies before a sibling releases the account grant", async () => {
-  const { a, id, row, key } = await start();
-  const hold = Promise.withResolvers<void>();
-  const busy = Promise.withResolvers<void>();
-  const other = navigator.locks.request(
-    "traycer-account-retirement",
-    async () => {
-      busy.resolve();
-      await hold.promise;
-    },
-  );
-  await busy.promise;
-  nextFakeWebLocksClient();
-  await act(() => Promise.resolve(row.press("edit")));
-  const disk = snapshotStorage(localStorage);
-  cleanup();
-  a.session.handle.dispose();
-  locks.releaseAll();
-  nextFakeWebLocksClient();
-  hold.resolve();
-  await other;
-  localStorage.clear();
-  for (const [name, value] of Object.entries(disk))
-    localStorage.setItem(name, value);
-  const b = await openTab(identity.userId);
-  const next = await controls(b, id);
-  expect(next.read()?.restoreContent).toEqual(MESSAGE_CONTENT);
-  expect(next.draft()).not.toEqual(MESSAGE_CONTENT);
-  await act(() => Promise.resolve(next.press("edit")));
-  expect(next.draft()).toEqual(MESSAGE_CONTENT);
-  expect(localStorage.getItem(key)).toBe("null");
-  expect(locks.heldNames().filter((n) => n.includes("retry-unsent"))).toEqual(
-    [],
-  );
-});
-
 it.each(["uncertain", "taken back by Edit"] as const)(
   "releases custody on sign-out with a message %s and reopens only for its owner",
   async (variant) => {
-    const { a, id, row, key } = await start();
+    const { a, id, row, key } = await start("saved");
     const retryLocks = () =>
       locks.heldNames().filter((name) => name.includes("retry-unsent"));
     const consent = Promise.withResolvers<boolean>();
@@ -189,10 +86,10 @@ it.each(["uncertain", "taken back by Edit"] as const)(
       expect(row.draft()).toEqual(MESSAGE_CONTENT);
     }
     act(() => a.useAuthStore.getState().setSignedOut());
+    await waitFor(() => expect(retryLocks()).toEqual([]));
     cleanup();
     a.session.handle.dispose();
     consent.resolve(true);
-    await waitFor(() => expect(retryLocks()).toEqual([]));
     expect(a.session.sent.filter((f) => f.kind === "send")).toHaveLength(1);
     expect(localStorage.getItem(key) === "null").toBe(variant !== "uncertain");
     const other = await openTab("other");

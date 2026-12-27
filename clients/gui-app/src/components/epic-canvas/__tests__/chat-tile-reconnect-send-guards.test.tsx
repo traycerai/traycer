@@ -97,7 +97,7 @@ afterEach(() => {
 });
 
 describe("messages held for a reconnect stay on the message path", () => {
-  it("offers recovery on an unanswered queued prompt after 30 s while the stream is down", async () => {
+  it("offers recovery at 30 s and disables Stop from known disconnect until open with fresh access", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
@@ -137,14 +137,29 @@ describe("messages held for a reconnect stay on the message path", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    const stop = () => screen.getByRole("button", { name: "Stop" });
+    expect(stop().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(stop());
+    expect(sentOfKind("stop")).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    act(() => stream.callbacks.onConnectionStatus("open", null, null, null));
+    expect(stop().hasAttribute("disabled")).toBe(true);
     openStreamWith(
       stream,
-      {},
+      {
+        activeTurn: activeTurn("busy", false),
+        runStatus: "running",
+        turnInProgress: true,
+        sendWouldQueue: true,
+      },
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_ENVIRONMENT_OWNER_ID,
     );
+    expect(sentOfKind("stop")).toEqual([]);
+    expect(stop().hasAttribute("disabled")).toBe(false);
+    fireEvent.click(stop());
+    expect(sentOfKind("stop")).toMatchObject([{ turnId: "busy" }]);
     expect(sendFramesOf(stream)).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
   });
@@ -205,90 +220,39 @@ describe("messages held for a reconnect stay on the message path", () => {
     expect(sentOfKind("approvalDecision")).toHaveLength(1);
   });
 
-  it("sends Stop for the same running turn on return, then releases the message as next turn", async () => {
+  it("re-enables an unanswered Stop pressed before the disconnect was visible if the same turn is still running", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
     );
     const stream = streams[0];
-    openStreamWith(
-      stream,
-      {
-        activeTurn: activeTurn("turn-live", false),
-        runStatus: "running",
-        turnInProgress: true,
-      },
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_ENVIRONMENT_OWNER_ID,
+    const running = () =>
+      openStreamWith(
+        stream,
+        {
+          activeTurn: activeTurn("busy", false),
+          runStatus: "running",
+          turnInProgress: true,
+        },
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+    running();
+    const stop = () => screen.getByRole("button", { name: "Stop" });
+    fireEvent.click(stop());
+    expect(sentOfKind("stop")).toMatchObject([{ turnId: "busy" }]);
+    act(() =>
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
     );
-    act(() => {
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
-    });
-    putInComposer(FIRST_TEXT);
-    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
-    await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(1));
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-
-    openStreamWith(
-      stream,
-      {
-        activeTurn: activeTurn("turn-live", false),
-        runStatus: "running",
-        turnInProgress: true,
-      },
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-    await waitFor(() => expect(sentOfKind("stop")).toHaveLength(1));
-    expect(sendFramesOf(stream)).toEqual([]);
-
-    act(() => {
-      stream.callbacks.onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        runStatus: "idle",
-        activeTurn: null,
-      });
-    });
-    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
-    expect(sendFramesOf(stream)[0].deliveryPolicy).toBe("after_turn");
-  });
-
-  it("does not send Stop when the reconnect snapshot names a different running turn", async () => {
-    await mountOnItsHost(
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_CREATOR_CHAT_SOURCE,
-    );
-    const stream = streams[0];
-    openStreamWith(
-      stream,
-      {
-        activeTurn: activeTurn("turn-before-drop", false),
-        runStatus: "running",
-        turnInProgress: true,
-      },
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-    act(() => {
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    openStreamWith(
-      stream,
-      {
-        activeTurn: activeTurn("turn-after-drop", false),
-        runStatus: "running",
-        turnInProgress: true,
-      },
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-
-    expect(sentOfKind("stop")).toEqual([]);
-    expect(sendFramesOf(stream)).toEqual([]);
+    expect(stop().hasAttribute("disabled")).toBe(true);
+    running();
+    expect(stop().hasAttribute("disabled")).toBe(false);
+    expect(sentOfKind("stop")).toHaveLength(1);
+    fireEvent.click(stop());
+    expect(sentOfKind("stop")).toMatchObject([
+      { turnId: "busy" },
+      { turnId: "busy" },
+    ]);
   });
 
   it("keeps a Focused steer-capable Enter as after_turn between reopen and fresh access", async () => {

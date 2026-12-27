@@ -1,3 +1,4 @@
+import { subscribeDraftOwnerLifetime } from "@/lib/persist/draft-owner";
 import { scopedPersistKey } from "@/lib/persist/keys";
 
 const localRetries = new Set<string>();
@@ -52,13 +53,22 @@ export function createMessageRecovery(
       grant.operation = operation.promise;
       const owns = () =>
         held.get(messageId) === grant && grant.operation === operation.promise;
+      // A consent dialog can outlive sign-out. Revoke its dispatch grant
+      // without waiting for an answer from the former account.
+      const unsubscribe = subscribeDraftOwnerLifetime(() => {
+        grant.operation = null;
+        operation.resolve(false);
+      });
       try {
-        operation.resolve(act(owns));
+        const answer = act(owns);
+        if (typeof answer === "boolean") operation.resolve(answer);
+        else void answer.then(operation.resolve, operation.reject);
       } catch (error) {
         operation.reject(error);
       }
       return operation.promise.finally(() => {
-        grant.operation = null;
+        unsubscribe();
+        if (owns()) grant.operation = null;
       });
     };
     const current = held.get(messageId);

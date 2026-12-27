@@ -1,3 +1,4 @@
+import { appendBlocks } from "@/lib/composer/composer-blocks";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -1811,7 +1812,7 @@ export async function restoreBrowserComposerDraft(
       draftId,
       content,
       browserAnnotations,
-      recoveredPrompts: retainedRecoveredPrompts(prior, content),
+      recoveredPrompts: retainedRecoveredPrompts(prior, content, true),
       selection: null,
       lastTouchedAt: Date.now(),
       generation: prior.generation + 1,
@@ -2520,23 +2521,53 @@ function setRecoveredPrompts(
   });
 }
 
-// A handback can prepend a batch and separators. Shift only an intact draft.
-function retainedRecoveredPrompts(before: DraftState, content: JsonContent) {
+// Restores prepend or append. Use the original block references to distinguish
+// identical prompts, and verify persisted blocks again before removing them.
+function retainedRecoveredPrompts(
+  before: DraftState,
+  content: JsonContent,
+  merge: boolean,
+) {
   if (!before.recoveredPrompts?.length) return undefined;
   const blocks = content.content ?? [];
-  const offset = blocks.length - (before.content.content?.length ?? 0);
-  if (
-    offset < 0 ||
-    !sameDraftHostContent(before.content, {
+  const prior = before.content.content ?? [];
+  const offset = blocks.length - prior.length;
+  const prepend =
+    merge &&
+    offset > 0 &&
+    blocks[0] !== prior[0] &&
+    sameDraftHostContent(before.content, {
       ...content,
       content: blocks.slice(offset),
-    })
-  )
-    return undefined;
-  return before.recoveredPrompts.map((part) => ({
-    ...part,
-    start: part.start + offset,
-  }));
+    });
+  const appended =
+    merge &&
+    blocks[0] === prior[0] &&
+    blocks[prior.length - 1] !== prior.at(-1);
+  function moved(part: RecoveredPrompt): RecoveredPrompt {
+    if (prepend) return { ...part, start: part.start + offset };
+    // appendBlocks consumes a final blank paragraph at the join.
+    if (
+      appended &&
+      part.start + (part.blocks.content?.length ?? 0) === prior.length
+    )
+      return { ...part, blocks: appendBlocks(part.blocks, []) };
+    return part;
+  }
+  const retained: RecoveredPrompt[] = [];
+  for (const part of before.recoveredPrompts) {
+    const candidate = moved(part);
+    if (stillInDraft(candidate, content)) retained.push(candidate);
+    else if (part.annotationIds.length) {
+      // Cards belong to their message independently of the editor's empty paragraph.
+      retained.push({
+        ...part,
+        start: 0,
+        blocks: { type: "doc", content: [] },
+      });
+    }
+  }
+  return retained.length ? retained : undefined;
 }
 
 export function trackRecoveredPrompt(
@@ -2560,16 +2591,18 @@ function restoredPromptParts(
     ? (before.content.content?.length ?? 0)
     : 0;
   const blocks = restored.content.content ?? [];
-  const count = blocks.length - suffixBlocks;
+  const added = {
+    type: "doc",
+    content: blocks.slice(0, blocks.length - suffixBlocks),
+  };
 
   const part = {
     messageId,
     actionId,
     start: 0,
-    blocks: stripBase64ImageNodes({
-      type: "doc",
-      content: blocks.slice(0, count),
-    }),
+    blocks: contentIsSubmittable(added)
+      ? stripBase64ImageNodes(added)
+      : { type: "doc", content: [] },
     annotationIds: restored.browserAnnotations
       .filter(
         (record) =>
@@ -2608,28 +2641,37 @@ export function removeConfirmedDraftPrompts(
       const keep: RecoveredPrompt[] = [];
       const drafts = useComposerDraftStore.getState();
       let removed = 0;
+      let removedCard = false;
       for (const part of parts) {
-        if (!stillInDraft(part, draft.content)) continue;
-        const start = part.start - removed;
+        const start = Math.max(0, part.start - removed);
         if (!matches(part)) {
           keep.push({ ...part, start });
           continue;
         }
-        const count = part.blocks.content?.length ?? 0;
-        blocks.splice(start, count);
-        removed += count;
-        for (const id of part.annotationIds)
+        if (stillInDraft(part, draft.content)) {
+          const count = part.blocks.content?.length ?? 0;
+          blocks.splice(start, count);
+          removed += count;
+        }
+        for (const id of part.annotationIds) {
+          if (
+            !draft.browserAnnotations.some((card) => card.annotationId === id)
+          )
+            continue;
           drafts.removeBrowserAnnotation(address, id);
+          removedCard = true;
+        }
       }
-      if (removed === 0) return false;
-      drafts.replaceDraft(
-        address,
-        blocks.length
-          ? { ...draft.content, content: blocks }
-          : EMPTY_COMPOSER_CONTENT,
-        null,
-      );
-      if (keep.length) setRecoveredPrompts(address, keep);
+      if (removed === 0 && !removedCard) return false;
+      if (removed > 0)
+        drafts.replaceDraft(
+          address,
+          blocks.length
+            ? { ...draft.content, content: blocks }
+            : EMPTY_COMPOSER_CONTENT,
+          null,
+        );
+      setRecoveredPrompts(address, keep);
       return true;
     },
     null,
@@ -2931,11 +2973,11 @@ function touchLocalComposerDraft(
             ...started,
             [TYPED_ON]:
               draftHome.kind === "desktop" ? current.content : undefined,
-            recoveredPrompts: patch.bumpResetEpoch
-              ? retainedRecoveredPrompts(current, patch.content)
-              : current.recoveredPrompts?.filter((part) =>
-                  stillInDraft(part, patch.content),
-                ),
+            recoveredPrompts: retainedRecoveredPrompts(
+              current,
+              patch.content,
+              patch.bumpResetEpoch,
+            ),
             content: patch.content,
             selection: patch.selection,
             draftId,
