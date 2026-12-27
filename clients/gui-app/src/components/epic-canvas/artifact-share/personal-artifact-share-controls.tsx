@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import type { ArtifactShareChange } from "@/hooks/epic/use-epic-update-artifact-share-mutation";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { inviteKey, type QueuedInvite } from "@/lib/epic-invites";
@@ -25,6 +26,7 @@ const emailInviteKey = (email: string): string =>
 /** The task owner's controls: a public link, and people invited by email. */
 export function PersonalArtifactShareControls(props: {
   readonly epicId: string;
+  readonly artifactId: string;
   readonly share: PersonalArtifactShare;
   /** Whether `share` may no longer be how the artifact is shared. */
   readonly locked: boolean;
@@ -35,7 +37,8 @@ export function PersonalArtifactShareControls(props: {
     change: ArtifactShareChange,
   ) => Promise<UpdateArtifactShareResponse | null>;
 }) {
-  const { epicId, share, pending, onChange } = props;
+  const { epicId, artifactId, share, pending, onChange } = props;
+  const target = useArtifactCommentTarget(artifactId, "file");
   // A moving task's sharing is read-only until the move ends.
   const moving = useTaskMoveFreeze(epicId) !== null;
   const locked = moving || props.locked;
@@ -121,6 +124,18 @@ export function PersonalArtifactShareControls(props: {
           </>
         )}
       </section>
+      {/* Nobody can comment on a file such as a spreadsheet, whatever is set. */}
+      {target?.takesReaderComments === true ? (
+        <ShareSwitch
+          label="Comments"
+          hint="Anyone signed in who opens the link can comment. Their comments reach this task's agents."
+          checked={share.commentingEnabled}
+          locked={locked}
+          pending={typeof pending?.commentingEnabled === "boolean"}
+          pendingTestId="artifact-share-comments-pending"
+          onChange={(commentingEnabled) => void onChange({ commentingEnabled })}
+        />
+      ) : null}
     </>
   );
 }
@@ -142,40 +157,24 @@ function PublicLinkControls(props: {
   readonly onChange: (change: "on" | "off" | "rotate") => void;
 }) {
   const { url, locked, pending, onChange } = props;
-  const switchId = useId();
-  const hintId = useId();
   const [confirmReplace, setConfirmReplace] = useState(false);
   // What the person was asked about is no longer known to be the live link.
   if (confirmReplace && locked) setConfirmReplace(false);
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <Label htmlFor={switchId}>Public link</Label>
-          <p id={hintId} className="text-ui-xs text-muted-foreground">
-            {url === null
-              ? "Anyone with the link can read it without signing in."
-              : "Anyone with the link can read it without signing in. Turning this off stops the link for good."}
-          </p>
-        </div>
-        <span className="flex shrink-0 items-center gap-2">
-          {pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId="artifact-share-link-pending"
-              variant={undefined}
-              tone="muted"
-            />
-          ) : null}
-          <Switch
-            id={switchId}
-            aria-describedby={hintId}
-            checked={url !== null}
-            disabled={locked}
-            onCheckedChange={(on) => onChange(on ? "on" : "off")}
-          />
-        </span>
-      </div>
+      <ShareSwitch
+        label="Public link"
+        hint={
+          url === null
+            ? "Anyone with the link can read it without signing in."
+            : "Anyone with the link can read it without signing in. Turning this off stops the link for good."
+        }
+        checked={url !== null}
+        locked={locked}
+        pending={pending}
+        pendingTestId="artifact-share-link-pending"
+        onChange={(on) => onChange(on ? "on" : "off")}
+      />
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <CopyShareLinkButton
@@ -210,6 +209,46 @@ function PublicLinkControls(props: {
         }}
       />
     </section>
+  );
+}
+
+function ShareSwitch(props: {
+  readonly label: string;
+  readonly hint: string;
+  readonly checked: boolean;
+  readonly locked: boolean;
+  readonly pending: boolean;
+  readonly pendingTestId: string;
+  readonly onChange: (on: boolean) => void;
+}) {
+  const switchId = useId();
+  const hintId = useId();
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 flex-col gap-1">
+        <Label htmlFor={switchId}>{props.label}</Label>
+        <p id={hintId} className="text-ui-xs text-muted-foreground">
+          {props.hint}
+        </p>
+      </div>
+      <span className="flex shrink-0 items-center gap-2">
+        {props.pending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={props.pendingTestId}
+            variant={undefined}
+            tone="muted"
+          />
+        ) : null}
+        <Switch
+          id={switchId}
+          aria-describedby={hintId}
+          checked={props.checked}
+          disabled={props.locked}
+          onCheckedChange={props.onChange}
+        />
+      </span>
+    </div>
   );
 }
 

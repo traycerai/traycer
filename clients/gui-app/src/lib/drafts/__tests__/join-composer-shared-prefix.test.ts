@@ -244,7 +244,7 @@ describe("joinComposerEdits shared insertion prefixes", () => {
   );
 
   it.each(separateCases)(
-    "keeps both insertions for $name in either order",
+    "separates touching words and keeps both insertions for $name in either order",
     ({ base, first, second }) => {
       const before = doc(base);
       const one = doc(first);
@@ -253,6 +253,18 @@ describe("joinComposerEdits shared insertion prefixes", () => {
         first.length + second.length - base.length + Number(base.endsWith(" "));
       const localFirst = joinedText(before, one, two);
       const savedFirst = joinedText(before, two, one);
+      if (base === "") {
+        const separate = (left: string, right: string) =>
+          /[\p{L}\p{M}\p{N}\p{Pc}]$/u.test(left) &&
+          /^[\p{L}\p{M}\p{N}\p{Pc}]/u.test(right);
+        expect(localFirst).toBe(
+          second + (separate(second, first) ? " " : "") + first,
+        );
+        expect(savedFirst).toBe(
+          first + (separate(first, second) ? " " : "") + second,
+        );
+        return;
+      }
       expect(localFirst).toHaveLength(expectedLength);
       expect(savedFirst).toHaveLength(expectedLength);
       expect([...localFirst].sort()).toEqual([...savedFirst].sort());

@@ -40,6 +40,8 @@ interface BotRowProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
   readonly settingsOpenFor: () => string | null;
   readonly clickedControls: () => ReadonlyArray<string>;
+  readonly releaseChannelRefresh: () => void;
+  readonly channelRefreshFetching: () => number;
   readonly reset: () => void;
   readonly retitleSurfaceBot: (title: string) => void;
 }

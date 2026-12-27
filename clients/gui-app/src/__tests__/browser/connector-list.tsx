@@ -26,6 +26,7 @@ import type { TeamsConnection } from "@traycer/protocol/environment/connector-te
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
@@ -41,7 +42,11 @@ import {
   type AttemptAnswer,
 } from "./connector-list-world";
 import { ConnectorListDiscord } from "./connector-list-discord";
-import { ConnectorPageHarness } from "./connector-page-harness";
+import {
+  ConnectorPageHarness,
+  ConnectorSettingsSearchFixture,
+  ConnectorSettingsDialogFixture,
+} from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { JiraAppWorld } from "./jira-app-world";
@@ -89,6 +94,7 @@ interface ConnectorListProbe {
   readonly rereadPage: () => Promise<void>;
   readonly hold: (request: string) => void;
   readonly release: () => void;
+  readonly heldCount: () => number;
 }
 
 declare global {
@@ -741,6 +747,7 @@ window.__connectorList = {
   rereadPage: () => queryClient.invalidateQueries(),
   hold: (request) => world.hold(request),
   release: () => world.release(),
+  heldCount: () => world.heldCount(),
 };
 
 const card = query.get("card");
@@ -791,6 +798,29 @@ function shownPage(): ReactNode {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
+
+const settingsDialog = window.location.pathname.endsWith(
+  "/connector-settings-dialog.html",
+);
+const settingsSearch = window.location.pathname.endsWith(
+  "/connector-settings-search.html",
+);
+if (settingsSearch && query.has("holdMcpServers"))
+  world.hold("GET mcp-servers");
+if (settingsSearch && query.has("localPick"))
+  useSettingsEnvironmentPickStore.getState().setPick({
+    kind: "local",
+    hostId: HOST_ID,
+    hostName: "Sam's Mac",
+  });
+else if (settingsDialog || settingsSearch)
+  useSettingsEnvironmentPickStore
+    .getState()
+    .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+let settingsPage: ReactNode;
+if (settingsSearch) settingsPage = <ConnectorSettingsSearchFixture />;
+else if (settingsDialog) settingsPage = <ConnectorSettingsDialogFixture />;
+else settingsPage = shownPage();
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
@@ -799,6 +829,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
-    page={shownPage()}
+    page={settingsPage}
   />,
 );

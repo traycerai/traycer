@@ -35,7 +35,7 @@ import {
 } from "@/stores/settings/connectors-page-store";
 import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
 import { BotCountButton, ConnectorBotList } from "./connector-bots";
-import { newBotMessage } from "./connector-list-model";
+import { newBotMessage } from "@/lib/new-bot-message";
 import {
   ConnectorLine,
   ConnectorRowHead,
@@ -257,7 +257,7 @@ function TelegramBotPicker(
           : (opener) =>
               newBot.open({
                 environmentId,
-                message: newBotMessage(TELEGRAM),
+                message: newBotMessage(TELEGRAM, null),
                 opener,
               })
       }

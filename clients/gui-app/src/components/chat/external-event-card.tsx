@@ -15,7 +15,6 @@ import {
   type ExternalEvent,
   type ExternalEventLines,
 } from "@/components/chat/external-sender-label";
-import { ExternalEventTriggers } from "@/components/chat/external-event-triggers";
 import { pastEventLines } from "@/components/chat/segments/past-events";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import type { CourierIncidents } from "@/components/courier/courier-incidents";
@@ -52,11 +51,7 @@ export function ExternalEventCard(props: {
       findCountsFacts
       url={event.url}
       time={eventFactsHoldTime(sender) ? null : sentAt}
-    >
-      {sender.provider === "pagerduty" ? null : (
-        <ExternalEventTriggers triggers={event.triggers} />
-      )}
-    </EventCard>
+    />
   );
 }
 
@@ -64,7 +59,7 @@ export function ExternalEventCard(props: {
  * Something in a service as its card: the service's mark, what it is, and the
  * way to it. `time` is drawn beside the facts, or `null` where they hold it.
  */
-export function EventCard(props: {
+function EventCard(props: {
   readonly messageId: string;
   readonly label: string;
   readonly provider: string;
@@ -72,7 +67,6 @@ export function EventCard(props: {
   readonly findCountsFacts: boolean;
   readonly url: string | null;
   readonly time: number | null;
-  readonly children: ReactNode;
 }): ReactNode {
   const { messageId, provider, time } = props;
   // A bot's conversation draws the time in a bubble's corner instead.
@@ -120,14 +114,13 @@ export function EventCard(props: {
             size="sm"
             variant="outline"
             className="ml-auto @max-md:min-h-11"
-            onClick={(press) => void openLink(url, "markdown", press)}
+            onClick={(press) => void openLink(url, "service", press)}
           >
             Open in {service}
             <ArrowUpRight aria-hidden />
           </Button>
         )}
       </div>
-      {props.children}
     </EventCardFrame>
   );
 }
@@ -150,9 +143,7 @@ export function TriedEventCard(props: {
       findCountsFacts={false}
       url={tried.url}
       time={null}
-    >
-      {null}
-    </EventCard>
+    />
   );
 }
 
@@ -222,7 +213,7 @@ export function EventRow(props: {
           size="icon-sm-touch"
           variant="ghost"
           aria-label={`Open ${title} in ${service}`}
-          onClick={(press) => void openLink(url, "markdown", press)}
+          onClick={(press) => void openLink(url, "service", press)}
         >
           <ArrowUpRight aria-hidden />
         </Button>
@@ -251,7 +242,7 @@ export function EventCardFrame(props: {
         faded={false}
         waiting={null}
       >
-        <div className="flex min-w-0 flex-col gap-3">{props.children}</div>
+        {props.children}
       </CourierStampedBubble>
     </div>
   );

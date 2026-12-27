@@ -1,3 +1,4 @@
+import { proposalFindText } from "@/components/chat/segments/proposal-card-text";
 import type { buildChatFindRows } from "@/components/chat/chat-find";
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
@@ -29,5 +30,5 @@ export const PLAIN_FIND_RENDERING: Parameters<typeof buildChatFindRows>[3] = {
     threadsFrom: () => [],
     idsNamed: () => [],
   },
-  webhookWords: () => null,
+  proposalText: (segment, bot) => proposalFindText(segment, bot, () => null),
 };

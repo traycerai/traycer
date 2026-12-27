@@ -148,6 +148,12 @@ export interface EpicControlReplicaSources {
    */
   readonly onAuthError: (() => void) | null;
   readonly isDisposed: () => boolean;
+  /**
+   * Whether this connection's status snapshot is under the epoch the host last
+   * named. Unlike the write gate's freshness it outlives a change of access,
+   * after which the host owes no new snapshot.
+   */
+  readonly holdsStatusSnapshot: () => boolean;
 }
 
 export interface EpicControlReplica extends Replica<
@@ -446,7 +452,8 @@ export function createEpicControlReplica(
       refusedChanges,
       conversionLoss,
       lesson,
-      hasCurrentStatusSnapshot: hasFreshRootSnapshotForOpenCycle,
+      hasCurrentStatusSnapshot:
+        hasFreshCloudSyncStatus && sources.holdsStatusSnapshot(),
       durabilityLegsNegotiated,
       durabilityStatusNegotiated,
       retainedDurabilityStatus,

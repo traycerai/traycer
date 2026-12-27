@@ -395,7 +395,9 @@ describe("Overview ▸ Installation ▸ OS service ▸ Re-register during a fore
     fireEvent.click(button);
 
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
-    expect(dialog.textContent).toContain("Re-register this host's OS service?");
+    expect(dialog.textContent).toContain(
+      "Re-register this host's background service?",
+    );
 
     act(() => {
       lifecycle.pushChange(lifecycleView("foreground"));

@@ -72,10 +72,15 @@ async function openFixture(page: Page, theme: Theme): Promise<void> {
 }
 
 async function showScene(page: Page, scene: ProposalScene): Promise<void> {
+  // Each scene remounts the card. The outgoing card can already have the
+  // expected buttons while React is still committing the next scene.
+  const previous = await cardContainer(page).elementHandle();
   await page.evaluate(
     (target) => window.__connectorProposalCard?.show(target),
     scene,
   );
+  await page.waitForFunction((card) => !card.isConnected, previous);
+  await previous.dispose();
 }
 
 function cardContainer(page: Page): Locator {
@@ -282,7 +287,12 @@ for (const theme of THEMES) {
         });
         await expect(connect).toBeEnabled();
         await connect.click();
-        await expect(frame.getByText("Waiting for Sentry")).toBeVisible();
+        await expect(
+          frame.getByText("Finish connecting in your browser"),
+        ).toBeVisible();
+        await expect(
+          frame.getByRole("button", { name: "Open the page again" }),
+        ).toBeVisible();
         await expectCardLayout(page, viewport.width, "chat-waiting");
         await saveShot(page, "chat-waiting", viewport.width, theme);
 
@@ -354,7 +364,7 @@ for (const theme of THEMES) {
 
           await otherConnect.click();
           await expect(
-            frame.getByText(`Waiting for ${other.name}`),
+            frame.getByText("Finish connecting in your browser"),
           ).toBeVisible();
           await expectCardLayout(page, viewport.width, other.waiting);
           await saveShot(page, other.waiting, viewport.width, theme);

@@ -29,6 +29,7 @@ export interface ComputerDrafts {
   readonly storeId: string | null;
   /** What the answer to a save waits for once the draft is stored. */
   answers: Promise<void>;
+  onStored?: () => void;
   /** How long a window waits with a save. */
   readonly timing: { readonly debounceMs: number; readonly maxWaitMs: number };
 }
@@ -167,6 +168,7 @@ export function mirrorComputer(
       const revision = (rows.get(write.draftId)?.revision ?? 0) + 1;
       const draft = stored(computer, write, revision);
       rows.set(draft.draftId, draft);
+      computer.onStored?.();
       return { draft };
     },
   );
@@ -181,6 +183,7 @@ export function mirrorComputer(
       computer.upserts.push(write);
       const draft = stored(computer, write, revision + 1);
       rows.set(draft.draftId, draft);
+      computer.onStored?.();
       await computer.answers;
       return { draft };
     },
@@ -207,9 +210,10 @@ export function mirrorComputer(
     }),
   );
   const listed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => listed.resolve());
   const session = mirror.acquireDraftMirrorSession({
     hostId,
-    streamClient: drivenDraftStreamClient(() => listed.resolve()).client,
+    streamClient: stream.client,
     client: host.createRequester(entry),
     timing: computer.timing,
   });
@@ -224,5 +228,10 @@ export function mirrorComputer(
     close();
   };
   onTestFinished(release);
-  return { session, listed: listed.promise, release };
+  return {
+    session,
+    listed: listed.promise,
+    release,
+    emitFrame: stream.emitFrame,
+  };
 }
