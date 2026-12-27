@@ -222,6 +222,7 @@ function botMenuIds(epicId: string): ReadonlyArray<string> {
           ),
           offersThread: false,
           openSkills: () => undefined,
+          openChangeList: () => undefined,
           opener: () => null,
           holdAnchor: null,
           privacy: null,
@@ -283,4 +284,16 @@ describe("the assistant task keeps its one bot", () => {
       expect(await offered(assistantTaskIdFor(USER_ID))).toBe(false);
     },
   );
+
+  it("offers Change to… only for another bot in its menu", () => {
+    const ordinary = botMenuIds("epic-1");
+    expect(ordinary.indexOf("change-to")).toBeGreaterThan(
+      ordinary.indexOf("notifications"),
+    );
+    expect(ordinary.indexOf("change-to")).toBeLessThan(
+      ordinary.indexOf("archive-bot"),
+    );
+
+    expect(botMenuIds(assistantTaskIdFor(USER_ID))).not.toContain("change-to");
+  });
 });

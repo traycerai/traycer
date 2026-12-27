@@ -241,7 +241,7 @@ describe("taskSearchResults", () => {
     if (threadSubject.kind !== "thread")
       throw new Error("expected thread subject");
     expect(threadSubject.chat.id).toBe("thread");
-    expect(threadSubject.bot.id).toBe("bot");
+    expect(threadSubject.bot?.id).toBe("bot");
 
     expect(search("runner", titlesOnly(false))).toEqual({
       inBots: [],
@@ -250,6 +250,23 @@ describe("taskSearchResults", () => {
     expect(
       search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
     ).toEqual(["fresh"]);
+  });
+
+  it("finds a thread under a worker without assigning it a bot", () => {
+    const search = setup(
+      [
+        bot("origin", {}),
+        chat("worker", { chatKind: "agent", parentId: "origin" }),
+        thread("worker-thread", "worker", { title: "Worker notes" }),
+      ],
+      [],
+      null,
+    );
+
+    const subject = search("worker notes", titlesOnly(false)).inBots[0].subject;
+    expect(subject.kind).toBe("thread");
+    if (subject.kind !== "thread") throw new Error("expected thread subject");
+    expect(subject.bot).toBeNull();
   });
 
   it("finds a nested chat whose kind nobody stated, which has no row to open it from", () => {
@@ -422,7 +439,7 @@ describe("taskSearchResults", () => {
     if (emptyThreadMessage.subject.kind !== "thread") {
       throw new Error("expected the empty-title thread message hit");
     }
-    expect(emptyThreadMessage.subject.bot.id).toBe("bot");
+    expect(emptyThreadMessage.subject.bot?.id).toBe("bot");
     expect(emptyThreadMessage.message?.match.chatId).toBe("empty");
 
     expect(search("archived", titlesOnly(false)).inBots).toEqual([]);
