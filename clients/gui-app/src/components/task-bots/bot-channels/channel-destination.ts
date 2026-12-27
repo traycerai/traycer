@@ -18,6 +18,7 @@ import type { BotMentionsForm } from "./use-bot-mentions";
 import type { DiscordRows } from "./discord/use-discord-rows";
 import type { GithubInChannels } from "./github/use-github-channel";
 import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
+import type { TeamsAppReach } from "./use-teams-row";
 import type { TelegramChannel } from "./telegram-channel";
 
 interface Destination {
@@ -31,6 +32,7 @@ export const ChannelDestination = createContext<Destination | undefined>(
 interface Reads {
   readonly form: BotChannelsForm;
   readonly mentions: BotMentionsForm;
+  readonly reach: TeamsAppReach;
   readonly discord: DiscordRows;
   readonly github: GithubInChannels;
   readonly gitlab: GitlabChannel;
@@ -45,7 +47,7 @@ function readStatus(reading: boolean, failed: boolean) {
 /** Only wait for the requested service. A missing row is final once its read settles. */
 function serviceRead(
   provider: ChannelOpening["provider"],
-  { form, mentions, discord, github, gitlab }: Reads,
+  { form, mentions, discord, github, gitlab, reach }: Reads,
   telegram: TelegramChannel,
 ) {
   const { slackApp, teamsApp, jiraApp } = form;
@@ -62,7 +64,10 @@ function serviceRead(
     case "telegram":
       return telegram.removalRead;
     case "teams":
-      return readStatus(teamsApp.query.isFetching, teamsApp.query.isError);
+      return readStatus(
+        teamsApp.query.isFetching || reach.reading,
+        teamsApp.query.isError,
+      );
     case "jira":
       return readStatus(jiraApp.query.isFetching, jiraApp.query.isError);
     case "slack":

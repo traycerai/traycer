@@ -99,7 +99,12 @@ import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
-import { teamsRowShown, useTeamsAppReach, useTeamsRow } from "./use-teams-row";
+import {
+  teamsRowShown,
+  useTeamsAppReach,
+  useTeamsRow,
+  type TeamsAppReach,
+} from "./use-teams-row";
 import {
   settleBotTeamsList,
   useBotSettingsDialogStore,
@@ -678,7 +683,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
         then();
       }),
   });
-  const opening = useChannelOpening(props, telegram);
+  const reach = useTeamsAppReach(form.teamsApp);
+  const opening = useChannelOpening({ ...props, reach }, telegram);
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
   const chats = channels.isSuccess
@@ -714,6 +720,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       <ChannelList
         {...props}
         telegram={telegram}
+        reach={reach}
         mentionsUnread={mentionsUnread}
         channels={chats ?? []}
         chatsRead={chats !== null}
@@ -909,6 +916,7 @@ function useChatListening(args: {
 }
 
 type ChannelListProps = ChannelSectionProps & {
+  readonly reach: TeamsAppReach;
   readonly telegram: TelegramChannel;
   /** The mentions read failed, and may answer when it is tried again. */
   readonly mentionsUnread: boolean;
@@ -980,7 +988,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
-  const reach = useTeamsAppReach(form.teamsApp);
+  const { reach } = props;
   const chatListening = useChatListening({
     makerMissing: reach.makerMissing,
     form,

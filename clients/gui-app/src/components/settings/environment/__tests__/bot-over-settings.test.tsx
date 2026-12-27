@@ -54,6 +54,10 @@ import {
   placeRow,
   placesPage,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  ADDED,
+  linearServer,
+} from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   openBotOverSettings,
@@ -82,7 +86,7 @@ setupDialogChannelsHooks();
 setupHeldTask();
 
 interface Page {
-  readonly service?: "telegram";
+  readonly service?: "telegram" | "linear";
   /** The Settings page with the connector's row is on screen. */
   readonly shown: boolean;
   /** The bots the connector's row lists. */
@@ -285,6 +289,39 @@ describe("a bot opened over Settings", () => {
       expect(targetOpen()).toBe(false);
       expect(editBot().getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it.each(["menuitem", "button"] as const)(
+    "keeps focus on the Linear Remove %s after opening Channels from Connectors",
+    async (role) => {
+      if (role === "button") {
+        vi.stubGlobal("innerWidth", 390);
+        onTestFinished(() => {
+          vi.unstubAllGlobals();
+        });
+      }
+      const user = userEvent.setup();
+      const server = linearServer(ADDED);
+      server.state.places = placesPage({ paused: null });
+      const page = renderPage(server, true);
+      page.change({ service: "linear" });
+      await user.click(
+        await screen.findByRole("button", { name: "More for Triage Bot" }),
+      );
+      await user.click(
+        await screen.findByRole(role, { name: "Remove from Linear" }),
+      );
+      readList(true);
+      const remove = await screen.findByRole(role, {
+        name: "Remove from Linear",
+      });
+      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+      expect(document.activeElement).toBe(remove);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(remove.isConnected).toBe(false));
+      expect(targetOpen()).toBe(true);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
     },
   );
 

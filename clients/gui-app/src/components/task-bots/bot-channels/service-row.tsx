@@ -444,7 +444,10 @@ export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
   );
 }
 
-function useActionButton({ setButton, ...props }: ServiceRowActionsProps) {
+function useActionButton<T extends HTMLElement>({
+  setButton,
+  ...props
+}: ServiceRowActionsProps) {
   const opener = useRef<HTMLButtonElement>(null);
   const button = useCallback(
     (node: HTMLButtonElement | null) => {
@@ -454,12 +457,12 @@ function useActionButton({ setButton, ...props }: ServiceRowActionsProps) {
     [setButton],
   );
   const [mode, setMode] = useState<"manual" | "remove" | null>(null);
-  const remove = useCallback(
-    (element: HTMLElement | null) => {
-      if (mode === "remove") element?.focus();
-    },
-    [mode],
-  );
+  const remove = useRef<T>(null);
+  const focusRemove = (event: Event) => {
+    if (mode !== "remove" || !remove.current) return;
+    event.preventDefault();
+    remove.current.focus();
+  };
   const action = props.actions.find(
     (item) => item.asksRemoval || item.offersRemoval,
   );
@@ -473,11 +476,12 @@ function useActionButton({ setButton, ...props }: ServiceRowActionsProps) {
     action?.disabled ? undefined : offer,
   );
   const setOpen = (open: boolean) => setMode(open ? "manual" : null);
-  return { opener, button, open: mode !== null, setOpen, remove };
+  return { opener, button, open: mode !== null, setOpen, remove, focusRemove };
 }
 
 function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
-  const { opener, button, open, setOpen, remove } = useActionButton(props);
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLDivElement>(props);
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -494,6 +498,7 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
       <DropdownMenuContent
         align="end"
         className="w-auto"
+        onOpenAutoFocus={focusRemove}
         onCloseAutoFocus={leaveFocusInPanel}
       >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
@@ -517,7 +522,8 @@ function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
 }
 
 function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
-  const { opener, button, open, setOpen, remove } = useActionButton(props);
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLButtonElement>(props);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
@@ -542,6 +548,7 @@ function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
               handle={props.handle}
             />
           }
+          onOpenAutoFocus={focusRemove}
           onClose={() => setOpen(false)}
         >
           <div className="-mx-4 flex flex-col">

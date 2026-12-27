@@ -592,6 +592,8 @@ describe("adding a bot with less access", () => {
   it("opens the Teams question from Connectors", async () => {
     await removeFromConnectors("teams", null);
     const gate = Promise.withResolvers<void>();
+    const connection = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.connectionRead = connection.promise;
     const server = teamsServer(CONNECTED, { teamsAppGetGate: gate.promise });
     const { queryClient } = open(server);
     await waitFor(() => expect(opsOf(server, "teams-app.get")).toHaveLength(1));
@@ -601,7 +603,22 @@ describe("adding a bot with less access", () => {
       gate.resolve();
       return gate.promise;
     });
-    await screen.findByRole("dialog", { name: /^Remove @.* from Teams/u });
+    await waitForTeams(() =>
+      expect(
+        cloud.sent.some(({ url }) => url.endsWith("/teams/connection")),
+      ).toBe(true),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      connection.resolve(answered({ teams: { state: "unavailable" } }));
+      await connection.promise;
+    });
+    const question = await screen.findByRole("dialog", {
+      name: /^Remove @.* from Teams/u,
+    });
+    expect(question.textContent).toContain(
+      "It stops answering in Engineering and Marketing. Its app stays there until an admin deletes it.",
+    );
     expect(opsOf(server, "teams-app.disconnect")).toEqual([]);
   });
 
