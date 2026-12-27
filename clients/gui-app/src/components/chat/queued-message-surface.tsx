@@ -827,6 +827,13 @@ function QueuedMessageRowContent(props: {
         </QueuedMessageFloatingChrome>
         <QueuedMessageRowText item={item} agentFold={props.agentFold} />
       </div>
+      {isOptimisticQueuedItem(item) ? (
+        <span role="status" className="text-xs text-muted-foreground">
+          {props.localMark === "unconfirmed"
+            ? "Couldn't check whether this was sent."
+            : "Sending"}
+        </span>
+      ) : null}
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}

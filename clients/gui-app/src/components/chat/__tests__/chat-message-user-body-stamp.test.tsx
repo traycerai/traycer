@@ -386,7 +386,9 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
       render(row(message, actions, {}));
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      expect(visibleStatusTexts()).toEqual([]);
+      expect(visibleStatusTexts()).toEqual(
+        name === "sending" ? ["Sending"] : [],
+      );
       const bubble = screen.getByText(TEXT).closest(".rounded-4xl");
       if (name === "waiting") {
         expect(stamp.querySelector("time")).toBeNull();
@@ -459,13 +461,15 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
     const rowRegion = (): Element | null =>
       view.container.querySelector('.group\\/message > [role="status"]');
     const region = rowRegion();
-    expect(region?.classList.contains("sr-only")).toBe(true);
+    expect(region?.classList.contains("sr-only")).toBe(false);
 
     for (const state of [STATES[0], STATES[1], STATES[2], STATES[3]]) {
       view.rerender(row(state.message, state.actions, {}));
       expect(rowRegion()).toBe(region);
       expect(region?.textContent).toBe(state.announced);
-      expect(visibleStatusTexts()).toEqual([]);
+      expect(visibleStatusTexts()).toEqual(
+        state.name === "sending" ? ["Sending"] : [],
+      );
     }
   });
 
@@ -500,7 +504,9 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
       const view = render(row(message, actions, { hidden: true }));
 
       expect(view.container.querySelector("time")).toBeNull();
-      expect(visibleStatusTexts()).toEqual([]);
+      expect(visibleStatusTexts()).toEqual(
+        name === "sending" ? ["Sending"] : [],
+      );
       expect(sendingBar() !== null).toBe(onItsWay);
       if (name === "waiting") {
         const waiting = screen.getByTestId("courier-waiting");

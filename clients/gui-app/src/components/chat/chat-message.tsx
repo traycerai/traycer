@@ -14,8 +14,12 @@ import { AssistantMessageBody } from "./chat-message-assistant-body";
 import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
-import { UserMessageBody } from "./chat-message-user-body";
-import { useHeldSend, useUnsentSend } from "./waiting-send-context";
+import { UnsentSendActions, UserMessageBody } from "./chat-message-user-body";
+import {
+  type LocalSend,
+  useHeldSend,
+  useUnsentSend,
+} from "./waiting-send-context";
 import {
   userRowStatusLabel,
   useStatusWaitingFor,
@@ -267,8 +271,12 @@ function renderAssistantMessage(props: ChatMessageProps): ReactElement {
   );
 }
 
-function senderStatusLabel(sender: string, status: string | null): string {
-  return status === null ? sender : `${sender} - ${status}`;
+function senderStatusLabel(
+  sender: string,
+  status: string | null,
+  belowBubble: boolean,
+): string {
+  return status === null || belowBubble ? sender : `${sender} - ${status}`;
 }
 
 function ChatMessageImpl(props: ChatMessageProps) {
@@ -295,17 +303,15 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const status = rowStatusLabel(
+  const { status, belowBubble } = rowStatusLabel(
+    courierSkin,
     held !== undefined,
-    unsent !== undefined,
+    unsent,
     userRowStatusLabel(message, userActions, waitingFor),
   );
-  const label = senderStatusLabel(senderLabel, status);
-  // A row the model does not have yet leads with its status instead of a
-  // time: stamping it would read as a send time it does not have. The other
-  // two labels ("Streaming", "Completed") are applied under a
-  // `role === "assistant"` guard, and an assistant row returns above without
-  // ever reaching this overline.
+  const label = senderStatusLabel(senderLabel, status, belowBubble);
+  // A row the model does not have yet has no send time to stamp, even
+  // when the status is drawn under the bubble instead of beside the sender.
   // The stamp draws its own " · " so the two hang off one predicate: a
   // persisted row can carry an instant a `Date` cannot represent, and the
   // Timestamps setting can hide it, and a lone separator after the label is
@@ -334,11 +340,16 @@ function ChatMessageImpl(props: ChatMessageProps) {
         {senderLine}
       </span>
     );
+  const alignment = otherPerson
+    ? "items-start"
+    : messageAlignmentClass(message);
   return (
     <div
       className={cn(
-        "group/message flex w-full flex-col gap-1.5",
-        otherPerson ? "items-start" : messageAlignmentClass(message),
+        "group/message flex w-full gap-1.5",
+        belowBubble
+          ? "flex-wrap items-center justify-end"
+          : ["flex-col", alignment],
       )}
     >
       {message.agentSenderInfo === null &&
@@ -347,26 +358,40 @@ function ChatMessageImpl(props: ChatMessageProps) {
         ? overline
         : null}
       <UserMessageBody message={message} actions={userActions} />
-      {/* Mounted for the row's life, so a change of status - "Sending" to
-          "Sent · waiting for" the bot, or to "Setting up" - is announced; the
-          visible status above is not a live region, as its stamp would
-          announce every tick. In a bot's conversation the bubble shows only
-          its time, a thin bar and the waiting bar: the full status is read
-          here. */}
-      <span className="sr-only" role="status">
-        {status ?? ""}
+      {/* Keep the same live region as the message moves from waiting to
+          sending. The sender line's clock would announce every tick. */}
+      <span
+        className={belowBubble ? "text-xs text-muted-foreground" : "sr-only"}
+        role="status"
+      >
+        {status}
       </span>
+      <UnsentSendActions unsent={unsent} />
     </div>
   );
 }
 
 function rowStatusLabel(
+  courierSkin: boolean,
   held: boolean,
-  unsent: boolean,
+  unsent: LocalSend | undefined,
   label: string | null,
-): string | null {
-  if (unsent) return "Not sent";
-  return held ? "Held" : label;
+): { status: string | null; belowBubble: boolean } {
+  if (unsent) {
+    if ("waiting" in unsent)
+      return { status: "Sends when reconnected", belowBubble: true };
+    if ("awaitingConfirmation" in unsent || unsent.deliveryUnknown)
+      return {
+        status: "Couldn't check whether this was sent.",
+        belowBubble: true,
+      };
+    return { status: "Not sent", belowBubble: false };
+  }
+  // In a bot conversation there is no sender line to carry the status.
+  return {
+    status: held ? "Held" : label,
+    belowBubble: courierSkin && !held && label === "Sending",
+  };
 }
 
 /**

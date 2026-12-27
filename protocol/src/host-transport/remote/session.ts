@@ -6239,6 +6239,7 @@ export class RemoteSession<
         ? prepared.onWireVersion
         : schemaVersionSchema.parse(prepared.onWireVersion);
     stream.updateSchemaVersion(onWireVersion);
+    stream.recordHostInstanceId(connection.hostInstanceId);
     stream.recordHandshakeMethodSupport(
       (method) =>
         checkStreamMethodCompatibility(

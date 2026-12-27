@@ -558,6 +558,12 @@ export class ChatStreamClient {
   private readonly epicId: string;
   private readonly chatId: string;
   private closed: boolean;
+  private openedHostInstanceId: string | null = null;
+
+  /** Keep the last open handshake through a masked disconnect until the next open. */
+  getHostInstanceId(): string | null {
+    return this.openedHostInstanceId;
+  }
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -624,7 +630,10 @@ export class ChatStreamClient {
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
-      if (status === "open") awaitingRecoveryOpen = false;
+      if (status === "open") {
+        awaitingRecoveryOpen = false;
+        this.openedHostInstanceId = this.session.getHostInstanceId?.() ?? null;
+      }
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
       // An unproved recovery must not replay on another generation. The
       // canvas will select and fence the next attempt when its carrier opens.

@@ -30,6 +30,7 @@ import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import {
   connectionChatAccessVerdict,
   createChatSessionStore,
+  unconfirmedSendActionIdsOf,
   POST_DISPATCH_NOTICE_SUPPRESSION_MS,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -300,6 +301,7 @@ function createHarness(): Harness {
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
+        getHostInstanceId: () => "host-process",
         heldRecordsLine: () => null,
         close: () => undefined,
       };
@@ -605,6 +607,19 @@ describe("a resent message refused for its missing image", () => {
     emitOwnerSnapshot(target.callbacks(), []);
   }
 
+  function retryLostImage(target: Harness, hash: string) {
+    const original = sendHashOnlyMessage(target, hash);
+    reconnect(target);
+    expect(target.sent).toHaveLength(2);
+    const retry = target.sent[1];
+    if (retry.kind !== "send") throw new Error("expected a retry");
+    expect(retry).toMatchObject({
+      messageId: original.messageId,
+      clientActionId: original.clientActionId,
+    });
+    return retry;
+  }
+
   /** Loses a send, then has its resend refused, and waits for its image retry. */
   async function retriedResend(): Promise<{
     readonly target: Harness;
@@ -615,8 +630,7 @@ describe("a resent message refused for its missing image", () => {
     const target = createHarness();
     harness = target;
     emitOwnerSnapshot(target.callbacks(), []);
-    const { clientActionId, messageId } = sendHashOnlyMessage(target, hash);
-    reconnect(target);
+    const { clientActionId, messageId } = retryLostImage(target, hash);
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
     await vi.waitFor(() => expect(target.sent).toHaveLength(3));
     const retry = target.sent[2];
@@ -630,6 +644,40 @@ describe("a resent message refused for its missing image", () => {
     expect(state.failedSendRestoration).toBeNull();
     expect(state.errorNotices).toEqual([]);
   }
+
+  it("keeps the original 30-second deadline when the replay must inline image bytes", async () => {
+    const hash = await seedConfirmedImage();
+    const target = createHarness();
+    harness = target;
+    emitOwnerSnapshot(target.callbacks(), []);
+    vi.useFakeTimers();
+    try {
+      const pressedAt = Date.now();
+      const original = sendHashOnlyMessage(target, hash);
+      vi.advanceTimersByTime(20_000);
+      reconnect(target);
+      expect(target.sent[1]).toEqual(target.sent[0]);
+      vi.advanceTimersByTime(5_000);
+      rejectMissingAttachmentBytes(
+        target,
+        original.clientActionId,
+        "not-on-host",
+      );
+      await vi.waitFor(() => expect(target.sent).toHaveLength(3));
+      const inline = target.sent[2];
+      if (inline.kind !== "send") throw new Error("expected an inline retry");
+      expect(inline.messageId).toBe(original.messageId);
+      expect(inline.clientActionId).not.toBe(original.clientActionId);
+      const overdue = () =>
+        unconfirmedSendActionIdsOf(target.handle.store.getState());
+      vi.advanceTimersByTime(pressedAt + 29_999 - Date.now());
+      expect(overdue().size).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect([...overdue()]).toEqual([inline.clientActionId]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("stays in the chat as unsent, with its folders, when its image retry is refused too", async () => {
     useWorktreeIntentStagingStore
@@ -683,11 +731,14 @@ describe("a resent message refused for its missing image", () => {
     const target = createHarness();
     harness = target;
     emitOwnerSnapshot(target.callbacks(), []);
-    const { clientActionId, messageId } = sendHashOnlyMessage(target, hash);
-    reconnect(target);
+    const { clientActionId, messageId } = retryLostImage(target, hash);
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
+    const recoveries = () =>
+      Object.keys(target.handle.store.getState().hashOnlyRecoveries);
+    expect(recoveries()).toEqual([clientActionId]);
     target.callbacks().onConnectionStatus("reconnecting", null, null, null);
-    await vi.waitFor(() => expectUnsent(target, messageId));
+    await vi.waitFor(() => expect(recoveries()).toEqual([]));
+    expectUnsent(target, messageId);
     expect(target.sent).toHaveLength(2);
   });
 });
