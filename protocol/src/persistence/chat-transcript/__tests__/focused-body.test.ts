@@ -182,6 +182,31 @@ describe("focusedTurnBody", () => {
     },
   );
 
+  it("keeps the final browser reference and the preceding words on an outside turn", () => {
+    const browserSession = {
+      hostId: "studio",
+      sessionId: "trail",
+      tabId: "map",
+      profile: "primary",
+    };
+    const turn = assistantTurnWith(
+      [
+        text({ blockId: "words", text: "Answer" }),
+        text({ blockId: "card", text: "Browser · Primary", browserSession }),
+      ],
+      "t-outside",
+      {},
+    );
+    const body = bodyOf({
+      ...turnInputOf([turn], [], "t-outside", false),
+      outside: true,
+    });
+    expect(assistantBlocksOf(body)).toMatchObject([
+      { blockId: "words", text: "Answer" },
+      { blockId: "card", browserSession },
+    ]);
+  });
+
   it("keeps a browser alongside a reply without revealing private text", () => {
     const browserSession = {
       hostId: "studio",

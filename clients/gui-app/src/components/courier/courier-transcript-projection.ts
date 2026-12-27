@@ -1169,7 +1169,7 @@ function projectSegment(
 function triggerLinesUnderMessages(
   segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
-  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  const lastMessage = segments.findLastIndex(isReplyBubble);
   if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
     return segments;
   }
@@ -1181,7 +1181,7 @@ function triggerLinesUnderMessages(
       return;
     }
     placed.push(segment);
-    if (segment.kind === "text") {
+    if (isReplyBubble(segment)) {
       placed.push(...waiting);
       waiting = [];
     }
