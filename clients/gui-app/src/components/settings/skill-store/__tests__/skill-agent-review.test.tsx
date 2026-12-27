@@ -967,6 +967,29 @@ describe("Review with an agent and Merge with an agent", () => {
     expect(routerNavigation.navigate).not.toHaveBeenCalled();
   });
 
+  it("keeps Review all with an agent in its place where nothing matches, off and without a press", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: true,
+      ownSandbox: "none",
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    await openNeedsApproval();
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search changes" }),
+      "nothing of the kind",
+    );
+    await screen.findByText("Nothing matches.");
+    const review = screen.getByRole("button", { name: REVIEW_ALL_NAME });
+    expect(review.getAttribute("aria-disabled")).toBe("true");
+    await user.click(review);
+
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(routerNavigation.navigate).not.toHaveBeenCalled();
+  });
+
   it("hides Review with an agent and Merge with an agent on phone even when a personal computer is online", async () => {
     setMobileApp(true);
     seedMixedFleet({

@@ -1,6 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
 import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { armSkillReviewOpenIntent } from "@/stores/tabs/settings-open-intent-store";
+import {
+  ENVIRONMENT_ID,
   PICKER_NAME,
   SkillStoreShell,
   answered,
@@ -115,6 +123,17 @@ export async function reviewShowing(
   const review = await screen.findByRole("dialog", { name: skillId });
   await within(review).findByText(version);
   return review;
+}
+
+/** A chat's card asks for this change. */
+export function askFor(skillId: string, version: string): void {
+  act(() =>
+    armSkillReviewOpenIntent({
+      environmentId: ENVIRONMENT_ID,
+      skillId,
+      opens: { kind: "review", version },
+    }),
+  );
 }
 
 /** The skills on Needs approval's rows, in order, also while a review hides the page behind it. */

@@ -16,12 +16,14 @@ import {
   SERVES_EVERY_INSTALLED_MAJOR,
 } from "@traycer/protocol/framework/capability-manifest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { nativeSkillsListParams } from "@/lib/query-keys/providers-native-query-keys";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
@@ -62,7 +64,8 @@ import { createPageQueryClient } from "./page-query-client";
  * Query parameters: `kind=settings|history` (default settings),
  * `section=<SettingsSectionId>`, `theme=dark|light` (default dark), and
  * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
- * appears once the surface has mounted.
+ * appears once the surface has mounted. On the Skills section there is a second
+ * computer for Installed's picker, and this one has a provider with a few skills.
  */
 declare global {
   interface Window {
@@ -170,34 +173,53 @@ queryClient.setQueryData(
 );
 
 const cursor = providerState("cursor", ["global"]);
+const claude = providerState("claude-code", null);
+/** What a section reads; the other sections have no provider. */
+const SECTION_PROVIDERS = {
+  providers: [
+    {
+      ...cursor,
+      apiKey: { supported: true, configured: true, source: "stored" },
+      nativeCapabilities: {
+        ...cursor.nativeCapabilities,
+        supportedTabs: ["usage", "general", "env", "mcp", "plugins", "skills"],
+      },
+    },
+  ],
+  // One that lists the skills in folders, as Installed asks for them.
+  skills: [
+    {
+      ...claude,
+      nativeCapabilities: {
+        ...claude.nativeCapabilities,
+        skills: {
+          actionScopes: {
+            list: ["global"],
+            add: [],
+            create: [],
+            import: [],
+            remove: [],
+          },
+        },
+      },
+    },
+  ],
+};
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
   providers:
-    VARIANT.active.section === "providers"
-      ? [
-          {
-            ...cursor,
-            apiKey: { supported: true, configured: true, source: "stored" },
-            nativeCapabilities: {
-              ...cursor.nativeCapabilities,
-              supportedTabs: [
-                "usage",
-                "general",
-                "env",
-                "mcp",
-                "plugins",
-                "skills",
-              ],
-            },
-          },
-        ]
+    VARIANT.active.section === "providers" ||
+    VARIANT.active.section === "skills"
+      ? SECTION_PROVIDERS[VARIANT.active.section]
       : [],
   native: null,
 });
 
 // The fixture has no live handshake. Supply the computer's catalog so the
-// panel can read the same answer before the host reports ready.
+// Providers panel, Installed and Environments can read the same answer before
+// the host reports ready.
 if (
   VARIANT.active.section === "providers" ||
+  VARIANT.active.section === "skills" ||
   VARIANT.active.section === "environments"
 ) {
   recordNegotiatedHostManifest(
@@ -211,12 +233,43 @@ if (VARIANT.active.section === "environments") {
     FIXTURE_ENVIRONMENT_STATUS,
   );
 }
-if (VARIANT.active.section === "providers") {
+if (
+  VARIANT.active.section === "providers" ||
+  VARIANT.active.section === "skills"
+) {
   queryClient.setQueryData(
     hostQueryKeys.method(FIXTURE_LOCAL_HOST.hostId, "providers.list", {
       native: null,
     }),
     FIXTURE_PROVIDERS,
+  );
+}
+
+// Nobody is signed in to the computer, so Installed is given what its one
+// provider would read in its folders.
+if (VARIANT.active.section === "skills") {
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method(
+        FIXTURE_LOCAL_HOST.hostId,
+        "providers.list",
+        nativeSkillsListParams({
+          providerId: "claude-code",
+          scope: "global",
+          workspaceRoot: null,
+          account: null,
+        }),
+      ),
+      "global-skills",
+    ],
+    {
+      skills: ["changelog", "deploy", "release-notes"].map((name) => ({
+        name,
+        description: null,
+        path: `/Users/ada/.claude/skills/${name}`,
+        source: "provider",
+      })),
+    },
   );
 }
 
@@ -283,7 +336,15 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={() =>
+            Promise.resolve({
+              kind: "hosts",
+              entries:
+                VARIANT.active.section === "skills"
+                  ? [mockRemoteHostEntry]
+                  : [],
+            })
+          }
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domAnimation}>

@@ -87,17 +87,15 @@ export type SkillOperationOf<Kind extends SkillOperation["kind"]> = Extract<
   { readonly kind: Kind }
 >;
 
-/** A write's answer was lost, and the store does not show without doubt that it was made. `many`: of several at once. */
+/** A write's answer was lost, and the store does not show without doubt that it was made. `may`: what it may have done, as a sentence. */
 export class SkillWriteUnknownError extends Error {
-  constructor(many: boolean) {
-    super(
-      many
-        ? "Some of the changes may have been made."
-        : "The change may have been made.",
-    );
+  constructor(may: string) {
+    super(may);
     this.name = "SkillWriteUnknownError";
   }
 }
+
+export const MAY_BE_MADE = "The change may have been made.";
 
 /** The first line about a write that failed: `said`, unless nobody knows that it did. */
 export function failedLine(error: Error, said: string): string {
@@ -124,7 +122,7 @@ export async function answerOrSeen<T>(
       if (unread instanceof SupersededAuthEraError) throw unread;
       return null;
     });
-    if (made === null) throw new SkillWriteUnknownError(false);
+    if (made === null) throw new SkillWriteUnknownError(MAY_BE_MADE);
     return made;
   }
 }

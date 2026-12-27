@@ -132,7 +132,7 @@ const MAX_TEST_WORKERS = Math.min(
 // `sidebar-artwork` and `dock-modes` read the same kind of source and are
 // correct as they stand; their cases hold that once they run compiled.
 const REACT_COMPILER_REGRESSION_FILES =
-  /[/\\](?:composer-prompt-editor|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts)\.(?:ts|tsx)$/;
+  /[/\\](?:composer-prompt-editor|use-traycer-reference-open|use-comment-target-stands|use-epic-index-(?:question|selection-summary|subtree-descendants)|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts)\.(?:ts|tsx)$/;
 
 // The compiler runs after the JSX transform, and the suite's transform is the
 // development one: `jsxDEV(..., this)` passes `this`, the compiler bails on
@@ -175,7 +175,11 @@ export default defineConfig({
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
     vitestRunTemp(),
-    ...compiledAsShipped([REACT_COMPILER_REGRESSION_FILES]),
+    ...compiledAsShipped([
+      /[/\\]use-registered-host-environment-statuses\.ts$/,
+      REACT_COMPILER_REGRESSION_FILES,
+      /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list|sweep-host-list|use-requester-host-id)\.(?:ts|tsx)$/,
+    ]),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
     // from - every driver in `scripts/*-browser.mjs` spawns vite with

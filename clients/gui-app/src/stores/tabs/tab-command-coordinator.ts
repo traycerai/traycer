@@ -2,6 +2,7 @@ import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { closeNewConversationSandboxStage } from "@/lib/sandboxes/staged-sandbox-close";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { recoverPendingSandboxSendsAfterTaskLoss } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -985,6 +986,7 @@ export class TabCommandCoordinator {
   }
 
   createDraftForSplit(command: CreateDraftForSplitCommand): TabRef | null {
+    if (desktopSavedTabsPending()) return null;
     const ref: TabRef = { kind: "draft", id: allocateLandingDraftId() };
     const layout = currentLayoutForFillableSplit(command);
     const next = replaceFillableSide(
@@ -1130,6 +1132,9 @@ export class TabCommandCoordinator {
       case "system":
         return this.resolveSystemActivation(target, layout);
       case "draft":
+        // Binding the window replaces its drafts. A draft created in the gap
+        // would accept edits that the next snapshot discards.
+        if (target.create && desktopSavedTabsPending()) return null;
         return this.resolveDraftActivation(target, layout);
       case "epic":
         return this.resolveEpicActivation(target, layout);

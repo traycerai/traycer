@@ -296,6 +296,11 @@ describe("every failure is said with what failed and why", () => {
       line: "Only admins and editors change skills.",
     },
     {
+      cause: "a name that a skill has which is off",
+      answer: { status: 409, body: { code: "skill_name_off" } },
+      line: "A skill that is off has this name.",
+    },
+    {
       cause: "any other refusal",
       answer: { status: 500, body: { code: "something_else" } },
       line: null,

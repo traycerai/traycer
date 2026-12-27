@@ -88,16 +88,16 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(chooseWallpaper.mock.calls[0][1].aborted).toBe(false);
   });
 
-  it("renders the Worker office default view row in the Worker office section, wired to the store", () => {
+  it("renders the Office default view row in the Office section, wired to the store", () => {
     renderPanel(queryClient);
-    goToArea("Worker office");
+    goToArea("Office");
 
-    const panel = areaPanel("Worker office");
-    expect(panel.getAttribute("aria-label")).toBe("Worker office");
-    expect(within(panel).getByText("Worker office default view")).toBeTruthy();
+    const panel = areaPanel("Office");
+    expect(panel.getAttribute("aria-label")).toBe("Office");
+    expect(within(panel).getByText("Office default view")).toBeTruthy();
 
     const select = screen.getByRole("combobox", {
-      name: "Worker office default view",
+      name: "Office default view",
     });
     expect(select.textContent).toBe(
       OFFICE_VIEW_LABELS[DEFAULT_AGENT_OFFICE_VIEW],
@@ -355,7 +355,7 @@ const TOOLS_SECTIONS = new Set([
   "Start page",
   "Terminal",
   "Diff viewer",
-  "Worker office",
+  "Office",
 ]);
 
 function goToArea(label: string): void {

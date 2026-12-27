@@ -34,6 +34,7 @@ import {
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import type { ValueMark } from "./table-values";
 import {
   listPlaces,
   ownedHere,
@@ -341,37 +342,50 @@ export function acceptingStopsFollowingNotice(personal: boolean): string {
 /** A chip beside a skill's name, and what its tooltip says, null for one with none. */
 export interface SkillMark {
   readonly label: string;
+  /** The picture before it; null for none. */
+  readonly mark: ValueMark | null;
+  /** It asks for a look, as edits do that an update would replace. */
+  readonly warns: boolean;
   readonly tooltip: string | null;
 }
 
-export const MADE_HERE_MARK: SkillMark = { label: "Made here", tooltip: null };
+export const MADE_HERE_MARK: SkillMark = {
+  label: "Made here",
+  mark: { kind: "made_here" },
+  warns: false,
+  tooltip: null,
+};
 
 /** The source chip beside the name of a skill from a repository: "Follows <repo>", or "Imported from" it. */
 export function sourceMark(source: ListedSkillSource): SkillMark {
-  const label = `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`;
+  return {
+    label: `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`,
+    mark: { kind: "repository" },
+    warns: false,
+    tooltip: takenFrom(source),
+  };
+}
+
+function takenFrom(source: ListedSkillSource): string | null {
   if (source.refKind === "pinned") {
     const shortSha =
       source.commitSha !== null
         ? source.commitSha.slice(0, 7)
         : (source.ref ?? "");
-    return {
-      label,
-      tooltip: `Taken at commit ${shortSha}. It will not update.`,
-    };
+    return `Taken at commit ${shortSha}. It will not update.`;
   }
   if (source.ref !== null) {
     const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
-    return {
-      label,
-      tooltip: `From ${source.label}, ${source.ref}${pathPart}.`,
-    };
+    return `From ${source.label}, ${source.ref}${pathPart}.`;
   }
-  return { label, tooltip: null };
+  return null;
 }
 
 /** The chip beside one of Traycer's skills. */
 export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Traycer built-in",
+  mark: { kind: "traycer" },
+  warns: false,
   tooltip: null,
 };
 
@@ -384,6 +398,8 @@ export function customizedMark(
 ): SkillMark {
   return {
     label: CUSTOMIZED,
+    mark: null,
+    warns: true,
     // Nothing updates a Frozen or a pinned one, so no update waits either.
     tooltip:
       mode === "frozen" || source.refKind === "pinned"
@@ -510,12 +526,6 @@ const ASK_TO_DELETE = "Ask to delete";
 /** How many skills a question names before it counts the rest. */
 const MOST_NAMED = 5;
 
-/**
- * What Delete asks of several skills at once, on the page of `environment`. A
- * member's waits for an admin where a skill's own mode makes it, or it is
- * everyone's. A team's that the person decides on goes for everyone in the
- * team, which Personal has to say.
- */
 function someNamed(names: readonly string[]): string {
   return formatNaturalList(
     names.length > MOST_NAMED
@@ -527,20 +537,37 @@ function someNamed(names: readonly string[]): string {
   );
 }
 
+/**
+ * Whether deleting `skills` only asks an admin. A member's does where the
+ * skill's own mode makes it wait. One of a Self-evolving skill that everyone
+ * gets is made where the person is, and asks for the rest.
+ */
+export function deletionAsksAdmin(
+  skills: readonly SkillWithCopy[],
+): "all" | "some" | "none" {
+  const ofMember = skills.filter(({ reviewer }) => !reviewer);
+  const waits = ofMember.filter(({ mode }) => mode !== "self_evolving");
+  if (waits.length === skills.length) return "all";
+  return waits.length > 0 ||
+    ofMember.some(({ inUse }) =>
+      inUse.places.some((place) => place.kind === "all_users"),
+    )
+    ? "some"
+    : "none";
+}
+
+/**
+ * What Delete asks of several skills at once, on the page of `environment`. A
+ * member's waits for an admin where a skill's own mode makes it, or it is
+ * everyone's. A team's that the person decides on goes for everyone in the
+ * team, which Personal has to say.
+ */
 export function deletionQuestionOf(
   environment: SkillsPickEnvironment,
   bot: BotPlace | null,
   skills: readonly SkillWithCopy[],
 ): DeletionQuestion {
-  const asks = skills.filter(
-    ({ reviewer, mode }) => !reviewer && mode !== "self_evolving",
-  );
-  const asksAdmin =
-    asks.length > 0 ||
-    skills.some(
-      ({ reviewer, inUse }) =>
-        !reviewer && inUse.places.some((place) => place.kind === "all_users"),
-    );
+  const asksAdmin = deletionAsksAdmin(skills);
   const names = skills.map(({ inUse }) => inUse.name);
   // Not all that were ticked can be deleted, so it says which.
   const which = someNamed(names);
@@ -553,11 +580,11 @@ export function deletionQuestionOf(
         ? `Delete ${names[0]}?`
         : `Delete ${String(names.length)} skills?`,
     description: `${what}${forTeams(environment, skills)} ${
-      asksAdmin
+      asksAdmin !== "none"
         ? "Where an admin has to approve first, one is asked."
         : "You can restore from History."
     }`,
-    actionLabel: asks.length === skills.length ? ASK_TO_DELETE : "Delete",
+    actionLabel: asksAdmin === "all" ? ASK_TO_DELETE : "Delete",
   };
 }
 
@@ -687,7 +714,11 @@ function whatIsWanted(
   { gone, changes }: WaitingChange,
 ): string {
   if (gone) return "delete this";
-  if (isNewSkill(skill)) return "add this";
+  // The team that uses it already is asked for the rest (`isNewSkill`).
+  if (isNewSkill(skill))
+    return skill.inUse === null
+      ? "add this"
+      : "add this to everyone's Personal";
   return changes.places && !changes.text ? "change who gets it" : "edit this";
 }
 
