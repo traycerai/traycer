@@ -26,6 +26,7 @@ import {
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
+  chatMoveActiveHere,
   chatProposalRights,
   liveBotProposalOwner,
   sessionLetsAct,
@@ -34,6 +35,8 @@ import { useChatTileAttachmentScope } from "@/hooks/chats/use-chat-tile-attachme
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import { useChatLiveMove } from "@/lib/chats/chat-live-move-state";
+import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useChatPeer } from "@/lib/chats/chat-peer-state";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useChatById, useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -150,14 +153,16 @@ function useConfirmedActivityOwner(
 ): boolean {
   const viewerId = useAuthStore(signedInUserId);
   const move = useTaskMoveFreeze(node.epicId);
-  return useStore(handle.store, (state) =>
-    move === null &&
-    handle.userId === viewerId &&
-    handle.epicId === node.epicId &&
-    handle.chatId === node.chatId &&
-    handle.servingHostId === hostId &&
-    node.ownerUserId !== undefined &&
-    liveBotProposalOwner(handle, state) === node.ownerUserId,
+  return useStore(
+    handle.store,
+    (state) =>
+      move === null &&
+      handle.userId === viewerId &&
+      handle.epicId === node.epicId &&
+      handle.chatId === node.chatId &&
+      handle.servingHostId === hostId &&
+      node.ownerUserId !== undefined &&
+      liveBotProposalOwner(handle, state) === node.ownerUserId,
   );
 }
 
@@ -198,6 +203,11 @@ function ActivitySession(
   const { canEdit } = chatProposalRights({
     chat,
     confirmedOwner: useConfirmedActivityOwner(handle, node, hostId),
+    liveMoveActiveHere: chatMoveActiveHere(
+      hostId,
+      useChatLiveMove(epicId, chatId),
+      useChatLiveTransferCatchingUp({ epicId, chatId, hostId }),
+    ),
     hostLetsAct,
     canEditTask: isEditableRole(useEpicPermissionRole()),
     readOnlyNotice: null,

@@ -837,6 +837,7 @@ import {
   userMessageSenderForProfile,
   composerTurnStatus,
   resolvedTurnStatus,
+  chatMoveActiveHere,
   chatProposalRights,
   liveBotProposalOwner,
   sessionLetsAct,
@@ -1738,10 +1739,9 @@ function useTriggerSession({
         });
   const { canWrite, canEdit, canDismissConnect } = chatProposalRights({
     chat,
+    liveMoveActiveHere,
     confirmedOwner:
-      !liveMoveActiveHere &&
-      proposalOwnerId !== null &&
-      proposalOwnerId === bot?.botOwnerKey,
+      proposalOwnerId !== null && proposalOwnerId === bot?.botOwnerKey,
     hostLetsAct,
     canEditTask,
     readOnlyNotice,
@@ -1902,11 +1902,11 @@ function useLiveChatMoveState(input: {
   const remoteLiveTransfer = useChatLiveTransferCatchingUp(servingKey);
   const liveMoveTargetsHere =
     liveMove?.phase === "moving" && liveMove.targetHostId === tabHostId;
-  const liveMoveActiveHere =
-    (liveMove?.phase === "moving" &&
-      (liveMove.targetHostId === tabHostId ||
-        liveMove.sourceHostId === tabHostId)) ||
-    remoteLiveTransfer;
+  const liveMoveActiveHere = chatMoveActiveHere(
+    tabHostId,
+    liveMove,
+    remoteLiveTransfer,
+  );
   const carriedMoveTranscript = useMemo(
     () =>
       liveMoveTargetsHere && liveMove.carriedMessages !== null

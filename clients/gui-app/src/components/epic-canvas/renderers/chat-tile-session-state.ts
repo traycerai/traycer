@@ -1,3 +1,4 @@
+import type { ChatLiveMoveState } from "@/lib/chats/chat-live-move-state";
 import { createElement } from "react";
 import { toast } from "sonner";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
@@ -833,6 +834,22 @@ export function liveBotProposalOwner(
     : null;
 }
 
+/** A live transfer locks both computers and any window still catching up. */
+export function chatMoveActiveHere(
+  hostId: string,
+  move: Pick<
+    ChatLiveMoveState,
+    "phase" | "sourceHostId" | "targetHostId"
+  > | null,
+  remoteLiveTransfer: boolean,
+): boolean {
+  return (
+    remoteLiveTransfer ||
+    (move?.phase === "moving" &&
+      (move.sourceHostId === hostId || move.targetHostId === hostId))
+  );
+}
+
 /**
  * What the person may do with the cards a bot puts in a chat. `canWrite`: the
  * chat takes messages. `canEdit`: its cards are this person's to answer.
@@ -850,6 +867,7 @@ export function chatProposalRights(input: {
   > | null;
   readonly hostLetsAct: boolean;
   readonly confirmedOwner: boolean;
+  readonly liveMoveActiveHere: boolean;
   readonly canEditTask: boolean;
   readonly readOnlyNotice: string | null;
 }): {
@@ -862,7 +880,11 @@ export function chatProposalRights(input: {
     const canWrite = input.hostLetsAct && input.readOnlyNotice === null;
     return {
       canWrite,
-      canEdit: canWrite && canEditTask && input.confirmedOwner,
+      canEdit:
+        canWrite &&
+        canEditTask &&
+        input.confirmedOwner &&
+        !input.liveMoveActiveHere,
       canDismissConnect: canWrite && canEditTask,
     };
   }
