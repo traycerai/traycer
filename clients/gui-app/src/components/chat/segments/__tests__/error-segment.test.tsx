@@ -103,9 +103,9 @@ describe("<ErrorSegment />", () => {
     const message =
       "Open the task of the document you mentioned first, then send the message again.";
 
-    function renderFailure(code: string, focused: boolean) {
+    function renderFailure(code: string, focused: boolean, text: string) {
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const error = { ...brokenTurn(1), code, message };
+      const error = { ...brokenTurn(1), code, message: text };
       const item = courierFailure(failedRow(failedRowAt(1, 0, error)), error);
       return render(
         <TooltipProvider>
@@ -132,7 +132,7 @@ describe("<ErrorSegment />", () => {
       "shows the host's remedy in $mode and keeps the code for reports",
       ({ focused }) => {
         const code = "ARTIFACT_MENTION_RESOLUTION_FAILED";
-        const { container } = renderFailure(code, focused);
+        const { container } = renderFailure(code, focused, message);
         expect(screen.getByText(message)).toBeDefined();
         expect(container.textContent).not.toContain(code);
         expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
@@ -156,8 +156,67 @@ describe("<ErrorSegment />", () => {
       },
     );
 
+    const unresolved =
+      "Unable to resolve mentioned artifact before sending. Artifact mention could not be resolved: epicId=epic-12 artifactType=spec artifactId=<unprintable>";
+    const incomplete =
+      "Unable to resolve mentioned artifact before sending. Artifact mention is missing epicId or artifactId: contextType=ticket";
+
+    describe.each([
+      { mode: "Focused", focused: true },
+      { mode: "Detailed", focused: false },
+    ])("saved mention diagnostics in $mode", ({ focused }) => {
+      it.each([
+        { kind: "unresolved", diagnostic: unresolved },
+        { kind: "incomplete", diagnostic: incomplete },
+        {
+          kind: "HTML page",
+          diagnostic: unresolved.replace(
+            "artifactType=spec",
+            "artifactType=html",
+          ),
+        },
+        {
+          kind: "canvas",
+          diagnostic: unresolved.replace(
+            "artifactType=spec",
+            "artifactType=canvas",
+          ),
+        },
+        {
+          kind: "file",
+          diagnostic: incomplete.replace(
+            "contextType=ticket",
+            "contextType=file",
+          ),
+        },
+      ])("keeps the $kind diagnostic only in the report", ({ diagnostic }) => {
+        const code = "ARTIFACT_MENTION_RESOLUTION_FAILED";
+        const { container } = renderFailure(code, focused, diagnostic);
+        expect(
+          screen.getByText(
+            "Remove the mention or pick the document again, then send the message.",
+          ),
+        ).toBeDefined();
+        expect(container.textContent).not.toContain(diagnostic);
+        fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+        expect(
+          useDesktopDialogStore.getState().reportIssueDraftContext
+            ?.privateDiagnostics.cause,
+        ).toMatchObject({ errorCode: code, message: diagnostic });
+      });
+    });
+
+    it.each([unresolved, incomplete])(
+      "keeps a longer message starting with %s",
+      (diagnostic) => {
+        const longer = diagnostic + " Try another task.";
+        renderFailure("ARTIFACT_MENTION_RESOLUTION_FAILED", true, longer);
+        expect(screen.getByText(longer)).toBeDefined();
+      },
+    );
+
     it("still folds the same words for an unrelated error in Focused", () => {
-      renderFailure("RUNTIME_THROWN", true);
+      renderFailure("RUNTIME_THROWN", true, message);
       expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
       expect(screen.queryByText(message)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Details" }));

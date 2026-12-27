@@ -64,6 +64,13 @@ export function transcriptErrorText(segment: ErrorMessageSegment): string {
 
 const MENTION_FAILURE = "ARTIFACT_MENTION_RESOLUTION_FAILED";
 
+// Older hosts saved these two diagnostics on the error row. Match the whole
+// host template, including its bounded ID alphabet, before replacing it.
+const UNRESOLVED_MENTION =
+  /^Unable to resolve mentioned artifact before sending\. Artifact mention could not be resolved: epicId=([A-Za-z0-9_.-]{1,128}|<none>|<overlong>|<unprintable>) artifactType=(spec|ticket|story|review|html|canvas|file) artifactId=([A-Za-z0-9_.-]{1,128}|<none>|<overlong>|<unprintable>)$/;
+const INCOMPLETE_MENTION =
+  /^Unable to resolve mentioned artifact before sending\. Artifact mention is missing epicId or artifactId: contextType=(spec|ticket|story|review|html|canvas|file)$/;
+
 /** A refused turn shows its remedy up front. For mentions the host supplies it. */
 export function turnRefusalCopyFor(
   code: string | null,
@@ -73,7 +80,10 @@ export function turnRefusalCopyFor(
   return {
     code,
     headline: "Couldn't open the mentioned document",
-    description: message,
+    description:
+      UNRESOLVED_MENTION.test(message) || INCOMPLETE_MENTION.test(message)
+        ? "Remove the mention or pick the document again, then send the message."
+        : message,
     hostDetail: null,
   };
 }
