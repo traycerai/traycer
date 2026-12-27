@@ -40,6 +40,7 @@ import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
   NAME_IN_USE,
   encoder,
+  nameRefused,
   makeFile,
   pickOnly,
   onceApproved,
@@ -768,6 +769,40 @@ describe("AD1: a skill over 12 MB", () => {
 
     expect((await within(dialog).findByRole("alert")).textContent).toContain(
       "notes is not a skill",
+    );
+  });
+});
+
+describe("AD1: a name that no skill can have", () => {
+  async function give(skillMd: string): Promise<HTMLElement> {
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    const dialog = await openAddSkillDialog(userEvent.setup());
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(skillMd))]);
+    return dialog;
+  }
+
+  it.each([
+    { has: "spaces", name: "My New Skill", asIn: "my-new-skill" },
+    { has: "capitals", name: "DeployNotes", asIn: "deploynotes" },
+    { has: "an underscore", name: "deploy_notes", asIn: "deploy-notes" },
+    { has: "nothing a name can keep", name: "!!!", asIn: "plan-a-change" },
+  ])(
+    "is told of one with $has, with the form it needs, and offers no Add",
+    async ({ name, asIn }) => {
+      const dialog = await give(skillMarkdown(`"${name}"`, "Checklist."));
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        nameRefused(name, asIn),
+      );
+      expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
+    },
+  );
+
+  it("says that both are needed where the description is missing too", async () => {
+    const dialog = await give("---\nname: My New Skill\n---\nSteps.\n");
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "SKILL.md is not a skill. It needs a SKILL.md with a name and a description.",
     );
   });
 });

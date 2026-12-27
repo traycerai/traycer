@@ -9,6 +9,11 @@ export function tooLarge(name: string): string {
   return `${name} is too large. A skill can have up to 12 MB.`;
 }
 
+/** What is said of a name in `SKILL.md` that no skill can have, with one that a skill can. */
+export function nameRefused(name: string, asIn: string): string {
+  return `The name "${name}" can't be used. Use lowercase letters, numbers and hyphens, as in ${asIn}.`;
+}
+
 /** What Add skill says of a name the environment has already, in one place. */
 export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 
