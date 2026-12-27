@@ -93,14 +93,6 @@ function pageDescription(): HTMLElement {
   return paragraph;
 }
 
-async function expectSkillsTitleAndReach(text: string): Promise<void> {
-  const mark = await screen.findByRole("button", {
-    name: "Instructions agents follow for a kind of task.",
-  });
-  expect(mark.closest("header")).not.toBeNull();
-  await expectSentence(text, "Personal", false);
-}
-
 async function expectSentence(
   text: string,
   name: string,
@@ -208,7 +200,7 @@ describe("Environment page subtitles", () => {
     },
   );
 
-  it("Skills says what skills are in a mark beside its title, and shows its reach line", async () => {
+  it("Skills says under its title what skills are", async () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     const harness = mountSignedInTeamPage(personalPoolSource(), handlers);
     vi.spyOn(harness.auth, "fetchRegisteredHosts").mockResolvedValue({
@@ -216,7 +208,11 @@ describe("Environment page subtitles", () => {
     });
     await teamPageSignedIn();
     render(<SkillsSettingsPage />, { wrapper: harness.Wrapper });
-    await expectSkillsTitleAndReach("in Personal · no hosts yet");
+    await expectSentence(
+      "Instructions that your agents pick up when a task calls for them.",
+      "Personal",
+      false,
+    );
   });
 
   it.each([
