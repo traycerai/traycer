@@ -263,9 +263,7 @@ describe("picking chats in the two windows", () => {
       await screen.findByRole("option", { name: "Bots of their own" }),
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([target, asBot(first), asBot(second), third, fourth]);
     rig.host.respondNext(resultSeveral(["first", "second"], []));
@@ -323,7 +321,7 @@ describe("picking chats in the two windows", () => {
       place: { kind: "bot" },
     });
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewSeveral(rig.epicId, ["busy"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["busy"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     await openTaskWorkers(0);
     pickRows(["first", "second", "third"], false);
@@ -527,10 +525,7 @@ describe("picking chats in the two windows", () => {
       chatKind: "bot",
       createdAt: 4,
     });
-    const supported = supportAnswer([
-      { from: "agent", to: "agent" },
-      { from: "bot", to: "agent" },
-    ]);
+    const supported = supportAnswer([{ from: "agent", to: "agent" }]);
     await openTaskChatsWithSupport(
       [source, first, second, other],
       supported,
@@ -549,44 +544,6 @@ describe("picking chats in the two windows", () => {
       screen.queryByRole("option", { name: "Bots of their own" }),
     ).toBeNull();
     screen.getByRole("option", { name: "other bot" });
-  });
-
-  it("leaves out the picked bot", async () => {
-    const source = roleChangeChat("source bot", {
-      chatKind: "bot",
-      createdAt: 1,
-    });
-    const worker = roleChangeChat("worker", {
-      chatKind: "agent",
-      parentChatId: "source bot",
-      parentKind: "chat",
-      createdAt: 2,
-    });
-    const other = roleChangeChat("other bot", {
-      chatKind: "bot",
-      createdAt: 3,
-    });
-    const supported = supportAnswer([
-      { from: "agent", to: "agent" },
-      { from: "bot", to: "agent" },
-    ]);
-    await openTaskChatsWithSupport(
-      [source, worker, other],
-      supported,
-      supported,
-    );
-    await openTaskWorkers(0);
-    fireEvent.click(nowRow("source bot"));
-    fireEvent.click(nowRow("worker"), { ctrlKey: true });
-    expectPickedCount(2);
-    fireEvent.click(
-      screen
-        .getAllByRole("button", { name: "Change to… 2 chats" })
-        .slice(-1)[0],
-    );
-    await screen.findByText("Change 2 chats to");
-    screen.getByRole("option", { name: "other bot" });
-    expect(screen.queryByRole("option", { name: "source bot" })).toBeNull();
   });
 
   it("says when the selected chats have no place in common", async () => {
@@ -634,6 +591,34 @@ describe("picking chats in the two windows", () => {
     await screen.findByText("These chats cannot be changed together.");
     expect(
       screen.queryByRole("option", { name: "Bots of their own" }),
+    ).toBeNull();
+  });
+
+  it("does not offer a change for a bot or add it to picked workers", async () => {
+    const source = roleChangeChat("source bot", {
+      chatKind: "bot",
+      createdAt: 1,
+    });
+    const worker = roleChangeChat("worker", {
+      chatKind: "agent",
+      parentChatId: "source bot",
+      parentKind: "chat",
+      createdAt: 2,
+    });
+    await openTaskChats([source, worker]);
+    await openTaskWorkers(0);
+
+    expect(
+      screen.queryByRole("button", { name: "Change to… source bot" }),
+    ).toBeNull();
+    fireEvent.click(nowRow("worker"));
+    fireEvent.click(nowRow("source bot"), { ctrlKey: true });
+
+    expect(rowIsPressed("worker")).toBe(true);
+    expect(rowIsPressed("source bot")).toBe(false);
+    screen.getByRole("button", { name: "Change to… worker" });
+    expect(
+      screen.queryByRole("button", { name: "Change to… source bot" }),
     ).toBeNull();
   });
 });

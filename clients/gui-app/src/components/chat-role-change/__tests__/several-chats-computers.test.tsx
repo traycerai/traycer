@@ -84,7 +84,7 @@ describe("several chat changes while other work is happening", () => {
     });
     expect(previewIds(rig)).toEqual([["studio-worker"]]);
     expect(previewIdsOnOffice(rig)).toEqual([["office-worker"]]);
-    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], []));
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(rig.host.changeRequests).toHaveLength(0);
     expect(rig.office.changeRequests).toHaveLength(0);
@@ -139,7 +139,7 @@ describe("several chat changes while other work is happening", () => {
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(rig.office.asked).toEqual([]);
-    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(rig.office.changeRequests).toEqual([]);
     rig.host.setListChats([
@@ -187,7 +187,7 @@ describe("several chat changes while other work is happening", () => {
     openWorkersUnder("source");
     await pickAndChoose(["moving"], "X");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewSeveral(rig.epicId, ["moving"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["moving"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
 
     pickRows(["already", "other"], true);
@@ -227,9 +227,7 @@ describe("several chat changes while other work is happening", () => {
     });
     const rig = await openRoleChangeWindow([parent, first, second]);
     await openWorkers(2);
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     await pickAndChoose(["first", "second"], "Bots of their own");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.failNext("arrived");
@@ -277,7 +275,7 @@ describe("several chat changes while other work is happening", () => {
     await pickAndChoose(["first", "second", "third"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second", "third"], [], []),
+      previewSeveral(rig.epicId, ["first", "second", "third"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([parent, asBot(first), asBot(second), third]);
@@ -329,7 +327,7 @@ describe("several chat changes while other work is happening", () => {
     await pickAndChoose(["first", "second", "third"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second", "third"], [], []),
+      previewSeveral(rig.epicId, ["first", "second", "third"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([parent, first, second]);
@@ -362,9 +360,7 @@ describe("several chat changes while other work is happening", () => {
       ["first", "second", "third"],
       ["first", "second"],
     ]);
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
     expect(changedIds(rig)).toEqual([
       ["first", "second", "third"],
@@ -408,7 +404,7 @@ describe("several chat changes while other work is happening", () => {
     await pickAndChoose(["first", "second", "third"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second", "third"], [], []),
+      previewSeveral(rig.epicId, ["first", "second", "third"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([
@@ -464,7 +460,7 @@ describe("several chat changes while other work is happening", () => {
     await pickAndChoose(["first", "second", "third"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second", "third"], [], []),
+      previewSeveral(rig.epicId, ["first", "second", "third"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     const firstRequest = rig.host.changeRequests[0];
@@ -572,10 +568,8 @@ describe("several chat changes while other work is happening", () => {
       expect(rig.host.asked).toHaveLength(1);
       expect(rig.office.asked).toHaveLength(1);
     });
-    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], [], []));
-    rig.office.respondNext(
-      previewSeveral(rig.epicId, ["office-worker"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], []));
+    rig.office.respondNext(previewSeveral(rig.epicId, ["office-worker"], []));
     await waitFor(() => {
       expect(rig.host.changeRequests).toHaveLength(1);
       expect(rig.office.changeRequests).toHaveLength(1);
@@ -656,10 +650,8 @@ describe("several chat changes while other work is happening", () => {
       expect(rig.host.asked).toHaveLength(1);
       expect(rig.office.asked).toHaveLength(1);
     });
-    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], [], []));
-    rig.office.respondNext(
-      previewSeveral(rig.epicId, ["office-worker"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], []));
+    rig.office.respondNext(previewSeveral(rig.epicId, ["office-worker"], []));
     await waitFor(() => {
       expect(rig.host.changeRequests).toHaveLength(1);
       expect(rig.office.changeRequests).toHaveLength(1);
@@ -754,10 +746,8 @@ describe("several chat changes while other work is happening", () => {
       expect(rig.host.asked).toHaveLength(1);
       expect(rig.office.asked).toHaveLength(1);
     });
-    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], [], []));
-    rig.office.respondNext(
-      previewSeveral(rig.epicId, ["office-worker"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["studio-worker"], []));
+    rig.office.respondNext(previewSeveral(rig.epicId, ["office-worker"], []));
     await waitFor(() => {
       expect(rig.host.changeRequests).toHaveLength(1);
       expect(rig.office.changeRequests).toHaveLength(1);
@@ -800,7 +790,7 @@ describe("several chat changes while other work is happening", () => {
     await openWorkers(2);
     await pickAndChoose(["first", "second"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    const preview = previewSeveral(rig.epicId, ["first", "second"], [], []);
+    const preview = previewSeveral(rig.epicId, ["first", "second"], []);
     if (preview.kind !== "change") throw new Error("expected a change preview");
     rig.host.respondNext({ ...preview, maxChats: 1 });
     await screen.findAllByText("Too many at once. Pick fewer.");
@@ -815,7 +805,7 @@ describe("several chat changes while other work is happening", () => {
     await waitFor(() => expect(rowIsPressed("first")).toBe(false));
     await pickAndChoose(["first"], "A bot of its own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
-    rig.host.respondNext(previewSeveral(rig.epicId, ["first"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([parent, asBot(first), second]);
     rig.host.respondNext(resultSeveral(["first"], []));
@@ -867,9 +857,7 @@ describe("several chat changes while other work is happening", () => {
     });
     const rig = await openRoleChangeWindow([parent, first, second]);
     await openWorkers(2);
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     rig.host.failNext("arrived");
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await pickAndChoose(["first", "second"], "Bots of their own");

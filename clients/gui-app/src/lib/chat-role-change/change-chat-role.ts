@@ -34,11 +34,9 @@ import {
   standingOf,
   useRoleChangeStore,
   type ForeseenChange,
-  type GoingAlong,
   type HeadingWord,
   type RefusalCause,
   type RoleChange,
-  type RoleChangeQuestion,
 } from "@/lib/chat-role-change/role-change-store";
 import {
   ASK_METHOD,
@@ -72,19 +70,9 @@ const LIST_IS_BEHIND: readonly string[] = [
 ];
 
 /** Nothing is sent to any computer when one of them says this at first. */
-const STOPS_THE_PRESS: readonly string[] = [
-  "connected",
-  "too-many",
-  "picked-together",
-];
+const STOPS_THE_PRESS: readonly string[] = ["too-many", "picked-together"];
 
 const LIST_METHOD = "epic.listChatRecords";
-
-const NOTHING_ALONG: GoingAlong = {
-  workers: 0,
-  threadsToBots: 0,
-  archivedThreadsToBots: 0,
-};
 
 /** What a press takes with it from where it is made. */
 export interface RoleChangeWay {
@@ -128,8 +116,8 @@ interface Part extends Press, RoleChangeWay {
 /** Why nothing was done, `null` when the chat is where it was to go. */
 interface End {
   readonly cause: RefusalCause | null;
-  /** The connection that said it, `null` for the app's own word. */
-  readonly heardOn: AbortSignal | null;
+  /** The computer said it, not the app. */
+  readonly wasHeard: boolean;
 }
 
 interface Ended {
@@ -143,33 +131,11 @@ interface Ended {
 interface Ready {
   readonly part: Part;
   readonly request: ChangeChatRoleRequest;
-  /** By bot, what the person has to know of before it is sent. */
-  readonly along: ReadonlyMap<string, GoingAlong>;
   /** What the computer said is good on this connection alone. */
   readonly connection: AbortSignal;
 }
 
-/** By task, how many can put a question to the person. */
-const askingIn = new Map<string, number>();
 let presses = 0;
-
-/**
- * Lets presses in the task ask the person, until the result is called. The last
- * one to go answers the open questions with no.
- */
-export function takeRoleChangeQuestions(epicId: string): () => void {
-  askingIn.set(epicId, (askingIn.get(epicId) ?? 0) + 1);
-  return () => {
-    const left = (askingIn.get(epicId) ?? 0) - 1;
-    if (left > 0) {
-      askingIn.set(epicId, left);
-      return;
-    }
-    askingIn.delete(epicId);
-    for (const question of useRoleChangeStore.getState().questions)
-      if (question.epicId === epicId) question.answer(false);
-  };
-}
 
 /** Empties the heading of the task, also for the presses still on their way. */
 export function forgetDoneChange(epicId: string): void {
@@ -199,8 +165,8 @@ export function refuseWhileOff(
 }
 
 /**
- * Asks what would happen, asks the person if need be, and changes the chats.
- * Does nothing while another press has one of them.
+ * Asks what would happen and changes the chats. Does nothing while another press
+ * has one of them.
  */
 export function changeChatRole(
   { epicId, hostId, chats, place }: RoleChange,
@@ -298,18 +264,12 @@ async function follow(parts: readonly Part[]): Promise<void> {
   }
   for (const each of all) showEnds(each, true);
   const ready = all.flatMap((each) => each.ready ?? []);
-  const accepted = new Map<string, GoingAlong>();
-  if (!(await isAccepted(ready, accepted))) return;
   const isAlone = ready.length === 1;
-  await Promise.all(ready.map((each) => change(each, accepted, isAlone)));
+  await Promise.all(ready.map((each) => change(each, isAlone)));
 }
 
 /** `isAlone` says that no other computer changes chats for the press. */
-async function change(
-  first: Ready,
-  accepted: Map<string, GoingAlong>,
-  isAlone: boolean,
-): Promise<void> {
+async function change(first: Ready, isAlone: boolean): Promise<void> {
   let ready: Ready | null = first;
   for (let mayAskAnew = true; ready !== null;) {
     let { part } = ready;
@@ -325,13 +285,12 @@ async function change(
     const foreseen = await foresee(part);
     showEnds(foreseen, isAlone);
     ready = foreseen.ready;
-    if (ready !== null && !(await isAccepted([ready], accepted))) return;
   }
 }
 
 /**
  * What can be sent for the part, and why the rest cannot. Only chats that can
- * change are sent: for any other the person was not told what goes along.
+ * change are sent, with a mark that was made for them alone.
  */
 async function foresee(
   part: Part,
@@ -365,26 +324,19 @@ async function foresee(
     const stopped =
       answer.stopped ?? (chats.length > maxChats ? causeOf("too-many") : null);
     const untried = whyUntried(answer.chats, stopped);
-    const along = new Map<string, GoingAlong>();
     const said = new Map(answer.chats.map((chat) => [chat.chatId, chat]));
     leaveOut((chat) => {
       const row = said.get(chat.id);
-      if (row?.status === "refused") return heardEnd(part, row);
-      if (row?.status === "already-there") return heardEnd(part, null);
-      if (row === undefined || stopped !== null) return heardEnd(part, untried);
-      if (chat.kind === "bot") along.set(chat.id, row);
-      // Only a bot has threads that become bots.
-      return chat.kind !== "bot" &&
-        row.threadsToBots + row.archivedThreadsToBots > 0
-        ? heardEnd(part, causeOf("changed-since-asked"))
-        : null;
+      if (row?.status === "refused") return heardEnd(row);
+      if (row?.status === "already-there") return heardEnd(null);
+      return row === undefined || stopped !== null ? heardEnd(untried) : null;
     });
     if (stopped !== null || mark === null)
       return { part, ends, stopped, ready: null };
     if (chats.length < chatIds.length) continue;
     const request = { ...asked, requestId: crypto.randomUUID(), mark };
     const sent = { ...part, chats };
-    const ready = { part: sent, request, along, connection };
+    const ready = { part: sent, request, connection };
     return { part, ends, stopped, ready };
   }
 }
@@ -443,7 +395,7 @@ async function endsThere(part: Part): Promise<ReadonlyMap<PressedChat, End>> {
         row === undefined
           ? "changed-since-asked"
           : whyUnlikeRow(part, chat, row.originHostId, row.chatKind);
-      if (unlike !== null) ends.set(chat, heardEnd(part, causeOf(unlike)));
+      if (unlike !== null) ends.set(chat, heardEnd(causeOf(unlike)));
     }
   }
   return ends;
@@ -485,52 +437,6 @@ async function ask(
   } catch {
     return null;
   }
-}
-
-/**
- * Whether the person agrees to what goes along with the bots. Asks once for all
- * of them, and not for what was accepted for the same bot before.
- */
-async function isAccepted(
-  all: readonly Ready[],
-  accepted: Map<string, GoingAlong>,
-): Promise<boolean> {
-  const bots = all.flatMap(({ along }) => [...along]);
-  const isNew = bots.some(([id, along]) =>
-    bringsMore(along, accepted.get(id) ?? NOTHING_ALONG),
-  );
-  if (!isNew) return true;
-  const [{ part }] = all;
-  const about = {
-    kind: "goes-along",
-    bots: bots.length,
-    along: totalOf(bots.map(([, along]) => along)),
-  } as const;
-  const connection = AbortSignal.any(all.map((each) => each.connection));
-  if (!(await askPerson(part, bots[0][0], about, connection))) {
-    for (const each of all) letRowsGo(each.part, each.part.chats);
-    return false;
-  }
-  for (const [id, along] of bots) accepted.set(id, along);
-  return true;
-}
-
-function totalOf(all: readonly GoingAlong[]): GoingAlong {
-  const total = (count: keyof GoingAlong): number =>
-    all.reduce((sum, along) => sum + along[count], 0);
-  return {
-    workers: total("workers"),
-    threadsToBots: total("threadsToBots"),
-    archivedThreadsToBots: total("archivedThreadsToBots"),
-  };
-}
-
-function bringsMore(along: GoingAlong, accepted: GoingAlong): boolean {
-  return (
-    along.workers > accepted.workers ||
-    along.threadsToBots > accepted.threadsToBots ||
-    along.archivedThreadsToBots > accepted.archivedThreadsToBots
-  );
 }
 
 /**
@@ -613,16 +519,15 @@ function causeOf(reason: string): RefusalCause {
 }
 
 function ownEnd(reason: string): End {
-  return { cause: causeOf(reason), heardOn: null };
+  return { cause: causeOf(reason), wasHeard: false };
 }
 
 function unsent({ hostId }: Part): End {
   return ownEnd(computerIsOff(hostId) ? COMPUTER_IS_OFF : "not-sent");
 }
 
-/** To be called as soon as the computer has said it. */
-function heardEnd({ hostId }: Part, cause: RefusalCause | null): End {
-  return { cause, heardOn: connectionTo(hostId) };
+function heardEnd(cause: RefusalCause | null): End {
+  return { cause, wasHeard: true };
 }
 
 /** Without the chats whose end the computer does not know. */
@@ -641,7 +546,7 @@ function endsOf(
     let cause: RefusalCause | null = null;
     if (status === "refused") cause = result;
     else if (status === "not-tried") cause = untried;
-    ends.set(chats[index], heardEnd(part, cause));
+    ends.set(chats[index], heardEnd(cause));
   });
   return ends;
 }
@@ -666,10 +571,14 @@ async function show(
   { part, ends, stopped }: Ended,
   isAlone: boolean,
 ): Promise<void> {
-  // What is said of an only chat is said of the whole press.
-  const only = part.isForSeveral ? undefined : [...ends.values()].at(0);
-  const whole = only === undefined ? stopped : only.cause;
-  if (isAlone && whole !== null && (await isSaidOnce(part, ends, whole))) {
+  const reason = stopped?.reason;
+  // It is about all that were picked, not for their rows.
+  if (
+    isAlone &&
+    part.isForSeveral &&
+    (reason === "too-many" || reason === "picked-together")
+  ) {
+    say(part, { done: null, stopped: reason });
     letRowsGo(part, [...ends.keys()]);
     return;
   }
@@ -679,41 +588,17 @@ async function show(
   await Promise.all([showDone(part, done), showRefused(part, ends)]);
 }
 
-/** Says what is about all the picked chats, where it is not for their rows. */
-async function isSaidOnce(
-  part: Part,
-  ends: ReadonlyMap<PressedChat, End>,
-  { reason }: RefusalCause,
-): Promise<boolean> {
-  const { epicId, isForSeveral, over } = part;
-  if (reason === "too-many" || reason === "picked-together") {
-    if (isForSeveral) say(part, { done: null, stopped: reason });
-    return isForSeveral;
-  }
-  if (reason !== "connected") return false;
-  for (const [{ id }, { cause, heardOn }] of ends) {
-    if (cause?.reason !== reason || heardOn === null) continue;
-    await readListsAgain(part, over);
-    if (heardOn.aborted || !askingIn.has(epicId)) return false;
-    const { connections } = cause;
-    const about = { kind: "connected", connections, isForSeveral } as const;
-    await askPerson(part, id, about, heardOn);
-    return true;
-  }
-  return false;
-}
-
 async function showRefused(
   part: Part,
   ends: ReadonlyMap<PressedChat, End>,
 ): Promise<void> {
-  const refused = [...ends].flatMap(([chat, { cause, heardOn }]) =>
-    cause === null ? [] : [{ chat, cause, isHeard: heardOn !== null }],
+  const refused = [...ends].flatMap(([chat, { cause, wasHeard }]) =>
+    cause === null ? [] : [{ chat, cause, wasHeard }],
   );
-  if (refused.some(({ isHeard }) => isHeard))
+  if (refused.some(({ wasHeard }) => wasHeard))
     await readListsAgain(part, part.over);
   if (part.over.aborted) return;
-  for (const { chat, cause, isHeard } of refused) {
+  for (const { chat, cause, wasHeard } of refused) {
     const stood = standingNow(part, chat.id);
     const { hostId, place } = part;
     putChange(rowKey(part, chat.id), {
@@ -722,7 +607,7 @@ async function showRefused(
       place,
       stood,
       isListLate:
-        isHeard &&
+        wasHeard &&
         LIST_IS_BEHIND.includes(cause.reason) &&
         stood === chat.stood,
     });
@@ -788,33 +673,6 @@ function sayDone(part: Part, chats: readonly PressedChat[]): void {
   const [chatId, ...others] =
     said === null ? there : [said.chatId, ...said.others, ...there];
   say(part, { done: { order, hostId, chatId, others, place }, stopped: null });
-}
-
-/**
- * Resolves with the answer: a no when nobody is there to give one, and when
- * `connection` ends, for what is asked was said on it.
- */
-function askPerson(
-  { epicId, order, over, place }: Part,
-  chatId: string,
-  about: RoleChangeQuestion["about"],
-  connection: AbortSignal,
-): Promise<boolean> {
-  const stands = AbortSignal.any([over, connection]);
-  if (!askingIn.has(epicId) || stands.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const answer = (goOn: boolean): void => {
-      useRoleChangeStore.setState(({ questions }) => ({
-        questions: questions.filter((each) => each.answer !== answer),
-      }));
-      resolve(goOn);
-    };
-    const question = { press: order, epicId, chatId, place, about, answer };
-    useRoleChangeStore.setState(({ questions }) => ({
-      questions: [...questions, question],
-    }));
-    stands.addEventListener("abort", () => answer(false), { once: true });
-  });
 }
 
 type OwnTask = Pick<Press, "personId" | "epicId">;

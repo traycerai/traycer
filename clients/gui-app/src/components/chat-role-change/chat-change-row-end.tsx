@@ -86,9 +86,7 @@ function RowEnd(props: RowEndProps): ReactNode {
         <OnItsWay sentAt={change.sentAt} hostId={hostId} />
       ) : (
         <>
-          {change === null ? null : (
-            <RefusalNote refusal={change.refusal} chat={chat} />
-          )}
+          {change === null ? null : <RefusalNote refusal={change.refusal} />}
           <ChangeButton
             {...props}
             refused={change}
@@ -103,13 +101,9 @@ function RowEnd(props: RowEndProps): ReactNode {
   );
 }
 
-function RefusalNote(props: {
-  readonly refusal: Refusal;
-  readonly chat: ChatProjection;
-}): ReactNode {
-  const { refusal, chat } = props;
+function RefusalNote({ refusal }: { readonly refusal: Refusal }): ReactNode {
   const computer = useComputerName(refusal.hostId);
-  return <Note>{refusalWords(refusal, { computer, chat })}</Note>;
+  return <Note>{refusalWords(refusal, { computer })}</Note>;
 }
 
 function OnItsWay(props: {

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
   asBot,
@@ -49,7 +49,7 @@ describe("changing several chats", () => {
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(previewIds(rig)).toEqual([["first", "second", "third"]]);
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second", "third"], [], []),
+      previewSeveral(rig.epicId, ["first", "second", "third"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(changedIds(rig)).toEqual([["first", "second", "third"]]);
@@ -78,7 +78,7 @@ describe("changing several chats", () => {
     expect(rig.chatRecord("second")?.chatKind).toBe("bot");
     expect(rig.chatRecord("third")?.chatKind).toBe("agent");
 
-    rig.host.respondNext(previewSeveral(rig.epicId, ["third"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["third"], []));
     screen.getByRole("button", { name: "Try again: third" }).click();
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
@@ -91,26 +91,25 @@ describe("changing several chats", () => {
 
   it("asks again without a chat refused by the preview", async () => {
     const source = roleChangeChat("source", { chatKind: "bot", createdAt: 1 });
-    const workers = [
-      roleChangeChat("first", {
-        chatKind: "agent",
-        parentChatId: "source",
-        parentKind: "chat",
-        createdAt: 2,
-      }),
-      roleChangeChat("second", {
-        chatKind: "agent",
-        parentChatId: "source",
-        parentKind: "chat",
-        createdAt: 3,
-      }),
-      roleChangeChat("third", {
-        chatKind: "agent",
-        parentChatId: "source",
-        parentKind: "chat",
-        createdAt: 4,
-      }),
-    ];
+    const firstWorker = roleChangeChat("first", {
+      chatKind: "agent",
+      parentChatId: "source",
+      parentKind: "chat",
+      createdAt: 2,
+    });
+    const secondWorker = roleChangeChat("second", {
+      chatKind: "agent",
+      parentChatId: "source",
+      parentKind: "chat",
+      createdAt: 3,
+    });
+    const thirdWorker = roleChangeChat("third", {
+      chatKind: "agent",
+      parentChatId: "source",
+      parentKind: "chat",
+      createdAt: 4,
+    });
+    const workers = [firstWorker, secondWorker, thirdWorker];
     const rig = await openRoleChangeWindow([source, ...workers]);
     openWorkersUnder("source");
     await pickAndChoose(["first", "second", "third"], "Bots of their own");
@@ -121,7 +120,6 @@ describe("changing several chats", () => {
         rig.epicId,
         ["first", "second", "third"],
         [{ chatId: "third", reason: "busy" }],
-        [],
       ),
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
@@ -129,113 +127,18 @@ describe("changing several chats", () => {
       ["first", "second", "third"],
       ["first", "second"],
     ]);
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(changedIds(rig)).toEqual([["first", "second"]]);
     rig.host.setListChats([
       source,
-      asBot(workers[0]),
-      asBot(workers[1]),
-      workers[2],
+      asBot(firstWorker),
+      asBot(secondWorker),
+      thirdWorker,
     ]);
     rig.host.respondNext(resultSeveral(["first", "second"], []));
 
     await screen.findByText("Couldn't change: it is busy");
-  });
-
-  it("keeps a busy bot out while another bot waits for Make worker", async () => {
-    const target = roleChangeChat("X", { chatKind: "bot", createdAt: 1 });
-    const source = roleChangeChat("source", {
-      chatKind: "bot",
-      createdAt: 2,
-    });
-    const sourceThread = roleChangeChat("source-thread", {
-      chatKind: "thread",
-      parentChatId: "source",
-      parentKind: "chat",
-      threadOf: "source",
-      createdAt: 3,
-    });
-    const refused = roleChangeChat("refused", {
-      chatKind: "bot",
-      createdAt: 4,
-    });
-    const refusedThread = roleChangeChat("refused-thread", {
-      chatKind: "thread",
-      parentChatId: "refused",
-      parentKind: "chat",
-      threadOf: "refused",
-      createdAt: 5,
-    });
-    const rig = await openRoleChangeWindow([
-      target,
-      source,
-      sourceThread,
-      refused,
-      refusedThread,
-    ]);
-    await pickAndChoose(["source", "refused"], "X");
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewSeveral(
-        rig.epicId,
-        ["source", "refused"],
-        [{ chatId: "refused", reason: "busy" }],
-        [
-          {
-            chatId: "source",
-            workers: 0,
-            threadsToBots: 1,
-            archivedThreadsToBots: 0,
-            threadsMovedUp: 0,
-          },
-        ],
-      ),
-    );
-    await waitFor(() => expect(rig.host.asked).toHaveLength(2));
-    expect(previewIds(rig)).toEqual([["source", "refused"], ["source"]]);
-    rig.host.respondNext(
-      previewSeveral(
-        rig.epicId,
-        ["source"],
-        [],
-        [
-          {
-            chatId: "source",
-            workers: 0,
-            threadsToBots: 1,
-            archivedThreadsToBots: 0,
-            threadsMovedUp: 0,
-          },
-        ],
-      ),
-    );
-    await screen.findByRole("heading", { name: "Make “source” a worker?" });
-    rig.host.setListChats([
-      target,
-      source,
-      sourceThread,
-      refused,
-      refusedThread,
-    ]);
-    fireEvent.click(screen.getByRole("button", { name: "Make worker" }));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    expect(changedIds(rig)).toEqual([["source"]]);
-    rig.host.setListChats([
-      target,
-      asWorkerOf(source, "X"),
-      asBot(sourceThread),
-      refused,
-      refusedThread,
-    ]);
-    rig.host.respondNext(resultSeveral(["source"], []));
-    await findSentence("source works for X now");
-    await screen.findByText("Couldn't change: it is busy");
-    screen.getByRole("button", { name: "Try again: refused" });
-    expect(previewIds(rig)).toEqual([["source", "refused"], ["source"]]);
-    expect(changedIds(rig)).toEqual([["source"]]);
   });
 
   it("moves three workers to their own bots in one press", async () => {
@@ -254,7 +157,7 @@ describe("changing several chats", () => {
 
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["one", "two", "three"], [], []),
+      previewSeveral(rig.epicId, ["one", "two", "three"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(changedIds(rig)).toEqual([["one", "two", "three"]]);
@@ -302,22 +205,7 @@ describe("changing several chats", () => {
       await pickAndChoose(names, "X");
       await waitFor(() => expect(rig.host.asked).toHaveLength(1));
       expect(previewIds(rig)).toEqual([["first"]]);
-      rig.host.respondNext(
-        previewSeveral(
-          rig.epicId,
-          ["first"],
-          [],
-          [
-            {
-              chatId: "first",
-              workers: 1,
-              threadsToBots: 0,
-              archivedThreadsToBots: 0,
-              threadsMovedUp: 0,
-            },
-          ],
-        ),
-      );
+      rig.host.respondNext(previewSeveral(rig.epicId, ["first"], []));
       await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
       expect(changedIds(rig)).toEqual([["first"]]);
 
@@ -366,9 +254,7 @@ describe("changing several chats", () => {
     await pickAndChoose(["first", "second"], "Bots of their own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(previewIds(rig)).toEqual([["first", "second"]]);
-    rig.host.respondNext(
-      previewSeveral(rig.epicId, ["first", "second"], [], []),
-    );
+    rig.host.respondNext(previewSeveral(rig.epicId, ["first", "second"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(changedIds(rig)).toEqual([["first", "second"]]);
     await answerChange(
@@ -377,101 +263,6 @@ describe("changing several chats", () => {
       resultSeveral(["first", "second"], []),
     );
     await waitForSpokenCount("2 chats changed", 1);
-  });
-
-  it.each([
-    { names: ["source", "worker"] as const },
-    { names: ["worker", "source"] as const },
-  ])(
-    "sends the bot and thread worker in pick order $names",
-    async ({ names }) => {
-      const target = roleChangeChat("X", { chatKind: "bot", createdAt: 1 });
-      const source = roleChangeChat("source", {
-        chatKind: "bot",
-        createdAt: 2,
-      });
-      const thread = roleChangeChat("thread", {
-        createdAt: 3,
-        chatKind: "thread",
-        parentChatId: "source",
-        parentKind: "chat",
-        threadOf: "source",
-      });
-      const worker = roleChangeChat("worker", {
-        createdAt: 4,
-        chatKind: "agent",
-        parentChatId: "thread",
-        parentKind: "chat",
-      });
-      const rig = await openRoleChangeWindow([target, source, thread, worker]);
-      await openWorkers(1);
-      await pickAndChoose(names, "X");
-
-      await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-      expect(previewIds(rig)).toEqual([names]);
-      rig.host.respondNext(
-        previewSeveral(
-          rig.epicId,
-          names,
-          [],
-          [
-            {
-              chatId: "source",
-              workers: 0,
-              threadsToBots: 1,
-              archivedThreadsToBots: 0,
-              threadsMovedUp: 0,
-            },
-          ],
-        ),
-      );
-      await screen.findByRole("heading", { name: "Make “source” a worker?" });
-      expect(
-        screen.getByRole("dialog", { name: "Make “source” a worker?" })
-          .textContent,
-      ).toContain("Its 1 thread becomes a bot of its own.");
-      fireEvent.click(screen.getByRole("button", { name: "Make worker" }));
-      await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-      expect(changedIds(rig)).toEqual([names]);
-      await answerChange(
-        rig,
-        [
-          target,
-          asWorkerOf(source, "X"),
-          asBot(thread),
-          asWorkerOf(worker, "X"),
-        ],
-        resultSeveral(names, []),
-      );
-      await waitForSpokenCount("2 chats changed", 1);
-    },
-  );
-
-  it("does not send a chat that already has the chosen role", async () => {
-    const bot = roleChangeChat("bot", { chatKind: "bot", createdAt: 1 });
-    const worker = roleChangeChat("worker", {
-      createdAt: 2,
-      chatKind: "agent",
-      parentChatId: "bot",
-      parentKind: "chat",
-    });
-    const rig = await openRoleChangeWindow([bot, worker]);
-    await openWorkers(1);
-    await pickAndChoose(["bot", "worker"], "Bots of their own");
-
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    expect(previewIds(rig)).toEqual([["worker"]]);
-    rig.host.respondNext(previewSeveral(rig.epicId, ["worker"], [], []));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    expect(changedIds(rig)).toEqual([["worker"]]);
-    await answerChange(
-      rig,
-      [bot, asBot(worker)],
-      resultSeveral(["worker"], []),
-    );
-    await findSentence("worker is a bot now");
-    expect(rowIsPressed("worker")).toBe(true);
-    expect(rowIsPressed("bot")).toBe(false);
   });
 
   it("does not send workers already under X, and lights the one that moved", async () => {
@@ -511,7 +302,7 @@ describe("changing several chats", () => {
 
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     expect(previewIds(rig)).toEqual([["other"]]);
-    rig.host.respondNext(previewSeveral(rig.epicId, ["other"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["other"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(changedIds(rig)).toEqual([["other"]]);
     await answerChange(

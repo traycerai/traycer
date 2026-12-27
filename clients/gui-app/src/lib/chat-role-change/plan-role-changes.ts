@@ -60,10 +60,7 @@ export function planRoleChanges(
   return plan;
 }
 
-/**
- * The topmost of the moving chats that a worker is under by workers alone. A
- * thread in between becomes a bot of its own and keeps its workers.
- */
+/** The topmost of the moving chats that a worker is under. */
 function leaderOf(
   chat: ChatProjection,
   movingIds: ReadonlySet<string>,

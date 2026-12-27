@@ -47,18 +47,10 @@ export function previewSeveral(
   epicId: string,
   chatIds: readonly string[],
   refused: readonly { readonly chatId: string; readonly reason: string }[],
-  along: readonly {
-    readonly chatId: string;
-    readonly workers: number;
-    readonly threadsToBots: number;
-    readonly archivedThreadsToBots: number;
-    readonly threadsMovedUp: number;
-  }[],
 ): PreviewChatRoleChangeResponse {
   const refusedById = new Map(
     refused.map((each) => [each.chatId, each.reason]),
   );
-  const byId = new Map(along.map((each) => [each.chatId, each]));
   return {
     kind: "change",
     epicId,
@@ -69,14 +61,13 @@ export function previewSeveral(
       const reason = refusedById.get(chatId);
       if (reason !== undefined)
         return { chatId, status: "refused", reason, connections: [] };
-      const values = byId.get(chatId);
       return {
         chatId,
         status: "can-change",
-        workers: values?.workers ?? 0,
-        threadsToBots: values?.threadsToBots ?? 0,
-        archivedThreadsToBots: values?.archivedThreadsToBots ?? 0,
-        threadsMovedUp: values?.threadsMovedUp ?? 0,
+        workers: 0,
+        threadsToBots: 0,
+        archivedThreadsToBots: 0,
+        threadsMovedUp: 0,
       };
     }),
   };
@@ -158,17 +149,13 @@ export function stoppedResult(
   chatIds: readonly string[],
   refusedChatIds: readonly string[],
   reason: string,
-  connections: readonly {
-    readonly provider: string;
-    readonly kind: "channel" | "trigger" | "conversation";
-  }[],
 ): ChangeChatRoleResponse {
   const refused = new Set(refusedChatIds);
   return {
-    stopped: { reason, connections: [...connections] },
+    stopped: { reason, connections: [] },
     results: chatIds.map((chatId) =>
       refused.has(chatId)
-        ? { chatId, status: "refused", reason, connections: [...connections] }
+        ? { chatId, status: "refused", reason, connections: [] }
         : { chatId, status: "not-tried" },
     ),
     undo: null,

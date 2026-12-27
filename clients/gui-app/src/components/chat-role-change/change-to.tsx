@@ -146,10 +146,8 @@ function ChangeToList(props: ListProps): ReactNode {
   const order = useTaskBotOrder(props.epicId);
   const state = useEpicStore((all) => all);
   const several = chats.length > 1;
-  const areBots = chats.every(({ chat }) => chat.chatKind === "bot");
   const canBeBots = chats.every(
-    ({ chat, offered }) =>
-      chat.chatKind === "bot" || (offered?.includes("bot") ?? true),
+    ({ offered }) => offered?.includes("bot") ?? true,
   );
   const bots = ownBotsInOrder(
     botsToWorkFor(state, chats),
@@ -186,9 +184,8 @@ function ChangeToList(props: ListProps): ReactNode {
           <CommandGroup>
             <CommandItem
               value="own"
-              data-checked={areBots}
               onSelect={() => {
-                if (!areBots) onChoose({ kind: "bot" });
+                onChoose({ kind: "bot" });
               }}
             >
               <Bot aria-hidden className="text-muted-foreground" />
@@ -225,9 +222,7 @@ function botsToWorkFor(
   if (!chats.some(({ offered }) => offered?.includes("agent"))) return [];
   const census = taskChatCensus(state);
   const worksFor = chats.map(({ chat }) =>
-    chat.chatKind === "bot"
-      ? null
-      : owningBotId(state.chats.byId, chat.id, census),
+    owningBotId(state.chats.byId, chat.id, census),
   );
   return taskBotRows(state)
     .filter(
@@ -236,10 +231,8 @@ function botsToWorkFor(
         bot.ownedByViewer &&
         !bot.pendingMove &&
         chats.every(
-          ({ chat, offered }, index) =>
-            chat.id !== bot.id &&
-            (worksFor[index] === bot.id ||
-              (offered?.includes("agent") ?? true)),
+          ({ offered }, index) =>
+            worksFor[index] === bot.id || (offered?.includes("agent") ?? true),
         ),
     )
     .map((bot) => ({

@@ -57,37 +57,6 @@ export interface RefusedChange {
 /** What the row of one chat says of its last press. */
 export type ChatChange = ChangeOnItsWay | RefusedChange;
 
-/** How many chats go along with a bot that becomes a worker. */
-export type GoingAlong = Pick<
-  Extract<ForeseenChange["chats"][number], { readonly status: "can-change" }>,
-  "workers" | "threadsToBots" | "archivedThreadsToBots"
->;
-
-/** What the person is asked before a change, or told instead of one. */
-export interface RoleChangeQuestion {
-  /** The `order` of the press that asks. */
-  readonly press: number;
-  readonly epicId: string;
-  /** The bot it is about, or the first of several. */
-  readonly chatId: string;
-  readonly place: ChatRolePlace;
-  readonly about:
-    | {
-        readonly kind: "goes-along";
-        /** How many bots become workers. */
-        readonly bots: number;
-        /** What goes along with all of them. */
-        readonly along: GoingAlong;
-      }
-    | {
-        readonly kind: "connected";
-        readonly connections: RefusalCause["connections"];
-        /** Others were picked too, and none of them was changed. */
-        readonly isForSeveral: boolean;
-      };
-  readonly answer: (goOn: boolean) => void;
-}
-
 /** What the last press in a task has changed. It grows until the press ends. */
 export interface DoneChange {
   /** The `order` of its press. */
@@ -117,13 +86,11 @@ interface RoleChangeState {
   readonly changes: ReadonlyMap<string, ChatChange>;
   /** By person and task. */
   readonly headings: ReadonlyMap<string, HeadingWord>;
-  readonly questions: readonly RoleChangeQuestion[];
 }
 
 export const useRoleChangeStore = create<RoleChangeState>(() => ({
   changes: new Map(),
   headings: new Map(),
-  questions: [],
 }));
 
 export function roleChangeKey(...ids: readonly string[]): string {

@@ -3,7 +3,6 @@ import { BotMessageSquare, Search } from "lucide-react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatsHeading } from "@/components/chat-role-change/chats-heading";
-import { RoleChangeQuestions } from "@/components/chat-role-change/role-change-questions";
 import {
   useChatPicking,
   type ChatPicking,
@@ -163,7 +162,6 @@ function Content(props: {
       }}
     >
       <AskWhatCanChange epicId={epicId} hostIds={useHostIds(rows)} />
-      <RoleChangeQuestions epicId={epicId} />
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
         <DialogTitle size="lg">{TITLE}</DialogTitle>
         {/* The header keeps room for a close button, which is not here. */}

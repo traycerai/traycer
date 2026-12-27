@@ -45,8 +45,8 @@ export function useOfferedPlacesOf(
   return useMemo(() => {
     if (!mayEdit || isAssistants) return NONE;
     const placesOf = (chat: ChatProjection): readonly OfferedPlace[] | null => {
-      const { hostId, chatKind } = chat;
-      if (hostId === null || chatKind === undefined) return null;
+      const { hostId } = chat;
+      if (hostId === null) return null;
       const changes = supported.get(hostId);
       const isOff = off.has(hostId);
       if (
@@ -54,12 +54,12 @@ export function useOfferedPlacesOf(
         // Nothing is sent to a computer that is off, so there it does not
         // matter.
         (!isListWhole && !isOff) ||
-        !isOwnBotOrWorker(chat) ||
+        !isOwnWorker(chat) ||
         !isOpen(chat, laneHostId, result)
       )
         return null;
       if (changes === null) return isOff ? [] : null;
-      const offered = offeredPlaces(changes, chatKind);
+      const offered = offeredPlaces(changes, "agent");
       return offered.length === 0 ? null : offered;
     };
     return new Map(
@@ -80,9 +80,9 @@ export function useOfferedPlacesOf(
   ]);
 }
 
-function isOwnBotOrWorker(chat: ChatProjection): boolean {
+function isOwnWorker(chat: ChatProjection): boolean {
   return (
-    chat.chatKind !== "thread" &&
+    chat.chatKind === "agent" &&
     chat.threadOf === undefined &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&

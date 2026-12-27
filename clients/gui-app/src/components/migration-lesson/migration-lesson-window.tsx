@@ -2,7 +2,6 @@ import { useMemo, type ReactNode } from "react";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
 import { ChatsHeading } from "@/components/chat-role-change/chats-heading";
-import { RoleChangeQuestions } from "@/components/chat-role-change/role-change-questions";
 import {
   useChatPicking,
   type ChatPicking,
@@ -49,7 +48,6 @@ export function MigrationLessonContent(props: {
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
-      <RoleChangeQuestions epicId={epicId} />
       <DialogHeader>
         <DialogTitle size="lg">What changed in this task</DialogTitle>
         <DialogDescription>

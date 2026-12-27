@@ -75,7 +75,6 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 const supported = supportAnswer([
   { from: "agent", to: "bot" },
   { from: "agent", to: "agent" },
-  { from: "bot", to: "agent" },
 ]);
 
 afterEach(() => {
@@ -192,20 +191,32 @@ describe("the bots, threads and workers task window", () => {
       chatKind: "bot",
       createdAt: 20,
     });
-    rig.host.setListChats([...chats, ownBot]);
+    const ownWorker = roleChangeChat("own worker", {
+      chatKind: "agent",
+      parentChatId: "own bot",
+      parentKind: "chat",
+      createdAt: 21,
+    });
+    rig.host.setListChats([...chats, ownBot, ownWorker]);
     invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID);
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
   });
 
   it("offers the entry after one computer answers while another is still checking", async () => {
     const local = roleChangeChat("local", { chatKind: "bot", createdAt: 1 });
+    const localWorker = roleChangeChat("local worker", {
+      chatKind: "agent",
+      parentChatId: "local",
+      parentKind: "chat",
+      createdAt: 2,
+    });
     const remote = roleChangeChat("remote", {
       chatKind: "bot",
       originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
-      createdAt: 2,
+      createdAt: 3,
     });
-    const rig = await openRoleChangeWindow([local, remote]);
-    rig.host.setListChats([local, remote]);
+    const rig = await openRoleChangeWindow([local, localWorker, remote]);
+    rig.host.setListChats([local, localWorker, remote]);
     rig.office.setListChats([remote]);
     rig.host.setSupported(rig.epicId, supported);
     const releaseOffice = rig.office.holdSupported();
@@ -229,7 +240,14 @@ describe("the bots, threads and workers task window", () => {
       originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
       createdAt: 1,
     });
-    const rig = await openRoleChangeWindow([remote]);
+    const remoteWorker = roleChangeChat("remote worker", {
+      chatKind: "agent",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      parentChatId: "remote",
+      parentKind: "chat",
+      createdAt: 2,
+    });
+    const rig = await openRoleChangeWindow([remote, remoteWorker]);
     rig.office.setSupported(rig.epicId, supported);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() =>
@@ -249,13 +267,19 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 2,
     });
-    const rig = await openRoleChangeWindow([parent, worker]);
-    await openWorkers(1);
+    const remaining = roleChangeChat("remaining worker", {
+      chatKind: "agent",
+      parentChatId: "parent",
+      parentKind: "chat",
+      createdAt: 3,
+    });
+    const rig = await openRoleChangeWindow([parent, worker, remaining]);
+    await openWorkers(2);
     await chooseFor("worker", "A bot of its own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewSeveral(rig.epicId, ["worker"], [], []));
+    rig.host.respondNext(previewSeveral(rig.epicId, ["worker"], []));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([parent, asBot(worker)]);
+    rig.host.setListChats([parent, asBot(worker), remaining]);
     rig.host.respondNext(resultSeveral(["worker"], []));
     await findSentence("worker is a bot now");
 
@@ -397,7 +421,7 @@ describe("the bots, threads and workers task window", () => {
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["hidden worker", "other worker"], [], []),
+      previewSeveral(rig.epicId, ["hidden worker", "other worker"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([parent, asBot(worker), asBot(otherWorker)]);
@@ -429,7 +453,7 @@ describe("the bots, threads and workers task window", () => {
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(
-      previewSeveral(rig.epicId, ["worker", "other worker"], [], []),
+      previewSeveral(rig.epicId, ["worker", "other worker"], []),
     );
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
