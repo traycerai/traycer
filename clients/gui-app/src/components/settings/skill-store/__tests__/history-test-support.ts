@@ -1,7 +1,13 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
-import { said, type LogLine, type Owner } from "./skill-store-test-support";
+import { z } from "zod";
+import {
+  said,
+  type LogLine,
+  type Owner,
+  type SkillStoreShell,
+} from "./skill-store-test-support";
 
 export type Happened = Extract<
   LogLine,
@@ -13,6 +19,41 @@ const ACME: Owner = { kind: "team", name: "Acme" };
 /** What one press did to one skill of the store; a skill's id is its name. */
 export function skillLine(name: string, happened: Happened): LogLine {
   return { about: "skill", skillId: name, name, owner: ACME, happened };
+}
+
+/**
+ * Puts before every answer of `log` two presses of kinds this build does not
+ * know: a line about something new, and something new done to a skill. Call it
+ * before the page is mounted, which binds the shell.
+ */
+export function addNewerPresses(shell: SkillStoreShell): void {
+  const answer = shell.request;
+  const press = (id: string, line: object) => ({
+    id,
+    at: Date.now(),
+    by: { person: "Ada", avatarUrl: null, bot: null },
+    lines: [line],
+  });
+  shell.request = async (route, body) => {
+    const result = await answer(route, body);
+    if (route !== "log" || result.kind !== "answered" || result.text === null)
+      return result;
+    const log = z
+      .looseObject({ entries: z.array(z.unknown()) })
+      .parse(JSON.parse(result.text));
+    const entries = [
+      press("newer-line", { about: "something_newer", name: "newer" }),
+      press("newer-deed", {
+        about: "skill",
+        skillId: "newer",
+        name: "newer",
+        owner: ACME,
+        happened: { kind: "something_newer" },
+      }),
+      ...log.entries,
+    ];
+    return { ...result, text: JSON.stringify({ ...log, entries }) };
+  };
 }
 
 /** An edit of a skill's text, from version `before` to `version`. */

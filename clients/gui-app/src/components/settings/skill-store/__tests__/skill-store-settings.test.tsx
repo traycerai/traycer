@@ -174,6 +174,23 @@ describe("SO1: while the press on the switch is on its way", () => {
   });
 });
 
+/** Every control of the team's that only an admin changes. */
+function adminControls(): HTMLElement[] {
+  return [
+    agentsSwitch(),
+    picker(NEW_FROM_AGENTS),
+    picker(newFrom(HANDLE)),
+    picker(NEW_FROM_TRAYCER),
+    reach(),
+    more(),
+  ];
+}
+
+/** Off for this person, and still there for the keyboard. */
+function isLocked(control: HTMLElement): boolean {
+  return control.getAttribute("aria-disabled") === "true";
+}
+
 describe("Sources for someone who is no admin", () => {
   it.each([
     { role: "editor" as const, who: "a member" },
@@ -192,20 +209,16 @@ describe("Sources for someone who is no admin", () => {
       expect(picker(NEW_FROM_TRAYCER).textContent).toBe(
         "off until you turn them on",
       );
-      const natives = () => [
-        agentsSwitch(),
-        picker(NEW_FROM_AGENTS),
-        picker(newFrom(HANDLE)),
-        picker(NEW_FROM_TRAYCER),
-        more(),
-      ];
-      expect(natives().filter((control) => !isDisabled(control))).toEqual([]);
-      for (const control of natives())
+      for (const control of adminControls()) {
+        expect(isLocked(control)).toBe(true);
+        expect(control.getAttribute("aria-description")).toContain(
+          "Only admins",
+        );
+      }
+      for (const control of [agentsSwitch(), more()])
         expect(await onHover(control)).toContain("Only admins");
-      expect(reach().getAttribute("aria-disabled")).toBe("true");
-      expect(reach().getAttribute("aria-description")).toContain("Only admins");
 
-      for (const control of [...natives(), reach()]) fireEvent.click(control);
+      for (const control of adminControls()) fireEvent.click(control);
 
       expect(screen.queryByRole("listbox")).toBeNull();
       expect(screen.queryByRole("menu")).toBeNull();
@@ -213,6 +226,34 @@ describe("Sources for someone who is no admin", () => {
       expect(changesAsked(shell)).toEqual([]);
     },
   );
+
+  it("lets a member reach each by Tab, where it says why, and no key changes or opens anything", async () => {
+    const shell = teamShell();
+    shell.reviewer = false;
+    await openSources(shell, "editor");
+    const user = userEvent.setup();
+    const controls = adminControls();
+    const reached = new Set<HTMLElement>();
+
+    for (let press = 0; press < 24; press += 1) {
+      await user.tab();
+      const control = controls.find((each) => each === document.activeElement);
+      if (control === undefined) continue;
+      reached.add(control);
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        ADMINS_ONLY,
+      );
+      expect(control.getAttribute("aria-description")).toBe(ADMINS_ONLY);
+      for (const key of ["{Enter}", " ", "s"]) await user.keyboard(key);
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+
+    expect(controls.filter((control) => !reached.has(control))).toEqual([]);
+    expect(isOn(agentsSwitch())).toBe(true);
+    expect(changesAsked(shell)).toEqual([]);
+  });
 
   it("says to a member that only admins change it", async () => {
     const shell = teamShell();
@@ -229,13 +270,9 @@ describe("Sources for someone who is no admin", () => {
     await screen.findByRole("table", { name: "Sources" });
 
     expect(
-      [
-        agentsSwitch(),
-        picker(NEW_FROM_AGENTS),
-        picker(newFrom(HANDLE)),
-        picker(NEW_FROM_TRAYCER),
-        more(),
-      ].filter(isDisabled),
+      adminControls().filter(
+        (control) => isLocked(control) || isDisabled(control),
+      ),
     ).toEqual([]);
   });
 });
@@ -363,6 +400,27 @@ describe("a change on Sources while it is slow, and when it fails", () => {
       });
       await findNotice("after the change");
       expect(noticeIsShown(failure)).toBe(false);
+    },
+  );
+
+  it.each(SETTINGS)(
+    "shows the pick on $control where it was saved and the lists can't be read again",
+    async ({ press, shows, picked }) => {
+      const shell = teamShell();
+      const { harness } = await openSources(shell, "admin");
+      const user = userEvent.setup();
+      // The change is answered; from here on neither list can be read.
+      shell.failing.set("list", NO_ANSWER);
+      shell.failing.set("repository/list", NO_ANSWER);
+
+      await press(user);
+
+      await waitFor(() => {
+        expect(shell.callsTo("settings")).not.toEqual([]);
+        expect(harness.queryClient.isMutating()).toBe(0);
+        expect(harness.queryClient.isFetching()).toBe(0);
+      });
+      expect(shows()).toBe(picked);
     },
   );
 

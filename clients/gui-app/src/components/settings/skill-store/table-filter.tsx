@@ -112,6 +112,14 @@ function ColumnValues(props: {
   const { label, values, ticked, countOf, onTicks } = props.column;
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  // Once it is there it stays: a read that leaves fewer values would take what
+  // was typed out of sight, and the keyboard with it.
+  const [searches, setSearches] = useState(false);
+  if (
+    !searches &&
+    values.flatMap(({ keys }) => keys).length > LIST_WITHOUT_SEARCH
+  )
+    setSearches(true);
   const listed = searchedValues(values, search);
   const hasBots = values.some(({ bots }) => bots.length > 0);
   const option = (value: TableValue) => {
@@ -126,7 +134,7 @@ function ColumnValues(props: {
   };
   return (
     <FilterSection label={label} trailing={null}>
-      {values.flatMap(({ keys }) => keys).length > LIST_WITHOUT_SEARCH ? (
+      {searches ? (
         <InputGroup variant="search">
           <InputGroupAddon align="inline-start">
             <Search className="size-3.5" aria-hidden />

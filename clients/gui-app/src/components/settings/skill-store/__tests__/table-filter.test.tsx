@@ -80,3 +80,22 @@ it("opens a task for a bot the search finds, and closes it again on a press", as
   expect(itsBots.getAttribute("aria-expanded")).toBe("false");
   expect(within(filter).queryByText("Bot 7")).toBeNull();
 });
+
+it("keeps its search, what was typed and the keyboard there when a read leaves ten values of eleven", async () => {
+  const user = userEvent.setup();
+  const column: FilterColumn<string> = { ...PLACES, id: "who", label: "Who" };
+  const { rerender } = render(
+    <TableFilter columns={[{ ...column, values: BOTS }]} />,
+  );
+  await user.click(screen.getByRole("button", { name: "Filter" }));
+  const search = await screen.findByRole("searchbox", { name: "Search Who" });
+  await user.type(search, "bot 1");
+
+  rerender(
+    <TableFilter columns={[{ ...column, values: BOTS.slice(0, 10) }]} />,
+  );
+
+  expect(screen.getByRole("searchbox", { name: "Search Who" })).toBe(search);
+  expect(search).toHaveProperty("value", "bot 1");
+  expect(document.activeElement).toBe(search);
+});

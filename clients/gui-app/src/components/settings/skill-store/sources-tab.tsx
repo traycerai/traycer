@@ -32,6 +32,7 @@ import { SkillListRead } from "./skill-list-read";
 import { MADE_HERE, TRAYCER } from "./skill-table-model";
 import { TableBox } from "./skill-table-parts";
 import { SkillsFrom, SourceRow } from "./source-row";
+import { unavailableAria } from "./unavailable-aria";
 
 /** The Sources tab: where the environment's skills come from, a row for each source, and how new ones from there start. */
 export function SourcesTab(props: {
@@ -143,11 +144,11 @@ function AgentsSwitch(props: {
           <Switch
             aria-label={AGENTS_CHANGE}
             checked={on}
-            disabled={!props.reviewer}
             // Not `disabled`: the keyboard stays on it while its press is on its way.
             aria-disabled={turn.isPending || undefined}
+            {...unavailableAria(props.reviewer ? null : LOCK_TOOLTIP_MEMBER)}
             onCheckedChange={(next) => {
-              if (!turn.isPending) turn.mutate(next);
+              if (props.reviewer && !turn.isPending) turn.mutate(next);
             }}
           />
         </AdminOnly>

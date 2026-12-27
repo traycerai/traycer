@@ -15,11 +15,13 @@ export function useFocusAfterClose(
   opener: HTMLElement | null,
   rowKey: string | null,
 ): (event: Event) => void {
-  const [openedBy] = useState(() => opener ?? pressed(document.activeElement));
+  const [openedBy] = useState(
+    () => opener ?? controlOf(document.activeElement),
+  );
   const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
   return (event) => {
     const button =
-      page !== null && openedBy instanceof HTMLElement && openedBy.isConnected
+      page !== null && openedBy !== null && openedBy.isConnected
         ? openedBy
         : openerOfRow(rowKey);
     if (button === null && page === null) return;
@@ -37,10 +39,12 @@ function openerOfRow(rowKey: string | null): HTMLElement | null {
       );
 }
 
-/** `focused`, or the select whose list it was picked from: the list is gone when the window closes. */
-function pressed(focused: Element | null): Element | null {
+/** `focused`, or the select whose list it was picked from: the list is gone when a window that this opened closes. */
+export function controlOf(focused: Element | null): HTMLElement | null {
   const list = focused?.closest("[role=listbox]") ?? null;
-  return list === null
-    ? focused
-    : document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`);
+  const control =
+    list === null
+      ? focused
+      : document.querySelector(`[aria-controls="${CSS.escape(list.id)}"]`);
+  return control instanceof HTMLElement ? control : null;
 }

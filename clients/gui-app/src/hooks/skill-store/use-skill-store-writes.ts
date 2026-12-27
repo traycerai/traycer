@@ -1289,7 +1289,7 @@ export async function rereadSkillLists(
  * read on its way that could undo it, and starts {@link rereadSkillLists}'s
  * reading, which the caller may wait for.
  */
-async function changeAndReread(
+export async function changeAndReread(
   queryClient: QueryClient,
   userId: string | null,
   environmentId: string,

@@ -316,3 +316,29 @@ describe("a worker in History", () => {
     await waitFor(() => expect(namesIn()).toEqual(left));
   });
 });
+
+describe("the GitHub filter after Stop following", () => {
+  it("still lists the skills it kept and the ones it deleted, grouped by skill", async () => {
+    const shell = new SkillStoreShell();
+    shell.log = [
+      entry(HOUR, ada, [
+        { about: "unfollowed", repository: "acme/skills", skills: "kept" },
+        skillLine("held", { kind: "kept", mode: "supervised" }),
+      ]),
+      entry(2 * HOUR, ada, [
+        { about: "unfollowed", repository: "acme/playbook", skills: "deleted" },
+        skillLine("dropped", deletion("v1", { state: "done" })),
+      ]),
+      entry(3 * HOUR, ada, [skillLine("other", textEdit("v1", "v2"))]),
+    ];
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openHistory(user);
+
+    await groupHistoryBy(user, "Skill");
+    await user.click(box(await openFilter(user), "GitHub"));
+
+    expect(namesIn()).toEqual(expect.arrayContaining(["held", "dropped"]));
+    expect(namesIn()).not.toContain("other");
+  });
+});

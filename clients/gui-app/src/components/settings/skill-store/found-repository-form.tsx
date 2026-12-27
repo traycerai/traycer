@@ -637,7 +637,9 @@ function SkillsToFollow(props: {
     <>
       {coming.length === 0 ? (
         <p className={HEADING}>
-          These names are in use. Delete those skills to follow it.
+          {skills.some(({ whyNot }) => whyNot === "Name in use")
+            ? "These names are in use. Delete those skills to follow it."
+            : "These names are Traycer's. Rename the skills in the repository to follow it."}
         </p>
       ) : (
         <div className={cn(HEADING, "justify-between")}>

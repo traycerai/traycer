@@ -9,6 +9,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { PickedLabel } from "./picked-label";
+import { unavailableAria } from "./unavailable-aria";
 
 /** One thing a {@link ChoiceSelect} offers. */
 export interface Choice<Value extends string> {
@@ -41,8 +42,11 @@ export function ChoiceSelect<Value extends string>(props: {
   return (
     <Select
       value={value}
-      disabled={locked !== null || props.disabled}
+      disabled={props.disabled}
+      open={locked === null ? undefined : false}
       onValueChange={(next) => {
+        // Letters typed on the shut trigger pick too.
+        if (locked !== null) return;
         const pressed = choices.find((choice) => choice.value === next);
         if (pressed !== undefined) props.onPick(pressed.value);
       }}
@@ -53,14 +57,18 @@ export function ChoiceSelect<Value extends string>(props: {
         sideOffset={undefined}
         align="start"
       >
-        {/* A span keeps hover active for the tooltip while the trigger is off. */}
         <span
           className={cn(
             "inline-flex max-w-full min-w-0",
             look === "field" ? "w-full" : WORD_BOX,
           )}
         >
-          <SelectTrigger size="sm" variant={look} aria-label={props.label}>
+          <SelectTrigger
+            size="sm"
+            variant={look}
+            aria-label={props.label}
+            {...unavailableAria(locked)}
+          >
             <SelectValue>
               {look === "word" ? (
                 <span className="truncate">{picked?.inText}</span>
