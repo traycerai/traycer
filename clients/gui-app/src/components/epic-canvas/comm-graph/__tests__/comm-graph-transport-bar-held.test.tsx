@@ -111,6 +111,20 @@ describe("a drag on the transport bar", () => {
   /** Just past tick `index` of ten, on the 400px the track has once detached. */
   const pastTick = (index: number) => (index / 9) * 400 + 1;
 
+  it("seeks to the last held message at the right edge while the whole feed catches up", () => {
+    mountBar(
+      heldFeedOf({
+        events: numberedMessages(1, 10),
+        wholeSnapshot: { isComplete: false, isWhole: false },
+      }),
+    );
+    ask(5);
+
+    fireEvent.pointerDown(track(), { pointerId: 1, clientX: pastTick(9) });
+
+    expect(asked()).toEqual(at(10));
+  });
+
   it("keeps the marks and places it began on while pages come and go", () => {
     const bar = mountBar(
       heldFeedOf({

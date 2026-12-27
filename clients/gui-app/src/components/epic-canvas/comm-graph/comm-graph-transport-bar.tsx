@@ -173,7 +173,7 @@ function buildMarkerTitle(event: CommGraphEvent): string {
 
 export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   const { epicId, held } = props;
-  const { events, newer, older, opened } = held;
+  const { events, newer, older, opened, wholeSnapshot } = held;
   const transport = useCommGraphTransport(epicId, held);
 
   // ONE MEMO, from the same array: the markers index into the track's own
@@ -183,8 +183,8 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     const track = commGraphTransportTrack(events);
     const markers =
       track === null ? [] : commGraphTransportMarkers(events, track);
-    return { events, older, newer, opened, track, markers };
-  }, [events, newer, older, opened]);
+    return { events, older, newer, opened, wholeSnapshot, track, markers };
+  }, [events, newer, older, opened, wholeSnapshot]);
 
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
   // in and let another go, and marks that moved under the pointer would make
