@@ -482,6 +482,7 @@ function BotMenu(props: {
               ...item,
               icon: Pencil,
               label: "Change name",
+              changesName: true,
               onSelect: () => setAsked("name"),
             },
           ]

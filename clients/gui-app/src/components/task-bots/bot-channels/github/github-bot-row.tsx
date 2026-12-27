@@ -206,6 +206,7 @@ function rowActions(
           {
             icon: Pencil,
             label: COPY.changeName,
+            changesName: true,
             external: false,
             destructive: false,
             disabled,

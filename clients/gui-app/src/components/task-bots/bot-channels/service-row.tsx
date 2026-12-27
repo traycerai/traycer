@@ -49,6 +49,8 @@ import { leaveFocusInPanel } from "./leave-focus-in-panel";
 
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
+  /** A name save can run while the service is paused. */
+  readonly renaming?: boolean;
   readonly text: string;
   /** A control beside the status, such as Telegram's copyable username. */
   readonly suffix?: ReactNode;
@@ -83,22 +85,37 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   failed: "text-destructive",
 };
 
-const PauseAction = createContext<ServiceRowAction | null>(null);
+interface ServiceWrites {
+  readonly action: ServiceRowAction | null;
+  readonly inlineResume: boolean;
+  readonly paused: boolean;
+  readonly busy: boolean;
+}
 
-function pauseAction(
+const RowWrites = createContext<ServiceWrites | null>(null);
+
+function rowWrites(
   name: string,
   pause: ServicePause | null,
-  showPaused: boolean,
-): ServiceRowAction | null {
-  if (showPaused || !pause?.toggle) return null;
-  return {
-    icon: pause.paused ? Play : Pause,
-    label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
-    external: false,
-    destructive: false,
-    disabled: pause.pending,
-    onSelect: pause.toggle,
-  };
+  status: ServiceRowStatus,
+): ServiceWrites {
+  const renaming = status.renaming === true;
+  const busy = renaming || pause?.pending === true;
+  const resume =
+    pause?.paused === true &&
+    (renaming || status.tone === "plain" || status.tone === "done");
+  const action =
+    resume || !pause?.toggle
+      ? null
+      : {
+          icon: pause.paused ? Play : Pause,
+          label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
+          external: false,
+          destructive: false,
+          disabled: busy,
+          onSelect: pause.toggle,
+        };
+  return { action, inlineResume: resume, paused: pause?.paused === true, busy };
 }
 
 function pausedStatus(connection: string | null | undefined): ServiceRowStatus {
@@ -110,16 +127,16 @@ function pausedStatus(connection: string | null | undefined): ServiceRowStatus {
 
 function PauseControls(props: {
   readonly pause: ServicePause | null;
-  readonly showPaused: boolean;
+  readonly writes: ServiceWrites;
 }): ReactNode {
-  const { pause, showPaused } = props;
+  const { pause, writes } = props;
   if (!pause) return null;
-  if (!showPaused || !pause.toggle)
+  if (!writes.inlineResume || !pause.toggle)
     return pause.pending ? <MutedAgentSpinner /> : null;
   return (
     <ServiceRowButton
       quiet={false}
-      disabled={pause.pending}
+      disabled={writes.busy}
       onClick={pause.toggle}
     >
       Resume
@@ -164,15 +181,12 @@ export function ServiceRow(props: {
 }): ReactNode {
   const { menu, provider } = props;
   const pause = props.pause ?? menu?.pause ?? null;
-  const showPaused =
-    pause?.paused === true &&
-    (props.status.tone === "plain" || props.status.tone === "done");
-  const status: ServiceRowStatus = showPaused
+  const name = connectorProviderLabel(provider);
+  const writes = rowWrites(name, pause, props.status);
+  const status = writes.inlineResume
     ? pausedStatus(props.connection)
     : props.status;
   const statusId = useId();
-  const name = connectorProviderLabel(provider);
-  const action = pauseAction(name, pause, showPaused);
   const line = useStatusLine(status);
   const [said, setSaid] = useState(false);
   // A label asked for on a whole line, or one that fits again, would come up
@@ -230,8 +244,8 @@ export function ServiceRow(props: {
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
-        <PauseControls pause={pause} showPaused={showPaused} />
-        <PauseAction value={action}>{props.children}</PauseAction>
+        <PauseControls pause={pause} writes={writes} />
+        <RowWrites value={writes}>{props.children}</RowWrites>
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
         <PauseFailure pause={pause} />
@@ -359,6 +373,7 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
+  readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
   /** Opens another app or the browser. */
@@ -402,10 +417,24 @@ function ServiceSheetTitle(props: {
   );
 }
 
+/** Keep Resume first on a problem row. Group Pause with Change name elsewhere. */
+function menuActions(
+  items: readonly ServiceRowAction[],
+  writes: ServiceWrites | null,
+): readonly ServiceRowAction[] {
+  if (!writes) return items;
+  const actions = items.map((item) =>
+    item.changesName && writes.busy ? { ...item, disabled: true } : item,
+  );
+  if (!writes.action) return actions;
+  const index = actions.findIndex((item) => item.changesName);
+  actions.splice(writes.paused ? 0 : index + 1, 0, writes.action);
+  return actions;
+}
+
 /** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
 export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
-  const pause = use(PauseAction);
-  const actions = pause === null ? props.actions : [pause, ...props.actions];
+  const actions = menuActions(props.actions, use(RowWrites));
   return useBotEditorSheet() ? (
     <ActionsSheet {...props} actions={actions} />
   ) : (
