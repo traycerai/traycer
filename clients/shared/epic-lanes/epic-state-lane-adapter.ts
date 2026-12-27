@@ -470,6 +470,7 @@ export function createEpicStateLaneAdapter(
           case "trustChanged":
             trustChanged(frame, EPIC_STATE_V2_LANE_ID);
             return;
+          case "artifactsChanged":
           case "pong":
             return;
         }
