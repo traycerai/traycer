@@ -40,10 +40,15 @@ import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
   NAME_IN_USE,
   encoder,
+  nameRefused,
   makeFile,
   pickOnly,
+  onceApproved,
+  pickEveryone,
   shownSkill,
   skillMarkdown,
+  tooLarge,
+  usedHereFirst,
 } from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -378,6 +383,7 @@ describe("Add skill dialog", () => {
     readonly newSkillsMode: "supervised" | "self_evolving";
     readonly everyone: boolean;
     readonly label: string;
+    readonly line: string | null;
     readonly answer: object;
     readonly notice: string;
   }>([
@@ -386,6 +392,7 @@ describe("Add skill dialog", () => {
       newSkillsMode: "supervised",
       everyone: false,
       label: "Ask to add",
+      line: onceApproved("it"),
       answer: { outcome: "waiting", skillId: "w-1" },
       notice: "Sent for approval",
     },
@@ -393,21 +400,23 @@ describe("Add skill dialog", () => {
       when: "it is also for everyone's Personal",
       newSkillsMode: "self_evolving",
       everyone: true,
-      label: "Ask to add",
-      answer: { outcome: "waiting", skillId: "w-1" },
-      notice: "Sent for approval",
+      label: "Add",
+      line: usedHereFirst("it"),
+      answer: { outcome: "live_here", skillId: "w-1" },
+      notice: usedHereFirst("it"),
     },
     {
       when: "new skills start Self-evolving",
       newSkillsMode: "self_evolving",
       everyone: false,
       label: "Add",
+      line: null,
       answer: { outcome: "live", skillId: "w-1", version: "v1" },
       notice: "Added",
     },
   ])(
     "has a member press $label where $when, with no mode of theirs to pick",
-    async ({ newSkillsMode, everyone, label, answer, notice }) => {
+    async ({ newSkillsMode, everyone, label, line, answer, notice }) => {
       const shell = new SkillStoreShell();
       shell.reviewer = false;
       shell.newSkillsMode = newSkillsMode;
@@ -422,25 +431,14 @@ describe("Add skill dialog", () => {
         ),
       ]);
       await shownSkill(dialog, "deploy-notes");
-      if (everyone) {
-        await user.click(
-          within(dialog).getByRole("button", {
-            name: new RegExp(`^${PICKER_NAME}`),
-          }),
-        );
-        const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
-        await user.click(
-          within(panel).getByRole("radio", { name: /everyone's Personal/ }),
-        );
-        await user.click(within(panel).getByRole("button", { name: "Apply" }));
-      }
+      if (everyone) await pickEveryone(user, dialog, "Who gets it");
       expect(
         within(dialog).queryByRole("combobox", { name: "Mode" }),
       ).toBeNull();
-      // It waits for an admin, and the window says so before the press.
-      expect(
-        within(dialog).queryByText(/once an admin approves/) !== null,
-      ).toBe(label === "Ask to add");
+      // What waits for an admin, the window says before the press.
+      expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
+        line,
+      );
 
       await user.click(within(dialog).getByRole("button", { name: label }));
 
@@ -451,6 +449,29 @@ describe("Add skill dialog", () => {
       });
     },
   );
+
+  it("says nothing of approval to an admin who adds for everyone's Personal where new skills start Supervised", async () => {
+    const shell = new SkillStoreShell();
+    shell.newSkillsMode = "supervised";
+    shell.onWrite = () =>
+      answered({ outcome: "live", skillId: "w-1", version: "v1" });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    dropFiles(dialog, [
+      makeFile(
+        "SKILL.md",
+        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+      ),
+    ]);
+    await shownSkill(dialog, "deploy-notes");
+
+    await pickEveryone(user, dialog, "Who gets it");
+
+    expect(within(dialog).queryByText(/approve/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(await findNotice("Added")).toBeTruthy();
+  });
 
   it("offers an admin Self-evolving, Supervised and Frozen for a file, starting on Supervised, and sends the one picked", async () => {
     const shell = new SkillStoreShell();
@@ -660,5 +681,128 @@ describe("Add skill dialog", () => {
         "notes is not a skill. It needs a SKILL.md with a name and a description.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("AD1: a skill over 12 MB", () => {
+  const MOST = 12_000_000;
+  const SKILL_MD = encoder.encode(skillMarkdown("deploy-notes", "Checklist."));
+
+  /** A file that, beside `SKILL.md`, makes a skill of `bytes` bytes. */
+  const rest = (bytes: number) => new Uint8Array(bytes - SKILL_MD.length);
+
+  async function openDialog(): Promise<HTMLElement> {
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    return openAddSkillDialog(userEvent.setup());
+  }
+
+  it.each<{
+    readonly given: string;
+    readonly name: string;
+    readonly give: (dialog: HTMLElement) => void;
+  }>([
+    {
+      given: "a SKILL.md alone",
+      name: "SKILL.md",
+      give: (dialog) => {
+        const text = new Uint8Array(MOST + 1).fill(32);
+        text.set(SKILL_MD);
+        dropFiles(dialog, [makeFile("SKILL.md", text)]);
+      },
+    },
+    {
+      given: "a .zip, by what is in it",
+      name: "deploy-notes.zip",
+      give: (dialog) => {
+        const zipped = zipSync({
+          "deploy-notes/SKILL.md": SKILL_MD,
+          "deploy-notes/data.bin": rest(MOST + 1),
+        });
+        // Far less than it holds.
+        expect(zipped.length).toBeLessThan(MOST / 100);
+        dropFiles(dialog, [makeFile("deploy-notes.zip", zipped)]);
+      },
+    },
+    {
+      given: "a folder",
+      name: "deploy-notes",
+      give: (dialog) => {
+        chooseFolder(dialog, [
+          { path: "deploy-notes/SKILL.md", bytes: SKILL_MD },
+          { path: "deploy-notes/data.bin", bytes: rest(MOST + 1) },
+        ]);
+      },
+    },
+  ])(
+    "says that $given is too large as it is read, and offers no Add",
+    async ({ name, give }) => {
+      const dialog = await openDialog();
+
+      give(dialog);
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        tooLarge(name),
+      );
+      expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
+    },
+  );
+
+  it("takes one of 12 MB exactly", async () => {
+    const dialog = await openDialog();
+
+    chooseFolder(dialog, [
+      { path: "deploy-notes/SKILL.md", bytes: SKILL_MD },
+      { path: "deploy-notes/data.bin", bytes: rest(MOST) },
+    ]);
+
+    expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Add" })).toBeTruthy();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("says first that a folder is no skill, however large it is", async () => {
+    const dialog = await openDialog();
+
+    chooseFolder(dialog, [
+      { path: "notes/data.bin", bytes: new Uint8Array(MOST + 1) },
+    ]);
+
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "notes is not a skill",
+    );
+  });
+});
+
+describe("AD1: a name that no skill can have", () => {
+  async function give(skillMd: string): Promise<HTMLElement> {
+    mountSkillsPage(new SkillStoreShell(), "team", "admin");
+    const dialog = await openAddSkillDialog(userEvent.setup());
+    dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(skillMd))]);
+    return dialog;
+  }
+
+  it.each([
+    { has: "spaces", name: "My New Skill", asIn: "my-new-skill" },
+    { has: "capitals", name: "DeployNotes", asIn: "deploynotes" },
+    { has: "an underscore", name: "deploy_notes", asIn: "deploy-notes" },
+    { has: "nothing a name can keep", name: "!!!", asIn: "plan-a-change" },
+  ])(
+    "is told of one with $has, with the form it needs, and offers no Add",
+    async ({ name, asIn }) => {
+      const dialog = await give(skillMarkdown(`"${name}"`, "Checklist."));
+
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        nameRefused(name, asIn),
+      );
+      expect(within(dialog).queryByRole("button", { name: "Add" })).toBeNull();
+    },
+  );
+
+  it("says that both are needed where the description is missing too", async () => {
+    const dialog = await give("---\nname: My New Skill\n---\nSteps.\n");
+
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "SKILL.md is not a skill. It needs a SKILL.md with a name and a description.",
+    );
   });
 });

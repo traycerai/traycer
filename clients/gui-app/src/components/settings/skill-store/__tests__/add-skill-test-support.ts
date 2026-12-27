@@ -4,6 +4,16 @@ import { PICKER_NAME } from "./skill-store-test-support";
 
 export const encoder = new TextEncoder();
 
+/** What Add skill says of what was given when a skill cannot hold it. */
+export function tooLarge(name: string): string {
+  return `${name} is too large. A skill can have up to 12 MB.`;
+}
+
+/** What is said of a name in `SKILL.md` that no skill can have, with one that a skill can. */
+export function nameRefused(name: string, asIn: string): string {
+  return `The name "${name}" can't be used. Use lowercase letters, numbers and hyphens, as in ${asIn}.`;
+}
+
 /** What Add skill says of a name the environment has already, in one place. */
 export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 
@@ -31,20 +41,49 @@ export async function shownSkill(
   return within(dialog).findByText(new RegExp(`name: ${name}\\b`));
 }
 
-/**
- * Opens the window's "Who gets …" (`name` is what its button says before the
- * reach), picks "only some", presses these tasks and bots, and applies.
- */
+/** What stands in the window where what a member adds waits for an admin. */
+export function onceApproved(it: "it" | "them"): string {
+  return `Agents use ${it} once an admin approves ${it}.`;
+}
+
+/** What a member who adds for everyone's Personal too is told, in the window and in the notice. */
+export function usedHereFirst(it: "it" | "them"): string {
+  return `Agents in Acme use ${it} at once. Members' own agents get ${it} once an admin approves.`;
+}
+
+/** The window's "Who gets …" panel, opened; `name` is what its button says before the reach. */
+async function openWho(
+  user: UserEvent,
+  dialog: HTMLElement,
+  name: "Who gets it" | "Who gets them",
+): Promise<HTMLElement> {
+  await user.click(
+    within(dialog).getByRole("button", { name: new RegExp(`^${name}`) }),
+  );
+  return screen.findByRole("dialog", { name: PICKER_NAME });
+}
+
+/** Picks the team and everyone's Personal in the window, and applies. */
+export async function pickEveryone(
+  user: UserEvent,
+  dialog: HTMLElement,
+  name: "Who gets it" | "Who gets them",
+): Promise<void> {
+  const panel = await openWho(user, dialog, name);
+  await user.click(
+    within(panel).getByRole("radio", { name: /everyone's Personal/ }),
+  );
+  await user.click(within(panel).getByRole("button", { name: "Apply" }));
+}
+
+/** Picks "only some" in the window, presses these tasks and bots, and applies. */
 export async function pickOnly(
   user: UserEvent,
   dialog: HTMLElement,
   name: "Who gets it" | "Who gets them",
   boxes: readonly string[],
 ): Promise<void> {
-  await user.click(
-    within(dialog).getByRole("button", { name: new RegExp(`^${name}`) }),
-  );
-  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+  const panel = await openWho(user, dialog, name);
   await user.click(
     within(panel).getByRole("radio", { name: "Only some tasks and bots" }),
   );

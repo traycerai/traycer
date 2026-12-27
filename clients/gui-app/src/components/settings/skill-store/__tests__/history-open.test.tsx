@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { RELEASE_BOT } from "./skill-list-world";
 import {
@@ -467,5 +468,133 @@ describe("what a press on a row of History opens", () => {
     const again = await openHistory(user);
     await within(again).findByText("notes");
     await waitFor(() => expect(seenUpTo()).toContain(later));
+  });
+});
+
+describe("a team's skill taken from everyone's Personal, seen by a member there", () => {
+  /** The store's refusal of the version after, which this Personal does not have. */
+  const NOT_HERE = {
+    kind: "answered",
+    status: 404,
+    text: JSON.stringify({ code: "skill_not_in_environment" }),
+  } as const;
+
+  const TAKEN: Happened = {
+    kind: "changed",
+    before: "was",
+    version: "after",
+    what: "places",
+    places: [],
+    restored: false,
+  };
+  const APPROVED: Happened = {
+    kind: "accepted",
+    asked: "change",
+    before: "was",
+    askedBy: scribe,
+    version: "after",
+  };
+  const DECLINED: Happened = {
+    kind: "declined",
+    asked: "change",
+    askedBy: scribe,
+    before: "was",
+    version: "after",
+  };
+
+  /** The line that gave the skill to everyone's Personal, from a version they never had. */
+  const BROUGHT: Happened = {
+    kind: "changed",
+    before: "never-here",
+    version: "was",
+    what: "places",
+    places: [{ kind: "all_users" }],
+    restored: false,
+  };
+
+  /** Opens the only row of History in Personal, where the version `refused` is answered as `answer` says. */
+  async function openInPersonal(
+    happened: Happened,
+    refused: "after" | "never-here",
+    answer: SkillsRequestResult,
+  ): Promise<HTMLElement> {
+    const shell = new SkillStoreShell();
+    shell.addVersion(
+      "was",
+      { "SKILL.md": "the steps as they were\n" },
+      { name: "notes", places: [{ kind: "all_users" }] },
+    );
+    shell.failingVersions.set(refused, answer);
+    shell.log = [press(2, ada, "notes", happened)];
+    mountSkillsPage(shell, "personal", "owner");
+    const user = userEvent.setup();
+    const table = await openHistory(user);
+    return openRow(user, rowsOf(table)[0]);
+  }
+
+  it.each([
+    { what: "the change that took it away", happened: TAKEN },
+    { what: "an approved change that did", happened: APPROVED },
+  ])(
+    "shows where it applied and its text as it was, with no error: $what",
+    async ({ happened }) => {
+      const dialog = await openInPersonal(happened, "after", NOT_HERE);
+
+      expect(
+        await within(dialog).findByText("the steps as they were"),
+      ).toBeTruthy();
+      expect(within(dialog).getByText(/everyone's Personal/)).toBeTruthy();
+      expect(within(dialog).queryByTestId("diff-patch")).toBeNull();
+      expect(
+        within(dialog).queryByRole("button", { name: "Retry" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      what: "the connection is lost",
+      happened: APPROVED,
+      after: { kind: "no_response" } as const,
+    },
+    {
+      what: "the store fails otherwise",
+      happened: APPROVED,
+      after: { kind: "answered", status: 500, text: null } as const,
+    },
+    { what: "the change was declined", happened: DECLINED, after: NOT_HERE },
+  ])(
+    "keeps the error with its Retry where $what",
+    async ({ happened, after }) => {
+      const dialog = await openInPersonal(happened, "after", after);
+
+      expect(
+        await within(dialog).findByRole("button", { name: "Retry" }),
+      ).toBeTruthy();
+      expect(within(dialog).queryByText("the steps as they were")).toBeNull();
+    },
+  );
+
+  it("shows the skill as it came, like a new one, on the line that brought it", async () => {
+    const dialog = await openInPersonal(BROUGHT, "never-here", NOT_HERE);
+
+    await waitFor(() =>
+      expect(diffLines()).toEqual({
+        removed: [],
+        added: ["the steps as they were"],
+      }),
+    );
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the error with its Retry on that line where the connection is lost", async () => {
+    const dialog = await openInPersonal(BROUGHT, "never-here", {
+      kind: "no_response",
+    });
+
+    expect(
+      await within(dialog).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("diff-patch")).toBeNull();
   });
 });
