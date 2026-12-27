@@ -16,7 +16,10 @@ import {
 } from "@/stores/epics/canvas/store";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
@@ -297,15 +300,14 @@ function projectionAnswersFor(
   isArtifact: boolean,
 ): boolean {
   return (
-    state.snapshotLoaded &&
-    (!isArtifact || projectionDisplaysArtifactRecords(state))
+    state.snapshotLoaded && (!isArtifact || projectionHasArtifactRecords(state))
   );
 }
 
 /**
- * Whether an open task's artifact index is withdrawn, so nothing can confirm
- * the preserved artifact now. Going back then neither opens the tile nor drops
- * it: the same step reopens it once the index can answer.
+ * Whether the task's index or whole list has no current answer for a saved
+ * artifact. Keep the tab for a later restore. A row in a held list can still
+ * open.
  */
 function artifactAnswerWithheld(
   preserved: ClosedTilePayload,
@@ -317,8 +319,10 @@ function artifactAnswerWithheld(
   return (
     state !== undefined &&
     state.snapshotLoaded &&
-    !projectionDisplaysArtifactRecords(state) &&
-    getEpicSessionController().readArtifactIndexSession(epicId) === null
+    !projectionHasArtifactRecords(state) &&
+    getEpicSessionController().readArtifactIndexSession(epicId) === null &&
+    (!projectionDisplaysArtifactRecords(state) ||
+      !Object.hasOwn(state.tree.nodeById, preserved.node.id))
   );
 }
 
