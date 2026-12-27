@@ -346,7 +346,16 @@ export const TEAMS_PAGE_STATES: Readonly<Record<string, TeamsPageState>> = {
       ...CONNECTED,
       reached: false,
       teams: [team("Engineering", "adding", true)],
-      openUrl: null,
+    },
+    {},
+  ),
+  "partial-add": shows(
+    {
+      ...CONNECTED,
+      teams: [
+        team("Engineering", "added", false),
+        team("Marketing", "adding", true),
+      ],
     },
     {},
   ),

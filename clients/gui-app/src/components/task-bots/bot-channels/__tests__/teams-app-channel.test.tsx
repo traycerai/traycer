@@ -333,7 +333,7 @@ afterEach(() => {
 describe("adding a bot with full access", () => {
   it("explains the wait only while Teams is adding a new bot to its first team", async () => {
     const note =
-      "Teams needs about 15 minutes before a new bot can answer. Traycer adds it then and tells you when it's ready.";
+      "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.";
     const server = teamsServer(TEAMS_PAGE_STATES.adding.app, {});
     const view = open(server);
     await screen.findByText("Adding @Reviewer");
@@ -350,6 +350,60 @@ describe("adding a bot with full access", () => {
     server.state.teamsApp = { ...app, reached: true };
     await readAgain(view);
     await waitFor(() => expect(screen.queryByText(note)).toBeNull());
+  });
+
+  it("keeps Change teams and Cancel usable through a long wait without offering Open in Teams", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = teamsServer(TEAMS_PAGE_STATES["first-add"].app, {});
+    const user = setupConnectorUser();
+    open(server);
+    await screen.findByText("Adding @Reviewer");
+    expect(screen.queryByRole("button", { name: "Open in Teams" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Change teams" }));
+    const engineering = await teamBox(ENGINEERING.name);
+    expect(engineering.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(119 * 60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(121);
+    await user.click(await teamBox(MARKETING.name));
+    expect(opsOf(server, "teams-app.teams")).toMatchObject([
+      { write: { add: [MARKETING.teamId], remove: [] } },
+    ]);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(opsOf(server, "teams-app.disconnect")).toMatchObject([
+      { write: { installKey: INSTALL_KEY } },
+    ]);
+  });
+
+  it("names a pending team alongside the active team's listening status until the next minute's read", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = teamsServer(TEAMS_PAGE_STATES["partial-add"].app, {});
+    open(server);
+    await screen.findByText(statusLine("@Reviewer · mentions only"));
+    expect(
+      screen.getByText("Still adding @Reviewer to Marketing."),
+    ).not.toBeNull();
+    server.state.teamsApp = CONNECTED;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await screen.findByText("@Reviewer");
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Still adding @Reviewer to Marketing."),
+      ).toBeNull(),
+    );
   });
 
   it("lets the owner retry where the bot can't answer yet", async () => {

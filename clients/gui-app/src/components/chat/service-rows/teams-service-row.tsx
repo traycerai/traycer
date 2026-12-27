@@ -121,7 +121,11 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
 }
 
 function addedView({ connectedApp }: TeamsRowControl): ServiceRowView["added"] {
-  if (connectedApp === null || addedTeams(connectedApp).length === 0)
+  if (
+    connectedApp === null ||
+    addedTeams(connectedApp).length === 0 ||
+    connectedApp.teams.some((team) => team.state === "adding")
+  )
     return null;
   return { name: connectedApp.name, url: connectedApp.openUrl };
 }
@@ -141,6 +145,13 @@ function partsInChat(args: {
     return tripParts(teams, trip, args.code, { leads, locked: args.locked });
   if (row === null) return unread === null ? null : unreadParts(unread);
   if (args.added !== null && isFine(row)) return null;
+  if (row.note !== null && isFine(row))
+    return {
+      status: { text: row.note, tone: "waiting" },
+      buttons: null,
+      end: null,
+      below: null,
+    };
   // A line has room for one thing to do. The request to copy stays in Edit bot.
   const nextOnly = !leads && row.action !== null;
   const parts = standingParts({

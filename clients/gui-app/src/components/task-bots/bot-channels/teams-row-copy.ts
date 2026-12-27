@@ -4,7 +4,9 @@ export const CONNECT_FAILED_LINE = "Couldn't connect.";
 export const TEAMS_ROW_COPY = {
   adding: (name: string) => `Adding @${name}`,
   firstAddWait:
-    "Teams needs about 15 minutes before a new bot can answer. Traycer adds it then and tells you when it's ready.",
+    "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+  stillAdding: (name: string, teams: readonly string[]) =>
+    `Still adding @${name} to ${teams.length === 1 ? teams[0] : `${teams.length.toLocaleString()} teams`}.`,
   noTeamYet: "Not in a team yet",
   approvedForTeams: "Approved for Teams",
   approvedNoTeamYet: "Approved for Teams · not in a team yet",

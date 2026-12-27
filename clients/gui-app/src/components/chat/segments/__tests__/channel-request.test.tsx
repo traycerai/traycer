@@ -1592,6 +1592,16 @@ describe("a request to add the bot to a Discord server", () => {
 });
 
 describe("a request to add the bot to Teams", () => {
+  it("keeps the request open while another team is still adding the bot", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.teamsApp = TEAMS_PAGE_STATES["partial-add"].app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(screen.queryByText("Added to Teams")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+  });
+
   it.each<{ readonly page: string; readonly openUrl: string | null }>([
     { page: "with its link", openUrl: "https://teams.microsoft.com/l/a" },
     { page: "with no link where the app has no page", openUrl: null },

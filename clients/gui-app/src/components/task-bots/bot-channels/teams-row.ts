@@ -128,7 +128,13 @@ export function teamsAppInTeams(
       return false;
     return !app.removedInTeams && app.access === "each";
   }
-  return !app.teams.every((team) => team.state === "adding");
+  return !allTeamsAdding(app);
+}
+
+export function allTeamsAdding(app: ConnectedTeamsApp): boolean {
+  return (
+    app.teams.length > 0 && app.teams.every((team) => team.state === "adding")
+  );
 }
 
 /**
@@ -207,11 +213,24 @@ function submittedRow(
 function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
   const { bot, pending } = input;
   const { installKey, teams } = app;
+  if (allTeamsAdding(app))
+    return {
+      ...addingRow(app.name, installKey),
+      note: app.reached ? null : COPY.firstAddWait,
+    };
+  const adding = teams.filter((team) => team.state === "adding");
   const failed = teams.filter((team) => team.state === "failed");
   const inTeams: TeamsRow = {
     ...BARE,
     tone: "plain",
     line: `@${app.name}`,
+    note:
+      adding.length === 0
+        ? null
+        : COPY.stillAdding(
+            app.name,
+            adding.map(({ name }) => name),
+          ),
     inTeams: app,
   };
   if (failed.length > 0)
@@ -234,11 +253,6 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
       return addingRow(app.name, installKey);
     return noTeamRow(app, bot, inTeams);
   }
-  if (teams.every((team) => team.state === "adding"))
-    return {
-      ...addingRow(app.name, installKey),
-      note: app.reached ? null : COPY.firstAddWait,
-    };
   if (app.change === "asked")
     return {
       ...inTeams,
