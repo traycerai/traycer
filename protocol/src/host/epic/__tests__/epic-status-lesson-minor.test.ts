@@ -19,6 +19,11 @@ const LESSONS = [
   { state: "pending" },
   { state: "due", migratedAt: 42, hideForOtherTasks: "off" },
 ] as const;
+const HIDDEN_LESSONS = [
+  { state: "hidden", lesson: { state: "expected" } },
+  { state: "hidden", lesson: { state: "pending" } },
+  { state: "hidden", lesson: { state: "due", migratedAt: 42 } },
+] as const;
 
 const snapshot = {
   ...STATUS_SNAPSHOT_V13,
@@ -55,8 +60,38 @@ describe("epic.status.subscribe@1.6 lesson", () => {
     },
   );
 
+  it.each(HIDDEN_LESSONS)(
+    "keeps hidden $lesson.state and its fields on both frame kinds",
+    (lesson) => {
+      for (const frame of [
+        { ...snapshot, lesson },
+        { ...sync, lesson },
+      ]) {
+        expect(
+          epicStatusSubscribeServerFrameSchemaV16.parse(frame),
+        ).toMatchObject({ lesson });
+      }
+    },
+  );
+
   it.each([
     ["unknown state", { state: "later" }],
+    ["hidden without a word", { state: "hidden" }],
+    [
+      "hidden with an unknown word",
+      { state: "hidden", lesson: { state: "later" } },
+    ],
+    [
+      "hidden due without its date",
+      { state: "hidden", lesson: { state: "due" } },
+    ],
+    [
+      "hidden in hidden",
+      {
+        state: "hidden",
+        lesson: { state: "hidden", lesson: { state: "pending" } },
+      },
+    ],
     ["due without its date", { state: "due", hideForOtherTasks: "off" }],
     [
       "due with a saved on tick",
@@ -109,11 +144,11 @@ describe("epic.status.subscribe@1.6 lesson", () => {
       for (const frame of [
         epicStatusSubscribeServerFrameSchemaV16.parse({
           ...snapshot,
-          lesson: LESSONS[2],
+          lesson: HIDDEN_LESSONS[2],
         }),
         epicStatusSubscribeServerFrameSchemaV16.parse({
           ...sync,
-          lesson: LESSONS[2],
+          lesson: HIDDEN_LESSONS[2],
         }),
       ]) {
         const projected = epicStatusFrameForNegotiatedMinor(frame, minor);

@@ -30,13 +30,14 @@ import { CourierCardRunTime } from "./courier-bubble-stamp";
 import { courierClockLabel } from "./courier-time-label";
 import { OutsideConversationContext } from "./outside-conversation-context";
 import { conversationId } from "./outside-fold-open";
-import type {
-  ActivityItem,
-  ActivityCard,
-  ActivityLine,
-  ActivityPreview,
-  Conversation,
-  OutsidePart,
+import {
+  conversationPreviewParts,
+  type ActivityItem,
+  type ActivityCard,
+  type ActivityLine,
+  type ActivityPreview,
+  type Conversation,
+  type OutsidePart,
 } from "./outside-activity";
 import {
   useOpenActivityTab,
@@ -184,10 +185,9 @@ function previewText(
 }
 
 function preview(group: Conversation) {
-  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const { first, reply } = conversationPreviewParts(group);
   const model = first.row.kind === "hydrated" ? first.row.model : null;
-  const sent = group.parts.findLast((part) => part.post?.status === "posted");
-  const answer = sent && sent !== first ? postOf(sent) : null;
+  const answer = reply && postOf(reply);
   return {
     writer: writerOf(model, group.name),
     text: previewText(first, model),

@@ -822,6 +822,24 @@ function linksTranscript(): ChatMessage[] {
   ];
 }
 
+function deliveryTranscript(): ChatMessage[] {
+  const delayed = PARAMS.has("delayed");
+  return [
+    outside(0, {
+      ...said("Omar Farouk", "Does the export include archived projects?"),
+      ended: true,
+    }),
+    ...(delayed ? [written(1, "I checked the export settings.")] : []),
+    turn(delayed ? 2 : 1, [
+      {
+        ...post("reply", "Yes, archived projects are in the export.", POSTED),
+        answersEvent: { messageId: "message-0" },
+      },
+    ]),
+    ...(delayed ? [outside(3, said("Priya Shah", "Can I import it?"))] : []),
+  ];
+}
+
 function transcript(): ChatMessage[] {
   if (VIEW === "links") return linksTranscript();
   if (VIEW === "lists")
@@ -840,19 +858,7 @@ function transcript(): ChatMessage[] {
   if (VIEW === "hears") return hearsTranscript();
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
-  if (VIEW === "delivery")
-    return [
-      outside(0, {
-        ...said("Omar Farouk", "Does the export include archived projects?"),
-        ended: true,
-      }),
-      turn(1, [
-        {
-          ...post("reply", "Yes, archived projects are in the export.", POSTED),
-          answersEvent: { messageId: "message-0" },
-        },
-      ]),
-    ];
+  if (VIEW === "delivery") return deliveryTranscript();
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "github") return githubTranscript();
   if (["m-mention", "m-mention-fold"].includes(VIEW))
