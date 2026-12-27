@@ -300,11 +300,11 @@ function LocalProviderTerminalLogin(
       };
     },
     onOpened: (draftId) => {
-      if (
-        lifetimeRef.current?.signal.aborted !== false ||
-        desktopSavedTabsPending()
-      )
+      if (lifetimeRef.current?.signal.aborted !== false) return false;
+      if (desktopSavedTabsPending()) {
+        setAllocationFailed(true);
         return false;
+      }
       const drafts = useLandingDraftStore.getState();
       try {
         drafts.installLandingDraft({

@@ -1784,9 +1784,13 @@ describe("<WindowsBridgeProvider />", () => {
     "normal startup offer",
     "same-token view renewal",
     "accepted Clear",
+    "accepted Clear with New task",
   ] as const)(
     "consumes the ready saved-draft route safely after router settlement: %s",
     async (scenario) => {
+      const cleared =
+        scenario === "accepted Clear" ||
+        scenario === "accepted Clear with New task";
       const pending = await mountVerifiedPendingStart({
         holdStartupRouteSettlement: true,
         initiallyReadable: true,
@@ -1847,7 +1851,7 @@ describe("<WindowsBridgeProvider />", () => {
           expect(preferenceStorage.desktopWriteAdmission()).toEqual(
             cachedAdmission,
           );
-        } else if (scenario === "accepted Clear") {
+        } else if (cleared) {
           pending.main.bridge.holdCleared = true;
           pending.setHoldAdmissionNotices(true);
           pending.setHoldProjectionNotices(true);
@@ -1882,14 +1886,13 @@ describe("<WindowsBridgeProvider />", () => {
           );
           expect(pending.router.state.status).toBe("idle");
           expect(desktopRestoredRouteWaiting()).toBe(false);
-          if (scenario === "accepted Clear")
-            expect(screen.getByTestId("neutral-index")).toBeTruthy();
+          if (cleared) expect(screen.getByTestId("neutral-index")).toBeTruthy();
           else
             expect(pending.router.state.location.pathname).toBe(
               `/draft/${pending.legacyDraftId}`,
             );
         });
-        if (scenario === "accepted Clear") {
+        if (cleared) {
           const beforeNotices = pending.historyEntries.length;
           const offerHistory = pending.historyEntries.slice(
             historyAtParkedOffer.length,
@@ -1918,6 +1921,10 @@ describe("<WindowsBridgeProvider />", () => {
           pending.setHoldProjectionNotices(false);
           await act(() => pending.main.bridge.waitForHeldLoadCount(1));
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
+          if (scenario === "accepted Clear with New task") {
+            act(() => startNewTask({ replace: true }));
+            expect(useLandingDraftStore.getState().drafts).toEqual([]);
+          }
           // Electron binds the window before returning the account load.
           await act(async () => {
             expect(
@@ -1961,9 +1968,11 @@ describe("<WindowsBridgeProvider />", () => {
             useLandingDraftStore.getState().setDraftContent(id, content, null),
           );
           await flushActiveDesktopPerWindowProjection();
+          await flushDesktopTabsPersistence();
           expect(pending.perWindow.landingProjection("window-1")).toMatchObject(
             {
               activeLandingDraftId: id,
+              activeRoute: freshPath,
               landingDrafts: [{ id, deviceOnly: { content } }],
             },
           );
