@@ -41,6 +41,7 @@ import type {
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TRAYCER_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/traycer-trigger-test-support";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
@@ -84,7 +85,7 @@ const state = vi.hoisted(() => ({
   invalidationGate: null as Promise<void> | null,
   invalidationCalls: 0,
   invalidationSettled: 0,
-  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
+  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab" | "traycer",
   descriptorFailure: false,
   failNextGithub: false,
   failedServices: [] as ConnectorTriggerDescriptor["provider"][],
@@ -299,7 +300,7 @@ const GITHUB_PROPOSAL: TriggerProposalStamp = {
 
 function descriptors(
   installKeys: readonly string[],
-  provider: "sentry" | "github" | "gitlab",
+  provider: "sentry" | "github" | "gitlab" | "traycer",
 ): ConnectorTriggerDescriptors {
   const entry: Pick<ConnectorTriggerDescriptor, "provider" | "bindingSchema"> =
     {
@@ -311,6 +312,7 @@ function descriptors(
         },
         github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
         gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
+        traycer: TRAYCER_EVENTS,
       }[provider],
     };
   return {
@@ -1838,6 +1840,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await waitFor(() => expect(state.allowWrites).toHaveLength(1));
+    expect(screen.queryByText(/Allow also lets Tracy/)).toBeNull();
     expect(writes()).toEqual(["bindings.allow"]);
     release();
 
@@ -1848,6 +1851,80 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     expect(state.requests).toContainEqual({
       op: "standing.allow",
       write: { ...BOT, provider: "sentry", action: CONNECTOR_SET_UP_ACTION },
+    });
+  });
+
+  describe("Traycer", () => {
+    const TRAYCER: TriggerProposalStamp = {
+      ...HELD,
+      catalogueId: "traycer",
+      scopeKey: "all",
+      scopeLabel: "all",
+      eventKind: "notification",
+      filters: { startedByMe: true },
+      installSnapshot: { state: "connected", installKeys: ["traycer"] },
+    };
+
+    beforeEach(() => {
+      state.descriptorProvider = "traycer";
+      state.installKeys = ["traycer"];
+    });
+
+    it.each(["allow", "turned_down"] as const)(
+      "takes one Allow for the trigger and the later ones, held for %s",
+      async (heldBecause) => {
+        mount({ ...TRAYCER, heldBecause }, { canEdit: true });
+        const allow = await pressable("Allow");
+        screen.getByText(
+          "Allow also lets Tracy add and change these triggers without asking again.",
+        );
+        expect(
+          screen.queryByRole("button", { name: /^Allow (this bot|Tracy)/ }),
+        ).toBeNull();
+
+        fireEvent.click(allow);
+
+        await waitFor(() =>
+          expect(writes()).toEqual(["bindings.allow", "standing.allow"]),
+        );
+        expect(state.requests).toContainEqual({
+          op: "standing.allow",
+          write: {
+            ...BOT,
+            provider: "traycer",
+            action: CONNECTOR_SET_UP_ACTION,
+          },
+        });
+      },
+    );
+
+    it("keeps the trigger where only the lasting yes fails", async () => {
+      const failed = vi.spyOn(toast, "error");
+      state.standingWriteFailure = true;
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+
+      await waitFor(() =>
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          "Couldn’t save “Allow Tracy to add and change these triggers without asking”",
+        ),
+      );
+      screen.getByText("Trigger added");
+      failed.mockRestore();
+    });
+
+    it("gives no lasting yes where the trigger is refused", async () => {
+      state.allowFailure = { kind: "not_found" };
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+      await screen.findByText(
+        "No longer available. Ask the bot to propose this trigger again.",
+      );
+      await waitFor(() => expect(button("Not now").disabled).toBe(false));
+
+      expect(writes()).toEqual(["bindings.allow"]);
     });
   });
 
