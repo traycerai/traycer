@@ -28,7 +28,6 @@ import {
   useEpicMigrationState,
   useEpicRetryMigration,
 } from "@/lib/epic-selectors";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -178,7 +177,6 @@ function BigMigration(
   props: MigrationProps & { readonly wait: MigrationWaitWindow | null },
 ): ReactNode {
   const { migration, wait } = props;
-  const epicId = useEpicStore((state) => state.epicId);
   const hostId = useEpicSessionHostId();
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
@@ -192,11 +190,7 @@ function BigMigration(
       <MigrationWaitContent
         title={TITLE_RUNNING}
         description={WAIT_DESCRIPTION}
-        nowSlot={
-          hostId === null ? null : (
-            <ChangeWhenDone epicId={epicId} hostId={hostId} />
-          )
-        }
+        nowSlot={hostId === null ? null : <ChangeWhenDone hostId={hostId} />}
         spoken={null}
         line={props.line}
       >
