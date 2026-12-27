@@ -58,6 +58,7 @@ const NO_COURIER_ROWS: ReadonlyArray<ChatMessageModel> = [];
  */
 function courierRenderedMessages(input: {
   readonly skeleton: TranscriptWindow["skeleton"] | undefined;
+  readonly outsideView: TranscriptWindow["outsideView"];
   readonly messages: readonly ChatMessageModel[];
   readonly judgingApprovalIds: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
@@ -67,6 +68,7 @@ function courierRenderedMessages(input: {
   const project = (rows: readonly ChatMessageModel[]) =>
     projectActivityTranscript({
       skeleton: input.skeleton,
+      outsideView: input.outsideView,
       messages: rows,
       judgingApprovalIds,
       exchangePeers,
@@ -103,6 +105,7 @@ export function useChatDrawing(input: {
     () =>
       courierRenderedMessages({
         skeleton: transcriptWindow?.skeleton,
+        outsideView: transcriptWindow?.outsideView,
         messages,
         judgingApprovalIds,
         exchangePeers,
@@ -114,6 +117,7 @@ export function useChatDrawing(input: {
       messages,
       oldHistoryCutNow,
       transcriptWindow?.skeleton,
+      transcriptWindow?.outsideView,
     ],
   );
   // The rows this view draws, before the answers that draw nothing are taken

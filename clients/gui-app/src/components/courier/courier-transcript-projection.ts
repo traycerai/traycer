@@ -86,6 +86,7 @@ import type {
 
 export interface CourierTranscriptInput {
   readonly skeleton?: TranscriptWindow["skeleton"];
+  readonly outsideView?: TranscriptWindow["outsideView"];
   /** The rendered rows the transcript would otherwise draw. */
   readonly messages: ReadonlyArray<ChatMessage>;
   /**
@@ -201,17 +202,24 @@ export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
 export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
   projectRows(input, true);
 
-function outsideTurn(
+type TurnBoundary = "outside" | "stop" | "none";
+
+function turnBoundary(
   row: ChatMessage,
-  skeleton: TranscriptWindow["skeleton"] | undefined,
-): boolean {
-  if (row.joiningOutside || row.outsideInputs?.byRow.size) return true;
+  input: CourierTranscriptInput,
+): TurnBoundary {
+  if (row.joiningOutside || row.outsideInputs?.byRow.size) return "outside";
   const first = row.outsideInputs?.unloadedStarter;
-  if (first === undefined || !skeleton) return false;
-  const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
-  return (
-    ordinal !== undefined && skeleton[ordinal]?.outside?.kind === "arrival"
-  );
+  const { skeleton } = input;
+  if (first !== undefined && skeleton) {
+    const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
+    const fact = ordinal === undefined ? undefined : skeleton[ordinal]?.outside;
+    if (fact?.kind === "arrival") return "outside";
+    // Older indexes cannot rule out an outside starter. Keep just the stop
+    // until the starter loads, without exposing other hidden controls.
+    if (!fact && input.outsideView === undefined && row.stopped) return "stop";
+  }
+  return "none";
 }
 
 function projectRows(
@@ -226,9 +234,9 @@ function projectRows(
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const keepControls = retainBoundaries && outsideTurn(row, input.skeleton);
+    const boundary = retainBoundaries ? turnBoundary(row, input) : "none";
     const decisionKey =
-      (keepControls ? "activity:" : "") +
+      (boundary === "none" ? "" : boundary) +
       rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
@@ -237,7 +245,7 @@ function projectRows(
           judging,
           exchangePeers,
           unpostedTexts,
-          retainBoundaries: keepControls,
+          boundary,
         }),
         decisionKey,
       };
@@ -873,7 +881,7 @@ export function withoutRowsLeftOut(
 
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
-  readonly retainBoundaries: boolean;
+  readonly boundary: TurnBoundary;
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
   readonly unpostedTexts: ReadonlySet<TextSegment>;
@@ -975,6 +983,24 @@ function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
   return segment.status === "errored" && !segment.stopped ? "failed" : null;
 }
 
+function projectedStop(
+  row: ChatMessage,
+  boundary: TurnBoundary,
+  visibleSegments: number,
+): ChatMessage["stopped"] {
+  if (boundary !== "none") return row.stopped;
+  // When Focused hides all the work, the footer is the only indication
+  // that the person interrupted a tool.
+  if (
+    visibleSegments === 0 &&
+    row.stopped?.turnReplySegments.some(
+      (part) => part.kind === "tool" && part.status === "interrupted",
+    )
+  )
+    return row.stopped;
+  return null;
+}
+
 function projectRow(
   row: ChatMessage,
   decision: RowDecision,
@@ -1019,9 +1045,7 @@ function projectRow(
       ),
     ),
   );
-  // A turn with nothing to show is not drawn, running or not: the line above
-  // the message box says the bot is working.
-  const stopped = decision.retainBoundaries ? row.stopped : null;
+  const stopped = projectedStop(row, decision.boundary, segments.length);
   if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
@@ -1167,7 +1191,10 @@ function projectCard(
   segment: InterviewSegment | ApprovalSegment,
   decision: RowDecision,
 ): ReadonlyArray<MessageSegment> {
-  if (decision.retainBoundaries && waitsOnPerson(segment, decision.judging))
+  if (
+    decision.boundary === "outside" &&
+    waitsOnPerson(segment, decision.judging)
+  )
     return [segment];
   const settled =
     segment.kind === "interview"
