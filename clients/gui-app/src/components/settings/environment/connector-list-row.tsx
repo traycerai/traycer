@@ -1,6 +1,5 @@
 import {
   Fragment,
-  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -25,8 +24,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -325,31 +322,6 @@ export interface ConnectorMenuItem {
   readonly onSelect: (menu: HTMLButtonElement) => void;
 }
 
-/** A setting in the menu, whose choices take the menu's place. */
-export interface ConnectorMenuSetting {
-  readonly label: string;
-  readonly value: string;
-  readonly saving: boolean;
-  /** Null where nothing can be chosen. */
-  readonly choices: ConnectorMenuChoices | null;
-}
-
-interface ConnectorMenuChoices {
-  readonly chosen: string;
-  readonly options: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly mark: ReactNode;
-  }[];
-  readonly onChoose: (id: string) => void;
-}
-
-export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuSetting;
-
-function isSetting(entry: ConnectorMenuEntry): entry is ConnectorMenuSetting {
-  return "choices" in entry;
-}
-
 /** A row's "⋯" itself, for whichever menu it opens. */
 export function ConnectorMenuButton({
   name,
@@ -383,7 +355,7 @@ export function ConnectorMenuButton({
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuEntry[];
+  readonly items: readonly ConnectorMenuItem[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -391,27 +363,13 @@ export function ConnectorMenu(props: {
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   const openedPanel = useRef(false);
-  /** The setting last opened in this menu, and whether its choices show. */
-  const [visited, setVisited] = useState<{
-    readonly label: string;
-    readonly open: boolean;
-  } | null>(null);
   if (props.items.length === 0) return null;
   const inert = props.pending || props.held;
-  const choices =
-    visited?.open === true
-      ? (props.items
-          .filter(isSetting)
-          .find(({ label }) => label === visited.label)?.choices ?? null)
-      : null;
-  const back = (): void =>
-    setVisited((last) => (last === null ? null : { ...last, open: false }));
   return (
     <DropdownMenu
       onOpenChange={(open) => {
         if (!open) return;
         openedPanel.current = false;
-        setVisited(null);
       }}
     >
       <DropdownMenuTrigger ref={trigger} asChild disabled={inert}>
@@ -424,11 +382,6 @@ export function ConnectorMenu(props: {
       <DropdownMenuContent
         align="end"
         className="w-max min-w-48"
-        onEscapeKeyDown={(event) => {
-          if (choices === null) return;
-          event.preventDefault();
-          back();
-        }}
         onCloseAutoFocus={(event) => {
           if (!openedPanel.current) return;
           const panel = trigger.current
@@ -439,129 +392,34 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {visited !== null && choices !== null ? (
-          <SettingChoices
-            label={visited.label}
-            choices={choices}
-            onBack={back}
-          />
-        ) : (
-          props.items.map((item, index) => {
-            if (isSetting(item))
-              return (
-                <SettingEntry
-                  key={item.label}
-                  setting={item}
-                  returned={item.label === visited?.label}
-                  onOpen={() => setVisited({ label: item.label, open: true })}
-                />
-              );
-            return (
-              <Fragment key={item.label}>
-                {item.apart === true && index > 0 ? (
-                  <DropdownMenuSeparator />
-                ) : null}
-                <DropdownMenuItem
-                  variant={item.destructive ? "destructive" : "default"}
-                  disabled={inert || item.disabled === true}
-                  onSelect={() => {
-                    openedPanel.current = item.opensPanel;
-                    if (trigger.current !== null)
-                      item.onSelect(trigger.current);
-                  }}
-                >
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    {/* A person's name can be longer than a phone is wide. */}
-                    <span className="min-w-0 wrap-anywhere">{item.label}</span>
-                    {item.detail ? (
-                      <span className="text-ui-xs text-muted-foreground">
-                        {item.detail}
-                      </span>
-                    ) : null}
+        {props.items.map((item, index) => (
+          <Fragment key={item.label}>
+            {item.apart === true && index > 0 ? (
+              <DropdownMenuSeparator />
+            ) : null}
+            <DropdownMenuItem
+              variant={item.destructive ? "destructive" : "default"}
+              disabled={inert || item.disabled === true}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                {/* A person's name can be longer than a phone is wide. */}
+                <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                {item.detail ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {item.detail}
                   </span>
-                  {item.external === true ? <ArrowUpRight aria-hidden /> : null}
-                </DropdownMenuItem>
-              </Fragment>
-            );
-          })
-        )}
+                ) : null}
+              </span>
+              {item.external === true ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-function SettingEntry(props: {
-  readonly setting: ConnectorMenuSetting;
-  /** The person comes back to it from its choices, and focus with them. */
-  readonly returned: boolean;
-  readonly onOpen: () => void;
-}): ReactNode {
-  const { setting, returned } = props;
-  const entry = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (returned) entry.current?.focus();
-  }, [returned]);
-  const inert = setting.choices === null || setting.saving;
-  return (
-    <DropdownMenuItem
-      ref={entry}
-      aria-disabled={inert || undefined}
-      onSelect={(event) => {
-        event.preventDefault();
-        if (!inert) props.onOpen();
-      }}
-    >
-      <span className="min-w-0 wrap-break-word">
-        {setting.label} · {setting.value}
-      </span>
-      {setting.saving ? <MutedAgentSpinner /> : null}
-    </DropdownMenuItem>
-  );
-}
-
-/** A setting's choices. A press takes one at once and goes back. */
-function SettingChoices(props: {
-  readonly label: string;
-  readonly choices: ConnectorMenuChoices;
-  readonly onBack: () => void;
-}): ReactNode {
-  const { label, choices, onBack } = props;
-  const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const items =
-      list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]");
-    const chosen = list.current?.querySelector<HTMLElement>(
-      "[aria-checked=true]",
-    );
-    (chosen ?? items?.[0])?.focus();
-  }, []);
-  return (
-    <div ref={list}>
-      <DropdownMenuItem
-        onSelect={(event) => {
-          event.preventDefault();
-          onBack();
-        }}
-      >
-        {label}
-      </DropdownMenuItem>
-      <DropdownMenuRadioGroup value={choices.chosen} aria-label={label}>
-        {choices.options.map(({ id, name, mark }) => (
-          <DropdownMenuRadioItem
-            key={id}
-            value={id}
-            onSelect={(event) => {
-              event.preventDefault();
-              onBack();
-              if (id !== choices.chosen) choices.onChoose(id);
-            }}
-          >
-            {mark}
-            <span className="min-w-0 truncate">{name}</span>
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </div>
   );
 }
 

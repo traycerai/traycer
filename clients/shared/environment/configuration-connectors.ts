@@ -1,8 +1,4 @@
 import {
-  connectorUnnamedBotSavedReaderSchema,
-  type ConnectorBotKey,
-} from "@traycer/protocol/environment/connector-bot-settings";
-import {
   DISCORD_ACCOUNT_USER_PATH,
   DISCORD_ADMIN_LINK_USER_PATH,
   discordAccountReaderSchema,
@@ -419,22 +415,6 @@ export async function endLinearAdminWait(
     { actionSnapshot },
   );
   parseSettings(answer, linearAdminLinkEndResponseReaderSchema);
-}
-
-/** Chooses the bot that gets a message in Linear that names none. */
-export async function saveLinearUnnamedBot(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-  actionSnapshot: ConnectorServiceActionSnapshot,
-  { taskId, botOwnerKey, botChatId }: ConnectorBotKey,
-): Promise<void> {
-  const answer = await sendSettings(
-    cloud,
-    "PUT",
-    linearPath(environmentId, "unnamed-bot"),
-    { bot: { taskId, botOwnerKey, botChatId }, actionSnapshot },
-  );
-  parseSettings(answer, connectorUnnamedBotSavedReaderSchema);
 }
 
 export async function disconnectConfigurationGithubAccount(

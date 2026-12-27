@@ -103,8 +103,6 @@ export const CONNECTOR_LIST_COPY = {
   noLinearTeams: (place: string | null) =>
     `${withPlace("Connected", place)} · No Linear teams yet`,
   openLinear: "Open Linear",
-  unnamedBot: "When no bot is named",
-  nobody: "Nobody",
   /** Its sign-in ended there. Only a Reconnect brings it back. */
   accessEnded: (name: string, place: string | null) =>
     withPlace(`${name} ended the access`, place),
