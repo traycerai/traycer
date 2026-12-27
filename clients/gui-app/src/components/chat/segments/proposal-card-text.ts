@@ -13,6 +13,10 @@ import {
   ALL_SCOPE,
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  placeId,
+  placeLabel,
+} from "@/hooks/bot-triggers/shared-trigger-places";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
@@ -75,6 +79,13 @@ function placeText(
       ? unnamedPlace("", ALL_SCOPE)
       : EVERY_PLACE[provider];
   }
+  const id = placeId(proposal.scopeKey);
+  if (proposal.catalogueId === "pagerduty" && id !== null)
+    return placeLabel(
+      "service",
+      id,
+      "state" in proposal ? undefined : proposal.scopeLabel,
+    );
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 

@@ -17,6 +17,14 @@ declare global {
       readonly rereadPage: () => Promise<void>;
       readonly hold: (request: string) => void;
       readonly release: () => void;
+      readonly requests: () => readonly string[];
+      readonly createdTrigger: () => unknown;
+      readonly failBindingCreate: () => void;
+      readonly loseBindingCreateAnswer: () => void;
+      readonly pagerDutyServices: (
+        first: readonly { readonly key: string; readonly label: string }[],
+        later: readonly { readonly key: string; readonly label: string }[],
+      ) => void;
     };
   }
 }
@@ -1744,10 +1752,21 @@ for (const { surface, width, row } of [
     const added = pagerDuty.getByText("Code review", { exact: true });
     await buttonIn(page, "pagerduty", "1 bot").click();
     await buttonIn(page, "pagerduty", "Add to a bot").click();
-    await page
-      .getByRole("dialog", { name: "Add PagerDuty to a bot" })
-      .getByRole(row, { name: /^Code review/u })
-      .click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+    await expect(picker.getByText("Which service?")).toBeVisible();
+    const services = picker.getByRole("listbox");
+    await expect(services.getByRole("option").last()).toHaveText(
+      "All services",
+    );
+    const checkout = services.getByRole("option", { name: "checkout-api" });
+    await page.screenshot({
+      path: info.outputPath(`undo-which-service-${surface}.png`),
+    });
+    await page.evaluate(() =>
+      window.__connectorList?.loseBindingCreateAnswer(),
+    );
+    await checkout.click();
     const undo = buttonIn(page, "pagerduty", "Undo");
     await expect(undo).toBeVisible();
     await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
@@ -1780,6 +1799,165 @@ for (const { surface, width, row } of [
     await expect(added).toHaveCount(0);
     await expect(before).toBeVisible();
     await page.screenshot({ path: info.outputPath(`undo-3-${surface}.png`) });
+  });
+
+  test(`a failed service add leaves PagerDuty's bot choice open, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+    const checkout = picker.getByRole("option", { name: "checkout-api" });
+    await page.evaluate(() => window.__connectorList?.failBindingCreate());
+
+    await checkout.click();
+
+    await expect(checkout).toBeEnabled();
+    await expect(picker.getByText("Which service?")).toBeVisible();
+    await checkout.click();
+    await expect(buttonIn(page, "pagerduty", "Undo")).toBeVisible();
+  });
+
+  test(`Back returns from PagerDuty services to the bot choices, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+    await picker.getByRole("button", { name: "Back" }).click();
+
+    await expect(
+      picker.getByRole(row, { name: /^Code review/u }),
+    ).toBeVisible();
+    await expect(picker.getByRole(row, { name: "New bot" })).toBeVisible();
+    await expect(picker.getByText("Which service?")).toHaveCount(0);
+  });
+
+  test(`one fully read PagerDuty service adds directly from Settings, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await page.evaluate(() =>
+      window.__connectorList?.pagerDutyServices(
+        [{ key: "service:PCHECK", label: "checkout-api" }],
+        [],
+      ),
+    );
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+
+    await expect(buttonIn(page, "pagerduty", "Undo")).toBeVisible();
+    await expect(picker.getByText("Which service?")).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__connectorList?.createdTrigger()),
+    ).toEqual({
+      kind: "incident.triggered",
+      parameters: { serviceIds: ["PCHECK"] },
+    });
+  });
+
+  test(`a failed single-service add does not repeat after a Settings resize, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await page.evaluate(() =>
+      window.__connectorList?.pagerDutyServices(
+        [{ key: "service:PCHECK", label: "checkout-api" }],
+        [],
+      ),
+    );
+    await page.evaluate(() => window.__connectorList?.failBindingCreate());
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+    await expect(
+      picker.getByRole("option", { name: "checkout-api" }),
+    ).toBeVisible();
+    await page.setViewportSize({
+      width: surface === "phone" ? 1280 : 390,
+      height: 844,
+    });
+    await expect(
+      picker.getByRole(surface === "phone" ? "option" : "button", {
+        name: /^Code review/u,
+      }),
+    ).toBeVisible();
+    await expect(buttonIn(page, "pagerduty", "Undo")).toHaveCount(0);
+    const createsAfterResize = await page.evaluate(
+      () =>
+        window.__connectorList
+          ?.requests()
+          .filter((request) => request === "bots bindings.create").length,
+    );
+    expect(createsAfterResize).toBe(1);
+  });
+
+  test(`Settings waits for the complete PagerDuty service list, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await page.evaluate(() =>
+      window.__connectorList?.pagerDutyServices(
+        [{ key: "service:PCHECK", label: "checkout-api" }],
+        [{ key: "service:PPAY", label: "payments" }],
+      ),
+    );
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+
+    await expect(picker.getByText("Which service?")).toBeVisible();
+    await expect(
+      picker.getByRole("option", { name: "checkout-api" }),
+    ).toBeVisible();
+    await expect(
+      picker.getByRole("option", { name: "payments" }),
+    ).toBeVisible();
+    await expect(picker.getByRole("option").last()).toHaveText("All services");
+    await expect(buttonIn(page, "pagerduty", "Undo")).toHaveCount(0);
+  });
+
+  test(`a second service press waits for the first Settings add, ${surface}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    await picker.getByRole(row, { name: /^Code review/u }).click();
+    const checkout = picker.getByRole("option", { name: "checkout-api" });
+    await page.evaluate(() =>
+      window.__connectorList?.hold("bots bindings.create"),
+    );
+
+    await checkout.click();
+
+    await expect(checkout).toHaveAttribute("aria-disabled", "true");
+    await checkout.dispatchEvent("click");
+    const creates = await page.evaluate(
+      () =>
+        window.__connectorList
+          ?.requests()
+          .filter((request) => request === "bots bindings.create").length,
+    );
+    expect(creates).toBe(1);
+    await expect(buttonIn(page, "pagerduty", "Undo")).toHaveCount(0);
+    await page.evaluate(() => window.__connectorList?.release());
+    await expect(buttonIn(page, "pagerduty", "Undo")).toBeVisible();
   });
 
   test(`each row a bot received from PagerDuty says what happened, ${surface}`, async ({
