@@ -116,7 +116,9 @@ describe("Connect on one service while another one's change is reread", () => {
           held.release(null);
         }
 
-        expect(await screen.findByText(`Waiting for ${row}`)).toBeTruthy();
+        expect(
+          await screen.findByText("Finish connecting in your browser"),
+        ).toBeTruthy();
         await settled(harness);
         expect(runtime.opened).toHaveLength(2);
         expect(

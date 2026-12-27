@@ -26,6 +26,7 @@ import type {
   ConnectorBotPersonRemoveQuery,
 } from "@traycer/protocol/environment/connector-bot-people";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { ConnectorServiceName } from "@traycer/protocol/environment/connector-service-name";
 import {
   connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
@@ -411,6 +412,11 @@ interface ServerState extends PlacesState {
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each mentions.update until it settles. */
   mentionsUpdateGate: Promise<void> | null;
+  /** Service names keyed by provider and install key. */
+  serviceNameByInstall: Partial<Record<string, ConnectorServiceName>>;
+  serviceNameReadFailure: BotConnectorSettingsFailure | null;
+  serviceNameUpdateFailure: BotConnectorSettingsFailure | null;
+  onServiceNameUpdateFailure: (() => void) | null;
   githubRemoveFailure: BotConnectorSettingsFailure | null;
   /** Fails the check of a name in one account. */
   mentionNameCheckFailureByInstall: Partial<
@@ -1159,6 +1165,9 @@ function answerCommon(
       return answerGithubRemove(state);
     case "descriptors.list":
       return answerDescriptors(state);
+    case "service-name.get":
+    case "service-name.update":
+      return answerServiceNames(state, request);
     default:
       return undefined;
   }
@@ -1686,6 +1695,48 @@ const UNSERVED: ReadonlySet<BotConnectorSettingsRequest["op"]> = new Set([
   "bots.telegram",
 ]);
 
+function answerServiceNames(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | undefined {
+  if (request.op === "service-name.get") {
+    if (state.serviceNameReadFailure !== null)
+      return state.serviceNameReadFailure;
+    const key = `${request.query.provider}:${request.query.installKey}`;
+    const found = state.serviceNameByInstall[key];
+    return {
+      kind: "ok",
+      answer: { op: request.op, name: found ?? null },
+    };
+  }
+  if (request.op === "service-name.update") {
+    if (state.serviceNameUpdateFailure !== null) {
+      const failure = state.serviceNameUpdateFailure;
+      state.serviceNameUpdateFailure = null;
+      state.onServiceNameUpdateFailure?.();
+      return failure;
+    }
+    const write = request.write;
+    const targets =
+      "targets" in write
+        ? write.targets
+        : [{ installKey: write.installKey, version: write.version }];
+    const installKey = targets[0].installKey;
+    const key = `${write.provider}:${installKey}`;
+    const current = state.serviceNameByInstall[key];
+    if (current === undefined) return { kind: "not_found" };
+    const next: ConnectorServiceName = {
+      ...current,
+      name: write.name ?? current.name,
+      followsDisplayName: write.name === null,
+      version: `${current.version}:saved`,
+    };
+    state.serviceNameByInstall[key] = next;
+    return { kind: "ok", answer: { op: request.op, name: next } };
+  }
+  return undefined;
+}
+
 function answerSettings(
   state: ServerState,
   answerPicture: PictureAnswer,
@@ -1816,6 +1867,10 @@ export function createServer(init: Partial<ServerState>): Server {
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionsUpdateGate: null,
+    serviceNameByInstall: {},
+    serviceNameReadFailure: null,
+    serviceNameUpdateFailure: null,
+    onServiceNameUpdateFailure: null,
     githubRemoveFailure: null,
     mentionNameCheckFailureByInstall: {},
     mentionName: {

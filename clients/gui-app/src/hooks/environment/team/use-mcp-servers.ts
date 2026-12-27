@@ -102,19 +102,23 @@ export function useConfigurationMcpServersQuery(
   poll: boolean,
 ): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   const source = useConfigurationSource();
+  return useEnvironmentMcpServersQuery(
+    source.kind === "pool" ? source.environmentId : null,
+    poll,
+  );
+}
+
+/** The same list for Settings search, outside the page's source boundary. */
+export function useEnvironmentMcpServersQuery(
+  environmentId: string | null,
+  poll: boolean,
+): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   return useEnvironmentCloudOwnRead({
     method: MCP_SERVERS_LIST_METHOD,
-    params: {
-      environmentId: source.kind === "pool" ? source.environmentId : "",
-    },
+    params: { environmentId: environmentId ?? "" },
     read: async (cloud) =>
-      (
-        await listConfigurationMcpServers(
-          cloud,
-          source.kind === "pool" ? source.environmentId : "",
-        )
-      ).servers,
-    enabled: source.kind === "pool",
+      (await listConfigurationMcpServers(cloud, environmentId ?? "")).servers,
+    enabled: environmentId !== null,
     poll,
   });
 }

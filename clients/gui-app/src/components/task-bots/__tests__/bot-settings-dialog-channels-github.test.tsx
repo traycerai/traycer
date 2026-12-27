@@ -83,19 +83,23 @@ describe("GitHub in BotSettingsDialog", () => {
 
     await user.click(await addPress());
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
-    await screen.findByText("Waiting for GitHub");
+    await screen.findByText("Finish connecting in your browser");
 
     await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull(),
     );
 
     await user.click(within(dialog).getByRole("tab", { name: "Channels" }));
-    await screen.findByText("Waiting for GitHub");
+    await screen.findByText("Finish connecting in your browser");
 
     await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull(),
     );
 
     finished = true;
@@ -294,7 +298,7 @@ async function backInList(
   await user.click(await addPress());
   await user.click(
     within(await list()).getByRole("button", {
-      name: "Use a different account",
+      name: "Use another GitHub account",
     }),
   );
   await waitFor(() => expect(runtime.opened).toHaveLength(1));

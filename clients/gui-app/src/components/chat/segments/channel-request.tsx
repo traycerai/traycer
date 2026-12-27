@@ -1,3 +1,7 @@
+import {
+  setupApprovalFailure,
+  setupApprovalLabel,
+} from "./setup-approval-label";
 import { AskConnectorAgain } from "./ask-again";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
@@ -220,7 +224,7 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
         () => {
-          toast.error("Couldn’t save Always allow");
+          toast.error(setupApprovalFailure("discord"));
         },
       );
     },
@@ -277,7 +281,7 @@ function AddedRequest(
           size="xs"
           variant="outline"
           className="relative @max-xs:before:absolute @max-xs:before:-inset-x-2 @max-xs:before:-inset-y-2.5 @max-xs:before:content-['']"
-          onClick={(event) => void openLink(url, "auth", event)}
+          onClick={(event) => void openLink(url, "service", event)}
         >
           <span className="@max-xs:sr-only">Open in {service}</span>
           <ArrowUpRight aria-hidden />
@@ -335,15 +339,15 @@ function ChannelActions(props: {
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className={REQUEST_TARGET}
+          size="two-line"
+          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
           disabled={locked || add === null}
           onClick={() => {
             always.save();
             add?.();
           }}
         >
-          Always allow
+          {setupApprovalLabel("discord")}
         </Button>
       )}
       <Button

@@ -108,7 +108,7 @@ describe("ConnectorProposalLive through the mounted connector runtime", () => {
 
     await waitFor(() => expect(card.botRefreshes()).toBe(1));
     expect(await screen.findByText("Connected")).toBeTruthy();
-    expect(screen.queryByText("Waiting for Slack")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(wireCalls(wire, "redeem")).toHaveLength(1);
     expect(firstCall(wire, "redeem").body).toMatchObject({
       proof: { kind: "receipt", receipt: RECEIPT },
@@ -136,7 +136,7 @@ describe("ConnectorProposalLive through the mounted connector runtime", () => {
     await waitFor(() => expect(notice).toHaveBeenCalledWith(UNMATCHED_NOTICE));
     expect(wireCalls(wire, "redeem")).toEqual([]);
     expect(card.botRefreshes()).toBe(0);
-    expect(screen.getByText("Waiting for Slack")).toBeTruthy();
+    expect(screen.getByText("Finish connecting in your browser")).toBeTruthy();
 
     connected = true;
     deliverReturn(card, wire);
@@ -270,7 +270,9 @@ describe("a card beside another service's card", () => {
           });
         }
 
-        expect(await screen.findByText(`Waiting for ${name}`)).toBeTruthy();
+        expect(
+          await screen.findByText("Finish connecting in your browser"),
+        ).toBeTruthy();
         await settled(card);
         expect(card.runner.launchUrls).toHaveLength(2);
         expect(
@@ -472,7 +474,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
       await refreshServices(card);
 
       await waitFor(() =>
-        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+        expect(
+          screen.queryByText("Finish connecting in your browser"),
+        ).toBeNull(),
       );
       expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
       expect(
@@ -489,7 +493,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
       failing = false;
       await refreshServices(card);
 
-      expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+      expect(
+        await screen.findByText("Finish connecting in your browser"),
+      ).toBeTruthy();
       expect(
         screen.getByRole("button", { name: "Having trouble?" }),
       ).toBeTruthy();
@@ -520,7 +526,7 @@ describe("ConnectorProposalLive while the services read fails", () => {
     await pressConnect("GitHub");
     await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
     expect(await screen.findByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
 
     act(() => {
       focused = false;
@@ -531,7 +537,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Having trouble?" }),
     ).toBeTruthy();
@@ -554,7 +562,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
     failing = true;
     await refreshServices(card);
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull(),
     );
     // The waiting controls' own Cancel is gone: press the one that stays.
     const cancel = await screen.findByRole("button", { name: "Cancel" });
@@ -597,7 +607,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
     outage = true;
     await refreshServices(card);
     await waitFor(() =>
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull(),
     );
     // The waiting controls' own Cancel is gone: press the one that stays.
     const cancel = await screen.findByRole("button", { name: "Cancel" });
@@ -650,7 +662,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
     harness.servicesRoute = () => githubServices([]);
     await refreshServices(card);
 
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(wireCalls(wire, "start")).toHaveLength(1);
   });
 
@@ -674,7 +688,9 @@ describe("ConnectorProposalLive while the services read fails", () => {
       await refreshServices(card);
 
       await waitFor(() =>
-        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+        expect(
+          screen.queryByText("Finish connecting in your browser"),
+        ).toBeNull(),
       );
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
       expect(screen.queryByText(/octo-/)).toBeNull();

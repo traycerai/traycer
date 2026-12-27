@@ -244,6 +244,10 @@ const PROPOSAL: TriggerProposalStamp = {
   installSnapshot: { state: "disconnected" },
   dismissed: false,
 };
+
+const SENTRY_STANDING_LABEL =
+  "Allow this bot to set up alerts for this Sentry organization";
+const GITLAB_STANDING_LABEL = "Allow this bot to set up future GitLab alerts";
 const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   kind: "issue.created",
   label: "Issue created",
@@ -1599,7 +1603,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     });
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await waitFor(() => expect(state.allowWrites).toHaveLength(1));
     expect(writes()).toEqual(["bindings.allow"]);
     release();
@@ -1632,7 +1636,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     it("lets the bot set up GitLab's later triggers by itself", async () => {
       mount(GITLAB, { canEdit: true });
-      fireEvent.click(await pressable("Always allow"));
+      fireEvent.click(await pressable(GITLAB_STANDING_LABEL));
       await screen.findByText("Trigger added");
 
       await waitFor(() =>
@@ -1677,7 +1681,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
       await pressable("Allow");
 
-      expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+      ).toBeNull();
       expect(ops()).not.toContain("standing.list");
     },
   );
@@ -1702,7 +1708,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       expect(standingQueryStatus(view.queryClient)).toBe(status),
     );
 
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+    ).toBeNull();
   });
 
   it("is drawn disabled, beside Not now, until the connector right is read", async () => {
@@ -1714,12 +1722,12 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     await pressable("Not now");
     await waitFor(() => expect(ops()).toContain("mentions.list"));
-    expect(button("Always allow").disabled).toBe(true);
+    expect(button(SENTRY_STANDING_LABEL).disabled).toBe(true);
     expect(button("Allow").disabled).toBe(true);
 
     release();
     await pressable("Allow");
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("waits in its place, disabled, while the list is still being read", async () => {
@@ -1730,10 +1738,10 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     mount(HELD, { canEdit: true });
 
     await pressable("Allow");
-    expect(button("Always allow").disabled).toBe(true);
+    expect(button(SENTRY_STANDING_LABEL).disabled).toBe(true);
 
     release();
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("is not offered where the bot already may in this service", async () => {
@@ -1745,21 +1753,23 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       expect(standingQueryStatus(view.queryClient)).toBe("success"),
     );
 
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+    ).toBeNull();
   });
 
   it("is offered where the bot may only in another service", async () => {
     state.standing = [standingRow("github")];
     mount(HELD, { canEdit: true });
 
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("allows nothing for good where the trigger can't be added", async () => {
     state.allowFailure = { kind: "not_found" };
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await screen.findByText(
       "No longer available. Ask the bot to propose this trigger again.",
     );
@@ -1770,7 +1780,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows nothing for good where the press added nothing", async () => {
     mount(HELD, { canEdit: true });
-    const always = await pressable("Always allow");
+    const always = await pressable(SENTRY_STANDING_LABEL);
     state.installKeys = [];
 
     fireEvent.click(always);
@@ -1785,11 +1795,11 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     state.standingWriteFailure = true;
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
 
     await waitFor(() =>
       expect(failed).toHaveBeenCalledExactlyOnceWith(
-        "Couldn’t save Always allow",
+        `Couldn’t save “${SENTRY_STANDING_LABEL}”`,
       ),
     );
     screen.getByText("Trigger added");
@@ -1798,7 +1808,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows only this trigger from a plain Allow", async () => {
     mount(HELD, { canEdit: true });
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
 
     fireEvent.click(button("Allow"));
     await screen.findByText("Trigger added");
@@ -1816,7 +1826,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       toasted.mockRestore();
     });
 
-    const COULD_NOT_SAVE = ["Couldn’t save Always allow"];
+    const COULD_NOT_SAVE = [`Couldn’t save “${SENTRY_STANDING_LABEL}”`];
 
     /** Somebody else's Allow, landing after the card was drawn. */
     function addElsewhere(): void {
@@ -1871,7 +1881,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       async ({ card, land, standingFails, sent, toasts }) => {
         state.standingWriteFailure = standingFails;
         mount(HELD, { canEdit: true });
-        const always = await pressable("Always allow");
+        const always = await pressable(SENTRY_STANDING_LABEL);
         land();
 
         fireEvent.click(always);
@@ -1891,7 +1901,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
 
-      fireEvent.click(await pressable("Always allow"));
+      fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
       await waitFor(() => expect(state.allowWrites).toHaveLength(1));
       state.listFailure = true;
       release();
@@ -1903,7 +1913,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     it("allows only this trigger from a plain Allow whose answer is lost", async () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
-      await pressable("Always allow");
+      await pressable(SENTRY_STANDING_LABEL);
 
       fireEvent.click(button("Allow"));
       await screen.findByText("Trigger added");

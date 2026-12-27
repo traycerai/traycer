@@ -274,10 +274,18 @@ function OpenOnePlanMoveDialog(props: {
   useEffect(() => {
     if (!handoffLegacyMoveSheet) return;
     onClose();
-    useMoveSheetStore
-      .getState()
-      .openSheet({ hostId: request.hostId, hostName });
-  }, [handoffLegacyMoveSheet, hostName, onClose, request.hostId]);
+    useMoveSheetStore.getState().openSheet({
+      hostId: request.hostId,
+      hostName,
+      purpose: request.purpose,
+    });
+  }, [
+    handoffLegacyMoveSheet,
+    hostName,
+    onClose,
+    request.hostId,
+    request.purpose,
+  ]);
 
   if (handoffLegacyMoveSheet) return null;
 
@@ -306,6 +314,7 @@ function OpenOnePlanMoveDialog(props: {
         <MoveDestinationPicker
           hostName={hostName}
           from={request.from}
+          purpose={request.purpose}
           currentTeamId={currentTeamId}
           onSelect={(next) => pick(next)}
           onClose={onClose}
@@ -1255,7 +1264,9 @@ function PlannedRouteSession(props: {
   return (
     <>
       <OnePlanMoveReviewView
-        review={review}
+        review={
+          request.purpose ? { ...review, subtitle: request.purpose } : review
+        }
         destination={reviewDestination}
         staleNotice={staleNotice}
         confirmPending={confirmPending}

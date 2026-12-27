@@ -59,6 +59,8 @@ export interface WebhookCardAnswer {
 /** A person's answer to a webhook's card, one at a time. */
 export function useWebhookCardAnswer(input: {
   readonly bot: ConnectorBotKey;
+  /** The chat the card is in: the bot's own, or a thread of it. */
+  readonly chatId: string;
   readonly hostId: string;
   readonly publishedCopy: boolean;
   readonly blockId: string;
@@ -106,7 +108,7 @@ export function useWebhookCardAnswer(input: {
   const tell = (action: ChatTriggerProposalRequest["action"]) =>
     settle.mutateAsync({
       epicId: bot.taskId,
-      chatId: bot.botChatId,
+      chatId: input.chatId,
       blockId,
       action,
     });

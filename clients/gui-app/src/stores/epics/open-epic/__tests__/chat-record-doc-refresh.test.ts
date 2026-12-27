@@ -24,6 +24,7 @@ import { describe, expect, it } from "vitest";
 import type {
   ChatRecordSummaryStreamV112,
   ChatRecordSummaryV110,
+  ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import {
@@ -34,7 +35,13 @@ import {
 const CHAT_ID = "chat-doc-1";
 
 type ListedRow = ChatRecordSummaryV110 &
-  Pick<ChatRecordSummaryStreamV112, "ownerEpoch">;
+  Pick<ChatRecordSummaryStreamV112, "ownerEpoch"> &
+  Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      "chatKind" | "threadOf" | "anchorMessageId" | "anchorAt" | "parentKind"
+    >
+  >;
 
 function record(overrides: Partial<ListedRow>): ListedRow {
   return {
@@ -299,11 +306,7 @@ const INGEST_PATHS: readonly {
   },
 ];
 
-/**
- * A chat's kind is written once: a held kind survives every row that replaces
- * the held one, and a row at the held revision that states a missing kind
- * fills it and moves nothing else, on every path a row arrives by.
- */
+/** A chat's role and place change together only on a newer stated role. */
 describe("createChatRecordTable - a chat's kind", () => {
   it.each(INGEST_PATHS)(
     "fills a missing kind from $path at the held revision, keeping every other held field",
@@ -320,25 +323,298 @@ describe("createChatRecordTable - a chat's kind", () => {
     },
   );
 
+  const expectPlace = (
+    table: ChatRecordTable,
+    place: {
+      readonly chatKind: "bot" | "agent" | "thread";
+      readonly parentId: string | null;
+      readonly threadOf: string | null;
+      readonly anchorMessageId: string | null;
+      readonly anchorAt: number | null;
+    },
+  ): void => {
+    const chat = table.current().byId[CHAT_ID];
+    expect(chat.chatKind).toBe(place.chatKind);
+    expect(chat.parentId).toBe(place.parentId);
+    expect(chat.threadOf ?? null).toBe(place.threadOf);
+    expect(chat.anchorMessageId ?? null).toBe(place.anchorMessageId);
+    expect(chat.anchorAt ?? null).toBe(place.anchorAt);
+  };
+
+  type ChatPlace = {
+    readonly chatKind: "bot" | "agent" | "thread";
+  } & Partial<
+    Pick<
+      ListedRow,
+      "parentChatId" | "threadOf" | "anchorMessageId" | "anchorAt"
+    >
+  >;
+  const moves: readonly {
+    readonly label: string;
+    readonly from: ChatPlace;
+    readonly to: ChatPlace;
+  }[] = [
+    {
+      label: "bot to worker",
+      from: { chatKind: "bot" },
+      to: { chatKind: "agent", parentChatId: "bot-a" },
+    },
+    {
+      label: "worker to bot",
+      from: { chatKind: "agent", parentChatId: "bot-a" },
+      to: { chatKind: "bot" },
+    },
+    {
+      label: "thread to worker",
+      from: {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        anchorMessageId: "message-a",
+        anchorAt: 10,
+      },
+      to: { chatKind: "agent", parentChatId: "bot-a" },
+    },
+    {
+      label: "bot to thread",
+      from: { chatKind: "bot" },
+      to: {
+        chatKind: "thread",
+        threadOf: "bot-a",
+        anchorMessageId: "message-b",
+        anchorAt: 20,
+      },
+    },
+    {
+      label: "worker to another bot with its role unchanged",
+      from: { chatKind: "agent", parentChatId: "bot-a" },
+      to: { chatKind: "agent", parentChatId: "bot-b" },
+    },
+  ] as const;
+
+  it.each(
+    INGEST_PATHS.flatMap((path) => moves.map((move) => ({ ...path, move }))),
+  )("$path: $move.label", ({ ingest, move }) => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4, ...move.from })], null);
+
+    ingest(table, record({ revision: 5, ...move.to }));
+
+    expectPlace(table, {
+      chatKind: move.to.chatKind,
+      parentId: move.to.threadOf ?? move.to.parentChatId ?? null,
+      threadOf: move.to.threadOf ?? null,
+      anchorMessageId: move.to.anchorMessageId ?? null,
+      anchorAt: move.to.anchorAt ?? null,
+    });
+  });
+
   it.each(INGEST_PATHS)(
-    "keeps a held kind when $path replaces the row without it or with another",
+    "$path restores a thread's starting point after becoming a worker",
+    ({ ingest }) => {
+      const table = freshTable();
+      const thread = {
+        chatKind: "thread" as const,
+        threadOf: "bot-a",
+        anchorMessageId: "message-a",
+        anchorAt: 10,
+      };
+      table.applyRecords([record({ revision: 4, ...thread })], null);
+      ingest(
+        table,
+        record({ revision: 5, chatKind: "agent", parentChatId: "bot-a" }),
+      );
+      expectPlace(table, {
+        chatKind: "agent",
+        parentId: "bot-a",
+        threadOf: null,
+        anchorMessageId: null,
+        anchorAt: null,
+      });
+
+      ingest(table, record({ revision: 6, ...thread }));
+      expectPlace(table, { ...thread, parentId: "bot-a" });
+    },
+  );
+
+  it.each(INGEST_PATHS)(
+    "$path keeps the whole place and parent kind on a newer row without a kind",
+    ({ ingest }) => {
+      const table = freshTable();
+      table.applyRecords(
+        [
+          record({
+            revision: 4,
+            chatKind: "thread",
+            threadOf: "bot-a",
+            anchorMessageId: "message-a",
+            anchorAt: 10,
+            parentKind: "chat",
+          }),
+        ],
+        null,
+      );
+
+      ingest(
+        table,
+        record({
+          revision: 5,
+          title: "Renamed",
+          parentChatId: "other-parent",
+          parentKind: "artifact",
+        }),
+      );
+
+      expect(table.current().byId[CHAT_ID]).toMatchObject({
+        title: "Renamed",
+        chatKind: "thread",
+        parentId: "bot-a",
+        threadOf: "bot-a",
+        anchorMessageId: "message-a",
+        anchorAt: 10,
+        parentKind: "chat",
+      });
+    },
+  );
+
+  it.each(INGEST_PATHS)(
+    "$path does not replace a place at the same revision",
     ({ ingest }) => {
       const table = freshTable();
       table.applyRecords([record({ revision: 4, chatKind: "bot" })], null);
 
-      ingest(table, record({ revision: 5, title: "Unlabelled" }));
-      expect(table.current().byId[CHAT_ID]).toMatchObject({
-        chatKind: "bot",
-        title: "Unlabelled",
-      });
+      ingest(
+        table,
+        record({ revision: 4, chatKind: "agent", parentChatId: "bot-a" }),
+      );
 
-      ingest(table, record({ revision: 6, title: "Other", chatKind: "agent" }));
-      expect(table.current().byId[CHAT_ID]).toMatchObject({
+      expectPlace(table, {
         chatKind: "bot",
-        title: "Other",
+        parentId: null,
+        threadOf: null,
+        anchorMessageId: null,
+        anchorAt: null,
       });
     },
   );
+
+  it("fills a missing anchor from a confirmed write at the held revision", () => {
+    const table = freshTable();
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 4,
+        chatKind: "thread",
+        parentChatId: "bot-a",
+        threadOf: "bot-a",
+      }),
+    });
+
+    table.applyConfirmedMutation({
+      kind: "upsert",
+      record: record({
+        revision: 4,
+        chatKind: "thread",
+        parentChatId: "bot-a",
+        threadOf: "bot-a",
+        anchorMessageId: "message-a",
+        anchorAt: 10,
+      }),
+    });
+
+    expect(table.current().byId[CHAT_ID]).toMatchObject({
+      chatKind: "thread",
+      parentId: "bot-a",
+      threadOf: "bot-a",
+      anchorMessageId: "message-a",
+      anchorAt: 10,
+    });
+  });
+
+  it("keeps the place across a second document read at revision 0", () => {
+    const table = freshTable();
+    table.applyRecords(
+      [
+        record({
+          revision: 0,
+          docResident: true,
+          chatKind: "thread",
+          threadOf: "bot-a",
+          anchorMessageId: "message-a",
+          anchorAt: 10,
+        }),
+      ],
+      null,
+    );
+
+    table.applyRecords(
+      [
+        record({
+          revision: 0,
+          docResident: true,
+          title: "Renamed",
+          chatKind: "agent",
+          parentChatId: "bot-b",
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT_ID]).toMatchObject({
+      title: "Renamed",
+      chatKind: "thread",
+      parentId: "bot-a",
+      threadOf: "bot-a",
+      anchorMessageId: "message-a",
+      anchorAt: 10,
+    });
+  });
+
+  it("rejects a list answer issued before a newer push and an older pushed row", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4, chatKind: "bot" })], null);
+    const issuedAtSeq = table.ingestSeq();
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 6,
+        chatKind: "agent",
+        parentChatId: "bot-a",
+        title: "Current",
+      }),
+    });
+    expect(
+      table.applyRecords(
+        [
+          record({
+            revision: 5,
+            chatKind: "thread",
+            threadOf: "bot-a",
+            title: "Old answer",
+          }),
+        ],
+        issuedAtSeq,
+      ),
+    ).toBeNull();
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 5,
+        chatKind: "thread",
+        threadOf: "bot-a",
+        title: "Old push",
+      }),
+    });
+
+    expect(table.current().byId[CHAT_ID]).toMatchObject({
+      title: "Current",
+      chatKind: "agent",
+      parentId: "bot-a",
+    });
+  });
 
   it("keeps a pushed row's kind when the list answer stating its home leaves it out", () => {
     const table = freshTable();
