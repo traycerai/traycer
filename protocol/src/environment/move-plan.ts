@@ -104,7 +104,6 @@ export const MOVE_ROW_SETTING_KINDS = [
   "skill",
   "model_provider",
   "machine_connector",
-  "machine_skill",
   "machine_model_provider",
 ] as const;
 export const moveRowSettingKindSchema = lazySchema(() =>
@@ -204,7 +203,6 @@ export const MOVE_PUT_ITEM_KINDS = [
   "provider_options",
   "pack_policy",
   "mcp_server",
-  "skill_provider_toggle",
   "model_provider_config",
 ] as const;
 export const movePutItemKindSchema = lazySchema(() =>
@@ -258,7 +256,7 @@ export const moveOperationSchema = lazySchema(() =>
       op: z.literal("put_host_override"),
       environmentId: z.string().min(1),
       hostId: z.string().min(1),
-      kind: z.enum(["host_mcp_server", "host_skill"]),
+      kind: z.literal("host_mcp_server"),
       key: z.string().min(1),
       value: z.json(),
       requiresExecutableWrite: z.boolean(),
@@ -482,12 +480,6 @@ function formatOptsSummary(o: HostEffectiveProviderOptions): string {
   return p.join(" · ");
 }
 
-function skillToggleSuffix(skillKey: string): string {
-  return skillKey.startsWith("store:") || skillKey.startsWith("builtin:")
-    ? skillKey
-    : `builtin:${skillKey}`;
-}
-
 function isFullSnapshot(
   input: HostEffectiveSettingsSnapshot | HostEffectiveDeclarativeSettings,
 ): input is HostEffectiveSettingsSnapshot {
@@ -552,27 +544,28 @@ function compareMcpServerByName(
   );
 }
 
-function compareSkillByName(
-  left: HostEffectiveSkill,
-  right: HostEffectiveSkill,
-): number {
-  const byName = compareCodeUnits(left.name, right.name);
-  if (byName !== 0) return byName;
-  const byScope = compareCodeUnits(left.scope, right.scope);
-  if (byScope !== 0) return byScope;
-  if (left.scope === "environment" && right.scope === "environment") {
-    const byKey = compareCodeUnits(left.skillKey, right.skillKey);
-    if (byKey !== 0) return byKey;
-  } else if (left.scope === "machine_only" && right.scope === "machine_only") {
-    const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
-    if (byHarness !== 0) return byHarness;
-    const byOrigin = compareCodeUnits(left.origin, right.origin);
-    if (byOrigin !== 0) return byOrigin;
-  }
-  return compareCodeUnits(
-    canonicalJsonStringify(left),
-    canonicalJsonStringify(right),
-  );
+type EnvironmentSkill = Extract<HostEffectiveSkill, { scope: "environment" }>;
+
+/**
+ * The environment's skills a computer has in use, by name. One that is on for
+ * no provider is not in use there. An older computer also lists the skills in
+ * providers' own folders: those stay where they are and are part of no move.
+ */
+function environmentSkillsOf(
+  d: HostEffectiveDeclarativeSettings,
+): readonly EnvironmentSkill[] {
+  return d.skills
+    .filter(
+      (e): e is EnvironmentSkill =>
+        e.scope === "environment" &&
+        (Object.keys(e.enabledByHarness).length === 0 ||
+          Object.values(e.enabledByHarness).includes(true)),
+    )
+    .sort(
+      (left, right) =>
+        compareCodeUnits(left.name, right.name) ||
+        compareCodeUnits(left.skillKey, right.skillKey),
+    );
 }
 
 function compareModelProvider(
@@ -609,24 +602,6 @@ function compareMachineMcpServer(
   return compareCodeUnits(
     canonicalJsonStringify(left),
     canonicalJsonStringify(right),
-  );
-}
-
-function compareMachineSkill(
-  left: Extract<HostEffectiveSkill, { scope: "machine_only" }>,
-  right: Extract<HostEffectiveSkill, { scope: "machine_only" }>,
-): number {
-  const byHarness = compareCodeUnits(left.harnessId, right.harnessId);
-  if (byHarness !== 0) return byHarness;
-  const byName = compareCodeUnits(left.name, right.name);
-  if (byName !== 0) return byName;
-  const byOrigin = compareCodeUnits(left.origin, right.origin);
-  if (byOrigin !== 0) return byOrigin;
-  const byEnabled = compareBooleans(left.enabled, right.enabled);
-  if (byEnabled !== 0) return byEnabled;
-  return compareNullableCodeUnits(
-    left.sourceLabel ?? null,
-    right.sourceLabel ?? null,
   );
 }
 
@@ -968,7 +943,6 @@ interface ProjectedCloudState {
     string,
     { readonly skillKey: string; readonly name: string }
   >;
-  readonly skillToggles: ReadonlyMap<string, boolean>;
   readonly modelProviders: ReadonlyMap<
     string,
     ReadonlyMap<string, { readonly hidden: boolean }>
@@ -1049,7 +1023,6 @@ function projectCloudSnapshot(
     }
   >();
   const skills = new Map<string, { skillKey: string; name: string }>();
-  const skillToggles = new Map<string, boolean>();
   const modelProviders = new Map<string, Map<string, { hidden: boolean }>>();
   const accountsMap = new Map<string, string[]>();
   const harnessesWithArtifacts = new Set<string>();
@@ -1135,19 +1108,6 @@ function projectCloudSnapshot(
           skills.set(item.key, { skillKey: item.key, name: item.key });
         }
         break;
-      case "skill_provider_toggle": {
-        const en = readBool(v, "enabled");
-        const parts = splitColon(item.key);
-        if (en !== null) {
-          skillToggles.set(item.key, en);
-          if (parts !== null && !skills.has(parts[1])) {
-            const inner = splitColon(parts[1]);
-            const name = inner ? inner[1] : parts[1];
-            skills.set(parts[1], { skillKey: parts[1], name });
-          }
-        }
-        break;
-      }
       case "model_provider_config": {
         const parts = splitColon(item.key);
         const hidden = readBool(v, "hidden");
@@ -1233,7 +1193,6 @@ function projectCloudSnapshot(
     providerEnv,
     mcpServers,
     skills,
-    skillToggles,
     modelProviders,
     accountsByHarness: accountsMap,
     harnessesWithArtifacts,
@@ -1305,9 +1264,6 @@ function collectDeclarativeHarnessKeys(
     ...d.mcpServers.flatMap((e) =>
       e.scope === "machine_only" ? [e.harnessId] : [],
     ),
-    ...d.skills.flatMap((e) =>
-      e.scope === "machine_only" ? [e.harnessId] : [],
-    ),
   ];
 }
 
@@ -1325,10 +1281,7 @@ function hasSourceArtifactsForHarness(
     Object.keys(sourceProviderEnvForHarness(d.providerEnvOverrides, id))
       .length > 0 ||
     d.modelProviders.some((mp) => mp.harnessId === id) ||
-    d.mcpServers.some(
-      (e) => e.scope === "machine_only" && e.harnessId === id,
-    ) ||
-    d.skills.some((e) => e.scope === "machine_only" && e.harnessId === id)
+    d.mcpServers.some((e) => e.scope === "machine_only" && e.harnessId === id)
   );
 }
 
@@ -1480,7 +1433,6 @@ function synthesizeStoredTeamDeclarative(
   const cliOverrides: Record<string, HostEffectiveCliSelection> = {};
   const mcpToggles = new Map<string, boolean>();
   const hostMcps: HostEffectiveMcpServer[] = [];
-  const hostSkills: HostEffectiveSkill[] = [];
 
   for (const ov of stored.hostOverrides) {
     if (!isRec(ov.value)) continue;
@@ -1516,7 +1468,6 @@ function synthesizeStoredTeamDeclarative(
     } else if (
       ov.kind === "provider_auto_judge" ||
       ov.kind === "provider_options" ||
-      ov.kind === "skill_provider_toggle" ||
       ov.kind === "model_provider_config"
     ) {
       overrideItems.push({ kind: ov.kind, key: ov.key, os: hostOs, value: v });
@@ -1541,17 +1492,6 @@ function synthesizeStoredTeamDeclarative(
           ...(cmd !== null ? { command: cmd } : {}),
           ...(url !== null ? { url } : {}),
           enabled: en,
-        });
-      }
-    } else if (ov.kind === "host_skill" && parts !== null && en !== null) {
-      const or = readStr(v, "origin");
-      if (or === "folder" || or === "added") {
-        hostSkills.push({
-          scope: "machine_only",
-          harnessId: parts[0],
-          name: parts[1],
-          enabled: en,
-          origin: or,
         });
       }
     }
@@ -1619,7 +1559,7 @@ function synthesizeStoredTeamDeclarative(
     ),
     shell: projected.shell,
     mcpServers: hostMcps,
-    skills: hostSkills,
+    skills: [],
     modelProviders: [...projected.modelProviders].flatMap(([harnessId, map]) =>
       [...map].map(([modelProviderId, cfg]) => ({
         harnessId,
@@ -1676,23 +1616,14 @@ function synthesizeStoredTeamDeclarative(
       })),
       ...hostMcps,
     ],
-    skills: [
-      ...[...projected.skills.values()].map((s) => {
-        const suffix = skillToggleSuffix(s.skillKey);
-        return {
-          scope: "environment" as const,
-          skillKey: s.skillKey,
-          name: s.name,
-          enabledByHarness: Object.fromEntries(
-            enabledHarnesses.map((id) => [
-              id,
-              projected.skillToggles.get(`${id}:${suffix}`) ?? true,
-            ]),
-          ),
-        };
-      }),
-      ...hostSkills,
-    ],
+    skills: [...projected.skills.values()].map((s) => ({
+      scope: "environment" as const,
+      skillKey: s.skillKey,
+      name: s.name,
+      enabledByHarness: Object.fromEntries(
+        enabledHarnesses.map((id) => [id, true]),
+      ),
+    })),
   };
 }
 
@@ -1764,24 +1695,6 @@ function collectSourceSnapshotRows(
     emitOs("shell", "shell", null, `Shell · ${s}`, s);
   }
 
-  const emitMachine = (
-    kind: "machine_connector" | "machine_skill",
-    prefix: "xconn" | "xskill",
-    hid: string,
-    name: string,
-    enabled: boolean,
-  ): void => {
-    if (mode === "keep" ? !activeSet.has(hid) : !includeTeamMachineOverrides)
-      return;
-    const lbl =
-      mode === "depart"
-        ? `${harnessName(hid)} · ${name}`
-        : enabled
-          ? name
-          : `${name} · Off`;
-    emit(kind, `${prefix}:${hid}::${name}`, hid, lbl, onOff(enabled));
-  };
-
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
       const { label, state } = sharedItemDisplay(
@@ -1791,21 +1704,27 @@ function collectSourceSnapshotRows(
       );
       emit("connector", `conn:${s.name}`, null, label, state);
     } else {
-      emitMachine("machine_connector", "xconn", s.harnessId, s.name, s.enabled);
-    }
-  }
-  for (const s of [...d.skills].sort(compareSkillByName)) {
-    if (s.scope === "environment") {
-      const { label, state } = sharedItemDisplay(
-        s.name,
-        s.enabledByHarness,
-        activeHarnesses,
+      if (
+        mode === "keep"
+          ? !activeSet.has(s.harnessId)
+          : !includeTeamMachineOverrides
+      )
+        continue;
+      emit(
+        "machine_connector",
+        `xconn:${s.harnessId}::${s.name}`,
+        s.harnessId,
+        mode === "depart"
+          ? `${harnessName(s.harnessId)} · ${s.name}`
+          : s.enabled
+            ? s.name
+            : `${s.name} · Off`,
+        onOff(s.enabled),
       );
-      emit("skill", `skill:${s.skillKey}`, null, label, state);
-    } else {
-      emitMachine("machine_skill", "xskill", s.harnessId, s.name, s.enabled);
     }
   }
+  for (const s of environmentSkillsOf(d))
+    emit("skill", `skill:${s.skillKey}`, null, s.name, "On");
 
   for (const id of activeHarnesses) {
     const hName = harnessName(id);
@@ -2253,7 +2172,7 @@ function planPersonalToLocal(
           mcpServers: [...sourceDeclarative.mcpServers].sort(
             compareMcpServerByName,
           ),
-          skills: [...sourceDeclarative.skills].sort(compareSkillByName),
+          skills: [...environmentSkillsOf(sourceDeclarative)],
           modelProviders: [...sourceDeclarative.modelProviders].sort(
             compareModelProvider,
           ),
@@ -2798,34 +2717,7 @@ function planToCloudEnvironment(
     }
   }
 
-  // Shared & Machine-Only Connectors (`conn`/`xconn`) and Skills (`skill`/`xskill`)
-  const emitMachineStay = (
-    kind: "machine_connector" | "machine_skill",
-    prefix: "xconn" | "xskill",
-    overrideKind: "host_mcp_server" | "host_skill",
-    hid: string,
-    name: string,
-    enabled: boolean,
-    value: MoveEnvironmentItem["value"],
-    requiresExecutableWrite: boolean,
-  ): void => {
-    if (isFromTeam || destOff.get(hid) === true) return;
-    const w = onOff(enabled);
-    const lbl = enabled ? name : `${name} · Off`;
-    rows.push(
-      makeRow("stay", kind, `${prefix}:${hid}::${name}`, hid, lbl, w, w),
-    );
-    operations.push({
-      op: "put_host_override",
-      environmentId: destEnvId,
-      hostId: context.hostId,
-      kind: overrideKind,
-      key: `${hid}:${name}`,
-      value,
-      requiresExecutableWrite,
-    });
-  };
-
+  // Shared & Machine-Only Connectors (`conn`/`xconn`) and Skills (`skill`)
   const sharedCtx = {
     rows,
     activeDestHarnesses,
@@ -2848,23 +2740,34 @@ function planToCloudEnvironment(
   }
   sourceMachineMcps.sort(compareMachineMcpServer);
   for (const e of sourceMachineMcps) {
-    const payload = {
-      transport: e.transport,
-      ...(e.command !== undefined ? { command: e.command } : {}),
-      ...(e.args !== undefined ? { args: [...e.args] } : {}),
-      ...(e.url !== undefined ? { url: e.url } : {}),
-      enabled: e.enabled,
-    };
-    emitMachineStay(
-      "machine_connector",
-      "xconn",
-      "host_mcp_server",
-      e.harnessId,
-      e.name,
-      e.enabled,
-      payload,
-      true,
+    if (isFromTeam || destOff.get(e.harnessId) === true) continue;
+    const state = onOff(e.enabled);
+    rows.push(
+      makeRow(
+        "stay",
+        "machine_connector",
+        `xconn:${e.harnessId}::${e.name}`,
+        e.harnessId,
+        e.enabled ? e.name : `${e.name} · Off`,
+        state,
+        state,
+      ),
     );
+    operations.push({
+      op: "put_host_override",
+      environmentId: destEnvId,
+      hostId: context.hostId,
+      kind: "host_mcp_server",
+      key: `${e.harnessId}:${e.name}`,
+      value: {
+        transport: e.transport,
+        ...(e.command !== undefined ? { command: e.command } : {}),
+        ...(e.args !== undefined ? { args: [...e.args] } : {}),
+        ...(e.url !== undefined ? { url: e.url } : {}),
+        enabled: e.enabled,
+      },
+      requiresExecutableWrite: true,
+    });
   }
   for (const name of [
     ...new Set([...sourceEnvMcps.keys(), ...dest.mcpServers.keys()]),
@@ -2918,37 +2821,14 @@ function planToCloudEnvironment(
     });
   }
 
-  const sourceEnvSkills = new Map<
-    string,
-    Extract<HostEffectiveSkill, { scope: "environment" }>
-  >();
-  const sourceMachineSkills: Extract<
-    HostEffectiveSkill,
-    { scope: "machine_only" }
-  >[] = [];
-  for (const e of sourceDeclarative.skills) {
-    if (e.scope === "environment") sourceEnvSkills.set(e.skillKey, e);
-    else sourceMachineSkills.push(e);
-  }
-  sourceMachineSkills.sort(compareMachineSkill);
-  for (const e of sourceMachineSkills) {
-    emitMachineStay(
-      "machine_skill",
-      "xskill",
-      "host_skill",
-      e.harnessId,
-      e.name,
-      e.enabled,
-      { enabled: e.enabled, origin: e.origin },
-      false,
-    );
-  }
+  const sourceEnvSkills = new Map(
+    environmentSkillsOf(sourceDeclarative).map((e) => [e.skillKey, e]),
+  );
   for (const skillKey of [
     ...new Set([...sourceEnvSkills.keys(), ...dest.skills.keys()]),
   ].sort(compareCodeUnits)) {
     const sSkill = sourceEnvSkills.get(skillKey);
     const dSkill = dest.skills.get(skillKey);
-    const suffix = skillToggleSuffix(skillKey);
     diffSharedToggleItem(sharedCtx, {
       idKey: skillKey,
       keyPrefix: "skill",
@@ -2956,11 +2836,11 @@ function planToCloudEnvironment(
       sourceItem: sSkill,
       destItem: dSkill,
       displayName: dSkill?.name ?? sSkill?.name ?? skillKey,
-      sourceEnabledByHarness: sSkill?.enabledByHarness ?? {},
-      isDestEnabledForHarness: (id) =>
-        dest.skillToggles.get(`${id}:${suffix}`) ?? true,
+      // A skill in use is given to every provider.
+      sourceEnabledByHarness: {},
+      isDestEnabledForHarness: () => true,
       configDiff: null,
-      onMove: (destHarnesses) => {
+      onMove: () => {
         if (sSkill === undefined) return;
         operations.push({
           op: "stage_environment_skill",
@@ -2969,17 +2849,6 @@ function planToCloudEnvironment(
           name: sSkill.name,
           requiresExecutableWrite: true,
         });
-        for (const id of destHarnesses) {
-          if (sSkill.enabledByHarness[id] === false) {
-            putItem(
-              "skill_provider_toggle",
-              `${id}:${suffix}`,
-              "any",
-              { enabled: false },
-              false,
-            );
-          }
-        }
       },
     });
   }

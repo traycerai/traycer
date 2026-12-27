@@ -7,14 +7,14 @@ import { harnessLabel } from "@/components/settings/panels/fallback/fallback-har
 
 /**
  * The review as the move dialog draws it, built only from the rows authn
- * returned, in the prototype's section order. A skill or connector that several
+ * returned, in the prototype's section order. A connector that several
  * providers hold a copy of is one entry, so the counts here can be lower than
  * the plan's rows.
  */
 
 export interface MoveReviewName {
   readonly name: string;
-  /** Where a host's own skill or connector is switched off, or that it is the host's own. */
+  /** Where a host's own connector is switched off, or that it is the host's own. */
   readonly detail: string | null;
 }
 
@@ -137,7 +137,7 @@ const CONNECTORS: CountedKind = {
   many: "connectors",
 };
 const SKILLS: CountedKind = {
-  kinds: ["skill", "machine_skill"],
+  kinds: ["skill"],
   one: "skill",
   many: "skills",
 };
@@ -185,12 +185,11 @@ function plainNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
   return rows.map((row) => ({ name: row.label, detail: null }));
 }
 
-/** The provider holding this row's copy of a host's own skill or connector. */
+/** The provider holding this row's copy of a host's own connector. */
 function copyHolder(row: MoveRow): string | null {
   const copied =
     (row.category === "stay" || row.category === "keep") &&
-    (row.settingKind === "machine_skill" ||
-      row.settingKind === "machine_connector");
+    row.settingKind === "machine_connector";
   return copied ? row.harnessId : null;
 }
 
