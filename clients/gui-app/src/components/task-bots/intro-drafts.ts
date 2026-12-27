@@ -16,6 +16,7 @@ import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -112,6 +113,7 @@ export function openIntroDraftWithText(
   text: string,
   hostIds: readonly string[] | null,
 ): void {
+  if (desktopSavedTabsPending()) return;
   const { hostId: current, byRule } = readComposerPlacementSnapshot(null);
   let hostId = current;
   if (hostIds !== null) {

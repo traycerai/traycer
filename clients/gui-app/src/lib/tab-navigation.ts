@@ -1,3 +1,4 @@
+import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
 import {
@@ -2321,6 +2322,9 @@ export class TabNavigationController {
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
+    // Keep /draft/new in place until the bridge can synchronize it with
+    // this account's tabs. Redirecting to / would send us straight back.
+    if (desktopSavedTabsPending()) return;
     // A modal opened over a held `/draft/new` stays open over whatever the
     // landing resolves to.
     const keepModal = openSystemModal(location.search);

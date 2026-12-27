@@ -65,6 +65,7 @@ import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-naviga
 import {
   __resetNewTaskActionsForTesting,
   registerNewTaskTarget,
+  startNewTask,
 } from "@/components/task-bots/new-conversation-actions";
 import {
   __resetTabNavigationControllerForTesting,
@@ -278,11 +279,11 @@ function HydrationProbe() {
   );
 }
 
-function landingDesktopContent(text: string): DesktopJsonValue {
+function landingDesktopContent(text: string) {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-  };
+  } satisfies DesktopJsonValue;
 }
 
 /** The real modal actions the modal host would hand to the app's callers. */
@@ -1815,12 +1816,26 @@ describe("<WindowsBridgeProvider />", () => {
             "Saved row still cached before notices",
           ).toBe(true);
           const legacyPath = `/draft/${pending.legacyDraftId}`;
+          pending.main.bridge.holdNextLoad = true;
           pending.main.bridge.holdCleared = false;
           pending.main.bridge.releaseCleared();
           pending.setHoldAdmissionNotices(false);
           pending.releaseAdmissionNotices();
           pending.setHoldProjectionNotices(false);
+          await act(() => pending.main.bridge.waitForHeldLoadCount(1));
+          act(() => startNewTask({ replace: false }));
+          act(() => startNewTask({ replace: false, text: "Start a task" }));
+          expect(useLandingDraftStore.getState().drafts).toEqual([]);
+          // Electron binds the window before returning the account load.
           await act(async () => {
+            expect(
+              await pending.perWindow.bindLandingAccount(
+                "window-1",
+                pending.accountId,
+                pending.main.admissions.current().admissionId,
+              ),
+            ).toBe(true);
+            pending.releaseHeldAccountPreferences();
             await pending.main.service.flush();
             await pending.windowFile.flush();
           });
@@ -1847,6 +1862,18 @@ describe("<WindowsBridgeProvider />", () => {
           expectPostClearHistory(
             pending.historyEntries.slice(beforeNotices),
             freshPath,
+          );
+          const id = freshPath.slice("/draft/".length);
+          const content = landingDesktopContent("First edit after Clear");
+          act(() =>
+            useLandingDraftStore.getState().setDraftContent(id, content, null),
+          );
+          await flushActiveDesktopPerWindowProjection();
+          expect(pending.perWindow.landingProjection("window-1")).toMatchObject(
+            {
+              activeLandingDraftId: id,
+              landingDrafts: [{ id, deviceOnly: { content } }],
+            },
           );
         }
       } finally {
