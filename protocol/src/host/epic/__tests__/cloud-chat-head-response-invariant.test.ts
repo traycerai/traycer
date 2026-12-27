@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../registry";
-import { epicResolveCloudChatHeadUpgradeV12ToV13 } from "../contracts";
+import {
+  epicListCloudChatsUpgradeV16ToV17,
+  epicResolveCloudChatHeadUpgradeV12ToV13,
+} from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
   type CloudChatSummary,
@@ -365,6 +368,55 @@ describe("cloud-chat first-message-without-time minor", () => {
       { firstMessageAt: -2 },
     ])
       expect(schema.safeParse(answer(fact)).success).toBe(false);
+  });
+});
+
+describe("a cloud chat row states the chat's public id", () => {
+  const RENAMED = { ...SUMMARY, publicId: "public-1" };
+  const SAME = { ...SUMMARY, publicId: null };
+
+  it("keeps an id or null on epic.listCloudChats 1.7 and strips it for a 1.6 peer", () => {
+    const { versions } = hostRpcRegistry["epic.listCloudChats"][1];
+    const newest = versions[7].contract.responseSchema;
+    const stated = { chats: [RENAMED, SAME], sharingDefault: "task" };
+
+    expect(newest.parse(stated)).toStrictEqual(stated);
+    expect(versions[6].contract.responseSchema.parse(stated)).toStrictEqual({
+      chats: [SUMMARY, SUMMARY],
+      sharingDefault: "task",
+    });
+    for (const row of [SUMMARY, { ...SUMMARY, publicId: "" }]) {
+      expect(newest.safeParse({ chats: [row] }).success).toBe(false);
+    }
+  });
+
+  it("upgrades a 1.6 peer's rows to null and keeps the rest of its answer", () => {
+    expect(
+      epicListCloudChatsUpgradeV16ToV17.upgradeResponse({
+        chats: [SUMMARY],
+        sharingDefault: "private",
+      }),
+    ).toStrictEqual({ chats: [SAME], sharingDefault: "private" });
+  });
+
+  it("keeps an id or null on environment.chats.subscribe 1.2 and strips it for a 1.1 peer", () => {
+    const { versions } =
+      hostStreamRpcRegistry["environment.chats.subscribe"][1];
+    const frame = (...chats: readonly object[]) => ({
+      kind: "snapshot",
+      hasBinaryPayload: false,
+      generation: 1,
+      chats,
+    });
+    const newest = versions[2].contract.serverFrameSchema;
+
+    expect(newest.parse(frame(RENAMED, SAME))).toStrictEqual(
+      frame(RENAMED, SAME),
+    );
+    expect(newest.safeParse(frame(SUMMARY)).success).toBe(false);
+    expect(
+      versions[1].contract.serverFrameSchema.parse(frame(RENAMED, SAME)),
+    ).toStrictEqual(frame(SUMMARY, SUMMARY));
   });
 });
 

@@ -1,6 +1,7 @@
 export { TraycerApp, type TraycerAppProps } from "@/traycer-app";
 export { installLaunchGroundMemory } from "@/lib/launch/launch-ground";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
+export { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 export {
   isMobileApp,
   setMobileApp,

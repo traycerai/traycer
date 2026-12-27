@@ -1,6 +1,5 @@
 import {
   focusManager,
-  hashKey,
   queryOptions,
   QueryClient,
   QueryClientProvider,
@@ -1040,12 +1039,15 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     queryClient: QueryClient,
     hostId: string,
   ): () => number {
+    const statusHash = queryClient.defaultQueryOptions({
+      queryKey: statusKeyOf(hostId),
+    }).queryHash;
     let started = 0;
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (
         event.type === "updated" &&
         event.action.type === "fetch" &&
-        event.query.queryHash === hashKey(statusKeyOf(hostId))
+        event.query.queryHash === statusHash
       )
         started += 1;
     });

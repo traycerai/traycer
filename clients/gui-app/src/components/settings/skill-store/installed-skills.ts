@@ -3,7 +3,6 @@ import type {
   ProviderCliState,
   ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
-import { parentDir } from "@/components/settings/panels/provider-skill-composer-model";
 import type { GlobalSkillsAsk } from "@/hooks/providers/use-global-skills-queries";
 import {
   ORDERED_PROVIDERS,
@@ -144,6 +143,15 @@ function placeInApp(provider: string): number {
   return ORDERED_PROVIDERS.findIndex(
     ({ providerId }) => providerId === provider,
   );
+}
+
+/** The parent of a skill's folder, by the separator its path has. Null where the path names none. */
+function parentDir(path: string): string | null {
+  const separator = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+  const trimmed = path.endsWith(separator) ? path.slice(0, -1) : path;
+  const index = trimmed.lastIndexOf(separator);
+  if (index <= 0) return null;
+  return trimmed.slice(0, index);
 }
 
 /** The folder that holds the skill's own, which several skills share. */

@@ -434,13 +434,15 @@ describe("teamsBots", () => {
       { ...counted("slack-install", [bot("d")]), provider: "slack" },
     ]);
 
-    expect(teamsBots(answer)).toEqual(read([bot("a"), bot("b"), bot("c")], 2));
+    expect(teamsBots(answer)).toMatchObject(
+      read([bot("a"), bot("b"), bot("c")], 2),
+    );
   });
 
   it("doesn't know of others where the server doesn't count them", () => {
-    expect(teamsBots(usage([counted(TEAMS_OWN_APPS_USAGE_KEY, [])]))).toEqual(
-      read([], null),
-    );
+    expect(
+      teamsBots(usage([counted(TEAMS_OWN_APPS_USAGE_KEY, [])])),
+    ).toMatchObject(read([], null));
   });
 
   it.each([
@@ -475,6 +477,14 @@ describe("sharedTeamsBots", () => {
         counted("shared", [bot("b")]),
       ]),
       read([bot("b")], null),
+    ],
+    [
+      "how many it only counts",
+      {
+        ...usage([counted("shared", [bot("b")])]),
+        unnamedBots: { teams: 3 },
+      },
+      read([bot("b")], 3),
     ],
     [
       "that they couldn't be read",

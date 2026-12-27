@@ -354,7 +354,11 @@ function sliceModelOf(
         case "text":
           if (block.type !== "text") break;
           if (block.externalReply !== undefined) wholeRow = true;
-          else if (block.answersEvent !== undefined) drawnIds.push(segment.id);
+          else if (
+            block.browserSession !== undefined ||
+            block.answersEvent !== undefined
+          )
+            drawnIds.push(segment.id);
           break;
         case "command":
         case "reasoning":

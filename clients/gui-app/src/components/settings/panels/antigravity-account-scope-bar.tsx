@@ -35,7 +35,7 @@ function labelledPin(
 export function AntigravityAccountScopeBar(props: {
   readonly context: AntigravityAccountTabContext;
   readonly selection: AntigravityAccountSelection;
-  readonly surfaceLabel: "MCP servers" | "plugins" | "skills";
+  readonly surfaceLabel: "MCP servers" | "plugins";
   /** The tab only lists: the bar says nothing about changing what it lists. */
   readonly listOnly: boolean;
 }): ReactNode {

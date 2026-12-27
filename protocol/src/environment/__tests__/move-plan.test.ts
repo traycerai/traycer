@@ -11,10 +11,15 @@ import {
 import {
   computeMovePlan,
   isLaunchSensitiveEnvName,
+  MOVE_DIRECTIONS,
+  moveOperationSchema,
   movePlanSchema,
   type MoveCloudEnvironmentSnapshot,
   type MovePlan,
+  type MoveDirection,
   type MovePlanContext,
+  type MoveSkills,
+  type MoveStoredTeamSource,
 } from "@traycer/protocol/environment/move-plan";
 import {
   computeEffectiveSettingsSnapshotHash,
@@ -108,6 +113,7 @@ function makeContext(overrides: Partial<MovePlanContext>): MovePlanContext {
     sourceEnvironmentId: null,
     sourceEnvironmentLabel: null,
     sourceTeamId: null,
+    skills: { before: [], after: [] },
     ...overrides,
   };
 }
@@ -243,6 +249,181 @@ describe("canonical-sha256 & browser safety", () => {
   });
 });
 
+describe("computeMovePlan — skills", () => {
+  const lost = { key: "store:lost", name: "Lost" };
+  const same = { key: "builtin:same", name: "Same" };
+  const gained = { key: "store:gained", name: "Gained" };
+
+  function planFor(
+    direction: MoveDirection,
+    skills: MoveSkills,
+    reported: HostEffectiveDeclarativeSettings["skills"],
+  ): MovePlan {
+    return parsePlan(
+      computeMovePlan(
+        makeDeclarative({ skills: reported }),
+        direction.endsWith("_to_local")
+          ? null
+          : makeCloudSnapshot({
+              kind: direction.endsWith("_to_team") ? "team" : "personal",
+              label: "Destination",
+            }),
+        makeContext({
+          direction,
+          skills,
+          sourceEnvironmentId: direction.startsWith("local_")
+            ? null
+            : "env-source",
+          sourceTeamId: direction.startsWith("team_") ? "team-a" : null,
+        }),
+      ),
+    );
+  }
+
+  it.each([
+    ["local_to_personal", "replaced", "Not in Destination"],
+    ["local_to_team", "replaced", "Not in Destination"],
+    ["personal_to_local", "depart", null],
+    ["personal_to_team", "replaced", "Not in Destination"],
+    ["team_to_local", "depart", null],
+    ["team_to_team", "replaced", "Not in Destination"],
+    ["team_to_personal", "replaced", "Not in Destination"],
+  ] as const)(
+    "names on %s exactly the skill lost, as %s, and the skill gained",
+    (direction, category, after) => {
+      const plan = planFor(
+        direction,
+        { before: [lost, same], after: [same, gained] },
+        [],
+      );
+
+      const row = {
+        settingKind: "skill",
+        harnessId: null,
+        os: null,
+        beforeDetail: null,
+        afterDetail: null,
+      };
+      expect(plan.rows.filter((r) => r.settingKind === "skill")).toEqual([
+        {
+          ...row,
+          id: `${category}:skill:store:lost`,
+          category,
+          key: "skill:store:lost",
+          keys: ["skill:store:lost"],
+          label: "Lost",
+          before: "On",
+          after,
+        },
+        {
+          ...row,
+          id: "gain:skill:store:gained",
+          category: "gain",
+          key: "skill:store:gained",
+          keys: ["skill:store:gained"],
+          label: "Gained",
+          before: null,
+          after: "On",
+        },
+      ]);
+      expect(plan.summary.gainCount).toBe(1);
+    },
+  );
+
+  it("gives the same plan for the two lists in any order", () => {
+    // Two of the same name on each side, so that the key has to order them.
+    const before = [
+      { key: "store:b", name: "beta" },
+      { key: "store:a2", name: "alpha" },
+      { key: "store:a1", name: "alpha" },
+    ];
+    const after = [
+      { key: "store:d", name: "delta" },
+      { key: "store:c2", name: "gamma" },
+      { key: "store:c1", name: "gamma" },
+    ];
+
+    const plan = planFor("personal_to_team", { before, after }, []);
+    const reversed = planFor(
+      "personal_to_team",
+      { before: [...before].reverse(), after: [...after].reverse() },
+      [],
+    );
+
+    expect(reversed.planHash).toBe(plan.planHash);
+    expect(
+      plan.rows.filter((r) => r.settingKind === "skill").map((r) => r.key),
+    ).toEqual([
+      "skill:store:a1",
+      "skill:store:a2",
+      "skill:store:b",
+      "skill:store:d",
+      "skill:store:c1",
+      "skill:store:c2",
+    ]);
+  });
+
+  it.each(MOVE_DIRECTIONS)(
+    "takes no row or operation on %s from the skills the computer reports",
+    (direction) => {
+      const skills = { before: [], after: [] };
+      const silent = planFor(direction, skills, []);
+      const reporting = planFor(direction, skills, [
+        {
+          scope: "environment",
+          skillKey: "store:reported",
+          name: "reported",
+          enabledByHarness: { claude: true },
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "in-a-folder",
+          enabled: true,
+          origin: "folder",
+        },
+      ]);
+
+      expect(reporting.rows).toEqual(silent.rows);
+      expect(reporting.operations).toEqual(silent.operations);
+    },
+  );
+
+  it.each([
+    {
+      write: "skill_provider_toggle",
+      accepted: "variable",
+      operation: {
+        op: "put_environment_item",
+        environmentId: "env-personal",
+        key: "claude:builtin:review",
+        os: "any",
+        value: { enabled: false },
+        requiresExecutableWrite: false,
+      },
+    },
+    {
+      write: "host_skill",
+      accepted: "host_mcp_server",
+      operation: {
+        op: "put_host_override",
+        environmentId: "env-personal",
+        hostId: "host-1",
+        key: "claude:local-skill",
+        value: { enabled: true, origin: "folder" },
+        requiresExecutableWrite: false,
+      },
+    },
+  ])("refuses a $write write", ({ write, accepted, operation }) => {
+    expect(
+      moveOperationSchema.safeParse({ ...operation, kind: accepted }).success,
+    ).toBe(true);
+    expect(
+      moveOperationSchema.safeParse({ ...operation, kind: write }).success,
+    ).toBe(false);
+  });
+});
+
 describe("computeMovePlan — local_to_personal", () => {
   it("handles first move (hostCount: 0): moves local settings, projects shell to sourceHostOs, omits unset shell, replaces CLI paths, and keeps machine-only items", () => {
     const source = makeHostSnapshot(
@@ -322,21 +503,6 @@ describe("computeMovePlan — local_to_personal", () => {
             command: "npx",
             args: ["-y", "fs-mcp"],
             enabled: true,
-          },
-        ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "review",
-            name: "Code Review",
-            enabledByHarness: { claude: true, codex: false, opencode: true },
-          },
-          {
-            scope: "machine_only",
-            harnessId: "opencode",
-            name: "local-helper",
-            enabled: false,
-            origin: "folder",
           },
         ],
         modelProviders: [
@@ -546,21 +712,13 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: false,
     });
 
-    // Shared MCP (`mcp_server` + `offFor`) and shared skills (`stage_environment_skill` + `skill_provider_toggle`)
+    // Shared MCP (`mcp_server` + `offFor`)
     expect(
-      plan.rows.filter(
-        (row) => row.settingKind === "connector" || row.settingKind === "skill",
-      ),
+      plan.rows.filter((row) => row.settingKind === "connector"),
     ).toMatchObject([
       {
         category: "move",
         label: "linear · Off for Codex",
-        before: "Off for Codex",
-        after: "Off for Codex",
-      },
-      {
-        category: "move",
-        label: "Code Review · Off for Codex",
         before: "Off for Codex",
         after: "Off for Codex",
       },
@@ -580,22 +738,6 @@ describe("computeMovePlan — local_to_personal", () => {
       },
       requiresExecutableWrite: true,
     });
-    expect(plan.operations).toContainEqual({
-      op: "stage_environment_skill",
-      environmentId: "env-personal",
-      skillKey: "review",
-      name: "Code Review",
-      requiresExecutableWrite: true,
-    });
-    expect(plan.operations).toContainEqual({
-      op: "put_environment_item",
-      environmentId: "env-personal",
-      kind: "skill_provider_toggle",
-      key: "codex:builtin:review",
-      os: "any",
-      value: { enabled: false },
-      requiresExecutableWrite: false,
-    });
 
     // traycer_cloud model provider moves + hidden config
     expect(plan.operations).toContainEqual({
@@ -614,19 +756,12 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: false,
     });
 
-    // Machine-only xconn / xskill / xmprov stay
+    // Machine-only xconn / xmprov stay
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
         settingKind: "machine_connector",
         key: "xconn:claude::local-fs",
-      }),
-    );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
-        category: "stay",
-        settingKind: "machine_skill",
-        key: "xskill:opencode::local-helper",
       }),
     );
     expect(plan.rows).toContainEqual(
@@ -649,18 +784,6 @@ describe("computeMovePlan — local_to_personal", () => {
         enabled: true,
       },
       requiresExecutableWrite: true,
-    });
-    expect(plan.operations).toContainEqual({
-      op: "put_host_override",
-      environmentId: "env-personal",
-      hostId: "host-1",
-      kind: "host_skill",
-      key: "opencode:local-helper",
-      value: {
-        enabled: false,
-        origin: "folder",
-      },
-      requiresExecutableWrite: false,
     });
     expect(plan.operations).toContainEqual({
       op: "bind_host_to_environment",
@@ -942,21 +1065,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           enabled: true,
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "review",
-          name: "Review",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "machine_only",
-          harnessId: "codex",
-          name: "local-skill",
-          enabled: true,
-          origin: "added",
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -986,8 +1094,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       "keep:shell",
       "keep:conn:github",
       "keep:xconn:claude::local-mcp",
-      "keep:skill:review",
-      "keep:xskill:codex::local-skill",
       "keep:cli:claude",
       "keep:perm:claude",
       "keep:poptions:claude",
@@ -1120,15 +1226,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           enabled: true,
         },
       ],
-      skills: [
-        {
-          scope: "machine_only",
-          harnessId: "claude",
-          name: "local-skill",
-          enabled: true,
-          origin: "folder",
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -1203,12 +1300,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
-        key: "xskill:claude::local-skill",
-      }),
-    );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
-        category: "stay",
         key: "xmprov:opencode::ollama",
       }),
     );
@@ -1218,14 +1309,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         environmentId: "env-team",
         kind: "host_mcp_server",
         key: "claude:local-mcp",
-      }),
-    );
-    expect(plan.operations).toContainEqual(
-      expect.objectContaining({
-        op: "put_host_override",
-        environmentId: "env-team",
-        kind: "host_skill",
-        key: "claude:local-skill",
       }),
     );
     expect(plan.operations).toContainEqual({
@@ -1426,19 +1509,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           enabledByHarness: { claude: true },
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "triage",
-          name: "Triage",
-          enabledByHarness: {
-            claude: false,
-            codex: false,
-            opencode: false,
-            antigravity: false,
-          },
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -1472,10 +1542,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       }),
     );
     expect(onlinePlan.rows.filter((r) => r.category === "depart").length).toBe(
-      6,
+      5,
     );
-    const triage = onlinePlan.rows.find((row) => row.key === "skill:triage");
-    expect(triage).toMatchObject({ before: "Off", after: null });
     expect(onlinePlan.operations).toEqual([
       {
         op: "delete_all_host_overrides",
@@ -1542,14 +1610,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
                   enabled: true,
                 },
               },
-              {
-                kind: "host_skill",
-                key: "codex:team-host-skill",
-                value: {
-                  enabled: true,
-                  origin: "folder",
-                },
-              },
             ],
           },
         }),
@@ -1569,13 +1629,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       expect.objectContaining({
         category: "depart",
         key: "xconn:claude::host-only",
-        before: "On",
-      }),
-    );
-    expect(offlineWithStored.rows).toContainEqual(
-      expect.objectContaining({
-        category: "depart",
-        key: "xskill:codex::team-host-skill",
         before: "On",
       }),
     );
@@ -1726,15 +1779,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           transport: "stdio",
           command: "echo",
           enabled: true,
-        },
-      ],
-      skills: [
-        {
-          scope: "machine_only",
-          harnessId: "claude",
-          name: "team-a-host-skill",
-          enabled: true,
-          origin: "added",
         },
       ],
       modelProviders: [
@@ -1942,7 +1986,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     });
   });
 
-  it("shows mixed source-only connector and skill states for the harnesses that stay enabled", () => {
+  it("shows a source-only connector's mixed state for the harnesses that stay enabled", () => {
     const enabledByHarness = { claude: true, codex: false, antigravity: false };
     const plan = computeMovePlan(
       makeDeclarative({
@@ -1953,14 +1997,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
             name: "docs",
             transport: "stdio",
             command: "docs",
-            enabledByHarness,
-          },
-        ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "builtin:review",
-            name: "Review",
             enabledByHarness,
           },
         ],
@@ -1976,23 +2012,20 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         sourceEnvironmentId: "env-personal",
       }),
     );
-    for (const key of ["conn:docs", "skill:builtin:review"]) {
-      expect(plan.rows.find((row) => row.key === key)).toMatchObject({
-        category: "replaced",
-        before: "Off for Codex",
-        after: "Not in Team A",
-      });
-    }
+    expect(plan.rows.find((row) => row.key === "conn:docs")).toMatchObject({
+      category: "replaced",
+      before: "Off for Codex",
+      after: "Not in Team A",
+    });
   });
 
-  it("uses destination enablement for all-off connector and mixed skill gains", () => {
+  it("uses destination enablement for an all-off connector gain", () => {
     const plan = parsePlan(
       computeMovePlan(
         makeDeclarative({
           providerEnabled: { claude: false, antigravity: false },
         }),
         makeCloudSnapshot({
-          skills: [{ skillKey: "builtin:mixed-skill", name: "Mixed Skill" }],
           items: [
             {
               kind: "mcp_server",
@@ -2003,12 +2036,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
                 command: "connector",
                 offFor: ["claude", "codex"],
               },
-            },
-            {
-              kind: "skill_provider_toggle",
-              key: "claude:builtin:mixed-skill",
-              os: "any",
-              value: { enabled: false },
             },
             {
               kind: "provider_enabled",
@@ -2023,9 +2050,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
 
     expect(
-      plan.rows.filter(
-        (row) => row.settingKind === "connector" || row.settingKind === "skill",
-      ),
+      plan.rows.filter((row) => row.settingKind === "connector"),
     ).toMatchObject([
       {
         category: "gain",
@@ -2036,15 +2061,10 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         ],
         after: "Off",
       },
-      {
-        category: "gain",
-        key: "skill:builtin:mixed-skill",
-        after: "Off for Claude Code",
-      },
     ]);
   });
 
-  it("groups unchanged mixed connector and skill states regardless of first harness state", () => {
+  it("groups unchanged mixed connector states regardless of first harness state", () => {
     const plan = parsePlan(
       computeMovePlan(
         makeDeclarative({
@@ -2057,20 +2077,16 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
               command: "connector",
               enabledByHarness: { claude: true, codex: false },
             },
-          ],
-          skills: [
             {
               scope: "environment",
-              skillKey: "builtin:grouped-skill",
-              name: "Grouped Skill",
+              name: "first-off-connector",
+              transport: "stdio",
+              command: "connector",
               enabledByHarness: { claude: false, codex: true },
             },
           ],
         }),
         makeCloudSnapshot({
-          skills: [
-            { skillKey: "builtin:grouped-skill", name: "Grouped Skill" },
-          ],
           items: [
             {
               kind: "mcp_server",
@@ -2084,10 +2100,15 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
               },
             },
             {
-              kind: "skill_provider_toggle",
-              key: "claude:builtin:grouped-skill",
+              kind: "mcp_server",
+              key: "first-off-connector",
               os: "any",
-              value: { enabled: false },
+              value: {
+                transport: "stdio",
+                command: "connector",
+                args: [],
+                offFor: ["claude"],
+              },
             },
           ],
         }),
@@ -2095,26 +2116,24 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ),
     );
     expect(
-      plan.rows.filter(
-        (row) => row.settingKind === "connector" || row.settingKind === "skill",
-      ),
+      plan.rows.filter((row) => row.settingKind === "connector"),
     ).toMatchObject([
+      {
+        category: "same",
+        key: "conn:first-off-connector",
+        before: "Off for Claude Code",
+        after: "Off for Claude Code",
+      },
       {
         category: "same",
         key: "conn:grouped-connector",
         before: "Off for Codex",
         after: "Off for Codex",
       },
-      {
-        category: "same",
-        key: "skill:builtin:grouped-skill",
-        before: "Off for Claude Code",
-        after: "Off for Claude Code",
-      },
     ]);
   });
 
-  it("suppresses all child rows and operations for a destination-disabled provider, including xconn, xskill, xmprov, and shared conn/skill harness keys", () => {
+  it("suppresses all child rows and operations for a destination-disabled provider, including xconn, xmprov, and shared connector harness keys", () => {
     const source = makeDeclarative({
       providerAccounts: [
         { harnessId: "opencode", label: "oc@example.com" },
@@ -2151,21 +2170,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           transport: "http",
           url: "http://127.0.0.1:8080",
           enabled: true,
-        },
-      ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "shared-skill",
-          name: "Shared Skill",
-          enabledByHarness: { claude: true, opencode: false },
-        },
-        {
-          scope: "machine_only",
-          harnessId: "opencode",
-          name: "oc-local-skill",
-          enabled: true,
-          origin: "folder",
         },
       ],
       modelProviders: [
@@ -2219,7 +2223,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       "mprov:opencode::",
       "xmprov:opencode::",
       "xconn:opencode::",
-      "xskill:opencode::",
     ]) {
       expect(plan.rows.some((r) => r.key.startsWith(prefix))).toBe(false);
     }
@@ -2228,11 +2231,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(connRow).toBeDefined();
     expect(connRow?.keys).not.toContain("conn:opencode::shared-mcp");
     expect(connRow?.keys).toContain("conn:claude::shared-mcp");
-
-    const skillRow = plan.rows.find((r) => r.key === "skill:shared-skill");
-    expect(skillRow).toBeDefined();
-    expect(skillRow?.keys).not.toContain("skill:opencode::shared-skill");
-    expect(skillRow?.keys).toContain("skill:claude::shared-skill");
 
     // Zero contradictory move or stay ops targeting opencode
     expect(
@@ -2430,7 +2428,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(planChanged.planHash).not.toBe(planA.planHash);
   });
 
-  it("preserves gained accounts, gained shared connectors/skills, stay overrides (xconn/xskill/xmprov), and xmprov collision reconciliation when all destination harnesses flip Off -> On", () => {
+  it("preserves gained accounts, gained shared connectors, stay overrides (xconn/xmprov), and xmprov collision reconciliation when all destination harnesses flip Off -> On", () => {
     const source = makeDeclarative({
       providerEnabled: {
         claude: false,
@@ -2456,15 +2454,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           transport: "http",
           url: "http://127.0.0.1:9000",
           enabled: true,
-        },
-      ],
-      skills: [
-        {
-          scope: "machine_only",
-          harnessId: "opencode",
-          name: "oc-skill",
-          enabled: true,
-          origin: "folder",
         },
       ],
       modelProviders: [
@@ -2500,7 +2489,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         { harnessId: "opencode", modelProviderId: "openrouter" },
         { harnessId: "opencode", modelProviderId: "groq" },
       ],
-      skills: [{ skillKey: "triage", name: "Triage" }],
       items: [
         {
           kind: "provider_enabled",
@@ -2570,20 +2558,12 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Gained shared connectors & skills are NOT dropped when 100% of active dest harnesses flipped Off -> On
+    // Gained shared connectors are NOT dropped when 100% of active dest harnesses flipped Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
         key: "conn:linear",
         keys: ["conn:claude::linear", "conn:opencode::linear"],
-        after: "On",
-      }),
-    );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
-        category: "gain",
-        key: "skill:triage",
-        keys: ["skill:claude::triage", "skill:opencode::triage"],
         after: "On",
       }),
     );
@@ -2598,18 +2578,12 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
-        key: "xskill:opencode::oc-skill",
-      }),
-    );
-    expect(plan.rows).toContainEqual(
-      expect.objectContaining({
-        category: "stay",
         key: "xmprov:opencode::ollama",
       }),
     );
     expect(
       plan.operations.filter((op) => op.op === "put_host_override"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
 
     // Colliding xmprov entries reconcile into mprov same/replaced without duplicate xmprov
     expect(plan.rows).toContainEqual(
@@ -2643,11 +2617,10 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
   });
 
-  it("compares normalized same-name connector definitions across UUIDs, reports safe changed-settings text without leaking URLs/args/headers or overwriting, rejects unknown definitions as unequal, and preserves toggle-only and skill grouping", () => {
+  it("compares normalized same-name connector definitions across UUIDs, reports safe changed-settings text without leaking URLs/args/headers or overwriting, rejects unknown definitions as unequal, and preserves toggle-only grouping", () => {
     const SECRET_SRC_TOKEN = "SECRET_SRC_QUERY_TOKEN_991";
     const SECRET_DEST_TOKEN = "SECRET_DEST_QUERY_TOKEN_992";
     const SECRET_HEADER_ARG = "Authorization: Bearer SECRET_BEARER_993";
-    const skillKey = "store:11111111-1111-4111-8111-111111111119";
 
     const source = makeDeclarative({
       providerEnabled: {
@@ -2733,14 +2706,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           enabledByHarness: { claude: true, codex: true, antigravity: true },
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey,
-          name: "Local Skill",
-          enabledByHarness: { claude: true, codex: true, antigravity: true },
-        },
-      ],
     });
 
     const dest = makeCloudSnapshot({
@@ -2748,7 +2713,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       environmentId: "env-personal",
       label: "Personal",
       hostCount: 0,
-      skills: [{ skillKey, name: "Grouped Skill" }],
       items: [
         {
           kind: "provider_enabled",
@@ -2847,12 +2811,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
             offFor: ["codex"],
           },
         },
-        {
-          kind: "skill_provider_toggle",
-          key: `codex:${skillKey}`,
-          os: "any",
-          value: { enabled: false },
-        },
       ],
     });
 
@@ -2917,7 +2875,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Toggle-only and skill grouping remain preserved
+    // Toggle-only grouping remains preserved
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -2938,18 +2896,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         after: "Off",
       }),
     );
-    const skillRows = plan.rows.filter((row) => row.settingKind === "skill");
-    expect(skillRows).toMatchObject([
-      {
-        category: "replaced",
-        key: `skill:codex::${skillKey}`,
-        harnessId: "codex",
-        label: "Codex · Grouped Skill",
-        before: "On",
-        after: "Off",
-      },
-    ]);
-
     // Zero raw URLs, args, headers, tool names, or secret tokens in rows, and zero mcp_server overwrite ops
     const serializedRows = canonicalJsonStringify([rawPlan.rows, plan.rows]);
     expect(serializedRows).not.toContain(SECRET_SRC_TOKEN);
@@ -3031,46 +2977,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           enabledByHarness: { claude: true, codex: true },
         },
       ],
-      skills: [
-        {
-          scope: "environment",
-          skillKey: "store:2",
-          name: "ä-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "environment",
-          skillKey: "store:1",
-          name: "z-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "machine_only",
-          harnessId: "codex",
-          name: "dup-skill",
-          enabled: true,
-          origin: "folder",
-        },
-        {
-          scope: "machine_only",
-          harnessId: "claude",
-          name: "dup-skill",
-          enabled: true,
-          origin: "added",
-        },
-        {
-          scope: "environment",
-          skillKey: "store:b",
-          name: "dup-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-        {
-          scope: "environment",
-          skillKey: "store:a",
-          name: "dup-skill",
-          enabledByHarness: { claude: true, codex: true },
-        },
-      ],
       modelProviders: [
         {
           harnessId: "opencode",
@@ -3093,7 +2999,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         ...(forwardDeclarative.providerAccounts ?? []),
       ].reverse(),
       mcpServers: [...forwardDeclarative.mcpServers].reverse(),
-      skills: [...forwardDeclarative.skills].reverse(),
       modelProviders: [...forwardDeclarative.modelProviders].reverse(),
     });
 
@@ -3242,21 +3147,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
         "xconn:codex::same-name",
         "conn:z-conn",
         "conn:ä-conn",
-      ]);
-      expect(
-        p2lA.rows
-          .filter(
-            (r) =>
-              r.settingKind === "skill" || r.settingKind === "machine_skill",
-          )
-          .map((r) => r.key),
-      ).toEqual([
-        "skill:store:a",
-        "skill:store:b",
-        "xskill:claude::dup-skill",
-        "xskill:codex::dup-skill",
-        "skill:store:1",
-        "skill:store:2",
       ]);
       expect(
         p2lA.rows

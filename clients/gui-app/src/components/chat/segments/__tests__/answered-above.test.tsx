@@ -40,6 +40,8 @@ import {
   holdSession,
   requestRow,
   seedRows,
+  setApprovals,
+  waitingCommand,
   warmTaskServedBy,
 } from "@/components/chat/__tests__/child-request-support";
 import { AnsweredAbove } from "@/components/chat/segments/answered-above";
@@ -333,6 +335,23 @@ describe("AnsweredAbove", () => {
     expect(line()).not.toBeNull();
   });
 
+  it("never shows the card while the notice is on its way, as the worker's open chat knows first", () => {
+    warm([BOT, worker("w", "bot")]);
+    const session = holdSession("w", "host-b", []);
+    renderCardIn("w", true);
+    expect(approve()).not.toBeNull();
+
+    setApprovals(
+      session,
+      [waitingCommand("a-1", { reviewing: "checking" })],
+      [],
+    );
+    expect(approve()).not.toBeNull();
+    setApprovals(session, [waitingCommand("a-1", {})], []);
+    expect(approve()).toBeNull();
+    expect(line()).not.toBeNull();
+  });
+
   it("gives the card back when the bot is archived meanwhile", () => {
     warm([BOT, worker("w", "bot")]);
     seedRows([approvalRow("w")]);
@@ -357,16 +376,18 @@ describe("AnsweredAbove", () => {
 describe("a worker's own permission request", () => {
   const REQUEST = permissionRequest("perm", {});
 
-  function renderRequest(settled: boolean) {
+  function renderRequest(settled: boolean, noticed: boolean) {
     warm([BOT, worker("w", "bot")]);
-    seedRows([
-      requestRow({
-        chatId: "w",
-        requestKind: "permission",
-        epicId: EPIC,
-        resolvedAt: null,
-      }),
-    ]);
+    if (noticed) {
+      seedRows([
+        requestRow({
+          chatId: "w",
+          requestKind: "permission",
+          epicId: EPIC,
+          resolvedAt: null,
+        }),
+      ]);
+    }
     holdSession("w", "host-b", settled ? [] : [REQUEST]);
     render(
       inChat(
@@ -388,14 +409,17 @@ describe("a worker's own permission request", () => {
     );
   }
 
-  it("is the line to its bot while open", () => {
-    renderRequest(false);
+  it.each([
+    { label: "", noticed: true },
+    { label: ", before its notice arrives", noticed: false },
+  ])("is the line to its bot while open$label", ({ noticed }) => {
+    renderRequest(false, noticed);
     expect(line()).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
   });
 
   it("is the closed card once answered", () => {
-    renderRequest(true);
+    renderRequest(true, true);
     expect(line()).toBeNull();
     expect(
       screen.getByLabelText("Permission request from the agent"),

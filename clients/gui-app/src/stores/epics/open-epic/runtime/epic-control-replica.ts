@@ -81,13 +81,11 @@ function isUnavailableFatal(details: FatalErrorDetails): boolean {
   return isUnavailableEpicCode(details.code);
 }
 
-// `details.reason` is a host-authored string aimed at a log line, which is the
-// right default for codes the renderer has nothing better to say about.
-// `ROOM_UNINITIALIZED` is the exception: it names a condition the user can
-// understand, so it gets copy rather than the raw reason. Unknown codes keep
-// falling through to `reason`.
+// Older hosts can put internal lookup details in a sign-in refusal.
 function terminalCloseMessage(details: FatalErrorDetails): string {
   switch (details.code) {
+    case "UNAUTHORIZED":
+      return "This computer couldn't verify your sign-in. Try again.";
     case "ROOM_UNINITIALIZED":
       return "This task cannot be opened because its collaboration room was never initialized.";
     default:

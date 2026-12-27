@@ -18,6 +18,7 @@ import {
   anchorErrorCopy,
   artifactOperationCopy,
   assistantEnvelopeCopy,
+  browserSessionCopy,
   autonomousResumeCopy,
   decidedApprovalCopy,
   fileEditCopy,
@@ -613,6 +614,9 @@ export function partCopy(
       // the turn's settled notice is on the same row.
       return anchorErrorCopy(block, model.routingSettledNoticeId !== null);
     case "text":
+      if (block.providerNotice === null && block.browserSession !== undefined) {
+        return browserSessionCopy(block, block.browserSession);
+      }
       if (block.providerNotice === null && block.answersEvent !== undefined) {
         return outsideAnswerCopy(block);
       }
