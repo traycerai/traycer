@@ -135,12 +135,11 @@ const JUDGE_WORKSPACE_MOVED_HUMAN_LINE =
  */
 const TEAM_BLOCKED_HUMAN_LINE =
   "Blocked under the team's policy, so it's asking you instead.";
-const TEAM_ALLOWED_HUMAN_LINE = "Allowed under the team's policy.";
 
 /**
  * Which situation a recognised machine string describes: the three judge
  * failures, a person's message or the workspace moving while it decided, or a
- * verdict under a team's policy.
+ * team's policy blocking the call.
  *
  * Not on the wire: the approval reason is `{ rule, text }` and carries no
  * outcome, so the only thing the client can read is the string itself. Putting
@@ -153,8 +152,7 @@ export type JudgeFailureFamily =
   | "out-of-time"
   | "instructions-moved"
   | "workspace-moved"
-  | "team-blocked"
-  | "team-allowed";
+  | "team-blocked";
 
 /**
  * The constants that name a family outright, restated from the host's
@@ -182,7 +180,6 @@ const JUDGE_FAILURE_FAMILY_BY_REASON: ReadonlyMap<string, JudgeFailureFamily> =
       "workspace-moved",
     ],
     ["auto: blocked under the team's policy", "team-blocked"],
-    ["auto: allowed under the team's policy", "team-allowed"],
   ]);
 
 /**
@@ -335,7 +332,6 @@ const FAMILY_HUMAN_LINE: Readonly<
   "instructions-moved": JUDGE_INSTRUCTIONS_MOVED_HUMAN_LINE,
   "workspace-moved": JUDGE_WORKSPACE_MOVED_HUMAN_LINE,
   "team-blocked": TEAM_BLOCKED_HUMAN_LINE,
-  "team-allowed": TEAM_ALLOWED_HUMAN_LINE,
 };
 
 /**

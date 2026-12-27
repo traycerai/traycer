@@ -5384,7 +5384,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
 min`): "The judge didn't finish in time, so it's asking you instead."
-    - **decided under a team's policy** (`auto: blocked under the team's
+    - **blocked under a team's policy** (`auto: blocked under the team's
 policy`, on a team's computer): "Blocked under the team's policy, so it's
       asking you instead."
 

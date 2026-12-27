@@ -222,18 +222,11 @@ describe("JUDGE_FIX_IN_SETTINGS_LABEL", () => {
 });
 
 describe("judgeUnavailableHumanLine", () => {
-  it.each([
-    [
-      "auto: blocked under the team's policy",
-      "Blocked under the team's policy, so it's asking you instead.",
-    ],
-    [
-      "auto: allowed under the team's policy",
-      "Allowed under the team's policy.",
-    ],
-  ])("says a team's policy decided: %s", (reason, sentence) => {
-    expect(judgeUnavailableHumanLine(reason)).toEqual({
-      sentence,
+  it("says a team's policy blocked the call, not that the judge couldn't run", () => {
+    expect(
+      judgeUnavailableHumanLine("auto: blocked under the team's policy"),
+    ).toEqual({
+      sentence: "Blocked under the team's policy, so it's asking you instead.",
       fixInJudgeSettings: false,
     });
   });
