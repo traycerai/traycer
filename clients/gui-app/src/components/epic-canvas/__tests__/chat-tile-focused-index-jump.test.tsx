@@ -424,23 +424,104 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
   });
 
-  it("opens Detailed to land on a message Focused omits", async () => {
-    const messages = around(silentTurn());
-    await openDense(allLoaded(messages));
-    locate = () => ({
-      found: false,
-      hiddenInFocused: {
-        epoch: FOCUSED_EPOCH,
-        rowId: "assistant:turn-message-silent",
-        blockId: null,
-        lastListedOrdinal: null,
-      },
-    });
+  const hiddenAnswer: ChatLocateRowResponse = {
+    found: false,
+    hiddenInFocused: {
+      epoch: FOCUSED_EPOCH,
+      rowId: "assistant:turn-message-silent",
+      blockId: null,
+      lastListedOrdinal: null,
+    },
+  };
 
+  it.each(["visible", "hidden"])(
+    "keeps the reader's place when a %s message is located after a wheel",
+    async (visibility) => {
+      const hidden = visibility === "hidden";
+      const { focused } = await openDense(
+        allLoaded(around(hidden ? silentTurn() : mixedTurn())),
+      );
+      const answer = heldAnswer();
+      jumpTo({
+        kind: "message",
+        messageId: hidden ? "message-silent" : "message-mixed",
+      });
+      await settleLegendList();
+      expectAskedInFocused();
+
+      const start = scrollTop();
+      await wheelTo(350);
+      const reading = scrollTop();
+      expect(reading).not.toBe(start);
+      answer(
+        hidden
+          ? hiddenAnswer
+          : {
+              found: true,
+              epoch: FOCUSED_EPOCH,
+              ordinal: ordinalIn(focused, "assistant:turn-message-mixed"),
+              rowId: "assistant:turn-message-mixed",
+              blockId: null,
+            },
+      );
+      await settleLegendList();
+
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+      expect(scrollTop()).toBe(reading);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  it("keeps the reader's place when they wheel while the linked Detailed view loads", async () => {
+    const messages = around(silentTurn());
+    await openDense({ ...allLoaded(messages), detailedAnswers: false });
+    locate = () => hiddenAnswer;
     jumpTo({ kind: "message", messageId: "message-silent" });
     await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+    expect(focusedOnScreen()).toBe(true);
+    const full = streams.at(1);
+    if (full === undefined) throw new Error("expected the Detailed stream");
 
+    const start = scrollTop();
+    await wheelTo(350);
+    const reading = scrollTop();
+    expect(reading).not.toBe(start);
+    emitPaged(full, detailedChat(messages), 0, []);
+    await settleLegendList();
+
+    expect(focusedOnScreen()).toBe(true);
+    expect(scrollTop()).toBe(reading);
+    expect(highlighted()).toBe(0);
+  });
+
+  it("lands a newer link after a wheel cancels the first lookup", async () => {
+    await openDense(allLoaded(around(silentTurn())));
+    const answer = heldAnswer();
+    jumpTo({ kind: "message", messageId: "message-silent" });
+    await settleLegendList();
     expectAskedInFocused();
+    await wheelTo(350);
+    jumpTo({ kind: "message", messageId: "message-opening" });
+    answer(hiddenAnswer);
+    await settleLegendList();
+
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+    expect(scrollTop()).toBe(0);
+    expect(highlighted()).toBe(1);
+  });
+
+  it("opens Detailed to land on a hidden message after the list moves with new replies", async () => {
+    const { session } = await openDense(allLoaded(around(silentTurn())));
+    const answer = heldAnswer();
+    jumpTo({ kind: "message", messageId: "message-silent" });
+    await settleLegendList();
+    expectAskedInFocused();
+
+    expect(await afterNewRows(session)).toBe("the end");
+    answer(hiddenAnswer);
+    await settleLegendList();
+
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expectLandedOn("assistant:turn-message-silent");
     expect(highlighted()).toBe(1);

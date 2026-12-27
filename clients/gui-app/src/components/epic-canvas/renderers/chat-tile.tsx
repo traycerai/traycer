@@ -3688,9 +3688,14 @@ function checkedLocateAnswer(
   return currentChatStream(poolStream) ? answer : LOCATE_WAITING;
 }
 
+/** A manual view change survives cancellation. Only withdraw one the link made. */
+interface LinkViewChange {
+  readonly opensDetailed?: boolean;
+}
+
 /** A scroll request, and the session whose view it was made in. */
 interface IssuedScrollRequest {
-  readonly request: ChatMessageScrollRequest;
+  readonly request: ChatMessageScrollRequest & LinkViewChange;
   readonly session: StoreApi<ChatSessionState>;
 }
 
@@ -4406,7 +4411,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     transcriptSession,
   ]);
   const issueScrollRequest = useCallback(
-    (request: ChatMessageScrollRequest): void => {
+    (request: IssuedScrollRequest["request"]): void => {
       dropPressedBlock();
       setIssuedScrollRequest({ request, session: transcriptSession });
     },
@@ -4549,14 +4554,14 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // wants a message id either way; `blockId: null` says "there is no card to
   // expand here", which is the shape a delivered A2A message has.
   const scrollToMessage = useCallback(
-    (messageId: string, glide: QuoteGlide): void => {
+    (messageId: string, options: QuoteGlide & LinkViewChange): void => {
       clearComposerHighlight();
       issueScrollRequest({
         kind: "message",
         messageId,
         blockId: null,
         requestId: nextScrollRequestId(),
-        ...glide,
+        ...options,
       });
     },
     [clearComposerHighlight, issueScrollRequest, nextScrollRequestId],
@@ -4767,14 +4772,47 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     status: locateAnswer.status,
   });
   const holdRowInDetailed = useHoldRowInDetailed(viewHandle);
+  const leaving = useCourierChatSkin(view.node.id) !== courierSkin;
   const scrollRequest = useScrollRequestForView({
     issued: issuedScrollRequest,
-    leaving: useCourierChatSkin(view.node.id) !== courierSkin,
+    leaving,
     session: transcriptSession,
     messages: view.messages,
     transcriptWindow: view.transcriptWindow,
     requestTranscriptOrdinal,
   });
+  // The list cancels a landing it has received. Until then the tile owns
+  // the lookup and any jump waiting for the other view's first page.
+  const { onReaderScrolled } = otherView;
+  const onReaderMoved = useCallback(() => {
+    onReaderScrolled();
+    if (transcriptJump?.target.kind === "message") {
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
+      requestTranscriptOrdinal(null);
+    }
+    if (scrollRequest !== null || issuedScrollRequest === null) return;
+    const { request } = issuedScrollRequest;
+    if (
+      request.kind !== "message" ||
+      request.requestId !== backgroundScrollRequestIdRef.current
+    )
+      return;
+    onSurfaceScrollRequestSettled(request.requestId);
+    if (courierSkin && request.opensDetailed) {
+      setCourierDetailedView(props.node.id, false);
+    }
+  }, [
+    onReaderScrolled,
+    transcriptJump,
+    consumeTranscriptJump,
+    hostId,
+    props.node.id,
+    requestTranscriptOrdinal,
+    scrollRequest,
+    issuedScrollRequest,
+    onSurfaceScrollRequestSettled,
+    courierSkin,
+  ]);
   // HOLD UNTIL THE TARGET RESOLVES, not merely until the snapshot loaded. The
   // chat transcript streams independently of the graph stream, so a warm tile
   // routinely learns about a message from the timeline BEFORE its own stream
@@ -4878,7 +4916,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       setCourierDetailedView(props.node.id, true);
       // A quote's glide belongs to the view it came from. Hand the new
       // view an ordinary row jump, which waits for its own copy to load.
-      scrollToMessage(detailedRow, NO_GLIDE);
+      scrollToMessage(detailedRow, { opensDetailed: !leaving });
       consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
       return;
     }
@@ -4934,6 +4972,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   }, [
     consumeTranscriptJump,
     courierSkin,
+    leaving,
     exchangePeers,
     judgingApprovalIds,
     oldHistory,
@@ -5262,9 +5301,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                             holdTranscriptOrdinal
                                           }
                                           onRowsDrawn={otherView.onRowsDrawn}
-                                          onReaderMoved={
-                                            otherView.onReaderScrolled
-                                          }
+                                          onReaderMoved={onReaderMoved}
                                           transcriptJumpPending={
                                             transcriptJump !== undefined
                                           }
