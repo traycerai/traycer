@@ -148,6 +148,7 @@ import { ActivityTabContentContext } from "@/components/courier/outside-activity
 import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
+import { externalMessageLinks } from "@/components/chat/external-message-links";
 import {
   hasOpenCard,
   missedIncidentsOf,
@@ -1651,7 +1652,10 @@ function UserMessageDisplayView({
 
   const displayContent = useMemo(() => {
     const content = userMessageDisplayContent(message);
-    return batch ? externalBatchContent(content) : content;
+    if (batch) return externalBatchContent(content);
+    return message.externalMessage && content
+      ? externalMessageLinks(content)
+      : content;
   }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
