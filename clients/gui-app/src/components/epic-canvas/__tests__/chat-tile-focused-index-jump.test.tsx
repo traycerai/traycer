@@ -750,6 +750,34 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
   });
 
+  it("takes back a hidden link before the new Detailed list loads", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
+    const takeBack = useChatTranscriptJumpStore
+      .getState()
+      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
+        kind: "message",
+        messageId: hiddenLink,
+      });
+    await waitFor(() => {
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
+    });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+    expect(focusedOnScreen()).toBe(true);
+
+    act(() => {
+      expect(takeBack()).toBe(false);
+    });
+    await finishLoading();
+
+    expect(focusedOnScreen()).toBe(false);
+    expect(highlighted()).toBe(0);
+    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
+  });
+
   it("lands a newer link after a wheel cancels the first lookup", async () => {
     await openDense(allLoaded(around(silentTurn())));
     const answer = heldAnswer();
