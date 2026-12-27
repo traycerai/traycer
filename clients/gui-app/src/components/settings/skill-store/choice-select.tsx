@@ -66,7 +66,7 @@ export function ChoiceSelect<Value extends string>(props: {
                 <span className="truncate">{picked?.inText}</span>
               ) : (
                 // Two lines hold the longest of them.
-                <span className="line-clamp-2 text-left leading-[1.15] whitespace-normal">
+                <span className="line-clamp-2 text-left leading-tight whitespace-normal">
                   <PickedLabel label={picked?.label ?? ""} look="quiet" />
                 </span>
               )}
