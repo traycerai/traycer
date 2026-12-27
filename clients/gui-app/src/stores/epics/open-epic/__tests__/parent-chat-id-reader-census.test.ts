@@ -23,6 +23,7 @@ type ParentReaderClass =
   | "privacy-ancestry"
   | "task-move-plan"
   | "worker-only"
+  | "old-tree"
   | "routed";
 
 const classMeaning: Record<ParentReaderClass, string> = {
@@ -39,6 +40,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   "task-move-plan":
     "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
+  "old-tree":
+    "draws a task that still migrates as it was, each chat under its stored parent",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
 const classGuide = Object.entries(classMeaning)
@@ -48,6 +51,7 @@ const classGuide = Object.entries(classMeaning)
 const expectedReaders: Record<string, ParentReaderClass> = {
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
+  "components/migration-lesson/wait-pairs.ts": "old-tree",
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
   "components/task-bots/task-panel/teammate-task-chats.ts": "teammate",
   "components/task-bots/use-task-chat-mark.ts": "exists-only",
