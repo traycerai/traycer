@@ -1980,7 +1980,7 @@ describe("MobileNavDrawer", () => {
       ]);
     });
 
-    it("disables Open in Background with Already open for an inactive task tab", async () => {
+    it("omits Open in Background and Already open for an already-open task tab", async () => {
       testState.items = [
         historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
         historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
@@ -1989,37 +1989,11 @@ describe("MobileNavDrawer", () => {
       renderDrawer();
       fireEvent.click(await screen.findByTestId("switcher-more-a"));
 
-      const openBackground = await screen.findByTestId(
-        "epics-list-row-open-background",
-      );
-      expect(openBackground.getAttribute("aria-disabled")).toBe("true");
-      expect(screen.getByText("Already open").hasAttribute("hidden")).toBe(
-        false,
-      );
-    });
-
-    it("opens a new task in the background without changing the active task", async () => {
-      testState.items = [
-        historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
-        historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
-        historyItem({ id: "c", title: "c", updatedAtMs: NOW_MS }),
-      ];
-      openTwoTaskTabs();
-      const activeBefore = useTabsStore.getState().activeItemId;
-      renderDrawer();
-      fireEvent.click(await screen.findByTestId("switcher-more-c"));
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: /Open in Background/u }),
-      );
-
-      expect(useTabsStore.getState().activeItemId).toBe(activeBefore);
-      const canvas = useEpicCanvasStore.getState();
       expect(
-        Object.values(canvas.tabsById).some(
-          (tab) =>
-            tab?.epicId === "c" && canvas.openTabOrder.includes(tab.tabId),
-        ),
-      ).toBe(true);
+        await screen.findByRole("menuitem", { name: "Rename" }),
+      ).not.toBeNull();
+      expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
+      expect(screen.queryByText("Already open")).toBeNull();
     });
   });
 
@@ -2884,12 +2858,6 @@ describe("MobileNavDrawer", () => {
       const orderedEntries = Array.from(
         menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'),
         (item) => {
-          if (
-            item.getAttribute("data-testid") ===
-            "epics-list-row-open-background"
-          ) {
-            return "Open in Background";
-          }
           if (item.getAttribute("data-testid") === "task-type-option-task-a") {
             return "Task";
           }
@@ -2908,14 +2876,17 @@ describe("MobileNavDrawer", () => {
         "Task",
         "Factory",
         "Labels",
-        "Open in Background",
         "Sweep Worktrees…",
         "Delete",
       ]);
-      expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
-      ).toBeTruthy();
       expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      const separators = menu.querySelectorAll('[role="separator"]');
+      expect(separators).toHaveLength(1);
+      const sweep = screen.getByTestId("epics-list-row-sweep-menu");
+      expect(separators[0]?.nextElementSibling).toBe(sweep);
+      expect(
+        separators[0]?.previousElementSibling?.getAttribute("role"),
+      ).not.toBe("separator");
     });
 
     it("renames from the row menu and returns focus after Save and Cancel", async () => {
@@ -2992,9 +2963,7 @@ describe("MobileNavDrawer", () => {
       });
 
       await openTaskMenu("pending");
-      expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
-      ).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Pin" })).toBeTruthy();
       expect(
         screen
           .getByRole("menuitem", { name: "Pin" })
@@ -3031,9 +3000,7 @@ describe("MobileNavDrawer", () => {
       await closeTaskMenu();
 
       await openTaskMenu("noSweep");
-      expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
-      ).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
       expect(screen.queryByTestId("epics-list-row-sweep-menu")).toBeNull();
     });
 
@@ -3130,9 +3097,7 @@ describe("MobileNavDrawer", () => {
       await closeTaskMenu();
 
       await openTaskMenu("no-access");
-      expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
-      ).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
       const rename = screen.getByRole("menuitem", { name: "Rename" });
       const deleteItem = screen.getByRole("menuitem", { name: /Delete/ });
       expect(rename.getAttribute("aria-disabled")).toBe("true");
@@ -3206,7 +3171,7 @@ describe("MobileNavDrawer", () => {
         await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
         fireEvent.click(screen.getByTestId("switcher-more-special"));
-        await screen.findByTestId("epics-list-row-open-background");
+        await screen.findByRole("menuitem", { name: "Rename" });
 
         expect(screen.queryByRole("menuitem", { name: "Move to…" })).toBeNull();
         expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
@@ -3266,7 +3231,7 @@ describe("MobileNavDrawer", () => {
       fireEvent.click(
         await screen.findByTestId(`switcher-more-${assistantTaskId}`),
       );
-      await screen.findByTestId("epics-list-row-open-background");
+      await screen.findByRole("menuitem", { name: "Rename" });
 
       expect(
         await screen.findByRole("menuitem", { name: "Move to…" }),

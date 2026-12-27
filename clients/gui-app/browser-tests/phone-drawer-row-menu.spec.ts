@@ -321,7 +321,6 @@ test.describe("phone drawer task row menu", () => {
         "Task",
         "Factory",
         "Labels",
-        "Open in Background",
         "Sweep Worktrees…",
         "Delete",
       ]);
@@ -487,7 +486,7 @@ test.describe("phone drawer task row menu", () => {
         await endTouch(cdp);
       });
 
-      test("installed app: an ordinary row has a divider above Open in Background", async ({
+      test("installed app: an ordinary row has one divider before its last menu group", async ({
         page,
       }) => {
         await page.clock.install();
@@ -505,15 +504,16 @@ test.describe("phone drawer task row menu", () => {
         const cdp = await touchStartAt(page, [{ ...ordinaryPoint, id: 1 }]);
         await page.clock.fastForward(700);
         const ordinaryMenu = page.getByRole("menu");
-        const openInBackground = ordinaryMenu.getByTestId(
-          "epics-list-row-open-background",
-        );
+        const separators = ordinaryMenu.getByRole("separator");
+        await expect(separators).toHaveCount(1);
+        const divider = separators.last();
+        await expect(divider).toBeVisible();
         await expect(
-          openInBackground.locator("xpath=preceding-sibling::*[1]"),
-        ).toHaveRole("separator");
+          divider.locator("xpath=following-sibling::*[1]"),
+        ).toHaveAttribute("data-testid", "epics-list-row-sweep-menu");
         await expect(
-          openInBackground.locator("xpath=preceding-sibling::*[1]"),
-        ).toBeVisible();
+          divider.locator("xpath=preceding-sibling::*[1]"),
+        ).not.toHaveRole("separator");
         await endTouch(cdp);
       });
 
