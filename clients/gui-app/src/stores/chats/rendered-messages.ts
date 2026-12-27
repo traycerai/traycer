@@ -1,3 +1,4 @@
+import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
   outsideTurnInputs,
   outsideBlockRows,
@@ -789,7 +790,7 @@ function turnLifecycleTimingFromEvents(
  * it was steered into. A turn in `running` is not over, whatever its events say.
  * A request whose turn a person wrote into after it is left out: what the turn
  * did from there on can be about either. So is one whose turn left something
- * open: see `leavesOpen`.
+ * open: see `leavesRequestOpen`.
  */
 function finishedWebhookTurns(input: {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -827,7 +828,7 @@ function finishedWebhookTurns(input: {
         !running.includes(turnKey) &&
         lifecycles.get(turnKey)?.completed === true &&
         !blocksAfter(blocksOf.get(turnKey) ?? [], request).some((block) =>
-          leavesOpen(block, request),
+          leavesRequestOpen(block, request),
         ),
     ),
   );
@@ -863,37 +864,6 @@ function blocksAfter(
     (block) => block.type === "steer" && block.messageId === request,
   );
   return blocks.slice(taken + 1);
-}
-
-/**
- * Whether a completed turn is not done with `request`: something it started
- * still runs, or it sent a message on it. An agent it sent one to may still be
- * at work, and one that reached nobody is told nowhere else.
- */
-function leavesOpen(block: AssistantBlock, request: string): boolean {
-  switch (block.type) {
-    case "command":
-    case "subagent":
-      return block.status === "streaming";
-    case "tool_call": {
-      if (block.status === "streaming" || shellRuns(block)) return true;
-      const named = block.answersEvent?.messageId ?? request;
-      return (block.agentMessageSend ?? null) !== null && named === request;
-    }
-    default:
-      return false;
-  }
-}
-
-/** Whether the shell this call started still runs. The call is over at once. */
-function shellRuns({
-  managedCommand,
-}: Extract<AssistantBlock, { readonly type: "tool_call" }>): boolean {
-  return (
-    managedCommand?.event === "started" &&
-    managedCommand.deleted !== true &&
-    managedCommand.lastStatus?.state === "running"
-  );
 }
 
 /** Each turn started on a message, with the message's id before it, in order. */

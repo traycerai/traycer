@@ -40,7 +40,7 @@ type PostStamp = NonNullable<ToolCallBlock["connectorPost"]>;
 export const DAY_ONE = new Date(2026, 11, 11, 9, 30).getTime();
 export const DAY_TWO = new Date(2026, 11, 12, 9, 30).getTime();
 
-const DISPLAY: RenderedMessagesDisplayContext = {
+export const DISPLAY: RenderedMessagesDisplayContext = {
   resolveUserSenderLabel: () => "You",
   resolveUserSenderAvatarUrl: () => null,
   resolveUserSenderId: () => null,
@@ -374,7 +374,7 @@ export interface Drawn extends FoldedOutsideRows {
   readonly listed: ReadonlyArray<TranscriptListRow>;
 }
 
-function renderedInput(
+export function renderedInput(
   messages: ReadonlyArray<Message>,
   run: Run,
 ): RenderedMessagesInput {

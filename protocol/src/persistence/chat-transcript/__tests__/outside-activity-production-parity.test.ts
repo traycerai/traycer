@@ -4,7 +4,10 @@ import {
   transcriptPreviewProjection,
 } from "../build-skeleton";
 import { focusedRowClasses } from "../focused-classes";
-import { planAssistantTurnRows, projectTranscriptRows } from "../row-projection";
+import {
+  planAssistantTurnRows,
+  projectTranscriptRows,
+} from "../row-projection";
 import { outsideBlockRows, outsideTurnInputs } from "../outside-activity";
 import { messageSchema } from "../../epic/messages";
 import {
@@ -75,6 +78,28 @@ function apply(store: RowFoldStore, change: RowFoldChangeInput) {
 }
 
 describe("outside activity through the production skeleton builder", () => {
+  it.each(["running", "completed"])(
+    "leaves an empty %s turn out of outside activity",
+    (state) => {
+      const store = new RowFoldStore("chat");
+      apply(store, initial);
+      apply(store, {
+        ...settled,
+        upserts: [assistantTurn([], "turn")],
+        activeTurnId: state === "running" ? "turn" : null,
+        events:
+          state === "running"
+            ? []
+            : [eventOf("turn.completed", { eventId: "done", turnId: "turn" })],
+      });
+      const rows = store.skeletonSorted();
+      expect(rows.map((row) => row.outside?.kind)).toEqual([
+        "arrival",
+        undefined,
+      ]);
+    },
+  );
+
   it("keeps untimed prose on the turn's day when it completes after midnight", () => {
     const store = new RowFoldStore("chat");
     const midnight = 86_400_000;
@@ -216,10 +241,14 @@ describe("outside activity through the production skeleton builder", () => {
     );
     apply(store, { ...settled, upserts: [person, turn] });
     const sends = Array.from({ length: 100 }, (_, i) =>
-      assistantTurnWith([sendToPerson({ blockId: `send-${i}` })], `local-${i}`, {
-        startedAt: 20 + i,
-        timestamp: 20 + i,
-      }),
+      assistantTurnWith(
+        [sendToPerson({ blockId: `send-${i}` })],
+        `local-${i}`,
+        {
+          startedAt: 20 + i,
+          timestamp: 20 + i,
+        },
+      ),
     );
     apply(store, { ...settled, upserts: sends });
     const rows = store.skeletonSorted();

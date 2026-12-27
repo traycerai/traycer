@@ -35,7 +35,9 @@ export function isOutsideRecord(record: UserRecord): boolean {
   return record.message.kind === "external";
 }
 
-export function isOutsideProse(block: OpenContentBlock): block is OpenTextBlock {
+export function isOutsideProse(
+  block: OpenContentBlock,
+): block is OpenTextBlock {
   return (
     block.type === "text" &&
     block.providerNotice === null &&
@@ -69,9 +71,11 @@ export function lastWordsCopy(block: OpenTextBlock): OpenTextBlock {
   };
 }
 
-/** Whether the turn is not done with a request because of this block. */
-export function leavesOpenFacts(
+/** A send on another request does not keep this webhook open.
+ * A Focused copy keeps the evidence for every request (null). */
+export function leavesRequestOpen(
   block: OpenContentBlock,
+  request: string | null,
 ): block is CommandBlock | SubAgentBlock | ToolCallBlock {
   switch (block.type) {
     case "command":
@@ -81,7 +85,9 @@ export function leavesOpenFacts(
       return (
         block.status === "streaming" ||
         shellStillRuns(block) ||
-        (block.agentMessageSend ?? null) !== null
+        (block.agentMessageSend != null &&
+          (request === null ||
+            (block.answersEvent?.messageId ?? request) === request))
       );
     default:
       return false;

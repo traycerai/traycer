@@ -10,7 +10,7 @@ import {
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "./row-projection";
-import { isOutsideProse } from "./focused-outside";
+import { isOutsideProse, leavesRequestOpen } from "./focused-outside";
 import type { TranscriptRecordLookup } from "./read-range";
 import type { OpenMessage, OpenChatEvent } from "../epic/open-harness-records";
 import { OUTSIDE_POST_LIMIT, type OutsideRow } from "./row-skeleton";
@@ -249,6 +249,7 @@ type Turn = {
   inputs: ReadonlyMap<number, Inputs>;
   stopped: boolean;
   homed: boolean;
+  finished: boolean;
 };
 
 function fromOutside(input: OpenMessage | undefined): boolean {
@@ -260,14 +261,18 @@ function fromOutside(input: OpenMessage | undefined): boolean {
   );
 }
 
-export function outsideTurnStopped(events: readonly OpenChatEvent[]): boolean {
-  const terminal = events.findLast(
+function latestLifecycle(events: readonly OpenChatEvent[]) {
+  return events.findLast(
     (event) =>
       event.type === "turn.started" ||
       event.type === "turn.interrupted" ||
       event.type === "turn.stopped" ||
       event.type === "turn.completed",
   );
+}
+
+export function outsideTurnStopped(events: readonly OpenChatEvent[]): boolean {
+  const terminal = latestLifecycle(events);
   return (
     terminal?.type === "turn.interrupted" ||
     terminal?.type === "turn.stopped" ||
@@ -328,20 +333,46 @@ export function outsideTurnInputs(
   return inputs;
 }
 
-function turnOf(source: Slice, lookup: Lookup): Turn {
-  const events = source.decoratingEventIds.map((id) =>
-    lookup.eventsById.get(id),
+function finishedInput(
+  id: string,
+  lookup: Lookup,
+  events: readonly OpenChatEvent[],
+  source: Slice,
+): boolean {
+  const record = lookup.messagesById.get(id);
+  if (record?.role !== "user" || record.message.kind !== "external")
+    return false;
+  if (record.message.ended === true) return true;
+  if (!record.message.webhook || source.split) return false;
+  return (
+    latestLifecycle(events)?.type === "turn.completed" &&
+    !source.messageIds.some((key) => {
+      const assistant = lookup.messagesById.get(key);
+      return (
+        assistant?.role === "assistant" &&
+        assistant.blocks.some((block) => leavesRequestOpen(block, id))
+      );
+    })
   );
-  const starts = events.filter((event) => event?.type === "turn.started");
+}
+
+function turnOf(source: Slice, lookup: Lookup): Turn {
+  const events = source.decoratingEventIds
+    .map((id) => lookup.eventsById.get(id))
+    .filter((event) => event !== undefined);
+  const starts = events.filter((event) => event.type === "turn.started");
   const first = starts[0]?.messageId;
   const starter =
-    first != null && starts.every((event) => event?.messageId === first)
+    first != null && starts.every((event) => event.messageId === first)
       ? first
       : null;
-  const stopped = outsideTurnStopped(events.filter((event) => event !== undefined));
+  const stopped = outsideTurnStopped(events);
   const initial = firstInput(starter, lookup.messagesById);
+  const finished =
+    initial.target !== undefined &&
+    finishedInput(initial.target, lookup, events, source);
   if (!source.split)
-    return { inputs: new Map([[0, initial]]), homed: false, stopped };
+    return { inputs: new Map([[0, initial]]), homed: false, stopped, finished };
   const blocks = source.messageIds.flatMap((id) => {
     const record = lookup.messagesById.get(id);
     return record?.role === "assistant" ? record.blocks : [];
@@ -350,15 +381,19 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
     initial.outsideOnly ||
     blocks.some(
       (block) =>
+        (block.type === "steer" &&
+          fromOutside(lookup.messagesById.get(block.messageId))) ||
         outsideBlockDisposition(block, false) === "fold" ||
         ((block.type === "tool_call" || block.type === "text") &&
           block.externalReply !== undefined),
     );
-  if (!hasActivity) return { inputs: new Map(), homed: false, stopped };
+  if (!hasActivity)
+    return { inputs: new Map(), homed: false, stopped, finished };
   const plan = planAssistantTurnRows(blocks);
   const inputs = outsideTurnInputs(starter, blocks, lookup.messagesById, plan);
   return {
     inputs,
+    finished,
     homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
     stopped,
   };
@@ -368,11 +403,13 @@ function turnOf(source: Slice, lookup: Lookup): Turn {
 // Only a send has its own time. Untimed work stays with the preceding part.
 export function outsidePartTime(
   previous: number,
-  part: OpenContentBlock | {
-    readonly kind: string;
-    readonly startedAt?: number | null;
-    readonly sentAt?: number;
-  },
+  part:
+    | OpenContentBlock
+    | {
+        readonly kind: string;
+        readonly startedAt?: number | null;
+        readonly sentAt?: number;
+      },
 ): number {
   if (!("type" in part)) {
     if (part.kind === "tool") return part.startedAt ?? previous;
@@ -418,13 +455,16 @@ function workOf(
     else if (disposition === "quiet") quiet = true;
     else {
       fold = true;
-      // Focused may keep the last words on a finished outside message
-      // even when the block itself has no answersEvent stamp.
-      if (
-        focusedWorkDraws(block) ||
-        (inputs.target !== undefined && isOutsideProse(block))
-      )
-        visibleInFocused = true;
+      // A document change becomes a quiet line in Focused, but a worker
+      // keeps it with the work. Prose can be superseded in another slice.
+      if (block.type === "artifact_operation") mixed = true;
+      if (block.type === "text") {
+        if (isOutsideProse(block)) {
+          const target = block.answersEvent?.messageId ?? inputs.target;
+          if (source.split || !target || target !== inputs.target) mixed = true;
+          else if (turn.finished) visibleInFocused = true;
+        }
+      } else if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
       if (block.type !== "tool_call" || block.connectorPost === undefined)
@@ -459,11 +499,11 @@ function workOf(
   if (mixed || (nonPost && spansBoundary) || (fold && (end || quiet)))
     return { kind: "mixed", ...inputs };
   if (end) return { kind: "end" };
-  if (!fold && (!inputs.outsideOnly || quiet)) return undefined;
+  if (!fold) return undefined;
   return {
     kind: "work",
     ...inputs,
-    ...(fold && !visibleInFocused ? { workerOnly: true } : {}),
+    ...(!visibleInFocused ? { workerOnly: true } : {}),
     ...(at === undefined ? {} : { at }),
     ...(posts.length === 0 ? {} : { posts }),
   };

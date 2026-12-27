@@ -164,6 +164,7 @@ function piece(
 type VisibleRow = {
   readonly kind: "end" | "quiet" | "gap";
   readonly row: TranscriptListRow;
+  readonly boundary?: string;
 };
 type Action = OutsidePart | VisibleRow;
 type Decision = (
@@ -198,9 +199,12 @@ function addPart(walk: Walk, part: OutsidePart): void {
   if (!walk.current || day !== walk.day) {
     if (walk.current) {
       const previous = walk.current.parts[walk.current.parts.length - 1];
-      walk.after = previous.post
-        ? postKey(previous.row, previous.post.blockId)
-        : previous.row.key;
+      // At a day change the preceding source row survives hydration even
+      // when its last part is split off or hidden by the reader's view.
+      walk.after =
+        previous.row.kind === "hydrated"
+          ? previous.row.model.id
+          : (previous.row.entry?.rowId ?? previous.row.key);
     }
     walk.current = {
       id: activityId(day, walk.after),
@@ -221,7 +225,7 @@ function applyAction(walk: Walk, action: Action): void {
   if (action.kind !== "quiet") {
     if (action.kind === "gap" && walk.current) walk.current.complete = false;
     walk.current = null;
-    walk.after = action.row.key;
+    walk.after = action.boundary ?? action.row.key;
     walk.uncertain = action.kind === "gap";
   }
   walk.order.push(action.row);
@@ -407,7 +411,10 @@ function assistant(
   let posted: string[] | undefined;
   const model = row.model;
   const segments = assistantTurnPartSegments(model.segments, row.part);
-  let at = courierRowTime(model);
+  // Every list part starts a fresh walk. A continuation without a clock
+  // inherits the indexed time, even if the turn started the previous day.
+  let at =
+    (fact?.kind === "work" ? fact.at : undefined) ?? courierRowTime(model);
   const parts = activitySegments(segments).map((segment) => {
     const { outsideOnly, target } = inputsAt(input, row, segment, fact);
     const answers = courierAnsweredEvent(segment) ?? target;
@@ -427,7 +434,8 @@ function assistant(
       kind: disposition(segment, outsideOnly),
     };
   });
-  if (fact?.kind === "end") return { row, kind: "end", posted };
+  if (fact?.kind === "end")
+    return { row, kind: "end", boundary: model.id, posted };
   if (!parts.some((p) => p.kind === "fold")) {
     const end =
       parts.some((p) => p.kind === "end") ||
@@ -874,6 +882,7 @@ function patchable(old: Decision, next: Decision): boolean {
   return (
     old.kind !== "activity" &&
     old.kind === next.kind &&
+    old.boundary === next.boundary &&
     !old.posted &&
     !next.posted
   );

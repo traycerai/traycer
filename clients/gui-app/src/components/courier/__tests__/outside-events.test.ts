@@ -160,6 +160,8 @@ describe("unpostedOutsideTexts", () => {
       left: [],
     },
   ])("leaves $when", ({ messages, left }) => {
-    expect([...unpostedOutsideTexts(messages)]).toEqual(left);
+    expect([...unpostedOutsideTexts(messages)].map((text) => text.id)).toEqual(
+      left,
+    );
   });
 });

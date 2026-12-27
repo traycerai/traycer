@@ -254,8 +254,9 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
   for (const part of parts) {
     const group = conversationFor(part, index, groups);
     recordPart(group, part, index);
-    if (group.provider) places.set(group.place, group);
     const { arrival, post } = part;
+    if (!arrival && !post) continue;
+    if (group.provider) places.set(group.place, group);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
     if (!arrival || counted.has(arrival.messageId)) continue;
@@ -265,6 +266,10 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     if (arrival.category === "incident") {
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
+  }
+  if (!places.size) {
+    for (const group of groups.values())
+      if (group.provider) places.set(group.place, group);
   }
   for (const incident of incidents.values()) {
     if (incident.active) incident.group.active++;

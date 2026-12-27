@@ -861,7 +861,7 @@ interface RowDecision {
   readonly retainBoundaries: boolean;
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
-  readonly unpostedTexts: ReadonlySet<string>;
+  readonly unpostedTexts: ReadonlySet<TextSegment>;
 }
 
 /**
@@ -898,16 +898,16 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): string {
   if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
     return "";
   }
   const held = row.segments
     .filter(
-      ({ kind, id }) =>
-        (kind === "approval" && judging.has(id)) ||
-        (kind === "text" && unpostedTexts.has(id)),
+      (part) =>
+        (part.kind === "approval" && judging.has(part.id)) ||
+        (part.kind === "text" && unpostedTexts.has(part)),
     )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
@@ -1248,9 +1248,9 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
  */
 function projectText(
   segment: TextSegment,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): ReadonlyArray<MessageSegment> {
-  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
+  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment)) {
     return [];
   }
   return segment.sentAt === undefined

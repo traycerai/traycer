@@ -1,6 +1,10 @@
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  MessageSegment,
+  TextSegment,
+} from "@/stores/composer/chat-store";
 
 /**
  * The messages from outside each turn holds, by the id of the turn's row: none
@@ -11,7 +15,7 @@ export type OutsideTurnEvents = ReadonlyMap<string, ReadonlyArray<string>>;
 
 export const NO_EVENTS: ReadonlyArray<string> = [];
 const NO_TURN_EVENTS: OutsideTurnEvents = new Map();
-const NO_TEXTS: ReadonlySet<string> = new Set();
+const NO_TEXTS: ReadonlySet<TextSegment> = new Set();
 
 /** `messages` are all of the chat's loaded rows, those a view leaves out too. */
 export function outsideTurnEvents(
@@ -64,14 +68,14 @@ function eventStampOf(
 
 /**
  * The bot's last words on each outside message it is done with and wrote
- * nothing there for, by segment id: nobody outside got them.
+ * nothing there for. Segment ids can repeat across turns.
  *
  * Nobody stands behind a webhook's request, so a message to the person counts
  * as its answer too.
  */
 export function unpostedOutsideTexts(
   messages: ReadonlyArray<ChatMessage>,
-): ReadonlySet<string> {
+): ReadonlySet<TextSegment> {
   const finished = messages.filter(isFinishedOutside);
   if (finished.length === 0) return NO_TEXTS;
   const unposted = new Set(finished.map(({ id }) => id));
@@ -82,7 +86,7 @@ export function unpostedOutsideTexts(
   );
   const turnEvents = outsideTurnEvents(messages);
   const turnRequests = finishedTurnRequests(messages);
-  const lastTexts = new Map<string, string>();
+  const lastTexts = new Map<string, TextSegment>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     const rowEvents = turnEvents.get(message.id) ?? NO_EVENTS;
@@ -91,7 +95,7 @@ export function unpostedOutsideTexts(
     for (const segment of message.segments) {
       if (segment.kind === "text") {
         for (const id of answeredBy([segment], held)) {
-          lastTexts.set(id, segment.id);
+          lastTexts.set(id, segment);
         }
       }
       for (const id of answeredBy(postsIn(segment), held)) unposted.delete(id);
@@ -101,7 +105,9 @@ export function unpostedOutsideTexts(
     }
   }
   return new Set(
-    [...lastTexts].flatMap(([event, id]) => (unposted.has(event) ? [id] : [])),
+    [...lastTexts].flatMap(([event, text]) =>
+      unposted.has(event) ? [text] : [],
+    ),
   );
 }
 

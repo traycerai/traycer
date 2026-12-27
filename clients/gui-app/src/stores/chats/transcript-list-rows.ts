@@ -2435,8 +2435,16 @@ export function transcriptRowsForView(
       // A decoration can still supply the last unposted words of a turn.
       return entry.outside.workerOnly === true;
     }
-    return view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(entry, row.ordinal);
+    if (
+      entry?.focusedClass === "decoration" &&
+      !entry.focusedExchangeAgentIds?.length &&
+      entry.outside?.kind !== "mixed"
+    )
+      return true;
+    return (
+      view.withheldRowIds.has(row.key) ||
+      view.hidesUnloadedRow(entry, row.ordinal)
+    );
   };
   return rows.some(drawsNothing)
     ? rows.filter((row) => !drawsNothing(row))
