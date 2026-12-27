@@ -7103,6 +7103,7 @@ function useChatTileSessionViewModel(
       // Published in the same `set` as `messages`, so the rows and what they
       // render WITH can never be a frame apart - see `row-context.ts`.
       rowContext: transcript.transcriptRowContext,
+      skeleton: transcript.transcriptWindow.skeleton,
       setupCardWindows,
       pendingUserMessages,
       reconnectOrder: props.evictedSend?.reconnectOrder,
