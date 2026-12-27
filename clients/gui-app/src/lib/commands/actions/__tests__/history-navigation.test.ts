@@ -1,3 +1,4 @@
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createMemoryHistory,
@@ -195,6 +196,12 @@ function seedLiveEpicSession(
     snapshotLoaded: authority.snapshotLoaded,
     chatRecordListAuthoritative: authority.chatRecordListAuthoritative,
     artifactRecordMode: WHOLE_LIST_MODE,
+    artifacts: {
+      allIds: liveNodeIds,
+      byId: Object.fromEntries(
+        liveNodeIds.map((id) => [id, artifactProjection(id)]),
+      ),
+    },
     tree: {
       ...state.tree,
       nodeById: Object.fromEntries(
