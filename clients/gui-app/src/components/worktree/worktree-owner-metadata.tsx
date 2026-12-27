@@ -1,5 +1,7 @@
 import {
-  useCallback,
+  useImperativeHandle,
+  useRef,
+  type Ref,
   useState,
   type ReactElement,
   type ReactNode,
@@ -26,7 +28,7 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
 // but still a leash, so a wedged host can't strand the button disabled.
 const OWNER_METADATA_REFRESH_TIMEOUT_MS = 20_000;
 
-export function WorktreeOwnerMetadataTooltip(props: {
+interface OwnerMetadataTooltipProps {
   readonly trigger: ReactElement;
   readonly title: string;
   readonly hostId: string;
@@ -36,10 +38,60 @@ export function WorktreeOwnerMetadataTooltip(props: {
   readonly hostSection?: ReactElement | null;
   readonly supplementalContent: ReactNode | null;
   readonly side: "top" | "right" | "bottom" | "left";
-}): ReactNode {
+}
+
+type RefreshOwner = () => Promise<void>;
+
+export function WorktreeOwnerMetadataTooltip(
+  props: OwnerMetadataTooltipProps,
+): ReactNode {
   // Controlled only to know when the card is up: the metadata queries run
   // while it is, and never for a row nobody is looking at.
   const [open, setOpen] = useState(false);
+  // A manual refresh can outlive the card. Keep its timeout and disabled
+  // state on the trigger so reopening cannot start a second refresh.
+  const refreshOwner = useRef<RefreshOwner | null>(null);
+  const refresh = useRefreshSpinner({
+    onRefresh: () => refreshOwner.current?.() ?? Promise.resolve(),
+    externalRefreshing: false,
+    timeoutMs: OWNER_METADATA_REFRESH_TIMEOUT_MS,
+  });
+  return (
+    <HoverCard
+      trigger={props.trigger}
+      content={
+        <OwnerMetadataCardContent
+          {...props}
+          open={open}
+          refreshOwner={refreshOwner}
+          refreshing={refresh.refreshing}
+          onRefresh={refresh.trigger}
+        />
+      }
+      appearance="preview"
+      semantics={{ role: "dialog", label: props.title }}
+      side={props.side}
+      sideOffset={4}
+      align="start"
+      enabled
+      open={open}
+      onOpenChange={setOpen}
+      testId={null}
+      className={null}
+    />
+  );
+}
+
+// HoverCard mounts its content only while visible, so closed rows never
+// subscribe to host, folder or pull request updates.
+function OwnerMetadataCardContent(
+  props: OwnerMetadataTooltipProps & {
+    readonly open: boolean;
+    readonly refreshOwner: Ref<RefreshOwner>;
+    readonly refreshing: boolean;
+    readonly onRefresh: () => void;
+  },
+): ReactNode {
   const client = useHostClientForHostId(props.hostId);
   const { openTile } = useEpicTileNavigation();
   const openPrInApp = (reference: WorktreePrReference): void => {
@@ -73,117 +125,100 @@ export function WorktreeOwnerMetadataTooltip(props: {
     ownerId: props.ownerId,
     ownerKind: props.ownerKind,
     binding: undefined,
-    enabled: open,
+    enabled: props.open,
   });
   const ownerPr = useOwnerListPrReferences({
     hostId: props.hostId,
     epicId: props.epicId,
     ownerId: props.ownerId,
     ownerKind: props.ownerKind,
-    enabled: open,
+    enabled: props.open,
   });
   const refreshMetadata = metadata.refresh;
   const sendOwnerPrRefresh = ownerPr.sendRefresh;
-  const refreshOwnerMetadata = useCallback(async (): Promise<void> => {
-    sendOwnerPrRefresh();
-    await refreshMetadata();
-  }, [refreshMetadata, sendOwnerPrRefresh]);
-  const refresh = useRefreshSpinner({
-    onRefresh: refreshOwnerMetadata,
-    externalRefreshing: metadata.isRefreshing,
-    timeoutMs: OWNER_METADATA_REFRESH_TIMEOUT_MS,
-  });
+  useImperativeHandle(
+    props.refreshOwner,
+    () => async () => {
+      sendOwnerPrRefresh();
+      await refreshMetadata();
+    },
+    [refreshMetadata, sendOwnerPrRefresh],
+  );
   return (
-    <HoverCard
-      trigger={props.trigger}
-      content={
-        // Sized by the run-settings row, between a floor and a ceiling. The
-        // title and workspace blocks stretch to that resolved width without
-        // voting on it. The settings line is a single unbreakable unit - model,
-        // reasoning, permission mode - and wrapping it onto a second line was
-        // worse than a wider card: it pushed the permission mode, the one value
-        // here with a safety consequence, below the fold of the eye. So the
-        // card grows to fit it instead, from the old fixed 24rem (now the floor,
-        // so a short line still gets a card that reads as a card) up to a
-        // viewport-capped ceiling, past which the header ellipsizes rather than
-        // growing further.
-        <div
-          className="block w-fit min-w-[min(92vw,24rem)] max-w-[min(92vw,36rem)]"
-          data-testid={`chat-navigator-worktree-hover-${props.ownerId}`}
-        >
-          <span
-            className="flex w-0 min-w-full items-center gap-1.5 border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words text-foreground"
-            data-testid={`chat-navigator-hover-title-${props.ownerId}`}
-          >
-            {props.ownerKind === "chat" ? (
-              <OpenTaskChatMark
-                epicId={props.epicId}
-                chat={{
-                  chatId: props.ownerId,
-                  ownerUserId: null,
-                  hostId: props.hostId,
-                }}
-                className="size-3.5"
-                mascotSize={14}
-                fallback={null}
-              />
-            ) : null}
-            <span className="min-w-0 flex-1 break-words">{props.title}</span>
-          </span>
-          {props.hostSection === undefined ||
-          props.hostSection === null ? null : (
-            <div className="w-0 min-w-full border-b border-border/70">
-              {props.hostSection}
-            </div>
-          )}
-          <WorktreeOwnerSettingsHeader
-            ownerId={props.ownerId}
-            hostId={props.hostId}
+    // Sized by the run-settings row, between a floor and a ceiling. The
+    // title and workspace blocks stretch to that resolved width without
+    // voting on it. The settings line is a single unbreakable unit - model,
+    // reasoning, permission mode - and wrapping it onto a second line was
+    // worse than a wider card: it pushed the permission mode, the one value
+    // here with a safety consequence, below the fold of the eye. So the
+    // card grows to fit it instead, from the old fixed 24rem (now the floor,
+    // so a short line still gets a card that reads as a card) up to a
+    // viewport-capped ceiling, past which the header ellipsizes rather than
+    // growing further.
+    <div
+      className="block w-fit min-w-[min(92vw,24rem)] max-w-[min(92vw,36rem)]"
+      data-testid={`chat-navigator-worktree-hover-${props.ownerId}`}
+    >
+      <span
+        className="flex w-0 min-w-full items-center gap-1.5 border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words text-foreground"
+        data-testid={`chat-navigator-hover-title-${props.ownerId}`}
+      >
+        {props.ownerKind === "chat" ? (
+          <OpenTaskChatMark
             epicId={props.epicId}
+            chat={{
+              chatId: props.ownerId,
+              ownerUserId: null,
+              hostId: props.hostId,
+            }}
+            className="size-3.5"
+            mascotSize={14}
+            fallback={null}
           />
-          {/* `w-0 min-w-full` so the folder block takes the width the header
-              settled on WITHOUT voting on it. Its run path is `break-all`, but
-              break points do not shrink an element's max-content contribution -
-              a 90-character worktree path would peg every card at the ceiling
-              regardless of how short its settings line was. Width 0 removes it
-              from that intrinsic calculation; the percentage min-width then
-              stretches it back to the resolved width. */}
-          <span className="block w-0 min-w-full">
-            <OwnerWorkspaceMetadataContent
-              binding={metadata.binding}
-              worktrees={metadata.worktrees}
-              workspaces={metadata.workspaces}
-              prReferences={ownerPr.references}
-              pending={metadata.isPending || ownerPr.isPending}
-              hostUnavailable={metadata.hostUnavailable}
-              error={metadata.error !== null || ownerPr.error}
-              openPrInApp={openPrInApp}
-            />
-          </span>
-          {props.supplementalContent === null ? null : (
-            <div className="border-t border-border px-3 py-2">
-              {props.supplementalContent}
-            </div>
-          )}
-          <OwnerMetadataRefreshFooter
-            checkedAt={metadata.checkedAt}
-            refreshing={refresh.refreshing}
-            canRefresh={client !== null}
-            onRefresh={refresh.trigger}
-          />
+        ) : null}
+        <span className="min-w-0 flex-1 break-words">{props.title}</span>
+      </span>
+      {props.hostSection === undefined || props.hostSection === null ? null : (
+        <div className="w-0 min-w-full border-b border-border/70">
+          {props.hostSection}
         </div>
-      }
-      appearance="preview"
-      semantics={{ role: "dialog", label: props.title }}
-      side={props.side}
-      sideOffset={4}
-      align="start"
-      enabled
-      open={open}
-      onOpenChange={setOpen}
-      testId={null}
-      className={null}
-    />
+      )}
+      <WorktreeOwnerSettingsHeader
+        ownerId={props.ownerId}
+        hostId={props.hostId}
+        epicId={props.epicId}
+      />
+      {/* `w-0 min-w-full` so the folder block takes the width the header
+          settled on WITHOUT voting on it. Its run path is `break-all`, but
+          break points do not shrink an element's max-content contribution -
+          a 90-character worktree path would peg every card at the ceiling
+          regardless of how short its settings line was. Width 0 removes it
+          from that intrinsic calculation; the percentage min-width then
+          stretches it back to the resolved width. */}
+      <span className="block w-0 min-w-full">
+        <OwnerWorkspaceMetadataContent
+          binding={metadata.binding}
+          worktrees={metadata.worktrees}
+          workspaces={metadata.workspaces}
+          prReferences={ownerPr.references}
+          pending={metadata.isPending || ownerPr.isPending}
+          hostUnavailable={metadata.hostUnavailable}
+          error={metadata.error !== null || ownerPr.error}
+          openPrInApp={openPrInApp}
+        />
+      </span>
+      {props.supplementalContent === null ? null : (
+        <div className="border-t border-border px-3 py-2">
+          {props.supplementalContent}
+        </div>
+      )}
+      <OwnerMetadataRefreshFooter
+        checkedAt={metadata.checkedAt}
+        refreshing={props.refreshing || metadata.isRefreshing}
+        canRefresh={client !== null}
+        onRefresh={props.onRefresh}
+      />
+    </div>
   );
 }
 

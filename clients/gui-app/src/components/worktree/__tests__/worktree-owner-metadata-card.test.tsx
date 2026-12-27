@@ -53,8 +53,9 @@ function baseMetadataResult(): MetadataResult {
     refresh: () => Promise.resolve(),
   };
 }
+const readMetadata = vi.fn(baseMetadataResult);
 vi.mock("@/hooks/worktree/use-worktree-owner-metadata-query", () => ({
-  useWorktreeOwnerMetadata: () => baseMetadataResult(),
+  useWorktreeOwnerMetadata: () => readMetadata(),
 }));
 
 const sendRefresh = vi.fn();
@@ -119,11 +120,46 @@ describe("WorktreeOwnerMetadataTooltip", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     sendRefresh.mockClear();
+    readMetadata.mockReset();
   });
 
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+  });
+
+  it("waits for the card to open before subscribing to workspace metadata", () => {
+    const row = renderScene();
+    expect(readMetadata).not.toHaveBeenCalled();
+    hoverIn(row);
+    settle(OPEN_DELAY_MS);
+    expect(readMetadata).toHaveBeenCalled();
+  });
+
+  it("keeps a pending refresh disabled across closing and reopening", async () => {
+    const pending = Promise.withResolvers<void>();
+    readMetadata.mockReturnValue({
+      ...baseMetadataResult(),
+      refresh: () => pending.promise,
+    });
+    const row = renderScene();
+    hoverIn(row);
+    settle(OPEN_DELAY_MS);
+    fireEvent.click(screen.getByTestId("owner-workspace-refresh"));
+    fireEvent.mouseLeave(row);
+    fireEvent.keyDown(document, { key: "Escape" });
+    settle(OPEN_DELAY_MS);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    hoverIn(row);
+    settle(OPEN_DELAY_MS);
+    const refresh = screen.getByTestId("owner-workspace-refresh");
+    expect(refresh.hasAttribute("disabled")).toBe(true);
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    expect(refresh.hasAttribute("disabled")).toBe(false);
   });
 
   it('refreshes on a press of Refresh and leaves a typed "r" alone', async () => {
