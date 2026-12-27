@@ -24,6 +24,7 @@ import {
   useRoleChangeStore,
 } from "@/lib/chat-role-change/role-change-store";
 import {
+  offeredPlaces,
   useComputerIsOff,
   useLacksRoleChange,
   useSupportedChanges,
@@ -31,6 +32,7 @@ import {
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
 import { displayTitle } from "@/lib/display-title";
+import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { countOf } from "@/lib/task-bots/bot-rules-copy";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -85,6 +87,9 @@ function Asking(
   }, []);
   if (lacksChange || place === null) return null;
   const isPending = change?.kind === "on-its-way";
+  // It is asked once this is open; the menu knows only that it can be asked.
+  const cannot =
+    supported !== null && !offeredPlaces(supported, from).includes(to);
   const refused = pressed && change?.kind === "refused" ? change : null;
 
   const make = async (): Promise<void> => {
@@ -121,6 +126,11 @@ function Asking(
             )}
           </DialogDescription>
         </DialogHeader>
+        {cannot ? (
+          <p role="alert">
+            {hostLabelAtSentenceStart(computer)} can’t make this change.
+          </p>
+        ) : null}
         {refused === null ? null : (
           <p role="alert">
             {refusalWords(refused.refusal, { computer, chat })}
@@ -132,7 +142,7 @@ function Asking(
           </Button>
           <Button
             // Pressed on a computer that is off, it says so.
-            disabled={isPending || (supported === null && !isOff)}
+            disabled={isPending || cannot || (supported === null && !isOff)}
             onClick={() => {
               void make();
             }}

@@ -52,7 +52,9 @@ function Sentence(props: {
         <span className="shrink-0"> is a bot now</span>
       ) : (
         <>
-          <span className="shrink-0"> works for </span>
+          <span className="shrink-0">
+            {place.kind === "thread" ? " is a thread of " : " works for "}
+          </span>
           <TruncatedTextWithTooltip
             text={displayTitle(bot?.title ?? "", "bot")}
             className="truncate"

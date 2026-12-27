@@ -13,12 +13,14 @@ import type { ChangeChatRoleResponse } from "@traycer/protocol/host/epic/chat-ro
 import {
   asThreadUnder,
   changedAnswer,
+  findSentence,
   makeRoleChangeRig,
   previewChange,
   roleChangeChat,
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
+import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
@@ -169,6 +171,26 @@ describe("a worker's role menu", () => {
         .getState()
         .headings.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId))?.done,
     ).toMatchObject({ chatId: "worker", place });
+    render(<RoleChangeHeading epicId={rig.epicId} />, { wrapper: rig.wrapper });
+    await findSentence("worker is a thread of parent now");
+  });
+
+  it("says so when the computer can make a bot of it but no thread", async () => {
+    const rig = await mountMenu([bot, worker], "worker");
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "bot" }],
+      undo: false,
+    });
+    await openDialog(userEvent.setup(), "Make thread…");
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Studio Mac can’t make this change.",
+    );
+    expect(screen.getByRole("button", { name: "Make thread" })).toHaveProperty(
+      "disabled",
+      true,
+    );
   });
 
   it.each([

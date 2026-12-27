@@ -67,10 +67,13 @@ export function offeredPlaces(
   ).map(({ to }) => to);
 }
 
-/** Whether the computer can make one of the changes this app offers. */
+/** Whether the computer can make one of the changes the migration window offers. */
 export function canChangeAny(supported: SupportedChanges): boolean {
   return OFFERED_CHANGES.some(
-    ({ from }) => offeredPlaces(supported, from).length > 0,
+    ({ from, to }) =>
+      from !== "thread" &&
+      to !== "thread" &&
+      offeredPlaces(supported, from).includes(to),
   );
 }
 
