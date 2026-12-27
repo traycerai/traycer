@@ -6,7 +6,7 @@ import {
   type ReplyQuoteBot,
 } from "@/components/courier/detailed-bot-context";
 import { botOfChat } from "@/components/courier/use-courier-chat-scope";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 
 /** Around the Detailed view of a chat: the bot its replies' quotes are drawn for. */
 export function DetailedBotScope(props: {
@@ -15,9 +15,10 @@ export function DetailedBotScope(props: {
 }): ReactNode {
   const { chatId } = props;
   const focused = useCourierSkin();
-  const bot = useMaybeEpicStore(
-    useShallow((s) => (focused ? null : botOfChat(s, chatId))),
+  const bot = useMaybeEpicStoreWhen(
+    useShallow((s) => botOfChat(s, chatId)),
     null,
+    !focused,
   );
   const value = useMemo(
     (): ReplyQuoteBot => ({

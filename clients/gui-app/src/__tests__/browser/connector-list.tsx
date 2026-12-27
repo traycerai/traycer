@@ -296,7 +296,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
   settled: () => {
     world.addCustom({ ...ACME_OAUTH, signedIn: false, on: true });
-    world.connect("slack", "Acme", 3);
+    world.connect("slack", query.get("slackAccount") ?? "Acme", 3);
     world.accounts = [githubAccount(1, "acme", {})];
     world.setBots("github", 2);
     world.connect("sentry", "Acme", 1);
@@ -379,6 +379,15 @@ const SCENES: Readonly<Record<string, () => void>> = {
       "acme",
       ...Array.from({ length: 30 }, (_, index) => `acme-${String(index + 1)}`),
     ]);
+  },
+  githubEnded: () => {
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.signIn = signedIn("ended");
+  },
+  githubLinkedEmpty: () => {
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.signIn = signedIn("linked");
+    listAccounts([]);
   },
   githubTripBeside: () => {
     world.connect("linear", "Acme", 0);

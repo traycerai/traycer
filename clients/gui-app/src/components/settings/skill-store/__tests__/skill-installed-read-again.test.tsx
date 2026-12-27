@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -33,8 +33,8 @@ const visibility = vi.spyOn(document, "visibilityState", "get");
 beforeEach(() => {
   computers.list = [];
   visibility.mockReturnValue("visible");
-  // The rounds alone: what a read waits for is not on a clock.
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  // The rounds and returns alone: what a read waits for is not on a clock.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
 });
 
 afterEach(() => {
@@ -46,7 +46,7 @@ afterEach(() => {
 const REVIEW = `${HOME}/.claude/skills/review`;
 const DEPLOY = `${HOME}/.codex/skills/deploy`;
 
-/** Opens the tab; `reads` says how many are under way. */
+/** Opens the tab; `reads` says of how many providers the skills are being read. */
 async function openInstalled(): Promise<{
   readonly user: UserEvent;
   readonly reads: () => number;
@@ -55,7 +55,10 @@ async function openInstalled(): Promise<{
   await openPageTab("Installed");
   return {
     user: userEvent.setup(),
-    reads: () => harness.queryClient.isFetching(),
+    reads: () =>
+      harness.queryClient.isFetching({
+        predicate: ({ queryKey }) => queryKey.at(-1) === "global-skills",
+      }),
   };
 }
 
@@ -68,6 +71,10 @@ function showWindow(shown: boolean): void {
   act(() => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
+}
+
+function focusWindow(): void {
+  fireEvent(window, new Event("focus"));
 }
 
 /** How often the skills of each provider were asked for. */
@@ -224,6 +231,95 @@ describe("Installed while it stands open", () => {
     codex = [DEPLOY, `${HOME}/.codex/skills/lint`];
     showWindow(true);
     expect(await screen.findByText("lint")).toBeTruthy();
+  });
+
+  it("reads at once when the window gains focus, though it was in view all along", async () => {
+    let codex = [DEPLOY];
+    computer("laptop", "Laptop", {
+      providers: [on("codex", [])],
+      foldersOf: () => ({ codex }),
+    });
+    await openInstalled();
+    await screen.findByText("deploy");
+
+    codex = [DEPLOY, `${HOME}/.codex/skills/lint`];
+    focusWindow();
+    expect(await screen.findByText("lint")).toBeTruthy();
+  });
+
+  it("reads once for a window that comes into view and gains focus together, and once more for the next return", async () => {
+    let read = Promise.withResolvers<Folders>();
+    let codex: Promise<Folders> = Promise.resolve({ codex: [DEPLOY] });
+    const messenger = computer("laptop", "Laptop", {
+      providers: [on("codex", [])],
+      foldersOf: () => codex,
+    });
+    const { reads } = await openInstalled();
+    await screen.findByText("deploy");
+    const first = asked(messenger);
+
+    showWindow(false);
+    codex = read.promise;
+    showWindow(true);
+    await waitFor(() => expect(reads()).toBe(1));
+    focusWindow();
+    read.resolve({ codex: [DEPLOY, `${HOME}/.codex/skills/lint`] });
+    await screen.findByText("lint");
+    expect(reads()).toBe(0);
+    expect(asked(messenger)).toEqual({ codex: first.codex + 1 });
+
+    read = Promise.withResolvers<Folders>();
+    codex = read.promise;
+    vi.setSystemTime(Date.now() + 5_000);
+    focusWindow();
+    await waitFor(() =>
+      expect(asked(messenger)).toEqual({ codex: first.codex + 2 }),
+    );
+  });
+
+  it("reads once more after a round that was under way as the window came back", async () => {
+    let codex: Promise<Folders> = Promise.resolve({ codex: [DEPLOY] });
+    const messenger = computer("laptop", "Laptop", {
+      providers: [on("codex", [])],
+      foldersOf: () => codex,
+    });
+    const { reads } = await openInstalled();
+    await screen.findByText("deploy");
+    const first = asked(messenger);
+
+    // It looked into the folder before "lint" was there.
+    const before = Promise.withResolvers<Folders>();
+    codex = before.promise;
+    await oneRound();
+    await waitFor(() => expect(reads()).toBe(1));
+    codex = Promise.resolve({ codex: [DEPLOY, `${HOME}/.codex/skills/lint`] });
+    focusWindow();
+    before.resolve({ codex: [DEPLOY] });
+
+    expect(await screen.findByText("lint")).toBeTruthy();
+    expect(asked(messenger)).toEqual({ codex: first.codex + 2 });
+  });
+
+  it("reads no more after a round if the person who came back has hidden the window again", async () => {
+    let codex: Promise<Folders> = Promise.resolve({ codex: [DEPLOY] });
+    const messenger = computer("laptop", "Laptop", {
+      providers: [on("codex", [])],
+      foldersOf: () => codex,
+    });
+    const { reads } = await openInstalled();
+    await screen.findByText("deploy");
+    const first = asked(messenger);
+
+    const before = Promise.withResolvers<Folders>();
+    codex = before.promise;
+    await oneRound();
+    await waitFor(() => expect(reads()).toBe(1));
+    focusWindow();
+    showWindow(false);
+    before.resolve({ codex: [DEPLOY, `${HOME}/.codex/skills/lint`] });
+    await screen.findByText("lint");
+    await oneRound();
+    expect(asked(messenger)).toEqual({ codex: first.codex + 1 });
   });
 
   it("rests while the computer can't be reached", async () => {

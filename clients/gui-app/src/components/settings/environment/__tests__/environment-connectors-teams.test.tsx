@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
@@ -281,6 +282,7 @@ class UsageClient implements BotConnectorSettingsClient {
         },
       };
     if (call.op !== "usage.list") return { kind: "not_found" };
+    if (call.part === "github") return emptyConnectorUsage(call.environmentId);
     return {
       kind: "ok",
       answer: {

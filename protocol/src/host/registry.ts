@@ -15,6 +15,7 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -87,6 +88,7 @@ import {
   chatSubscribeV173,
   chatSubscribeV174,
   chatSubscribeV175,
+  chatSubscribeV176,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -104,6 +106,7 @@ import type {
 import {
   environmentChatsSubscribeV10,
   environmentChatsSubscribeV11,
+  environmentChatsSubscribeV12,
   environmentCommunicationGraphSubscribeV10,
   environmentPlainTerminalsSubscribeV10,
 } from "@traycer/protocol/host/environment/arm-streams";
@@ -419,6 +422,7 @@ import {
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentGuiGetPlanV10,
+  agentGuiListAgentSkillsV10,
   agentGuiListCommandsV10,
   agentGuiListCommandsV11,
   agentGuiListCommandsV12,
@@ -824,7 +828,7 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
-  chatContinueHereV11,
+  chatContinueHereV12,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -1129,6 +1133,8 @@ import {
   epicListCloudChatsUpgradeV14ToV15,
   epicListCloudChatsV16,
   epicListCloudChatsUpgradeV15ToV16,
+  epicListCloudChatsV17,
+  epicListCloudChatsUpgradeV16ToV17,
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
@@ -1288,6 +1294,7 @@ import {
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
 import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
+import { epicChatChoicesV10 } from "@traycer/protocol/host/epic/chat-choices";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -9289,9 +9296,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
-        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+        2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -9479,6 +9486,19 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentGuiListCommandsV12,
           upgradeFromPreviousVersion: agentGuiListCommandsUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "agent.gui.listAgentSkills": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: agentGuiListAgentSkillsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11628,9 +11648,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // known. @1.5 adds positive evidence of writing without a known time. @1.6
   // adds optional `ownVisibility` per row and `sharingDefault` beside them; a
   // @1.5 peer's answer upgrades with both absent, a server that does not say.
+  // @1.7 states each row's `publicId`; a @1.6 peer's rows upgrade to `null`.
   "epic.listCloudChats": {
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         3: {
           contract: epicListCloudChatsV13,
@@ -11649,6 +11670,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListCloudChatsV16,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV15ToV16,
           // No `responseGrowthProjectionGated`: zod strips both keys for a 1.5 peer.
+        },
+        7: {
+          contract: epicListCloudChatsV17,
+          upgradeFromPreviousVersion: epicListCloudChatsUpgradeV16ToV17,
+          // No `responseGrowthProjectionGated`: zod strips the key for a 1.6 peer.
         },
       },
       downgradePathsFromLatest: {},
@@ -12147,6 +12173,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicListChatsDuringMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional and off the released floor: what a person wants their chats to
+  // become once their task's migration is over (`epic/chat-choices.ts`). On a
+  // host without it chats are changed when the migration is over.
+  "epic.chatChoices": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChatChoicesV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17386,10 +17428,11 @@ export type HostRpcRegistry = typeof hostRpcRegistry;
 const HOST_STREAM_RPC_REGISTRY_ENVIRONMENT_ARM_DEFINITION = {
   "environment.chats.subscribe": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: environmentChatsSubscribeV10 },
         1: { contract: environmentChatsSubscribeV11 },
+        2: { contract: environmentChatsSubscribeV12 },
       },
     },
   },
@@ -18841,7 +18884,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19165,6 +19208,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.75: the chat before its first snapshot (`openingTranscript` on the open, and the frame that answers it).
         [CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR]: {
           contract: chatSubscribeV175,
+        },
+        [CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR]: {
+          contract: chatSubscribeV176,
         },
       },
     },

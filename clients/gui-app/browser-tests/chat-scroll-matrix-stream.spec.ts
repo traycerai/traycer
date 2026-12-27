@@ -58,11 +58,18 @@ const SCROLL = '[data-testid="chat-messages-scroll"]';
 /** The line the current describe block runs against. */
 let currentLine: "legacy" | "windowed" = "legacy";
 
-async function open(page: Page): Promise<void> {
+function open(page: Page): Promise<void> {
+  return openWithWindowedOptions(page, "");
+}
+
+async function openWithWindowedOptions(
+  page: Page,
+  windowedOptions: string,
+): Promise<void> {
   await page.setViewportSize({ width: 900, height: 700 });
-  await page.goto(
-    `${fixture("chat-scroll-model")}${currentLine === "windowed" ? "?line=windowed" : ""}`,
-  );
+  const query =
+    currentLine === "windowed" ? `?line=windowed${windowedOptions}` : "";
+  await page.goto(fixture("chat-scroll-model") + query);
   await transcriptMounted(page);
   const view = await settle(page, 12);
   expect(view.mode, "mounted following the tail").toBe("following-end");
@@ -362,7 +369,10 @@ for (const line of ["legacy", "windowed"] as const) {
       test(`B2 reaching the old end when the reply grows ${timing}`, async ({
         page,
       }) => {
-        await open(page);
+        // Load the nearby rows in the first snapshot. Filling placeholders
+        // above the reader later shifts scrollTop and the old end together.
+        // Writing the original offset would then scroll backwards.
+        await openWithWindowedOptions(page, "&tailBytes=65536");
         await page.evaluate(() => window.__chatScrollProbe.grow());
         await expectAtRest(page, TAIL, "streaming");
         await detach(page, -640);
@@ -372,9 +382,10 @@ for (const line of ["legacy", "windowed"] as const) {
         const pending = await page
           .locator(SCROLL)
           .evaluateHandle((node, when) => {
+            const origin = node.scrollTop;
             let end = node.scrollHeight - node.clientHeight;
             const between = when === "on both sides of the native scroll";
-            const deltaY = between ? 20000 : end - node.scrollTop;
+            const deltaY = between ? 20000 : end - origin;
             const wheel = () =>
               new WheelEvent("wheel", { bubbles: true, deltaY });
             const queued = wheel();
@@ -389,6 +400,8 @@ for (const line of ["legacy", "windowed"] as const) {
               },
               grew: () => node.scrollHeight > height,
               deliver: () => {
+                if (node.scrollTop !== origin)
+                  throw new Error("The list moved before the wheel landed");
                 if (when === "before input") node.dispatchEvent(wheel());
                 node.scrollTop = end;
                 if (between || when === "before wheel dispatch")

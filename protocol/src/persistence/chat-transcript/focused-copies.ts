@@ -237,6 +237,7 @@ export function neutralToolCallCopy(
     deferredTriggerProposal: undefined,
     webhook: undefined,
     nextSteps: undefined,
+    reading: undefined,
     skillChange: undefined,
     connectorPost: undefined,
     connectorLine: undefined,
@@ -368,6 +369,7 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "send" && message?.externalReply !== undefined
         ? externalReplyCopy(message.externalReply)
         : undefined,
+    reading: payload === "send" ? block.reading : undefined,
     nextSteps:
       payload === "send" && message?.nextSteps !== undefined
         ? [...message.nextSteps]
@@ -890,6 +892,7 @@ function triggerProposalCopy(
     ...triggerRuleCopy(stamp),
     dismissed: stamp.dismissed,
     scopeLabel: stamp.scopeLabel,
+    instruction: stamp.instruction,
     installSnapshot: installSnapshotCopy(stamp.installSnapshot),
     to:
       stamp.to === undefined || stamp.to === "bot"
@@ -1802,6 +1805,36 @@ export function noticeCopy(
     text: "",
     providerNotice: noticeFields,
     browserSession: undefined,
+    externalReply: undefined,
+    answersEvent: undefined,
+  };
+  return copy;
+}
+
+/** Keep the original reference for the viewer’s inventory, without copying prose. */
+export function browserSessionCopy(
+  block: TextBlock,
+  session: NonNullable<TextBlock["browserSession"]>,
+): TextBlock {
+  const reference: Every<typeof session> = {
+    hostId: session.hostId,
+    sessionId: session.sessionId,
+    tabId: session.tabId,
+    profile: session.profile,
+    title: session.title,
+  };
+  const copy: Every<TextBlock> = {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: block.parentBlockId,
+    type: "text",
+    text:
+      session.profile === "primary"
+        ? "Browser · Primary"
+        : "Browser · Isolated",
+    providerNotice: null,
+    browserSession: reference,
     externalReply: undefined,
     answersEvent: undefined,
   };

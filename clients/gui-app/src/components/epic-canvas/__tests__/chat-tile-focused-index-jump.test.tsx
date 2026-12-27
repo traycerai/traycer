@@ -57,7 +57,10 @@ import {
   useSubagentOpenStore,
 } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  readCourierDetailedView,
+  setCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient } from "@tanstack/react-query";
 import {
   CHAT_ARTIFACT,
@@ -372,6 +375,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     jumpTo({ kind: "message", messageId: "message-person" });
     await settleLegendList();
 
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
     expect(await afterNewRows(session)).toBe("in place");
@@ -413,38 +417,186 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(locateRequests).toEqual([]);
   });
 
-  it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {
-    const messages = around(silentTurn());
-    const { session } = await openDense(allLoaded(messages));
-    locate = () => ({
-      found: false,
-      hiddenInFocused: {
-        epoch: FOCUSED_EPOCH,
-        rowId: "assistant:turn-message-silent",
-        blockId: null,
-        lastListedOrdinal: null,
-      },
-    });
-    const before = scrollTop();
+  it("keeps Focused when a message has not arrived", async () => {
+    await openDense(allLoaded(personTurns()));
+    jumpTo({ kind: "message", messageId: "message-not-here" });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+  });
 
+  const hiddenAnswer: ChatLocateRowResponse = {
+    found: false,
+    hiddenInFocused: {
+      epoch: FOCUSED_EPOCH,
+      rowId: "assistant:turn-message-silent",
+      blockId: null,
+      lastListedOrdinal: null,
+    },
+  };
+
+  it.each(["visible", "hidden"])(
+    "keeps the reader's place when a %s message is located after a wheel",
+    async (visibility) => {
+      const hidden = visibility === "hidden";
+      const { focused } = await openDense(
+        allLoaded(around(hidden ? silentTurn() : mixedTurn())),
+      );
+      const answer = heldAnswer();
+      jumpTo({
+        kind: "message",
+        messageId: hidden ? "message-silent" : "message-mixed",
+      });
+      await settleLegendList();
+      expectAskedInFocused();
+
+      const start = scrollTop();
+      await wheelTo(350);
+      const reading = scrollTop();
+      expect(reading).not.toBe(start);
+      answer(
+        hidden
+          ? hiddenAnswer
+          : {
+              found: true,
+              epoch: FOCUSED_EPOCH,
+              ordinal: ordinalIn(focused, "assistant:turn-message-mixed"),
+              rowId: "assistant:turn-message-mixed",
+              blockId: null,
+            },
+      );
+      await settleLegendList();
+
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+      expect(scrollTop()).toBe(reading);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  async function openWithDetailedWaiting() {
+    const messages = around(silentTurn());
+    await openDense({ ...allLoaded(messages), detailedAnswers: false });
+    locate = () => hiddenAnswer;
+    return async () => {
+      const full = streams.at(1);
+      if (full === undefined) throw new Error("expected the Detailed stream");
+      emitPaged(full, detailedChat(messages), 0, []);
+      await settleLegendList();
+    };
+  }
+
+  async function followLink(messageId: string) {
+    jumpTo({ kind: "message", messageId });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+    expect(focusedOnScreen()).toBe(true);
+  }
+
+  const hiddenLink = "message-silent";
+
+  it.each([
+    { name: "one press", links: [hiddenLink] },
+    { name: "two presses", links: [hiddenLink, hiddenLink] },
+    { name: "three presses", links: [hiddenLink, hiddenLink, hiddenLink] },
+    { name: "a different link", links: [hiddenLink, "message-opening"] },
+  ])(
+    "keeps the reader's place after $name and a wheel while Detailed loads",
+    async ({ links }) => {
+      const finishLoading = await openWithDetailedWaiting();
+      for (const messageId of links) await followLink(messageId);
+
+      const start = scrollTop();
+      await wheelTo(350);
+      const reading = scrollTop();
+      expect(reading).not.toBe(start);
+      await finishLoading();
+
+      expect(focusedOnScreen()).toBe(true);
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+      expect(scrollTop()).toBe(reading);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  it.each([
+    { name: "after a link", anotherLink: false },
+    { name: "between links", anotherLink: true },
+  ])(
+    "honours a manual choice of Detailed $name even after a wheel",
+    async ({ anotherLink }) => {
+      const finishLoading = await openWithDetailedWaiting();
+      await followLink(hiddenLink);
+      await showDetailed();
+      if (anotherLink) await followLink(hiddenLink);
+      await wheelTo(350);
+      await finishLoading();
+
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+      expect(focusedOnScreen()).toBe(false);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  it("keeps the linked switch cancellable when another chat changes view", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    await followLink(hiddenLink);
+    act(() => {
+      setCourierDetailedView("another-chat", true);
+    });
+    await wheelTo(350);
+    await finishLoading();
+
+    expect(focusedOnScreen()).toBe(true);
+    expect(readCourierDetailedView("another-chat", "new")).toBe(true);
+  });
+
+  it("keeps Detailed when the reader wheels after the linked switch lands", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    await followLink(hiddenLink);
+    await finishLoading();
+    expectLandedOn("assistant:turn-message-silent");
+
+    const landed = scrollTop();
+    await wheelTo(350);
+    expect(scrollTop()).not.toBe(landed);
+    expect(focusedOnScreen()).toBe(false);
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+  });
+
+  it("lands a newer link after a wheel cancels the first lookup", async () => {
+    await openDense(allLoaded(around(silentTurn())));
+    const answer = heldAnswer();
     jumpTo({ kind: "message", messageId: "message-silent" });
     await settleLegendList();
-
     expectAskedInFocused();
-    expect(session.rangeRequests).toEqual([]);
-    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
-    expect(scrollTop()).toBe(before);
-    expect(highlighted()).toBe(0);
-    expect(await afterNewRows(session)).toBe("the end");
+    await wheelTo(350);
+    jumpTo({ kind: "message", messageId: "message-opening" });
+    answer(hiddenAnswer);
+    await settleLegendList();
 
-    await showDetailed();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+    expect(scrollTop()).toBe(0);
+    expect(highlighted()).toBe(1);
+  });
+
+  it("opens Detailed to land on a hidden message after the list moves with new replies", async () => {
+    const { session } = await openDense(allLoaded(around(silentTurn())));
+    const answer = heldAnswer();
+    jumpTo({ kind: "message", messageId: "message-silent" });
+    await settleLegendList();
+    expectAskedInFocused();
+
+    expect(await afterNewRows(session)).toBe("the end");
+    answer(hiddenAnswer);
+    await settleLegendList();
+
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expectLandedOn("assistant:turn-message-silent");
     expect(highlighted()).toBe(1);
   });
 
-  it("lands a message jump nowhere when the record's last row is hidden, though an earlier row is listed", async () => {
+  it("opens Detailed for a hidden last row even when an earlier slice is visible", async () => {
     const messages = around(steeredTurn());
-    const { focused, session } = await openDense(allLoaded(messages));
+    const { focused } = await openDense(allLoaded(messages));
     locate = () => ({
       found: false,
       hiddenInFocused: {
@@ -457,18 +609,12 @@ describe("a jump in the Focused view over the Focused index", () => {
         ),
       },
     });
-    const before = scrollTop();
 
     jumpTo({ kind: "message", messageId: "message-steered" });
     await settleLegendList();
 
     expectAskedInFocused();
-    expect(session.rangeRequests).toEqual([]);
-    expect(scrollTop()).toBe(before);
-    expect(highlighted()).toBe(0);
-    expect(await afterNewRows(session)).toBe("the end");
-
-    await showDetailed();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expectLandedOn("assistant:turn-message-steered:part:1");
     expect(highlighted()).toBe(1);
   });

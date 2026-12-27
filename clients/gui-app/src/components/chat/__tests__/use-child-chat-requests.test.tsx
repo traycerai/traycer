@@ -125,6 +125,34 @@ describe("useChildChatRequests", () => {
     expect(result.current.requests).toEqual([]);
   });
 
+  it("lists a child whose chat is open here before its notice arrives, once it holds something to answer", () => {
+    const child = holdSession("child", "host-b", [
+      inputRequest("a-question", questionInput("Which?", []), {}),
+    ]);
+    holdSession("stranger-agent", "host-a", [permissionRequest("theirs", {})]);
+    const { result } = renderHook(() => useChildChatRequests(), {
+      wrapper: Wrapper,
+    });
+    const asking = () => result.current.asking.map((chat) => chat.id);
+    setApprovals(
+      child,
+      [waitingCommand("judged", { reviewing: "checking" })],
+      [],
+    );
+    expect(asking()).toEqual([]);
+
+    setApprovals(child, [waitingCommand("command", {})], []);
+    expect(asking()).toEqual(["child"]);
+    expect(result.current.approvals.map(({ card }) => card.approvalId)).toEqual(
+      ["command"],
+    );
+
+    setApprovals(child, [], []);
+    expect(asking()).toEqual([]);
+    setRequests(child, [permissionRequest("open-one", {})]);
+    expect(asking()).toEqual(["child"]);
+  });
+
   it("reads the approvals a child's turn waits on, but not a plan or a call still with the judge", () => {
     seedRows([approvalRow("child"), approvalRow("stranger-agent")]);
     const session = holdSession("child", "host-b", []);

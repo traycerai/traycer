@@ -44,8 +44,10 @@ import {
   useNamedHostScope,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
-import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
+import {
+  useBindingAnswer,
+  useInventoryAnswer,
+} from "@/components/settings/panels/use-overview-inventory";
 import { useMoveVerdict } from "@/hooks/environment/use-one-plan-move";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -512,10 +514,11 @@ function useKnownTeamLaterBinding(input: {
     userId.length > 0;
   const placement = useEnvironmentHostReadQuery(client, target.hostId, active);
   const query = placement.kind === "binding" ? placement.query : null;
-  const answer = useInventoryAnswer(
-    hostEnvironmentBindingQueryKey(target.hostId, userId ?? ""),
+  const answer = useBindingAnswer(
     active ? query : null,
     active ? spec.subject : null,
+    target.hostId,
+    userId,
   );
   const verdict = resolveLaterTeamBindingVerdict({
     spec,
@@ -682,14 +685,15 @@ function ConfirmPlacement({
   readonly generation: number | null;
   readonly committed: boolean;
 }): ReactNode {
-  const { move, userId } = pending;
+  const { move } = pending;
   const client = useHostClientForHostId(move.hostId);
   const placement = useEnvironmentHostReadQuery(client, move.hostId, true);
   const query = placement.kind === "binding" ? placement.query : null;
-  const answer = useInventoryAnswer(
-    hostEnvironmentBindingQueryKey(move.hostId, userId),
+  const answer = useBindingAnswer(
     query,
     JSON.stringify([move.acceptanceId, generation]),
+    move.hostId,
+    pending.userId,
   );
   const verdict: PendingPlacementVerdict =
     answer !== null && answer.isCurrent()

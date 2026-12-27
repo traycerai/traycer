@@ -1,4 +1,5 @@
 import {
+  use,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,6 +24,15 @@ import {
   type TaskChatRow,
   type TaskThreadSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  PanelListFailure,
+  PanelLoadingRows,
+} from "@/components/task-bots/task-panel/task-panel-parts";
+import {
+  BotListStatusContext,
+  useBotListPresentation,
+} from "@/components/task-bots/task-panel/task-rail-context";
+import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
 import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
   useOpenTaskBotSummaries,
@@ -99,13 +109,17 @@ export function BotsDepthView(props: {
   readonly viewTabId: string;
 }): ReactNode {
   const chats = useOpenTaskChatRows();
+  // The drawing uses this task's chat records only, without the teammate list.
+  const status = useBotListStatus({ teammates: "complete" });
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotsDepthBody
-        epicId={props.epicId}
-        viewTabId={props.viewTabId}
-        chats={chats}
-      />
+      <BotListStatusContext value={status}>
+        <BotsDepthBody
+          epicId={props.epicId}
+          viewTabId={props.viewTabId}
+          chats={chats}
+        />
+      </BotListStatusContext>
     </TaskChatIndicatorScope>
   );
 }
@@ -121,15 +135,29 @@ function BotsDepthBody(props: {
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, chats);
   const summaries = useOpenTaskBotSummaries(epicId);
+  const status = use(BotListStatusContext);
+  const { count, pending } = useBotListPresentation({
+    epicId,
+    tabId: props.viewTabId,
+    first: summaries.at(0)?.chat.id,
+    rowCount: summaries.length,
+  });
   const order = useTaskBotOrder(epicId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
   const [listFolded, setListFolded] = useState(false);
 
   const { rows, height } = useMemo(
-    () => depthRows(ownBotsInOrder(summaries, (bot) => bot.chat.id, order)),
-    [summaries, order],
+    () =>
+      depthRows(
+        pending ? [] : ownBotsInOrder(summaries, (bot) => bot.chat.id, order),
+      ),
+    [pending, summaries, order],
   );
+  // The panel can show the first bot during Send. This view draws only
+  // recorded rows, so after the first-chat hold it still needs the list status.
+  const awaitingRows = count === null && rows.length === 0;
+  const emptyStatus = pending ? "pending" : status;
   const workers = useMemo(
     () =>
       workersByRow({
@@ -230,7 +258,7 @@ function BotsDepthBody(props: {
             className="absolute top-0 left-0 origin-top-left border border-border bg-background"
             style={{
               width: FRONT_WIDTH,
-              height,
+              height: awaitingRows ? undefined : height,
               transform: frontFaceMatrix(box.lift),
             }}
           >
@@ -239,10 +267,18 @@ function BotsDepthBody(props: {
               style={{ height: HEADING_HEIGHT }}
             >
               <span>Bots</span>
-              <span className="tracking-normal tabular-nums">
-                {String(summaries.length)}
-              </span>
+              {count === null ? null : (
+                <span className="tracking-normal tabular-nums">
+                  {String(count)}
+                </span>
+              )}
             </div>
+            {awaitingRows && emptyStatus === "pending" ? (
+              <PanelLoadingRows />
+            ) : null}
+            {awaitingRows && emptyStatus === "failed" ? (
+              <PanelListFailure list="bots" />
+            ) : null}
             {rows.map((row) => (
               <FrontRow
                 key={row.id}

@@ -29,7 +29,7 @@ describe("Connect on one service while another one's change is reread", () => {
       target: "a GitHub install",
       provider: "github",
       row: "GitHub",
-      button: "Add account",
+      button: "Use another account",
     },
   ])("$target", ({ provider, row, button }) => {
     it.each([

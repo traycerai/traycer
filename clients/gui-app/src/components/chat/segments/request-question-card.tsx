@@ -1,3 +1,4 @@
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { use, useEffect, useState, type ReactNode } from "react";
 import { useQuestionDigits } from "./use-question-digits";
 import { ADVANCE_DELAY_MS } from "./pending-interview/use-interview-card";
@@ -144,6 +145,11 @@ export function RequestQuestionCard(props: {
   );
 }
 
+function useQuestionAddress() {
+  const scope = useChatAttachmentScope();
+  return scope && { epicId: scope.epicId, chatId: scope.chatId };
+}
+
 function OpenQuestionCard(props: {
   readonly requestId: string;
   readonly input: ChatRequestInput;
@@ -152,6 +158,7 @@ function OpenQuestionCard(props: {
 }): ReactNode {
   const { requestId, input, session } = props;
   const { live, draft } = session;
+  const address = useQuestionAddress();
   const mayAnswer =
     live !== null &&
     session.supported &&
@@ -191,6 +198,7 @@ function OpenQuestionCard(props: {
     updateRequestDraft(requestId, (current) => ({
       ...current,
       page,
+      address,
       highlight: optionId,
       fields: { ...current.fields, [field.fieldId]: picked },
     }));
@@ -235,6 +243,7 @@ function OpenQuestionCard(props: {
       onChange={(fieldId, next) => {
         updateRequestDraft(requestId, (current) => ({
           ...current,
+          address,
           fields: { ...current.fields, [fieldId]: next },
         }));
       }}

@@ -1234,7 +1234,7 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       expect(handle.store.getState()).toMatchObject({
         snapshotFetchError: {
           code: "UNAUTHORIZED",
-          message: "The host rejected the sign-in",
+          message: "This computer couldn't verify your sign-in. Try again.",
         },
         accessLost: false,
         isDirty: true,

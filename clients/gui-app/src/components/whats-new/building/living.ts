@@ -228,15 +228,21 @@ function environmentRoom(
   });
 }
 
-/** While Pixel's sandbox sleeps, in seconds after the floor's light came on. */
-const NAP = [2.9, 4.3] as const;
+/**
+ * When Pixel's sandbox falls asleep, in seconds after the floor's light came
+ * on. The person's message wakes it.
+ */
+export const SANDBOX_SLEEPS = 2.9;
 /** When the laptop is shut, as it is in the page's picture over it. */
 export const LAPTOP_SHUTS = 1;
-/** Pixel's sandbox wakes as it gets there from the laptop. */
-const SANDBOX_WAKES = LAPTOP_SHUTS + 0.2;
-export const isNapping = (t: number): boolean => t > NAP[0] && t < NAP[1];
+/** Pixel's sandbox starts as it gets there from the laptop. */
+const SANDBOX_STARTS = LAPTOP_SHUTS + 0.2;
 
-function roofLights(g: Surface, t: number, lit: boolean): void {
+function roofLights(
+  g: Surface,
+  t: number,
+  { lit, asleep }: { readonly lit: boolean; readonly asleep: boolean },
+): void {
   for (let i = 0; i <= 22; i++) {
     const x = 7 + i * 12.1;
     const y = 30 + Math.sin((Math.PI * i) / 22) * 9;
@@ -259,7 +265,7 @@ function roofLights(g: Surface, t: number, lit: boolean): void {
   SANDBOXES.forEach((x, i) => {
     fill(g, [x - 22, 46, 44, 40], "#8b9aa3");
     fill(g, [x - 22, 46, 44, 1], "#cfdbe0");
-    const on = lit && (i > 0 || (t >= SANDBOX_WAKES && !isNapping(t)));
+    const on = lit && (i > 0 || (t >= SANDBOX_STARTS && !asleep));
     fill(g, [x - 20, 48, 40, 36], on ? "#0f2a31" : "#081216");
     if (!on) return;
     for (let k = 0; k < 7; k++) {
@@ -363,6 +369,8 @@ export function drawBehind(
     readonly opening: WhatsNewOpening;
     /** Off, it shows what version 1 had. */
     readonly lit: boolean;
+    /** Whether Pixel's sandbox is asleep. */
+    readonly asleep: boolean;
   },
   t: number,
 ): void {
@@ -374,7 +382,7 @@ export function drawBehind(
   if (floor === FLOOR.calls) telephone(g, t);
   if (floor === FLOOR.connectors) switchboard(g, t, room.caller);
   if (floor === FLOOR.environments) environmentRoom(g, room.furniture, t);
-  if (floor === FLOOR.sandboxes) roofLights(g, t, room.lit);
+  if (floor === FLOOR.sandboxes) roofLights(g, t, room);
 }
 
 function conveyor(g: Surface, t: number): void {

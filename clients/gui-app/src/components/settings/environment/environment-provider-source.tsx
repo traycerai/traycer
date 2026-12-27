@@ -1513,9 +1513,8 @@ function ProviderSignInDialogs(props: {
 }
 
 /**
- * Cloud environment provider tabs: drops `mcp`, `plugins`, and `skills`
- * (those live on the environment's Connectors/Skills pages or on individual
- * hosts) and keeps `account`, `usage`, `general`, `env`, `permissions`, and
+ * Cloud environment provider tabs: drops `mcp` and `plugins` (those live on the
+ * environment's Connectors page or on individual hosts) and keeps `account`, `usage`, `general`, `env`, `permissions`, and
  * `modelProviders` in product order with zero host RPC dependency.
  */
 function environmentTabs(input: {

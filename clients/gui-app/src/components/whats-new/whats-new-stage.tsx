@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useEffect, useEffectEvent, useRef, type ReactNode } from "react";
 import {
   createBuilding,
@@ -48,6 +49,7 @@ export function WhatsNewStage(props: {
           <button
             type="button"
             tabIndex={-1}
+            ref={keepNoticesAbove}
             className="whats-new-telephone"
             aria-label="Play the call"
             onClick={onPhone}

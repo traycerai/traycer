@@ -18,16 +18,19 @@ import {
   NativeSettings,
 } from "capacitor-native-settings";
 import {
+  APP_FONT_WAIT_LIMIT_MS,
   DESKTOP_RETENTION_PROFILE,
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  setArtifactSharingDogfoodEnvironment,
   setCanvasPageOpener,
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
   setRetentionProfile,
+  waitForAppFonts,
 } from "@traycer-clients/gui-app";
 import {
   type RemoteHostFetcher,
@@ -263,6 +266,7 @@ function bootstrap(): void {
   // inherit phone-only affordances like "Scan from desktop", which on the
   // desktop side of that loop is a nonsense offer.
   setMobileApp(Capacitor.isNativePlatform());
+  setArtifactSharingDogfoodEnvironment(config.environment);
   // MEMORY, not product: the installed app runs under iOS's 2 GB WebContent
   // ceiling, so it keeps fewer hidden tabs mounted and fewer epic / chat /
   // terminal sessions warm than the desktop does. Gated on the same native
@@ -525,6 +529,8 @@ async function mount(input: {
           memory: devHostRegistryMemory,
         });
   await stylesheet;
+  // After the stylesheet: it is what declares the font's faces.
+  await waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS);
   const container = document.getElementById("root");
   if (container === null) {
     throw new Error("#root element not found in index.html");

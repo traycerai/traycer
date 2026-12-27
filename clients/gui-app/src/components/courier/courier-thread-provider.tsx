@@ -1,3 +1,5 @@
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { shallow } from "zustand/shallow";
 import {
   createContext,
@@ -39,7 +41,7 @@ import {
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useCourierGroupChat,
@@ -58,8 +60,10 @@ export interface CourierUnreadLine {
   /** Held by useCourierUnseenOnShow even when all unread rows unload. */
   readonly showing: CourierVisit;
   readonly rowKey: string;
-  readonly count: number;
+  readonly count: number | null;
   readonly more: boolean;
+  /** Unloaded rows to check on a press, oldest first. */
+  readonly probeRows?: readonly UnreadProbeRow[];
   readonly pending: boolean;
   readonly hasDayHeading: boolean;
   readonly target: UnreadAnswer | null;
@@ -87,6 +91,16 @@ const UnreadAnswerContext = createContext<UnreadResult>(null);
 function useExactAnswer() {
   const result = use(UnreadAnswerContext);
   return typeof result === "string" ? null : result;
+}
+
+function unreadResultForIndex(
+  lookup: UnreadSource | "pending" | null | undefined,
+  answer: UnreadResult,
+): UnreadResult {
+  if (!lookup || lookup === "pending") return lookup ?? null;
+  if (answer !== null && answer !== "unknown") return answer;
+  // A hole in the index can hide the entire start of the unread interval.
+  return lookup.transcript?.skeletonComplete === false ? "pending" : "unknown";
 }
 
 export function ChatUnreadScope(props: {
@@ -117,7 +131,7 @@ export function ChatUnreadScope(props: {
   const answer = reported?.interval === unseen ? reported.result : "pending";
   const viewer = useThreadReadStore((state) => state.viewerId);
   const lookup = unseen && unseen.after < unseen.upTo ? source : null;
-  const result = lookup && lookup !== "pending" ? answer : (lookup ?? null);
+  const result = unreadResultForIndex(lookup, answer);
   return (
     <Showing value={opening}>
       <UnreadAnswerContext value={result}>
@@ -168,14 +182,23 @@ function ThreadMarks(props: ThreadProps) {
   const unseen = opening?.interval ?? null;
   // The day of the fixed greeting drawn above the conversation, if one is.
   const greetedAt = use(DrawnGreetingAtContext);
-  const shownGroup = useCourierGroupChat(chatId);
-  const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  const shownGroup = useCourierGroupChat(chatId, enabled);
+  const viewerUserId = useStoreWhen(
+    enabled,
+    {
+      subscribe: useAuthStore.subscribe,
+      getState: useAuthStore.getState,
+      getInitialState: useAuthStore.getInitialState,
+    },
+    (s) => (enabled ? (s.profile?.userId ?? null) : null),
+  );
   const authors = use(CourierRowAuthorsContext);
   const teamChat = use(CourierTeamChatContext);
   // Read where a task is open; a conversation drawn outside one names no owner.
-  const ownerUserId = useMaybeEpicStore(
+  const ownerUserId = useMaybeEpicStoreWhen(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
     null,
+    enabled,
   );
   const builtMarks = useMemo(
     () =>
@@ -224,15 +247,18 @@ function ThreadMarks(props: ThreadProps) {
     [marks],
   );
   useReportUnreadLine(
+    {
+      rows,
+      onUnreadLineChange: enabled ? props.onUnreadLineChange : undefined,
+    },
     opening?.visit ?? null,
     marks,
-    enabled ? props.onUnreadLineChange : undefined,
     marks.unreadFrom !== null && marks.dayBefore.has(marks.unreadFrom),
   );
-  const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
-    if (enabled && marks.group) markGroup(chatId);
-  }, [enabled, chatId, markGroup, marks.group]);
+    if (enabled && marks.group)
+      useCourierGroupChatStore.getState().markGroup(chatId);
+  }, [enabled, chatId, marks.group]);
   return (
     <CourierThreadContext value={enabled ? marks : null}>
       <CourierChatIdContext value={enabled ? chatId : null}>
@@ -242,13 +268,53 @@ function ThreadMarks(props: ThreadProps) {
   );
 }
 
+export interface UnreadProbeRow {
+  readonly key: string;
+  readonly ordinal: number;
+}
+
+// A turn can start before the receipt and send a reply after it. Include
+// that boundary turn and let the ordinary bubble marks identify the send.
+// With overlapping turns, an earlier turn can still contain an unread reply.
+function missingReplyRows(
+  rows: readonly TranscriptListRow[],
+  line: string,
+  after: number,
+): readonly UnreadProbeRow[] {
+  const candidates: UnreadProbeRow[] = [];
+  let boundary: number | null = null;
+  const index = rows.findIndex((row) => row.key === line);
+  for (let i = index - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === "fold") break;
+    const entry = row.kind === "hydrated" ? row.model : row.entry;
+    if (
+      entry?.role !== "assistant" ||
+      row.key.startsWith(chatTranscriptEventRowId(""))
+    )
+      continue;
+    if (boundary !== null && entry.createdAt < boundary) break;
+    if (entry.createdAt <= after) boundary = entry.createdAt;
+    if (
+      row.kind === "placeholder" &&
+      row.provenance === "index" &&
+      !row.unavailable
+    )
+      candidates.push({ key: row.key, ordinal: row.ordinal });
+  }
+  return candidates.reverse();
+}
+
 function useReportUnreadLine(
+  {
+    rows,
+    onUnreadLineChange,
+  }: Pick<ThreadProps, "rows" | "onUnreadLineChange">,
   showing: CourierVisit | null,
   marks: Pick<
     CourierThreadMarks,
     "unreadFrom" | "unreadReply" | "unreadCount" | "unreadMore"
   > | null,
-  onUnreadLineChange: ThreadProps["onUnreadLineChange"],
   hasDayHeading: boolean,
 ) {
   const result = use(UnreadAnswerContext);
@@ -256,6 +322,24 @@ function useReportUnreadLine(
   const unreadFrom = marks?.unreadFrom ?? null;
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
+  const candidates = useMemo(
+    () =>
+      result === "unknown" && unreadMore && showing && unreadFrom !== null
+        ? missingReplyRows(rows, unreadFrom, showing.after)
+        : undefined,
+    [result, unreadMore, showing, unreadFrom, rows],
+  );
+  const probeRows = useStableValue(
+    candidates,
+    (held, next) =>
+      held !== undefined &&
+      next !== undefined &&
+      held.length === next.length &&
+      held.every(
+        (row, index) =>
+          row.key === next[index].key && row.ordinal === next[index].ordinal,
+      ),
+  );
   const loadedReply = useStableValue(marks?.unreadReply ?? null, shallow);
   useLayoutEffect(() => {
     if (showing && unreadFrom === null && result === "pending") {
@@ -272,8 +356,9 @@ function useReportUnreadLine(
             pending: result === "pending",
             showing,
             rowKey: unreadFrom,
-            count: unreadCount,
+            count: probeRows?.length ? null : unreadCount,
             more: unreadMore,
+            probeRows,
           },
     );
   }, [
@@ -282,6 +367,7 @@ function useReportUnreadLine(
     unreadFrom,
     unreadCount,
     unreadMore,
+    probeRows,
     hasDayHeading,
     target,
     loadedReply,
@@ -298,7 +384,7 @@ export function DetailedUnreadReport(props: {
   readonly project: () => readonly ChatMessage[];
   readonly onUnreadLineChange: (report: CourierUnreadReport) => void;
 }) {
-  const { rows, project, onUnreadLineChange, closedOver } = props;
+  const { rows, project, closedOver } = props;
   const opening = use(Showing);
   const unseen = opening?.interval ?? null;
   const answer = useExactAnswer();
@@ -309,7 +395,7 @@ export function DetailedUnreadReport(props: {
     const byId = new Map(project().map((message) => [message.id, message]));
     const projected: TranscriptListRow[] = [];
     for (const row of rows) {
-      if (row.kind !== "hydrated") {
+      if (row.kind !== "hydrated" || row.activity !== undefined) {
         projected.push(row);
         continue;
       }
@@ -329,6 +415,6 @@ export function DetailedUnreadReport(props: {
       authors: null,
     });
   }, [rows, project, unseen, answer, closedOver]);
-  useReportUnreadLine(opening?.visit ?? null, marks, onUnreadLineChange, false);
+  useReportUnreadLine(props, opening?.visit ?? null, marks, false);
   return null;
 }

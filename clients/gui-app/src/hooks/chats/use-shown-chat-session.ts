@@ -124,11 +124,32 @@ function useHoldsShown(
     comesElsewhere;
   const towardsHost = returnsFromPool(shown, next);
   const late = useElapsed(may && !towardsHost, NEXT_SESSION_WAIT_MS);
-  const comes = towardsHost ? input.hostArrives || state.autoSettles : !late;
+  const awaitingCopy = useAwaitingCopy(input, shown);
+  const comes = towardsHost
+    ? input.hostArrives || state.autoSettles
+    : awaitingCopy || !late;
   // A missing directory row prevents a new acquisition. The shown session
   // already has a lease of its own and can continue to show the same chat.
   if (holdsOwner(input, stands)) return true;
   return may && (input.composing || (!state.ready && comes));
+}
+
+function useAwaitingCopy(
+  input: ShownChatSessionInput,
+  shown: AcquiredChatSessionBinding | null,
+) {
+  // The loaded owner's editor may still be in use while the copy is
+  // loading. This lease keeps the transcript mounted, not a send grant.
+  const writer = useSessionFact(
+    shown?.handle ?? null,
+    (handle) => handle.store.getState().subscriberMayAct === true,
+  );
+  return (
+    writer &&
+    !input.onSandbox &&
+    input.next.servingHostId === POOL_HOST_ID &&
+    shown?.servingHostId === input.chat.hostId
+  );
 }
 
 function holdsOwner(input: ShownChatSessionInput, stands: boolean) {

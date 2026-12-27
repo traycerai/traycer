@@ -2830,3 +2830,50 @@ test("an abandoned width transition cannot move a later unlocked reflow", async 
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);
 });
+
+test("a deferred measurement above an already followed end adds no second step", async ({
+  page,
+}) => {
+  await openAt(page, "?height=600&draw=500");
+  const list = page.locator(SCROLLER);
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.locator('[data-row="row-59"]')).toBeInViewport();
+  await nextFrames(page, 3);
+  const result = await list.evaluate(async (node) => {
+    const measure = window.__measureRowNow;
+    const prepend = window.__structuralPrepend;
+    const last = node.querySelector('[data-row="row-59"]');
+    if (!measure || !prepend || !last) throw new Error("no fixture");
+    prepend();
+    await new Promise(requestAnimationFrame);
+    const before = node.scrollTop;
+    const top = last.getBoundingClientRect().top;
+    // The chat follows the growing content before the locked pass runs.
+    let followed = 0;
+    const watcher = new MutationObserver(() => {
+      if (node.scrollHeight - node.clientHeight <= before) return;
+      node.scrollTop = node.scrollHeight;
+      followed = node.scrollTop - before;
+      watcher.disconnect();
+    });
+    watcher.observe(node, {
+      attributes: true,
+      attributeFilter: ["style"],
+      subtree: true,
+    });
+    measure(52, 112);
+    const pending = window.__listView?.()?.framePending;
+    await new Promise(requestAnimationFrame);
+    const step = last.getBoundingClientRect().top - top;
+    await new Promise(requestAnimationFrame);
+    return {
+      pending,
+      followed,
+      step,
+      settled: last.getBoundingClientRect().top - top,
+    };
+  });
+  expect(result).toEqual({ pending: true, followed: 12, step: 0, settled: 0 });
+});

@@ -83,7 +83,7 @@ export function useChatTileComposition(): ChatTileComposition {
   return above ?? own;
 }
 
-const composingChatTiles = createChatTileFlag();
+export const composingChatTiles = createChatTileFlag();
 
 /**
  * Whether the live chat tile `instanceId` has a word being composed in its

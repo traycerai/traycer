@@ -100,37 +100,27 @@ export function usePersonalRowNotes(
 const EMPTY_NOTES: ReadonlyMap<string, PersonalRowNote> = new Map();
 
 /**
- * What a Personal MCP server or skill says where its settings cannot be
- * changed on the host: the host forwards only Remove and an MCP server's tool
- * switches for an entry that is one of the person's settings, and refuses the
- * rest with this same sentence.
+ * What a Personal MCP server says where its settings cannot be changed on the
+ * host: the host forwards only Remove and its tool switches for an entry that is
+ * one of the person's settings, and refuses the rest with this same sentence.
  */
 export const PERSONAL_ENTRY_LOCKED_TEXT = "Change this in Settings ▸ Personal.";
 
 /**
- * A draft held while editing was taken away for another reason than the
- * skill becoming one of the person's settings (the role changed, the skill
- * left the scope that could edit it): it can be discarded, not saved.
- */
-export const SKILL_EDIT_REVOKED_TEXT =
-  "This skill can't be edited here anymore. Your draft can be discarded, not saved.";
-
-/**
- * What Remove on a Personal MCP server or skill asks: the host forwards it as
- * the item's delete, so it leaves every provider on every host.
+ * What Remove on a Personal MCP server asks: the host forwards it as the item's
+ * delete, so it leaves every provider on every host.
  */
 export function personalRemoveText(name: string): string {
   return `Remove “${name}” from every provider on every host?`;
 }
 
 /**
- * Whether the global MCP server or skill `name` is one of the person's
- * settings on the window's host: the host applied one of their items as it
+ * Whether the global MCP server `name` is one of the person's settings on the
+ * window's host: the host applied one of their items as it
  * (`environment.status` `appliedAs`). `false` outside a Personal page, for a
  * project's entries, and for a `null` name.
  */
 export function usePersonalEntryApplied(
-  entryKind: "mcp" | "skills",
   name: string | null,
   scope: ProviderNativeScope,
 ): boolean {
@@ -141,7 +131,7 @@ export function usePersonalEntryApplied(
   return state.status.items.some(
     (item) =>
       item.appliedAs !== null &&
-      item.appliedAs.entryKind === entryKind &&
+      item.appliedAs.entryKind === "mcp" &&
       item.appliedAs.name === name,
   );
 }

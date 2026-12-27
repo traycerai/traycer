@@ -970,17 +970,17 @@ environment or default value remove that override, except variables: a host
 variable saved equal to the environment's value stays the host's own. **Use default** previews
 the host's current value and the environment value before confirming.
 The rail reads **off** when the provider is off on the selected computer, and
-that computer's own sections (CLI & Args, Permissions, Plugins, Skills, Model
+that computer's own sections (CLI & Args, Permissions, Plugins, Model
 Providers) are dimmed and inert until it is turned on. Otherwise a subtitle
 reads **key** when a live key is set, and with no profiles or linked plan
 **local sign-in** or **not signed in** from the computers' answers.
 Admins and editors change the selected computer's own sections (including
-Skills, Plugins, Permissions, Model Providers and CLI & Args); the computer
-refuses a person once it no longer serves that team. Antigravity's Plugins and
-Skills tabs carry the selected computer's account picker so they list and act
-on the chosen account.
+Plugins, Permissions, Model Providers and CLI & Args); the computer refuses a
+person once it no longer serves that team. Antigravity's Plugins tab carries
+the selected computer's account picker so it lists and acts on the chosen
+account.
 Viewers can navigate every section, inspect profiles (including disabled ones),
-open the version menu and skill details, search and filter lists
+open the version menu, search and filter lists
 without changing anything. Write controls stay disabled or hidden, and
 off-provider hints omit "Turn it on" when the person cannot enable the
 provider. The Account tab shows key status without an editable field for team
@@ -1075,7 +1075,7 @@ Account; the rest is the app itself.
   is scoped to the active environment (its cloud Skill Store), and
   `SkillsSidebarCount` counts waiting approvals for that one only. A Local computer is in no environment and shows Personal's, whatever
   Traycer version it runs, and the line under the title names it as using them;
-  its own folder skills are in Providers, under each provider's Skills tab.
+  its own folder skills are in the page's Installed tab.
   Browser agent access
   is the Browser tab of Permissions (a region below the policy on a team, whose
   page has no tabs). `agent-definitions`, `browser-agent-access` and
@@ -1414,13 +1414,24 @@ switch. The list and switch labels show tool names as words, keeping the
 original names when labels would coincide. Reads and writes use the original
 names. Reading never changes a toggle. Each provider keeps its existing cache
 and discovery polling.
+With a connected GitHub App account, editors see **Add a bot** even while the
+bot count loads. Pick a bot to add a GitHub trigger, choosing an account when
+several are connected, or **New bot** to write its first message over Settings.
+Only a single connected account is named in that message. When only a
+hand-added server connects GitHub, **New bot** stays in the row's ⋯.
+
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
-**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
-GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
-without a browser. A person has one GitHub user per environment: GitHub's own ⋯
-switches or unlinks theirs, after a question that says what goes with it
-(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+**Disconnect** in its own ⋯. **Use another account** in GitHub's own ⋯
+opens **Choose a GitHub account** (`github-account-list-dialog.tsx`). With no
+known user, GitHub handles the first sign-in. From the list a person can
+connect an account directly, **Switch user** or **Install on another account**.
+If sign-in ended or the account needs sign-in after unlinking, the chooser
+shows **Switch user** beside **Sign in**. The row's **Sign in** still goes to
+GitHub directly. **Switch user** also works while the list loads or beside
+**Try again** if the read fails. Switching users and unlinking keep their
+questions about what goes with the current user (`github-questions.tsx`).
+What GitHub is busy with is kept beside the page
 (`stores/settings/github-accounts-store.ts`), so it goes on when the page
 closes; the view in front asks its questions. Every line's words and buttons
 come from the protocol's `github-account-view.ts`, which the dashboard shares.
@@ -1465,8 +1476,8 @@ sign-in only, so its folder is the one it reads without Traycer. A read that
 fails is said on a line of its own under the search and over the table
 (`installed-read-failed.tsx`), which stays while its **Retry** reads again. While
 the tab is open and its window can be seen, it all is read again every
-minute, and at once when the window comes back (`use-read-again.ts`); only
-the rows that changed show it.
+minute, and at once when the person comes back to the window
+(`use-read-again.ts`); only the rows that changed show it.
 
 Shared is one table of every skill, Traycer's included, one row each
 (`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens
@@ -1578,18 +1589,16 @@ under "On <host> only · not shared", what the provider holds on the viewing
 host by itself, at global scope and in each project and worktree this client
 opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
 <name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A provider's Skills tab shows the
-selected computer's own skills (editable by owners, admins and editors;
-read-only for viewers), while shared environment skills live on the
-configuration's Skills page. The page's words live in `mcp-skills-copy.ts`.
+on a Local row; only a failed send toasts. A provider has no Skills tab, though
+a computer advertises one for released apps: the environment's skills and those
+in a computer's folders are on the Skills page. The page's words live in
+`mcp-skills-copy.ts`.
 
 On a Local row's host tabs, a Personal entry the host passes on only Remove and an MCP server's tool
 switches. The MCP server switch is held off with "Change this in Settings ▸ Personal."
-(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`); a skill applied from
-Personal's old settings has no Edit or Update and no note. Remove there is the
+(`usePersonalEntryApplied`, `PERSONAL_ENTRY_LOCKED_TEXT`). Remove there is the
 item's delete, so its confirmation asks "Remove “<name>” from every provider on
-every host?" (`personalRemoveText`); a local entry's keeps its own config or disk
-text.
+every host?" (`personalRemoveText`); a local entry's keeps its own config text.
 
 Service-backed Variables and shells, on Personal and on a team
 (`EnvOverrideEditor`), show the name, Set or Unset, the value, and Remove.
@@ -1887,12 +1896,10 @@ ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
 that defaults to all of them - so it does not vary by host, which is the rule
 the groups encode. Under the sidebar's picker it would have put two competing
 host scopes on one screen, with the outer one unable to describe the number
-the inner one produced. It still reads through a host CLIENT, as every RPC
-does; that is a transport fact, not a scope one. The client is the peer that
-serves the app: the app-wide computer while one serves, Traycer cloud while the
-cloud does (`host.usage.summary` is `addressed-peer`), so the page shows the
-account's usage with no computer. "No host connected" is drawn only when
-nothing serves the app at all.
+the inner one produced. For a signed-in member using a team computer or team
+sandbox, Settings asks Traycer cloud for account usage under the member's
+own sign-in. A personal computer can serve the account directly. Local-only
+usage stays on the computer. The sidebar picker has no effect on those reads.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -1935,14 +1942,6 @@ press.
 The host Overview has no Differs section. Its setting rows end with **Manage
 for <host>**, which opens that host's editor. The CLI row is **CLI paths and
 overrides**.
-
-**Removing a folder skill from Hosts.** In Providers → Skills the selected
-host lists its local folders alongside environment skills. A confirmation
-belongs to one settled read of that host, provider and account. A refresh
-requires a new confirmation. The host supplies an opaque folder identity
-on `providers.list@10.22` and checks it on `providers.nativeMutate@1.7`.
-An older host can list skills but needs an update for removal from this
-page. The client never retries a refused removal without the identity.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -3451,7 +3450,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `PROVIDER_INVALIDATIONS`.
   - **The detail pane is tabbed, and the tab RAIL is the only thing between the
     provider header and its config.** Order is `account` · `usage` · `general` ·
-    `env` · `modelProviders` · `mcp` · `plugins` · `skills`, filtered per provider through
+    `env` · `modelProviders` · `mcp` · `plugins`, filtered per provider through
     `supportedTabsFor` (`provider-settings-tabs.ts` - pure, so the rule is
     tested without rendering the panel). `viewTabs` keeps `account` whenever
     the provider takes a key, including when `usage` is also supported: the
@@ -3536,9 +3535,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     - **No per-tab content dots.** The former `tabHasContent` dot could not
       tell the truth: `general` lit for every CLI-backed provider including the
       ones whose tab was empty, `usage` lit unconditionally for every
-      rate-limit-capable provider, and mcp/plugins/skills were hardcoded to
-      never light - so the three tabs that actually hold user-installed content
-      were the three that looked empty. It also used `bg-primary` ("needs
+      rate-limit-capable provider, and mcp/plugins were hardcoded to
+      never light - so the two tabs that actually hold user-installed content
+      were the two that looked empty. It also used `bg-primary` ("needs
       attention") for what was at most "is configured", reusing the same dot
       the provider rail spends on "disabled". A future signal must split those
       meanings: a muted count on the list tabs, a warning tone reserved for
@@ -3945,16 +3944,13 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     - A provider advertising only one `list` scope gets a plain "Applies to
       every folder on this host." line instead of a picker holding one dead
       option; the wording matches the Global row so the two never disagree.
-      Plugins and Skills remain hardcoded global-scope and get no picker.
+      Plugins remains hardcoded global-scope and gets no picker.
     - The OAuth resume key is `{providerId, scope, workspaceRoot, hostId}`
       (`useResumeOauthPolling`) - any change to how `workspaceRoot` is derived
       has to keep that tuple stable across navigation.
   - **A row shows the provider's OWN artwork or NOTHING**
     (`ProviderEntryIcon`). There is no fallback glyph anywhere:
-    - Skill rows never had a source for one - a skill is a markdown directory
-      and no provider's format carries artwork for it. They are distinguished
-      by their source badge.
-    - Plugin rows without artwork show nothing either. An earlier version drew
+    - Plugin rows without artwork show nothing. An earlier version drew
       a derived monogram (initials over a hashed tone); it asserted a visual
       identity the plugin never declared, and beside real vendor logos it read
       as a rendering fault rather than as "this one has no icon". Only Codex
@@ -4044,8 +4040,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     a `stat`, so a declared-but-absent file reports `false` rather than
     promising an icon the fetch cannot deliver). The icon request addresses a
     plugin BY ID and the host re-walks to resolve the file - the renderer never
-    hands the host a filesystem path, the same discipline as
-    `assertRemovableSkill`. `readPluginIcon` is optional on
+    hands the host a filesystem path. `readPluginIcon` is optional on
     `ProviderNativeBehavior`: only Codex's plugin format carries artwork, and a
     required method would mean seventeen stubs asserting nothing. Absent, or
     resolving to a null `dataUri`, both mean "render no tile".
@@ -4072,69 +4067,6 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     NOT be matched by name alone: `github@openai-curated` is a catalog entry
     whose `enabled` says nothing about the installed copy.
 
-  - **A skill row opens its full `SKILL.md`**
-    (`ProviderSkillDetailDialog`). The row can only ever show frontmatter
-    (name + description) - the instructions the agent actually follows live in
-    the file body, which was unreadable from the app. The dialog mirrors the
-    plan card's expand (`plan-segment.tsx`): the same three-row shape and a
-    scrollable `TraycerMarkdown` body, so both "show me the whole document"
-    surfaces behave alike.
-    - Content is read on open via `workspace.readFile`, passing `skill.path`
-      as the containment root and `SKILL.md` as the file, rather than carried
-      on the list response: adding a body field would put every skill's full
-      text on every `providers.skills.list`, paid on each poll, for something
-      read only when opened.
-    - **HOST DEPENDENCY:** that resolver treats `workspacePath` as the
-      containment root and does NOT require it to be a bound workspace, which is
-      the only reason a skill directory under `~/.agents/skills` can be read at
-      all. Hardening it to accept known roots only would break this surface;
-      `SKILL.md` would then need its own read verb.
-    - `parseSkillMarkdown` renders only the body after the leading `---` block
-      (the header already shows those two fields, and a renderer with no
-      frontmatter plugin prints them as a `<hr>`-delimited paragraph). It is
-      deliberately narrow - only a block at byte 0 with a closing fence - so a
-      body that legitimately opens with a horizontal rule keeps its first
-      section.
-    - The dialog is mounted only while a skill is open, so the Skills tab does
-      not hold a disabled host query (and its QueryClient dependency) on every
-      render.
-    - **Remove lives in the dialog footer, behind TWO conditions**
-      (`skillRemovability`). `actionScopes.remove` advertising a scope says the
-      provider supports the verb; `skill.source` says whether this skill's files
-      are ours to delete. The host's `assertRemovableSkill` accepts only
-      `shared` / `provider` sources (and re-checks realpath containment in a
-      writable root) and throws otherwise, so a `plugin` or `managed` skill
-      under a remove-capable provider satisfies the first and fails the second.
-      The client mirrors that rule ONLY to avoid offering a button guaranteed to
-      fail - the host stays the enforcement, and a divergence surfaces as its
-      error text rather than a silent deletion.
-      - Three outcomes, not two: `hidden` (no remove scope advertised - a
-        "can't remove" note on every row would be noise), `blocked` (supported,
-        but not for this skill - worth a line, since the missing button would
-        otherwise look broken beside removable siblings), `removable`.
-      - Confirmed through `ConfirmDestructiveDialog`, stacked over the open
-        skill dialog. The confirmation names the **path**: removal deletes a
-        directory, and which of the four skill roots it sits in is what the name
-        alone cannot say.
-      - Removal has its own handler rather than reusing `runMutation`, because
-        its outcomes land elsewhere: success closes BOTH dialogs (the open skill
-        no longer exists, and its `readFile` would point at a deleted path) and
-        must not touch the create/import draft fields; failure closes only the
-        confirmation and renders inside the skill dialog, since the tab's own
-        error banner sits behind it and would be invisible.
-    - **The shared folder is read, not written, on a host that runs
-      environments.** The capability's scopes are `global`/`project` and carry no
-      shared destination, so `useSkillEnvironmentRoute` tells the two kinds of host
-      apart by `environment.status`, which a build without environments never
-      answers (`null` until the manifest arrives: no shared-folder action and no
-      refusal yet). That host writes to `~/.agents/skills` as it always did: the
-      composer offers "Every provider", and a shared row keeps Edit and Remove. A
-      host that answers refuses those writes (`unsupported_scope` for a
-      create or import, `unsupported_action` for an edit, update or remove),
-      so the composer offers "<provider> only", and a
-      row directly in a `.agents/skills` folder (`isSharedFolderSkill`) keeps its
-      Shared badge without Edit or Remove. A folder under the served root the
-      room has not captured remains editable.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
@@ -4467,7 +4399,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       one list had two tracks and the outer one moved the tab while the inner
       moved the rows. The panel scrolls; the list just gets long.
       The search controls are an **ordinary control in the header area** that
-      scrolls with the tab — the Skills tab's shape, where `ProviderListSearch`
+      scrolls with the tab — the Plugins tab's shape, where `ProviderListSearch`
       is a plain sibling above its list.
       **REVERSED, and worth the record.** Sticky was requested (the panel owns
       the only scroll context, so on ~180 rows the controls scroll away), built,
@@ -5362,10 +5294,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by
     `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is not
-    printed; the card says it in a human sentence instead. There are three
-    sentences, because
-    the constants describe three situations and one sentence is false for two
-    of them:
+    printed; the card says it in a human sentence instead. Each
+    situation the constants describe has its own sentence, because one sentence
+    is false for most of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
 (…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
       couldn't run." or, when the machine string carries a cause in its
@@ -5376,6 +5307,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
 min`): "The judge didn't finish in time, so it's asking you instead."
+    - **blocked under a team's policy** (`auto: blocked under the team's
+policy`, on a team's computer): "Blocked under the team's policy, so it's
+      asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
     reasoning about the action sits directly above that line. The wire carries
@@ -7682,11 +7616,10 @@ runtime behavior. The previously-inert Language, Speed, Show in menu bar, and
 Default workspace mode rows were removed.
 
 - **Antigravity per-account native tabs (`antigravity-account-scope-bar.tsx`)**:
-  Local Antigravity `MCP`, `Plugins`, and `Skills` tabs carry an explicit
+  Local Antigravity `MCP` and `Plugins` tabs carry an explicit
   account selector (`{ kind: "terminal" }` vs `{ kind: "managed", profileId }`)
   synchronized with `ProviderDetail`'s `selectedProfileId`, disclose shared
-  `~/.gemini` writes when the Terminal account is selected, render `Skills`
-  read-only when the selected account uses the legacy server runtime, and gate
+  `~/.gemini` writes when the Terminal account is selected, and gate
   tab visibility + pre-send dispatch on `providers.list@10.16` and
   `providers.nativeMutate@1.6`.
 

@@ -180,7 +180,7 @@ describe("HostProvidersTab navigation regressions", () => {
     );
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: "Skills", selected: true }),
+      screen.getByRole("tab", { name: "Plugins", selected: true }),
     );
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(tabs.at(-1));

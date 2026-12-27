@@ -32,13 +32,13 @@ import { ChatHostPicker } from "./chat-host-picker";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import {
   useHostOptions,
-  type LocalHostReading,
+  type HostOptions,
 } from "@/components/settings/host-scope/use-host-options";
 import {
   connectingHostOption,
   findHostOption,
   noComputerOption,
-  unavailableHostOption,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
@@ -533,8 +533,7 @@ export function ActiveHostWorkspaceControls(
     activeHostId,
     following: unpicked,
     hostLabel,
-    hosts: hostOptions.hosts,
-    localHost: hostOptions.localHost,
+    hostOptions,
     surface: props.stagingKey.surface,
   });
   const staging = useSandboxStaging({
@@ -760,20 +759,20 @@ function useActiveHostRows(args: {
   readonly activeHostId: string | null;
   readonly following: boolean;
   readonly hostLabel: string;
-  readonly hosts: readonly HostScopeOption[];
-  readonly localHost: LocalHostReading;
+  readonly hostOptions: HostOptions;
   readonly surface: WorktreeStagingKey["surface"];
 }): ActiveHostRows {
   const hostStarting = useAwaitsHostOnStartPage(args.surface === "landing");
   // The directory's retained id: known before this machine's row is listed,
   // and kept while its host is down.
   const localHostId = useReactiveLocalHostId();
+  const { localHost } = args.hostOptions;
   // A host already running needs no stand-in once nothing is bringing it up:
   // the composer gets its host as soon as the authority dials it.
   const awaitedLocalHostId =
     args.following &&
     hostStarting &&
-    (!args.localHost.running || args.localHost.settingUp)
+    (!localHost.running || localHost.settingUp)
       ? localHostId
       : null;
   const lease = useHostLease(args.activeHostId ?? awaitedLocalHostId);
@@ -781,11 +780,11 @@ function useActiveHostRows(args: {
     activeHostId: args.activeHostId,
     following: args.following,
     hostLabel: args.hostLabel,
-    hosts: args.hosts,
+    hostOptions: args.hostOptions,
     awaitedLocalHostId,
     localHostId,
     lease,
-    takingHostDown: args.localHost.takingDown,
+    takingHostDown: localHost.takingDown,
   });
 }
 
@@ -832,11 +831,12 @@ function activeHostRows(args: {
   readonly localHostId: string | null;
   readonly lease: HostLeaseSnapshot | null;
   readonly takingHostDown: boolean;
-  readonly hosts: readonly HostScopeOption[];
+  readonly hostOptions: HostOptions;
   readonly following: boolean;
   readonly hostLabel: string;
 }): ActiveHostRows {
-  const { activeHostId, hosts } = args;
+  const { activeHostId, hostOptions } = args;
+  const { hosts } = hostOptions;
   const shownHostId = activeHostId ?? args.awaitedLocalHostId;
   const listed = findHostOption(hosts, shownHostId);
   const phase =
@@ -875,7 +875,7 @@ function activeHostRows(args: {
     activeListed ??
     (args.following
       ? connectingHostOption(activeHostId, null)
-      : unavailableHostOption(activeHostId, args.hostLabel));
+      : unlistedHostOption(activeHostId, args.hostLabel, hostOptions));
   return { shownHostId: activeHostId, selected, listed: activeListed, hosts };
 }
 

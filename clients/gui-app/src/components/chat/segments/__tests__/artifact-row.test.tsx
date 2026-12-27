@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -1127,6 +1128,70 @@ describe("<ArtifactRow />", () => {
       expect(versionButtonLabel()).toBe("HTML version history: Latest");
       fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
       expect(lastOpenedIntent().node).not.toHaveProperty("htmlVersion");
+      expect(commentsButton(raiseCard()).disabled).toBe(false);
+    });
+
+    it("keeps a capture Latest through a comment, on the page as it is served", async () => {
+      const page = "<html><body><p>Ferry times</p></body></html>";
+      const marked = page.replace(
+        "<p>",
+        '<p data-tid="0f6c1b2e-8a44-4d19-9c3e-5b7a0d21f8ac">',
+      );
+      const pages = new Map([
+        [STAMP_SHA, page],
+        [HEAD_SHA, marked],
+      ]);
+      const captured = savedVersion(1, STAMP_SHA, page.length, 1_000);
+      const current = savedVersion(2, HEAD_SHA, marked.length, 2_000);
+      const serveVersion = ({ manifest }: HtmlArtifactVersion): void => {
+        serveArtifact({
+          ...PROJECTION,
+          head: {
+            files: {
+              "index.html": {
+                ...manifest.files["index.html"],
+                status: "published",
+              },
+            },
+            capturedAt: manifest.capturedAt,
+          },
+        });
+      };
+      serveVersion(captured);
+      historyMocks.page = historyOf([captured]);
+      const liveRead = Promise.withResolvers<void>();
+      const client = makeArtifactReadClient(async (params) => {
+        const text = pages.get(params.sha256);
+        if (text === undefined || params.want.kind !== "range")
+          throw new Error("Unexpected read");
+        if (params.sha256 === HEAD_SHA) await liveRead.promise;
+        const { offset, length } = params.want;
+        return {
+          kind: "bytes",
+          bytesBase64: btoa(text.slice(offset, offset + length)),
+          offset,
+          totalBytes: text.length,
+          mediaType: "text/html",
+        };
+      });
+      const tree = () =>
+        taskTree("tab-1", scopeWithClient(client), {
+          ...STAMP,
+          manifest: captured.manifest,
+        });
+      const view = render(tree());
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+
+      serveVersion(current);
+      view.rerender(tree());
+
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
+      expect(servedEntrySha256()).toBe(STAMP_SHA);
+      liveRead.resolve();
+      await waitFor(() => {
+        expect(servedEntrySha256()).toBe(HEAD_SHA);
+      });
+      expect(versionButtonLabel()).toBe("HTML version history: Latest");
       expect(commentsButton(raiseCard()).disabled).toBe(false);
     });
 

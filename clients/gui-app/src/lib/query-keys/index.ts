@@ -92,7 +92,6 @@ export {
   CLASSIC_PROVIDERS_LIST_PARAMS,
   isNativeMcpListQueryKey,
   isNativePluginsListQueryKey,
-  isNativeSkillsListQueryKey,
   nativeMcpDiscoverParams,
   nativeMcpListParams,
   nativePluginsListParams,

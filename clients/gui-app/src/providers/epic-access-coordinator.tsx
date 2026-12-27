@@ -1,3 +1,4 @@
+import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -1095,6 +1096,7 @@ export function EpicAccessCoordinator() {
             }
             for (const epicId of collectOpenEpicIds()) evaluate(epicId);
           });
+    const unsubscribeChats = listenForOwnChatDeletions();
     const unsubscribeDeletedEpicNotifications =
       subscribeDeletedEpicNotifications((notification) => {
         const currentUserId =
@@ -1111,6 +1113,7 @@ export function EpicAccessCoordinator() {
       unsubscribeRegistry();
       unsubscribeCanvas();
       unsubscribeOwnDeletes();
+      unsubscribeChats();
       unsubscribeDeletedEpicNotifications();
       for (const [epicId, watched] of watchedSessions) {
         watched.unsubscribe();

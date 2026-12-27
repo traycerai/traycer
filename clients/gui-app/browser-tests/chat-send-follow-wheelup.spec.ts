@@ -50,6 +50,17 @@ const CASES: readonly Case[] = [
   },
 ];
 
+/** The gap between the control's streamed deltas. A rich delta costs a loaded
+ *  runner more than 40 ms to draw, and a main thread that never goes idle
+ *  makes each wheel notch wait behind it. */
+const CONTROL_DELTA_MS = 100;
+
+async function deltasDelivered(page: Page): Promise<number> {
+  return page.evaluate(
+    () => window.__followDriver?.host.deltasDelivered() ?? 0,
+  );
+}
+
 async function probe(page: Page): Promise<ChatFollowReading> {
   return page.evaluate(() => {
     if (window.__followDriver === undefined) throw new Error("no driver");
@@ -205,9 +216,9 @@ for (const c of CASES) {
   }) => {
     await openScenario(page, c.setup === "stream-control" ? "running" : "idle");
     if (c.setup === "stream-control") {
-      await page.evaluate(() => {
-        window.__followDriver?.host.streamRich("earlier", 8, 40);
-      });
+      await page.evaluate((intervalMs) => {
+        window.__followDriver?.host.streamRich("earlier", 8, intervalMs);
+      }, CONTROL_DELTA_MS);
       await streamRuns(page, 15);
     }
     const scroller = page.getByTestId("chat-messages-scroll");
@@ -232,10 +243,16 @@ for (const c of CASES) {
       );
       if (messageId === null) throw new Error("the composer sent nothing");
     }
+    let burstDeltas = 0;
     const nudged = (async () => {
       if (c.delayMs <= 16) await nextFrames(page, 1);
       else await page.waitForTimeout(c.delayMs);
+      const before =
+        c.setup === "stream-control" ? await deltasDelivered(page) : 0;
       await nudge(page, c.shape);
+      if (c.setup === "stream-control") {
+        burstDeltas = (await deltasDelivered(page)) - before;
+      }
     })();
 
     if (messageId !== null) {
@@ -264,6 +281,12 @@ for (const c of CASES) {
       window.__followStop?.();
       return [...(window.__followFrames ?? [])];
     });
+    if (c.setup === "stream-control") {
+      expect(
+        burstDeltas,
+        "the reply streamed on under the burst",
+      ).toBeGreaterThanOrEqual(5);
+    }
     const snaps = snapBacks(frames);
     const text = report(frames, snaps, afterBurstTop);
     const last = frames.at(-1);

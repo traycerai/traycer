@@ -305,6 +305,28 @@ describe("host method poll policy table", () => {
     ).toBe("fifo");
   });
 
+  it("schedules chat choice reads as latest and writes as fifo", () => {
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "read",
+        epicId: "epic-1",
+      }),
+    ).toBe("latest");
+    expect(
+      HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({
+        kind: "save",
+        epicId: "epic-1",
+        mark: "mark-1",
+        choices: [
+          {
+            chatId: "chat-1",
+            place: { kind: "bot" },
+          },
+        ],
+      }),
+    ).toBe("fifo");
+  });
+
   // fifo here is not the usual "it is a write, so serialize it". The
   // coordinator keys queues by [hostId, userId, method, params], so two
   // Delivers naming different subsets are already distinct jobs and `latest`

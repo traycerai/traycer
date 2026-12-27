@@ -44,7 +44,7 @@ describe("supported role changes", () => {
     };
     const otherAnswer = {
       kind: "supported" as const,
-      changes: [{ from: "bot" as const, to: "agent" as const }],
+      changes: [{ from: "agent" as const, to: "bot" as const }],
       undo: false,
     };
     rig.host.setSupported(rig.epicId, ownAnswer);
@@ -104,7 +104,7 @@ describe("supported role changes", () => {
     const release = rig.host.holdSupported();
     const reducedAnswer = {
       kind: "supported" as const,
-      changes: [{ from: "bot" as const, to: "agent" as const }],
+      changes: [{ from: "agent" as const, to: "agent" as const }],
       undo: true,
     };
     rig.host.setSupported(rig.epicId, reducedAnswer);
@@ -184,7 +184,7 @@ describe("supported role changes", () => {
     const rig = await makeRoleChangeRig([parent, worker]);
     const replacement = {
       kind: "supported" as const,
-      changes: [{ from: "bot" as const, to: "agent" as const }],
+      changes: [{ from: "agent" as const, to: "bot" as const }],
       undo: false,
     };
     rig.host.setSupported(rig.epicId, replacement);
@@ -238,7 +238,7 @@ describe("supported role changes", () => {
     };
     const officeAnswer = {
       kind: "supported" as const,
-      changes: [{ from: "bot" as const, to: "agent" as const }],
+      changes: [{ from: "agent" as const, to: "bot" as const }],
       undo: true,
     };
     const refreshedOfficeAnswer = {

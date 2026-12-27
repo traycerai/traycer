@@ -164,7 +164,7 @@ describe("coming back from GitHub", () => {
     await userEvent.click(
       await within(
         await screen.findByRole("dialog", { name: LIST_TITLE }),
-      ).findByRole("button", { name: "Use another GitHub account" }),
+      ).findByRole("button", { name: "Install on another account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     await settled(page.harness);

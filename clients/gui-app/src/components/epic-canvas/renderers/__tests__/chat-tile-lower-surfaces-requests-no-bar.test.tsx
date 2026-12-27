@@ -723,76 +723,82 @@ describe("the approvals a turn waits on", () => {
     expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
   });
 
-  it("are answered in one place as the bot's chat closes and opens", () => {
-    coolAllEpics();
-    warmTaskServedBy("host-a", [
-      chatProjection(PARENT, { title: "Lead", chatKind: "bot" }),
-      chatProjection("child", {
-        title: "Builder",
-        parentId: PARENT,
-        chatKind: "agent",
-        hostId: "host-a",
-      }),
-    ]);
-    seedRows([approvalRow("child")]);
-    const approval = waitingCommand("a-1", {});
-    setApprovals(holdSession("child", "host-a", []), [approval], []);
-    const bot = holdSession(PARENT, "host-a", []);
-    // Each chat's lower part, as its own tile draws it. The bot's own box
-    // closes with its verdict (`closedInputFromAccessVerdict`).
-    const both = (botOpen: boolean) => (
-      <>
-        <section aria-label="bot">
-          <ChatLowerInteractionSurfaces
-            {...surfaceProps({
-              access: { ...OWNER_ACCESS_PROPS, messageInput: botOpen },
-            })}
-          />
-        </section>
-        <ChatAttachmentScopeContext.Provider
-          value={{ ...SCOPE, chatId: "child" }}
-        >
-          <section aria-label="worker">
+  it.each([
+    { label: "", noticed: true },
+    { label: ", before the notice arrives", noticed: false },
+  ])(
+    "are answered in one place as the bot's chat closes and opens$label",
+    ({ noticed }) => {
+      coolAllEpics();
+      warmTaskServedBy("host-a", [
+        chatProjection(PARENT, { title: "Lead", chatKind: "bot" }),
+        chatProjection("child", {
+          title: "Builder",
+          parentId: PARENT,
+          chatKind: "agent",
+          hostId: "host-a",
+        }),
+      ]);
+      if (noticed) seedRows([approvalRow("child")]);
+      const approval = waitingCommand("a-1", {});
+      setApprovals(holdSession("child", "host-a", []), [approval], []);
+      const bot = holdSession(PARENT, "host-a", []);
+      // Each chat's lower part, as its own tile draws it. The bot's own box
+      // closes with its verdict (`closedInputFromAccessVerdict`).
+      const both = (botOpen: boolean) => (
+        <>
+          <section aria-label="bot">
             <ChatLowerInteractionSurfaces
               {...surfaceProps({
-                chatId: "child",
-                pendingApprovals: [approval],
-                access: { ...OWNER_ACCESS_PROPS, messageInput: false },
+                access: { ...OWNER_ACCESS_PROPS, messageInput: botOpen },
               })}
             />
           </section>
-        </ChatAttachmentScopeContext.Provider>
-      </>
-    );
-    const inWorker = () =>
-      within(screen.getByRole("region", { name: "worker" })).queryAllByRole(
-        "button",
-        { name: /approve/i },
-      ).length;
-    const botCounts = () =>
-      screen.queryByTestId("chat-dock-requests-chip") !== null;
+          <ChatAttachmentScopeContext.Provider
+            value={{ ...SCOPE, chatId: "child" }}
+          >
+            <section aria-label="worker">
+              <ChatLowerInteractionSurfaces
+                {...surfaceProps({
+                  chatId: "child",
+                  pendingApprovals: [approval],
+                  access: { ...OWNER_ACCESS_PROPS, messageInput: false },
+                })}
+              />
+            </section>
+          </ChatAttachmentScopeContext.Provider>
+        </>
+      );
+      const inWorker = () =>
+        within(screen.getByRole("region", { name: "worker" })).queryAllByRole(
+          "button",
+          { name: /approve/i },
+        ).length;
+      const botCounts = () =>
+        screen.queryByTestId("chat-dock-requests-chip") !== null;
 
-    const view = renderSurfaces(both(true), {});
-    expect([inWorker(), botCounts()]).toEqual([0, true]);
+      const view = renderSurfaces(both(true), {});
+      expect([inWorker(), botCounts()]).toEqual([0, true]);
 
-    act(() => {
-      bot.store.setState({
-        accessVerdict: { kind: "refused", code: "conflict" },
-        accessVerdictEpoch: 1,
+      act(() => {
+        bot.store.setState({
+          accessVerdict: { kind: "refused", code: "conflict" },
+          accessVerdictEpoch: 1,
+        });
       });
-    });
-    view.rerender(wrapped(both(false), {}));
-    expect([inWorker(), botCounts()]).toEqual([1, false]);
+      view.rerender(wrapped(both(false), {}));
+      expect([inWorker(), botCounts()]).toEqual([1, false]);
 
-    act(() => {
-      bot.store.setState({
-        accessVerdict: { kind: "allowed" },
-        accessVerdictEpoch: 1,
+      act(() => {
+        bot.store.setState({
+          accessVerdict: { kind: "allowed" },
+          accessVerdictEpoch: 1,
+        });
       });
-    });
-    view.rerender(wrapped(both(true), {}));
-    expect([inWorker(), botCounts()]).toEqual([0, true]);
-  });
+      view.rerender(wrapped(both(true), {}));
+      expect([inWorker(), botCounts()]).toEqual([0, true]);
+    },
+  );
 
   it("in the bot's chat hold off a fullscreen that would cover a worker's card", () => {
     coolAllEpics();

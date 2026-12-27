@@ -11,7 +11,8 @@ import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { threadOpenerOf } from "@/components/courier/thread-starter";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { chatRowUntold } from "@/lib/chats/chat-row-untold";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
@@ -42,13 +43,19 @@ export function CourierConversationScope(props: {
     sessionHostId,
     props.messageInput,
   );
+  const awaitingBot = useMaybeEpicStoreWhen(
+    (s) => s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
+    false,
+    active && props.messageInput && scope === null,
+  );
   const isThread = scope !== null && scope.botChatId !== chatId;
-  const ownerHostId = useMaybeEpicStore(
+  const ownerHostId = useMaybeEpicStoreWhen(
     (s) =>
       isThread && Object.hasOwn(s.chats.byId, chatId)
         ? s.chats.byId[chatId].hostId
         : null,
     null,
+    isThread,
   );
   const threadHostId = ownerHostId ?? sessionHostId;
   const summaryKey = useMemo(
@@ -105,7 +112,7 @@ export function CourierConversationScope(props: {
     messages: props.messages,
   });
   return (
-    <CourierChatScopeContext value={scope}>
+    <CourierChatScopeContext value={awaitingBot ? undefined : scope}>
       <CourierSiblingThreadsContext value={siblingThreads}>
         <ChatTimelineHeaderContext value={threadStart}>
           {props.children}

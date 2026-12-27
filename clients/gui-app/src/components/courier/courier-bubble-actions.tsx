@@ -672,7 +672,7 @@ function controlUnder(
     // has no rects to meet a key.
     if (
       typeof control.checkVisibility === "function" &&
-      !control.checkVisibility({ visibilityProperty: true })
+      !control.checkVisibility({ checkVisibilityCSS: true })
     ) {
       continue;
     }

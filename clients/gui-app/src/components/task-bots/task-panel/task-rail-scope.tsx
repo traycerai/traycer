@@ -4,13 +4,7 @@ import type { TeammateTaskBot } from "./teammate-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDraftTaskBots } from "./use-draft-task-bots";
-import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
-import {
-  useEpicChatRecordListAuthoritative,
-  useEpicChatRecordListFailed,
-  useEpicShown,
-  useEpicSnapshotFetchError,
-} from "@/lib/epic-selectors";
+import { useBotListStatus } from "./use-bot-list-status";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
@@ -134,8 +128,7 @@ function TaskRailBotsScope(props: {
   const rowCount = ownCount + teammates.bots.length;
   const alone = useOwnBotsAreAll();
   const listStatus = useBotListStatus({
-    ahead,
-    rowCount,
+    aheadCount: ahead ? rowCount : undefined,
     teammates: teammates.status,
   });
   // The early proof can settle the heading here, but only a separately
@@ -184,38 +177,6 @@ function TaskRailBotsScope(props: {
       </BotsAheadContext>
     </TaskRailBotsContext>
   );
-}
-
-/** Whether the rows a task's lists draw are all its bots. */
-function useBotListStatus(input: {
-  readonly ahead: boolean;
-  readonly rowCount: number;
-  readonly teammates: BotListStatus;
-}): BotListStatus {
-  const { ahead, rowCount, teammates } = input;
-  const handle = useMaybeOpenEpicHandle();
-  const answered = useEpicChatRecordListAuthoritative();
-  const failed = useEpicChatRecordListFailed();
-  const shown = useEpicShown();
-  const snapshotError = useEpicSnapshotFetchError();
-  const legacy =
-    useHostMethodSupport(handle?.hostId ?? null, "epic.listChatRecords") ===
-    false;
-  // The computer sends chats ahead of the list only where nobody else has a
-  // part in the task. That there are none is for the list itself to say.
-  if (ahead && rowCount > 0) return "complete";
-  // Only the snapshot answers for a legacy host. A failed refresh
-  // does not invalidate a snapshot the task has already shown.
-  if (
-    teammates === "failed" ||
-    (!shown && snapshotError !== null) ||
-    (failed && !legacy)
-  )
-    return "failed";
-  // Drawn ahead, the task's list looks answered here.
-  if (ahead) return "pending";
-  if (!shown || (!answered && !legacy)) return "pending";
-  return teammates;
 }
 
 function sameBotKeys(

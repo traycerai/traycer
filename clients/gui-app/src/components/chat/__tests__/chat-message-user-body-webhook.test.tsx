@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -14,6 +14,7 @@ import {
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import { WebhookRequestArrival } from "@/components/chat/segments/webhook/webhook-request-arrival";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
@@ -131,8 +132,11 @@ describe("a webhook request as it comes in", () => {
     return data === undefined ? null : <p>list read</p>;
   }
 
-  /** How often the bot's webhooks were asked for once `sentAt`'s row is drawn. */
-  async function readsAfter(sentAt: number): Promise<number> {
+  /** A folded request reaches the transcript without mounting its message body. */
+  async function expectReadsAfter(
+    sentAt: number,
+    expected: number,
+  ): Promise<void> {
     let reads = 0;
     const client: BotConnectorSettingsClient = {
       signIn: () => ({ identity: "user-1", session: 1, credential: 1 }),
@@ -155,41 +159,31 @@ describe("a webhook request as it comes in", () => {
       confirmation: () => null,
     };
     const queryClient = new QueryClient();
-    const tree = (row: ReactNode) => (
+    const tree = (messages: readonly ChatMessage[]) => (
       <QueryClientProvider client={queryClient}>
         <BotConnectorSettingsClientContext value={client}>
           <TriggerProposalContext value={session}>
             <Providers>
               <List />
-              {row}
+              <WebhookRequestArrival messages={messages} />
             </Providers>
           </TriggerProposalContext>
         </BotConnectorSettingsClientContext>
       </QueryClientProvider>
     );
-    const view = render(tree(null));
+    const view = render(tree([]));
     await screen.findByText("list read");
-    await act(async () => {
-      view.rerender(
-        tree(
-          <UserMessageBody
-            actions={null}
-            message={webhookRow(WEBHOOK_REQUEST, sentAt)}
-          />,
-        ),
-      );
-      await Promise.resolve();
-    });
-    const asked = reads;
+    view.rerender(tree([webhookRow(WEBHOOK_REQUEST, sentAt)]));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(reads).toBe(expected);
     queryClient.clear();
-    return asked;
   }
 
-  it("asks for the bot's webhooks again", async () => {
-    expect(await readsAfter(Date.now())).toBe(2);
+  it("asks for the bot's webhooks again while the request is folded", async () => {
+    await expectReadsAfter(Date.now(), 2);
   });
 
   it("does not ask again for an old request", async () => {
-    expect(await readsAfter(Date.now() - 60_000)).toBe(1);
+    await expectReadsAfter(Date.now() - 60_000, 1);
   });
 });

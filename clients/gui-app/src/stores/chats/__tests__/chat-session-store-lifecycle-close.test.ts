@@ -85,7 +85,7 @@ interface Rig {
   readonly sockets: StubStreamWebSocket[];
 }
 
-function makeRig(): Rig {
+function makeRig(deletedOwner: string | null): Rig {
   const sockets: StubStreamWebSocket[] = [];
   const factory: IStreamWebSocketFactory = {
     create(): StreamWebSocketLike {
@@ -127,6 +127,7 @@ function makeRig(): Rig {
   });
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
+    chatDeleted: (owner) => owner === deletedOwner,
     hostId: HOST_ID,
     epicId: EPIC_ID,
     chatId: CHAT_ID,
@@ -198,8 +199,8 @@ function completeHandshake(socket: StubStreamWebSocket): void {
   socket.fireText({ kind: "openAck", manifest: parsed.manifest });
 }
 
-async function openedRig(): Promise<Rig> {
-  const rig = makeRig();
+async function openedRig(deletedOwner: string | null): Promise<Rig> {
+  const rig = makeRig(deletedOwner);
   await pollUntil("the first dial", () => rig.sockets.length > 0);
   const socket = rig.sockets.at(0);
   if (socket === undefined) throw new Error("Expected the first socket");
@@ -229,7 +230,7 @@ describe("a chat session's lifecycle refusal reaches the store as a coded retry"
   it.each([SESSION_NOT_READY_FATAL_CODE, SESSION_CLOSED_FATAL_CODE])(
     "%s without `retryable` reconnects, records the host's code, and raises no failure notification",
     async (code) => {
-      const rig = await openedRig();
+      const rig = await openedRig(null);
       try {
         // The frame a host released before these codes were flagged sends:
         // a plain fatal, no `retryable`.
@@ -262,8 +263,37 @@ describe("a chat session's lifecycle refusal reaches the store as a coded retry"
   // The control, in the same rig: a real verdict still ends the stream and
   // still raises the notification. Without it, the absence above could be a
   // rig in which the gate never fires at all.
+  it.each([OWNER_ID, "other"])(
+    "only quiets CHAT_NOT_VISIBLE for the exact deleted owner %s",
+    async (deletedOwner) => {
+      const rig = await openedRig(deletedOwner);
+      try {
+        rig.handle.store.setState({
+          access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+        });
+        rig.sockets.at(0)?.fireText({
+          kind: "fatalError",
+          details: {
+            code: "CHAT_NOT_VISIBLE",
+            reason: "CHAT_NOT_VISIBLE",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+          },
+        });
+        expect(rig.handle.store.getState().fatalClose?.code).toBe(
+          "CHAT_NOT_VISIBLE",
+        );
+        expect(notificationFor("CHAT_NOT_VISIBLE") === undefined).toBe(
+          deletedOwner === OWNER_ID,
+        );
+      } finally {
+        rig.handle.dispose();
+      }
+    },
+  );
+
   it("CHAT_NOT_VISIBLE, a verdict on the chat, still closes and raises the notification", async () => {
-    const rig = await openedRig();
+    const rig = await openedRig(null);
     try {
       rig.sockets.at(0)?.fireText({
         kind: "fatalError",

@@ -8,14 +8,11 @@ import {
 /** Lights each chat of the task whose change is done, where it stands now. */
 export function useLightDoneChange(
   epicId: string,
-  { open }: BeforeNowState,
+  view: BeforeNowState,
   onViewChange: (view: BeforeNowState) => void,
 ): void {
-  const showDone = useEffectEvent(({ chatId, place }: DoneChange) => {
-    onViewChange({
-      lit: { chatId, from: "before" },
-      open: place.kind === "bot" ? open : new Set(open).add(place.botChatId),
-    });
+  const showDone = useEffectEvent(({ chatId }: DoneChange) => {
+    onViewChange({ ...view, lit: { chatId, from: "before" } });
   });
   useEffect(
     () =>

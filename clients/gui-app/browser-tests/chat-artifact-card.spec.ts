@@ -1282,13 +1282,20 @@ test.describe(() => {
     }
   });
 
-  test("a create that fails after the comment id was written keeps the draft, and posting again succeeds", async ({
+  test("a create that fails after the comment id was written keeps the draft and the latest version, and posting again pins the comment", async ({
     page,
   }) => {
     recordConfirms(page);
     await open(page);
     await bringIntoView(page, CARD_A);
     await raiseCard(page, CARD_A);
+    const toggle = raisedCard(page, CARD_A).getByRole("button", {
+      name: "Comments",
+    });
+    const paragraph = pageFrame(page, CARD_A).locator("#plain");
+    await paragraph.evaluate((element) => {
+      element.setAttribute("data-same-document", "yes");
+    });
     await openDraft(page, CARD_A, "#plain", "first try");
     await callProbe(page, "failNextCreate");
 
@@ -1296,9 +1303,6 @@ test.describe(() => {
     await draft.getByRole("button", { name: "Comment", exact: true }).click();
 
     await expect(page.locator("body")).toHaveAttribute("data-edits", "1");
-    // The id insert moved the head past the card's capture: the card shows an
-    // older version, and the toggle gives way to the disabled notice.
-    await expectLatestVersionNotice(page, CARD_A);
     await expect(draft.getByRole("alert")).toBeVisible();
     await expect(page.locator("body")).toHaveAttribute("data-creates", "0");
     await expect(draftText(page)).toHaveText("first try");
@@ -1307,6 +1311,23 @@ test.describe(() => {
 
     await expect(page.locator("body")).toHaveAttribute("data-creates", "1");
     await expect(draft).toHaveCount(0);
+    // The id the comment wrote changed the page's file and nothing else, so
+    // the card is still the latest version, in the document it had.
+    const pin = raisedCard(page, CARD_A).locator("[data-comment-pin]");
+    await expect(pin).toBeVisible();
+    await expect(
+      raisedCard(page, CARD_A).getByRole("button", {
+        name: "HTML version history: Latest",
+      }),
+    ).toBeVisible();
+    await expect(toggle).toBeEnabled();
+    await expect(paragraph).toHaveAttribute("data-same-document", "yes");
+
+    // A real save of the page still leaves the card's capture behind.
+    await advanceHead(page, "report-a");
+
+    await expectLatestVersionNotice(page, CARD_A);
+    await expect(pin).toHaveCount(0);
   });
 });
 

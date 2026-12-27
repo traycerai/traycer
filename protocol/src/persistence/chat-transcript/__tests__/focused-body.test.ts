@@ -140,6 +140,97 @@ beforeEach(() => {
 });
 
 describe("focusedTurnBody", () => {
+  it.each([true, false])(
+    "keeps only the browser reference and a generic label in a card-only slice (live %s)",
+    (live) => {
+      const reference = {
+        hostId: "studio",
+        sessionId: "trail",
+        profile: "primary",
+        tabId: "search",
+        title: "Saved page",
+      };
+      function slice(tabId: string) {
+        const turn = assistantTurnWith(
+          [
+            text({
+              blockId: "card",
+              timestamp: 32,
+              text: "PRIVATE PROSE",
+              browserSession: { ...reference, tabId },
+            }),
+          ],
+          "t-card",
+          {},
+        );
+        return buildTurnBody([turn], [], "t-card", live);
+      }
+      const body = slice("search");
+      expect(body.slices.get(0)?.partIds).toEqual(["card"]);
+      expect(assistantBlocksOf(body)).toMatchObject([
+        {
+          blockId: "card",
+          timestamp: 32,
+          type: "text",
+          text: "Browser · Primary",
+          browserSession: reference,
+        },
+      ]);
+      expect(slice("map").slices.get(0)?.version).not.toBe(
+        body.slices.get(0)?.version,
+      );
+    },
+  );
+
+  it("keeps the final browser reference and the preceding words on an outside turn", () => {
+    const browserSession = {
+      hostId: "studio",
+      sessionId: "trail",
+      tabId: "map",
+      profile: "primary",
+    };
+    const turn = assistantTurnWith(
+      [
+        text({ blockId: "words", text: "Answer" }),
+        text({ blockId: "card", text: "Browser · Primary", browserSession }),
+      ],
+      "t-outside",
+      {},
+    );
+    const body = bodyOf({
+      ...turnInputOf([turn], [], "t-outside", false),
+      outside: true,
+    });
+    expect(assistantBlocksOf(body)).toMatchObject([
+      { blockId: "words", text: "Answer" },
+      { blockId: "card", browserSession },
+    ]);
+  });
+
+  it("keeps a browser alongside a reply without revealing private text", () => {
+    const browserSession = {
+      hostId: "studio",
+      sessionId: "trail",
+      profile: "isolated",
+      tabId: "map",
+    };
+    const turn = assistantTurnWith(
+      [
+        text({ blockId: "hidden", text: "private draft" }),
+        text({ blockId: "card", text: "private words", browserSession }),
+        sendToPerson({ blockId: "sent" }),
+      ],
+      "t-card",
+      {},
+    );
+    const body = buildTurnBody([turn], [], "t-card", false);
+    expect(body.slices.get(0)?.partIds).toEqual(["card", "sent"]);
+    expect(assistantBlocksOf(body)).toContainEqual(
+      expect.objectContaining({ text: "Browser · Isolated", browserSession }),
+    );
+    expect(JSON.stringify(body.records)).not.toContain("private");
+  });
+
   it("keeps a steered request answer record with neutral content and preserves the steer row", () => {
     const answerRecord = userMessageWith(
       "request-answer:q1",

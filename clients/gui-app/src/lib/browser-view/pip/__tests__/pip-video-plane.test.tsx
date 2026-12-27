@@ -1,3 +1,4 @@
+import { createFakeMediaPeer } from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import {
   act,
   cleanup,
@@ -6,10 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  createFakeMediaPeer,
-  fakeMediaStream,
-} from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
+import { fakeMediaStream } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { PipPreviewSurface } from "@/components/epic-canvas/pip/pip-preview-surface";
 import { usePipSharedVideoStream } from "@/lib/browser-view/pip/pip-video-plane";
 import {

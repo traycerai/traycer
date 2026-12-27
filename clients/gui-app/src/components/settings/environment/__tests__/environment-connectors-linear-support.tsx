@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type { ReactNode } from "react";
 import { render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
@@ -130,6 +131,8 @@ class LinearBotsClient implements BotConnectorSettingsClient {
     const { bots } = this.world;
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     if (bots === null) return Promise.resolve({ kind: "unavailable" });
     const usage: ConnectorUsageResponse = {
       environmentId: this.environmentId,

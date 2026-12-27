@@ -30,15 +30,17 @@ const CALL_WORDS: FloorWords = {
   start: "Press the phone in a bot’s message box.",
 };
 const FACTORY_TEXT =
-  "A factory does one kind of job, each time it comes up. A new pull request, a Sentry issue or a webhook starts its bot.";
+  "A factory is a task with one job. Its bot can review every new pull request as it opens. A Sentry issue or a webhook can start it too.";
 const ENVIRONMENT_WORDS: FloorWords = {
   heading: "Set up once. Use everywhere.",
   text: "Your agent accounts, connectors and skills live in Personal, which is yours alone. Every computer in it shares them.",
   start:
-    "To add a computer, open Settings › Environments and press “Move to Personal…”.",
+    "On the computer you want to add, open Settings › Environments and press “Move to Personal…”.",
 };
 const SANDBOX_TEXT =
   "A sandbox is a computer in the cloud. It keeps working while your laptop is shut, sleeps when idle, and wakes when you message its bot.";
+/** What the bot answers once the person's message woke its sandbox. */
+export const SANDBOX_REPLY = "Passed. You can retry without reloading.";
 
 export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   [FLOOR.bots]: {
@@ -51,7 +53,7 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
     },
     fresh: {
       heading: "Give a bot a task.",
-      text: "A bot is a teammate that runs on Claude Code, Codex or another agent, on your account. It splits work between workers you can open. Ask side questions in a thread.",
+      text: "It runs on an agent like Claude Code or Codex, on your account, and can bring in other agents as workers. Ask a side question in a thread, and the work goes on.",
       start: "Pick a folder or a repository, then write the task.",
     },
   },
@@ -96,9 +98,7 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
       "You set up accounts, MCP servers and skills on every computer, one by one.",
     upgraded: {
       ...ENVIRONMENT_WORDS,
-      text: "Personal is yours alone. Its computers share accounts, connectors and skills. This one keeps its setup until you move it.",
-      start:
-        "To move it, open Settings › Environments and press “Move to Personal…”.",
+      text: "Personal is yours alone. Its computers share accounts, connectors and skills. Each computer keeps its own setup until you move it.",
     },
     fresh: ENVIRONMENT_WORDS,
   },
@@ -127,14 +127,14 @@ export const INTRO: Readonly<Record<WhatsNewOpening, Words>> = {
   },
   new: {
     heading: "Hello from Traycer",
-    text: "Bots live here: AI agents that build, fix and review your code on their own, on your computer or in the cloud. Ride up to see what they do.",
+    text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. Ride up to see what they do.",
   },
 };
 
 /** The first screen for somebody new who sets this computer up first. */
 export const COMING_IN: Words = {
   heading: "Hello from Traycer",
-  text: "Bots live here: AI agents that build, fix and review your code on their own, on your computer or in the cloud. Set yours up, then ride up to see what they do.",
+  text: "Bots live here: AI teammates that build, fix and review your code, on your computer or in the cloud. Set yours up, then ride up to see what they do.",
 };
 
 interface SetupWords extends Words {

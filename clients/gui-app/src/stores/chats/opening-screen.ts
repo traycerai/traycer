@@ -1,3 +1,7 @@
+import {
+  hasOutsideStamp,
+  outsideArrival,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTabPersistenceIdentity } from "./chat-tab-persistence-key";
@@ -18,12 +22,19 @@ import {
   savedPlaceStandIns,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { MAX_FOLDED_SCREEN_READS } from "./recovery-ledger";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
+  hasNoOutsideFacts,
+  isOrdinalSeated,
+  openingEntry,
   spanMessages,
   spanEvents,
   type HydratedSpan,
   EAGER_TAIL_ROW_COUNT,
   focusedIndexLeavesOut,
+  indexedActivity,
   skeletonOrdinalByRowId,
   type ExchangePeerIds,
   type TranscriptIndex,
@@ -146,6 +157,59 @@ function pendingClassifications({
   };
 }
 
+// A served tail may arrive before its index. Its messages prove that
+// counting raw rows could hide a gap, but cannot say which bodies to read.
+function servedActivity(window: TranscriptWindow, at: number): boolean {
+  const span = window.spans.find(
+    (s) => s.fromOrdinal <= at && at < s.fromOrdinal + s.rowIds.length,
+  );
+  if (!span) return false;
+  return span.messageIds.some((id) => {
+    const record = window.records.messages.get(id)?.record;
+    if (record?.role === "assistant")
+      return record.blocks.some(hasOutsideStamp);
+    return (
+      record?.role === "user" &&
+      record.providerHistory !== "excluded" &&
+      record.message.kind === "external" &&
+      outsideArrival(record.message, id, "unknown") !== null
+    );
+  });
+}
+
+// Only the priming suffix of this snapshot proves classes ahead of the
+// stream. Other carried rows can be displayed but cannot authorize a read.
+function openingTail(window: TranscriptWindow, atEnd: boolean) {
+  const served =
+    atEnd &&
+    window.outsideView !== undefined &&
+    isOrdinalSeated(window, window.rowCount - 1);
+  const partial = served && !window.skeletonComplete;
+  let unknown = false;
+  return {
+    served,
+    folded: false,
+    entry(ordinal: number) {
+      if (!partial) return window.skeleton[ordinal] ?? null;
+      const entry = openingEntry(window, ordinal);
+      if (!entry) unknown = true;
+      return entry ?? null;
+    },
+    plan(ordinals: number[], moreAbove: boolean, filled: boolean) {
+      const unresolved =
+        (partial && this.folded && moreAbove && !filled) ||
+        (unknown &&
+          (moreAbove || ordinals.some((at) => !isOrdinalSeated(window, at))) &&
+          (this.folded || servedActivity(window, window.rowCount - 1)));
+      return {
+        ordinals: ordinals.sort((left, right) => left - right),
+        folded: served && this.folded,
+        unresolved,
+      };
+    },
+  };
+}
+
 /**
  * The rows that fill the screen a view opens on, oldest first: around the row
  * the saved place opens at, and upwards from the end of the chat where that is
@@ -157,50 +221,133 @@ function pendingClassifications({
 export function openingScreenOrdinals(
   input: OpeningScreenInput,
 ): readonly number[] | null {
+  const plan = openingScreenPlan(input);
+  return plan && !plan.unresolved ? plan.ordinals : null;
+}
+
+export function openingScreenPlan(input: OpeningScreenInput) {
   const { window, index, opening, screenHeightPx, exchangePeers } = input;
   const row = openingRow(input);
   if (row === null) return null;
   const head = foldEnd(window, opening.oldHistory);
-  const opensAt = Math.max(row.ordinal, head);
   const drawsNothing = (ordinal: number, entry: RowSkeletonEntry): boolean =>
     focusedIndexLeavesOut(entry, exchangePeers) ||
     (courierHidesUnloadedRow(entry) && ordinal !== row.needed);
   const omitted = pendingClassifications(input);
-  const ordinals: number[] = [];
-  let height = 0;
-  const hasRoom = (): boolean =>
-    height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
-  const place = (ordinal: number): void => {
-    const entry = window.skeleton[ordinal] ?? null;
+  const outsideView = outsideActivityView(
+    window.outsideView === "worker",
+    index === "focused",
+  );
+  const tail = openingTail(
+    window,
+    outsideView !== undefined && row.ordinal === window.rowCount,
+  );
+  const hidden = (at: number, entry: RowSkeletonEntry | null) => {
     // A full index can stand in for Focused on open or switch. Its loaded
     // work rows have bodies but disappear when the view changes.
-    if (
-      (entry === null || !window.focused) &&
-      ordinal !== row.needed &&
-      omitted?.(ordinal)
-    )
-      return;
-    if (
-      window.focused !== null &&
-      entry !== null &&
-      drawsNothing(ordinal, entry)
-    )
-      return;
-    ordinals.push(ordinal);
-    height += rowHeight(window, index, entry);
+    if (entry === null || !window.focused)
+      return at !== row.needed && omitted?.(at);
+    return drawsNothing(at, entry);
   };
-  if (opensAt < window.rowCount && hasRoom()) place(opensAt);
+  const bounds = { row, head, rowCount: window.rowCount, screenHeightPx };
+  // The byte estimate and the ordinary 20-row limit can both stop just
+  // short of a visible line. Probe only proven entries, without recording
+  // an index gap or requesting any bodies on behalf of the probe.
+  let foldedRowPx: number | undefined;
+  if (
+    outsideView !== undefined &&
+    window.outsideView !== undefined &&
+    (tail.served || row.ordinal < window.rowCount) &&
+    (window.openingSuffixFrom !== undefined ||
+      !hasNoOutsideFacts(window.skeleton))
+  ) {
+    const least = shortestRowHeight(index);
+    let left = MAX_FOLDED_SCREEN_READS;
+    walkScreen(
+      bounds,
+      (at) => {
+        const entry = openingEntry(window, at);
+        // A saved line still counts even when we need its anchor body.
+        if (!entry || indexedActivity(entry)) {
+          if (entry)
+            foldedRowPx = Math.min(
+              least,
+              index === "focused" ? PLACEHOLDER_MIN_HEIGHT_PX : DETAILED_ROW_PX,
+            );
+          left = 0;
+          return 0;
+        }
+        if (hidden(at, entry)) return 0;
+        left--;
+        return least;
+      },
+      () => left > 0,
+    );
+  }
+  const ordinals: number[] = [];
+  const { moreAbove, filled } = walkScreen(
+    bounds,
+    (at) => {
+      const entry = tail.entry(at);
+      if (
+        outsideView !== undefined &&
+        at !== row.needed &&
+        indexedActivity(entry)
+      ) {
+        tail.folded = true;
+        return 0;
+      }
+      if (hidden(at, entry)) return 0;
+      ordinals.push(at);
+      return foldedRowPx ?? rowHeight(window, index, entry);
+    },
+    () =>
+      ordinals.length <
+      (foldedRowPx !== undefined || tail.folded
+        ? MAX_FOLDED_SCREEN_READS
+        : EAGER_TAIL_ROW_COUNT),
+  );
+  return tail.plan(ordinals, moreAbove, filled);
+}
+
+function walkScreen(
+  {
+    row,
+    head,
+    rowCount,
+    screenHeightPx,
+  }: {
+    row: OpeningRow;
+    head: number;
+    rowCount: number;
+    screenHeightPx: number;
+  },
+  measure: (at: number) => number,
+  more: () => boolean,
+) {
+  const opensAt = Math.max(row.ordinal, head);
+  let height = 0;
+  const hasRoom = () => height < screenHeightPx && more();
+  if (opensAt < rowCount && hasRoom()) height += measure(opensAt);
   if (row.isReadInto) height = 0;
   const withSpaceAbove = height + row.abovePx;
   let above = opensAt - 1;
   for (; above >= head && hasRoom() && height < withSpaceAbove; above -= 1)
-    place(above);
+    height += measure(above);
   // The top one of those can be partly out of view.
   height = Math.min(height, withSpaceAbove);
-  for (let at = opensAt + 1; at < window.rowCount && hasRoom(); at += 1)
-    place(at);
-  for (; above >= head && hasRoom(); above -= 1) place(above);
-  return ordinals.sort((left, right) => left - right);
+  for (let at = opensAt + 1; at < rowCount && hasRoom(); at += 1)
+    height += measure(at);
+  for (; above >= head && hasRoom(); above -= 1) height += measure(above);
+  return { moreAbove: above >= head, filled: height >= screenHeightPx };
+}
+
+// A folded line can expose short rows beyond the served bodies. The shortest
+// Focused bubble has 1.5rem of text, 1.5rem of padding, a 0.5rem gap and two
+// 1px borders. In Detailed the shortest row is a one-line assistant reply.
+function shortestRowHeight(index: TranscriptIndex): number {
+  const { uiFontSize } = useSettingsStore.getState();
+  return index === "focused" ? 3.5 * uiFontSize + 2 : 5.75 * uiFontSize;
 }
 
 /**

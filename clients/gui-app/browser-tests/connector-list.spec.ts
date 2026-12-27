@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -66,7 +71,7 @@ async function openSettingsDialog(page: Page, scene: string): Promise<void> {
   await page.goto(
     `${fixture("connector-settings-dialog")}?scene=${scene}&environment=Studio`,
   );
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await settledLayer(page, page.getByRole("dialog"));
   await ready(page);
 }
 
@@ -369,7 +374,7 @@ for (const size of [
     await page.setViewportSize(size);
     await open(page, "githubKnown");
     await buttonIn(page, "github", "Connect GitHub").click();
-    const accounts = page.getByRole("dialog");
+    const accounts = await settledLayer(page, page.getByRole("dialog"));
     await expect(
       accounts.getByRole("button", { name: "Cancel", exact: true }),
     ).toBeInViewport({ ratio: 1 });
@@ -384,7 +389,7 @@ for (const size of [
 
     await open(page, "githubLinked");
     await buttonIn(page, "github", "412 repositories").click();
-    const repositories = page.getByRole("dialog");
+    const repositories = await settledLayer(page, page.getByRole("dialog"));
     const done = repositories.getByRole("button", {
       name: "Done",
       exact: true,
@@ -719,7 +724,7 @@ test("closing the list GitHub came back with leaves your connectors open", async
 }) => {
   await open(page, "githubTripBeside");
   await buttonIn(page, "github", "More for GitHub").click();
-  await item(page, "Add account").click();
+  await item(page, "Use another account").click();
   await expect(connector(page, "github")).toContainText(
     "Finish connecting in your browser",
   );
@@ -757,7 +762,7 @@ test("an account's windows give focus back to what opened them", async ({
 
   const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
-  await expect(item(page, "Add account")).toBeFocused();
+  await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -766,6 +771,55 @@ test("an account's windows give focus back to what opened them", async ({
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(more).toBeFocused();
+});
+
+test("Switch user stays available in the chooser after GitHub sign-in ends", async ({
+  page,
+}) => {
+  await open(page, "githubEnded");
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Use another account").click();
+
+  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
+  await expect(chooser).toBeVisible();
+  await expect(chooser.getByRole("button", { name: "Sign in" })).toBeVisible();
+  await expect(
+    chooser.getByRole("button", { name: "Switch user" }),
+  ).toBeVisible();
+});
+
+test("opening GitHub accounts from the menu stays in the chooser when the linked list is empty", async ({
+  page,
+}) => {
+  await open(page, "githubLinkedEmpty");
+  await buttonIn(page, "github", "More for GitHub").press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const chooser = await settledLayer(
+    page,
+    page.getByRole("dialog", { name: "Choose a GitHub account" }),
+  );
+  const switchUser = chooser.getByRole("button", { name: "Switch user" });
+  await expect(switchUser).toBeVisible();
+  for (let tab = 0; tab < 10; tab += 1) {
+    if (
+      await switchUser.evaluate((button) => button === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(switchUser).toBeFocused();
+  const scrollBody = chooser.locator("div.overflow-y-auto").first();
+  const bodyBox = await boxOf(scrollBody);
+  const focusBox = await boxOf(switchUser);
+  expect(focusBox.y - bodyBox.y).toBeGreaterThanOrEqual(3);
+  expect(
+    bodyBox.y + bodyBox.height - (focusBox.y + focusBox.height),
+  ).toBeGreaterThanOrEqual(3);
+  await expect(
+    chooser.getByRole("button", { name: "Install on another account" }),
+  ).toBeVisible();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
@@ -861,7 +915,7 @@ for (const name of ["Edit", "Disconnect for Acme Team", "Remove"] as const) {
     await more.press("Enter");
     await item(page, name).press("Enter");
     const dialog = page.locator("[role=dialog], [role=alertdialog]");
-    await expect(dialog).toBeVisible();
+    await settledLayer(page, dialog);
     // Behind the dialog, the row ends up out of sight.
     await more.evaluate((button) => {
       const main = button.closest("main");
@@ -1639,7 +1693,7 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await buttonIn(page, "discord", "More for Discord").click();
   await item(page, "Disconnect for Acme Team").click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = await settledLayer(page, page.getByRole("dialog"));
   const names = dialog.getByRole("listitem");
   await expect(names).toHaveCount(30);
   for (const name of ["Cancel", "Disconnect"]) {
@@ -1724,7 +1778,10 @@ for (const { surface, width, row, search: field } of [
     const botBox = await box(botRow);
     expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
     await buttonIn(page, "pagerduty", "Add a bot").click();
-    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    const picker = await settledLayer(
+      page,
+      page.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
     const has = picker.getByRole(row, { name: /^Incident triage/u });
     const newBot = picker.getByRole(row, { name: "New bot" });
 
@@ -2285,6 +2342,25 @@ for (const width of [390, 320]) {
   });
 }
 
+for (const width of [640, 704]) {
+  test(`a long Slack status keeps the bot count in its column at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const account =
+      "International Product Engineering and Infrastructure Operations";
+    await open(page, `settled&slackAccount=${encodeURIComponent(account)}`);
+    const slack = connector(page, "slack");
+    const status = slack.locator("[data-connector-status]");
+    await expect(status).toHaveText(`Connected · ${account}`);
+    await page.evaluate(() => document.fonts.ready);
+    const bots = await box(buttonIn(page, "slack", "3 bots"));
+    const sentry = await box(buttonIn(page, "sentry", "1 bot"));
+    expect(bots.top).toBeLessThan((await box(status)).bottom);
+    expect(Math.abs(bots.right - sentry.right)).toBeLessThanOrEqual(1);
+  });
+}
+
 test("a row that fits a phone keeps its bots beside its name", async ({
   page,
 }) => {
@@ -2540,8 +2616,9 @@ for (const width of [390, 1440]) {
       0,
     );
     await buttonIn(page, "linear", "More for Linear").click();
+    const menu = await settledLayer(page, page.getByRole("menu"));
     await expect(linear).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("menuitem")).toHaveText([
       "Tools",
       "Disconnect for Acme Team",

@@ -1025,6 +1025,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 parentId: target.parentId,
                 title: trimmedTitle,
                 forkSource: chatForkSource(target, sourceOwnerUserId),
+                ...(target.carriesComposerDraft
+                  ? { carriesComposerDraft: true }
+                  : {}),
                 tabId,
               },
               content: createEmptyNewConversationContent(),
@@ -1192,7 +1195,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
               source: "direct_ui",
               include_history: true,
             });
-            if (target.carriesComposerDraft)
+            if (target.carriesComposerDraft && result.refusal === undefined)
               // The dialog belongs to the source chat's tile, so the fork is
               // made in the source chat's task.
               carryComposerDraft(

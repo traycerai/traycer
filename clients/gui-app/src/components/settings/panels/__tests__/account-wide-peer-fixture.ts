@@ -14,7 +14,10 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  createHostRpcTierPlan,
+  isTeamComputer,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -54,6 +57,7 @@ export interface AccountWidePeerOptions {
   /** Other computers a window may move to during an identity-change case. */
   readonly additionalComputers?: ReadonlyArray<{
     readonly hostId: string;
+    readonly entry?: HostDirectoryEntry;
     readonly manifest: Record<string, SchemaVersion>;
   }>;
   readonly handlers: ConstructorParameters<
@@ -93,10 +97,10 @@ export function mountAccountWidePeers(
             },
           ]
         : []),
-      ...(options.additionalComputers ?? []).map(({ hostId }) => ({
+      ...(options.additionalComputers ?? []).map(({ hostId, entry }) => ({
         hostId,
         kind: "remote" as const,
-        teamOwned: false,
+        teamOwned: entry !== undefined && isTeamComputer(entry),
         route: "relay" as const,
       })),
     ],
@@ -109,9 +113,10 @@ export function mountAccountWidePeers(
   const plan = createHostRpcTierPlan(poolEntry);
   const findHostById = (hostId: string): HostDirectoryEntry | null => {
     if (hostId === COMPUTER_HOST_ID) return mockLocalHostEntry;
-    if (options.additionalComputers?.some((host) => host.hostId === hostId)) {
-      return { ...mockLocalHostEntry, hostId };
-    }
+    const other = options.additionalComputers?.find(
+      (host) => host.hostId === hostId,
+    );
+    if (other) return other.entry ?? { ...mockLocalHostEntry, hostId };
     return hostId === poolEntry.hostId ? poolEntry : null;
   };
   const messenger = new MockHostMessenger<HostRpcRegistry>({

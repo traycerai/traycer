@@ -39,6 +39,10 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  discardAllChatMoves,
+  discardChatMovesForTask,
+} from "@/lib/chats/chat-live-move-state";
 import { releaseDesktopEpicOwnershipForEpic } from "@/lib/windows/desktop-epic-ownership";
 
 export const EpicSessionContext = createStableDevContext(
@@ -242,6 +246,7 @@ export const registry = new OpenEpicSessionRegistry({
 const ownershipReleasedListeners = new Set<(epicId: string) => void>();
 
 registry.setReleaseListener((epicId) => {
+  discardChatMovesForTask(epicId);
   void releaseDesktopEpicOwnershipForEpic(epicId);
   // Told AFTER the release is issued, so whoever tracks which tabs hold a
   // claim (the session controller) can be reconciled to what just happened
@@ -974,5 +979,6 @@ export function releaseOpenEpicSessionIfUnused(
  * starts fresh from a host snapshot.
  */
 export function disposeAllOpenEpicSessions(): void {
+  discardAllChatMoves();
   registry.disposeAll();
 }

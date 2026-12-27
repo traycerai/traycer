@@ -38,12 +38,10 @@ async function changeSkills(page: Page, change: SkillsChange): Promise<void> {
 
 /** Whose row the keyboard is in. */
 function skillOfFocusedRow(page: Page): Promise<string | undefined> {
-  return page
-    .locator(":focus")
-    .evaluate(
-      (element) =>
-        /skill-\d+/.exec(element.closest("[role=row]")?.textContent ?? "")?.[0],
-    );
+  return page.evaluate(() => {
+    const row = document.activeElement?.closest("[role=row]");
+    return /skill-\d+/.exec(row?.textContent ?? "")?.[0];
+  });
 }
 
 function scrolledBy(pane: Locator): Promise<number> {

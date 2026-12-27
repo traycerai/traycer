@@ -150,7 +150,7 @@ async function awayOnAdd(accounts: GithubConnectorAccount[]): Promise<Page> {
       within(github()).getByRole("button", { name: "More for GitHub" }),
     );
     await setupConnectorUser().click(
-      screen.getByRole("menuitem", { name: "Add account" }),
+      screen.getByRole("menuitem", { name: "Use another account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
     await settled(page.harness);
@@ -447,7 +447,7 @@ async function listOverTrip(): Promise<Page> {
   await setupConnectorUser().click(
     await within(
       await screen.findByRole("dialog", { name: LIST_TITLE }),
-    ).findByRole("button", { name: "Use another GitHub account" }),
+    ).findByRole("button", { name: "Install on another account" }),
   );
   await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
   await settled(page.harness);
@@ -473,7 +473,7 @@ function watchParts(): { readonly seen: string[]; readonly stop: () => void } {
 }
 
 describe("a press in the list that stands over a trip", () => {
-  it.each(["Connect octo-org", "Use another GitHub account"])(
+  it.each(["Connect octo-org", "Install on another account"])(
     "%s never leaves your connectors, and keeps the category",
     async (name) => {
       const page = await listOverTrip();

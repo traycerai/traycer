@@ -143,6 +143,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(
       await call(transport, {
         op: "usage.list",
+        part: "others",
         environmentId: usage.environmentId,
       }),
     ).toEqual({
@@ -160,7 +161,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-unnamed,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-github-bots,connector-usage-computer,connector-trigger-answers,connector-usage-without-github",
     });
   });
 
@@ -186,17 +187,22 @@ describe("botConnectorSettingsViaHttp routes", () => {
         },
       ],
     };
-    const { transport } = transportAnswering(json(200, usage));
+    const { transport, sent } = transportAnswering(json(200, usage));
 
     expect(
       await call(transport, {
         op: "usage.list",
+        part: "github",
         environmentId: usage.environmentId,
       }),
     ).toEqual({
       kind: "ok",
       answer: { op: "usage.list", usage },
     });
+    const names =
+      sent[0]?.request.headers["x-traycer-host-capabilities"]?.split(",");
+    expect(names).toContain("connector-usage-only-github");
+    expect(names).not.toContain("connector-usage-without-github");
   });
 
   it("lists options with the cursor and the scope key only when given", async () => {
@@ -2839,6 +2845,28 @@ describe("botConnectorSettingsViaHttp service names", () => {
     expect(await call(transport, { op: "service-name.get", query })).toEqual({
       kind: "ok",
       answer: { op: "service-name.get", name: null },
+    });
+  });
+
+  it("treats a Linear 400 as unsupported only for the read and preserves a refused write", async () => {
+    const linear = { ...query, provider: "linear" as const };
+    const { transport } = transportAnswering(
+      json(400, { code: "SERVICE_NAME_INVALID" }),
+    );
+    expect(
+      await call(transport, { op: "service-name.get", query: linear }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "service-name.get", name: null },
+    });
+    expect(
+      await call(transport, {
+        op: "service-name.update",
+        write: { ...linear, version: "v1", name: "Bad" },
+      }),
+    ).toMatchObject({
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
     });
   });
 

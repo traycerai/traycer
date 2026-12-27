@@ -1226,13 +1226,15 @@ class BrowserSessionsStream {
   private openedSandbox = false;
   /**
    * Whether this user owns that host: this machine's own, or a remote whose
-   * owner is the signed-in user or unnamed. A collaborator's personal host is
+   * owner is the signed-in user. A collaborator's personal host is
    * personal, but hears this user's forget digest only once its jar plane is
    * ready.
    */
   private openedOwnedByUser = false;
-  /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
+  /** Remote placement and its own partition can negotiate while the owner is unknown. */
   private openedPersonalRemote = false;
+  /** The desktop's saved sign-ins require a confirmed personal remote. */
+  private openedRemoteJar = false;
   private remotePartitionAttachSyncStartedConnectionId: string | null = null;
   private remotePartitionAttachSyncedConnectionId: string | null = null;
   /**
@@ -1254,14 +1256,27 @@ class BrowserSessionsStream {
     const entry = this.deps.directory.peek(this.hostId);
     if (
       entry !== null &&
-      !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION) &&
-      browserSessionsOwnerKey(entry) === this.openedOwnerKey
+      !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
     ) {
-      if (browserSessionsTransportKey(entry) !== this.openedTransportKey) {
+      if (browserSessionsOwnerKey(entry) === this.openedOwnerKey) {
+        if (browserSessionsTransportKey(entry) === this.openedTransportKey)
+          return true;
         this.restart();
         return false;
       }
-      return true;
+      // Start a normal attach on discovery. Never upgrade the old stream in place.
+      if (
+        this.openedPersonalRemote &&
+        !this.openedRemoteJar &&
+        isRemoteHostDirectoryEntry(entry) &&
+        entry.hostId === this.hostId &&
+        entry.owner?.kind === "user" &&
+        entry.owner.id === this.openedUserId &&
+        this.deps.userId() === this.openedUserId
+      ) {
+        this.restart();
+        return false;
+      }
     }
     this.failToOpen("This host cannot be dialed.");
     return false;
@@ -1424,15 +1439,14 @@ class BrowserSessionsStream {
         this.openedLocalJar =
           target.kind === "local" && allowsBrowserLoginSync(target);
         this.openedSandbox = isSandboxHostDirectoryEntry(target);
-        // A row with no owner is the person's own, as the host list reads it:
-        // an authn that ignores `include=owner` sends none.
-        const owner = target.owner ?? null;
+        const owner = target.owner;
         this.openedOwnedByUser =
           target.kind === "local" ||
-          owner === null ||
-          (owner.kind === "user" && owner.id === userId);
+          (owner?.kind === "user" && owner.id === userId);
         this.openedPersonalRemote =
           isRemoteHostDirectoryEntry(target) && allowsBrowserLoginSync(target);
+        this.openedRemoteJar =
+          this.openedPersonalRemote && owner?.kind === "user";
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -1900,7 +1914,7 @@ class BrowserSessionsStream {
   private get openedJarAuthorized(): boolean {
     return (
       this.openedLocalJar ||
-      (this.openedPersonalRemote &&
+      (this.openedRemoteJar &&
         (!this.openedSandbox ||
           this.remoteDesktopAcceptance?.accepted === true))
     );
@@ -1931,7 +1945,7 @@ class BrowserSessionsStream {
    * jar is not authorized for still hears it.
    */
   private get hearsForgetLedger(): boolean {
-    return this.openedJarAuthorized || this.openedPersonalRemote;
+    return this.openedLocalJar || this.openedRemoteJar;
   }
 
   /** An open or held route whose home {@link hearsForgetLedger}. */
@@ -2269,6 +2283,7 @@ class BrowserSessionsStream {
     this.openedSandbox = false;
     this.openedOwnedByUser = false;
     this.openedPersonalRemote = false;
+    this.openedRemoteJar = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -2402,7 +2417,7 @@ class BrowserSessionsStream {
       this.sendLifecycleReadyIfReady();
       // The readiness burst carries the digest only on a route the jar is
       // authorized for, and a connection held through the drop sends none, so
-      // every other remote route is told here.
+      // every other eligible remote route is told here.
       if (
         this.openedLocally === false &&
         (!this.openedJarAuthorized || heldReady)

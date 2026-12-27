@@ -318,6 +318,25 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(within(manager).getByText("2 sites")).not.toBeNull();
   });
 
+  it.each<{ readonly state: string; readonly data: SavedLoginSitesAnswer }>([
+    {
+      state: "listed",
+      data: { kind: "sites", sites: [savedSite("example.com", null)] },
+    },
+    { state: "locked", data: { kind: "sealed" } },
+  ])(
+    "says that saved sessions are shared with personal computers and sandboxes while $state",
+    ({ data }) => {
+      renderSection(controller({}), data);
+
+      expect(
+        screen.getByText(
+          "Shared with your personal computers and sandboxes. Removing a site may sign you out there.",
+        ),
+      ).not.toBeNull();
+    },
+  );
+
   it("keeps the desktop controls but skips the saved sites on a team computer", () => {
     hostDirectory.owners["host-1"] = {
       kind: "team",
@@ -416,7 +435,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(manager.getByText("example.com")).not.toBeNull();
     fireEvent.click(remove);
     await waitFor(() => expect(manager.queryByText(message)).toBeNull());
-    expect(manager.queryByText("All website sessions removed.")).toBeNull();
+    expect(
+      manager.queryByText("Removed here and on connected computers."),
+    ).toBeNull();
     expect(manager.getByText("example.com")).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
   });
@@ -589,7 +610,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       ).not.toBeNull();
     });
     expect(
-      within(manager).getByText("All website sessions removed."),
+      within(manager).getByText("Removed here and on connected computers."),
     ).not.toBeNull();
     expect(
       within(manager).queryByText("Not removed on every computer. Try again."),

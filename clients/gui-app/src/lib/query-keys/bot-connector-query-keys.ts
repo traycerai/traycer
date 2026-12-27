@@ -89,6 +89,11 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
+  usagePart: (
+    scope: BotConnectorReadScope,
+    environmentId: string | null,
+    part: "github" | "others",
+  ) => [...botConnectorQueryKeys.usage(scope, environmentId), part] as const,
   jiraAppBotsPrefix,
   jiraAppBots: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...jiraAppBotsPrefix, ...scopeParts(scope), environmentId] as const,

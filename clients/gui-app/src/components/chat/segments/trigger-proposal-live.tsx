@@ -462,8 +462,14 @@ function useProposalWrites(
           if (confirmed?.github) throw new ConnectionChanged(confirmed);
           return null;
         }
-        const { catalogueId, scopeKey, eventKind, filters, installSnapshot } =
-          proposal;
+        const {
+          catalogueId,
+          scopeKey,
+          eventKind,
+          filters,
+          instruction,
+          installSnapshot,
+        } = proposal;
         return sendBotConnectorCall(
           viewer.client,
           {
@@ -476,6 +482,7 @@ function useProposalWrites(
               scopeKey,
               eventKind,
               filters,
+              instruction,
               to: proposedReceiver(proposal),
               replaces: pressed.replaces,
             },

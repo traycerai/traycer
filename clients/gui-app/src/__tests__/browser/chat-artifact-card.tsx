@@ -281,6 +281,11 @@ let headCounter = 1;
 let failCreateOnce = false;
 let createdCount = 0;
 let stampCount = 0;
+/**
+ * The head a stamped page becomes. A host captures its own write after it has
+ * answered, so it waits for the comment the id was written for.
+ */
+let headAfterStamp: (() => void) | null = null;
 
 /** The artifact's head moves to `sha`, a new version in its history. */
 function moveHead(card: CardSpec, sha: string, bytes: Uint8Array): void {
@@ -608,7 +613,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         stampCount += 1;
         bump("edits");
-        const tid = `comment-${String(stampCount)}`;
+        const tid = crypto.randomUUID();
         const edited = insertTid(
           new TextDecoder().decode(current),
           request.locator,
@@ -624,8 +629,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         const sha256After = stampCount.toString(16).padStart(64, "e");
         const stamped = new TextEncoder().encode(edited.text);
         bytesBySha.set(sha256After, stamped);
-        // The host's write moves the artifact's head to the stamped page.
-        moveHead(cardOf(request.artifactId), sha256After, stamped);
+        headAfterStamp = () =>
+          moveHead(cardOf(request.artifactId), sha256After, stamped);
         return {
           ok: true as const,
           tid,
@@ -634,6 +639,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         };
       },
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
+        headAfterStamp?.();
+        headAfterStamp = null;
         if (failCreateOnce) {
           failCreateOnce = false;
           throw new Error("The comment could not be saved.");

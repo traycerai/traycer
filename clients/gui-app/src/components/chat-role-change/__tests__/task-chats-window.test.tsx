@@ -21,7 +21,6 @@ import {
 import { noticeLift } from "@/components/ui/notice-clearance";
 import {
   asBot,
-  asWorkerOf,
   changedAnswer,
   chooseFor,
   findSentence,
@@ -41,6 +40,7 @@ import {
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { readSupportedChanges } from "@/lib/chat-role-change/supported-changes";
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
@@ -260,10 +260,7 @@ describe("the bots, threads and workers task window", () => {
     ]);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
-      changes: [
-        { from: "agent", to: "bot" },
-        { from: "agent", to: "agent" },
-      ],
+      changes: [{ from: "agent", to: "bot" }],
       undo: true,
     });
     rig.office.setListChats([office, officeWorker]);
@@ -276,6 +273,35 @@ describe("the bots, threads and workers task window", () => {
       rig.office.previewRequests.some(({ kind }) => kind === "supported"),
     ).toBe(true);
     releaseOffice();
+  });
+
+  it("does not offer the entry when the only supported change is absent from this app", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "agent" }],
+      undo: true,
+    });
+    await rig.render();
+    await closeLessonWindow();
+    renderMenu(rig, taskTab(rig));
+    await waitFor(() =>
+      expect(
+        readSupportedChanges(
+          rig.queryClient,
+          ROLE_CHANGE_VIEWER,
+          rig.epicId,
+          ROLE_CHANGE_HOST_ID,
+        ),
+      ).toEqual({
+        kind: "supported",
+        changes: [{ from: "agent", to: "agent" }],
+        undo: true,
+      }),
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
+    ).toBeNull();
   });
 
   it("opens with workers folded, finds a folded worker, and shows the counts and archived line", async () => {
@@ -359,41 +385,28 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("shows a completed change when its worker finishes after the window reopens", async () => {
-    const source = roleChangeChat("source", {
-      chatKind: "bot",
-      createdAt: 1,
-    });
-    const target = roleChangeChat("target", {
-      chatKind: "bot",
-      createdAt: 2,
-    });
     const moving = roleChangeChat("moving", {
       chatKind: "agent",
-      parentChatId: "source",
+      parentChatId: "parent",
       parentKind: "chat",
       createdAt: 3,
     });
-    const { rig } = await openTaskChats([source, target, moving]);
+    const { rig } = await openTaskChats([parent, moving]);
     await openWorkers(1);
-    await chooseFor("moving", "target");
+    await chooseFor("moving", "A bot of its own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await reopenThroughMenu(rig);
-    rig.host.setListChats([source, target, asWorkerOf(moving, "target")]);
+    rig.host.setListChats([parent, asBot(moving)]);
     rig.host.respondNext(changedAnswer(["moving"], { statuses: undefined }));
-    await findSentence("moving works for target now");
+    await findSentence("moving is a bot now");
     expect(
       screen
         .getByRole("button", { name: "moving" })
         .getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      screen
-        .getByRole("button", { name: "1 worker" })
-        .getAttribute("aria-expanded"),
     ).toBe("true");
   });
 
@@ -464,10 +477,10 @@ describe("the bots, threads and workers task window", () => {
         new DOMRect(820, 700, 180, 60),
       );
 
-      expect(noticeLift("bottom-right")).toBe(108);
+      expect(noticeLift("bottom-right", 75)).toBe(108);
       fireEvent.click(done);
       expect(onClose).toHaveBeenCalledTimes(1);
-      expect(noticeLift("bottom-right")).toBeNull();
+      expect(noticeLift("bottom-right", 75)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -12,7 +12,7 @@ import type {
   ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
-import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -529,7 +529,7 @@ const SEEDED_CHATS = {
 // before the panel mounts so even the first press sees the same sharing state.
 const CLOUD_THREADS = Object.values(SEEDED_CHATS)
   .filter((chat) => chat.chatKind === "thread")
-  .map((chat): CloudChatSummaryV16 => ({
+  .map((chat): CloudChatSummaryV17 => ({
     ...cloudRowOwnedBy({
       taskId: EPIC_ID,
       chatId: chat.id,
@@ -547,6 +547,7 @@ const CLOUD_THREADS = Object.values(SEEDED_CHATS)
     headSha256: "a".repeat(64),
     publishedAt: chat.updatedAt,
     throughRecordSeq: 1,
+    publicId: null,
   }));
 queryClient.setQueryData(
   cloudChatListQueryKey({
