@@ -46,6 +46,7 @@ export interface LaneRig {
    * the whole point is that no transport event accompanies a replacement.
    */
   readonly openLaneSockets: () => void;
+  readonly openStateLaneSocket: () => void;
   /** Deliver a status snapshot at the given epoch, on the LATEST factory call. */
   readonly deliverStatusSnapshot: (
     authorityEpoch: string,
@@ -112,6 +113,20 @@ export const EDITOR_OF_LIVE_TASK: LaneStatusFacts = {
 };
 
 export function openLaneRig(options: LaneRigOptions): LaneRig {
+  return openLaneRigWithStatusStream(options, null);
+}
+
+export function openLaneRigOverStatusStream(
+  options: LaneRigOptions,
+  statusFactory: EpicStatusStreamClientFactory,
+): LaneRig {
+  return openLaneRigWithStatusStream(options, statusFactory);
+}
+
+function openLaneRigWithStatusStream(
+  options: LaneRigOptions,
+  statusFactoryOverride: EpicStatusStreamClientFactory | null,
+): LaneRig {
   // The LATEST callbacks only, reassigned on every factory call - which is
   // exactly what a re-dial through `requestFreshSnapshot` produces: the
   // adapter's `openTransport()` calls the factory again, and this rig must
@@ -121,11 +136,13 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
   let statusFactoryInvocations = 0;
   let stateFactoryInvocations = 0;
 
-  const statusFactory: EpicStatusStreamClientFactory = (_epicId, callbacks) => {
-    statusFactoryInvocations += 1;
-    statusCallbacks = callbacks;
-    return { close: () => undefined };
-  };
+  const statusFactory: EpicStatusStreamClientFactory =
+    statusFactoryOverride ??
+    ((_epicId, callbacks) => {
+      statusFactoryInvocations += 1;
+      statusCallbacks = callbacks;
+      return { close: () => undefined };
+    });
   const stateFactory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
     stateFactoryInvocations += 1;
     stateCallbacks = callbacks;
@@ -163,6 +180,13 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
       throw new Error("the lane factories were not invoked");
     }
     statusCallbacks.onConnectionStatus("open", null, null, null);
+    openStateLaneSocket();
+  }
+
+  function openStateLaneSocket(): void {
+    if (stateCallbacks === null) {
+      throw new Error("the state lane factory was not invoked");
+    }
     stateCallbacks.onConnectionStatus("open", null, null, null);
   }
 
@@ -299,6 +323,7 @@ export function openLaneRig(options: LaneRigOptions): LaneRig {
   return {
     handle,
     openLaneSockets,
+    openStateLaneSocket,
     deliverStatusSnapshot,
     deliverChatMigrationSnapshot,
     deliverStatusTransition,

@@ -1,5 +1,10 @@
 import type { ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { toast } from "sonner";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -141,10 +146,13 @@ export function ArchiveBotDialog(props: {
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
+  const press = useWritePress();
   const binding = useHostBinding();
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
-  const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
+  const archiveBotAndGroup = async (
+    write: WritePress,
+  ): Promise<ArchiveBotResult> => {
     // What a destroyed sandbox ran has stopped, whatever was last heard of it.
     const mayRun = (entry: GroupEntry): boolean =>
       !isSandboxEnded(hostOf(entry));
@@ -182,6 +190,8 @@ export function ArchiveBotDialog(props: {
       entries: ReadonlyArray<GroupEntry>,
     ): Promise<number> => {
       if (entries.length === 0) return 0;
+      // A later phase must still belong to the sign-in that confirmed the bot.
+      if (writePressEnded(write)) return entries.length;
       const results = await archiveChats.mutateAsync({
         epicId,
         notices,
@@ -245,9 +255,16 @@ export function ArchiveBotDialog(props: {
     toast.error(reason);
     props.onOpenChange(false);
   };
-  const archive = useMutation<ArchiveBotResult, Error, ArchivePress>({
+  const archive = usePressCapturedMutation<
+    ArchiveBotResult,
+    Error,
+    ArchivePress,
+    WritePress
+  >(press, {
     mutationKey: epicMutationKeys.removeBot(),
-    mutationFn: async ({ removeListed }) => {
+    retry: false,
+    mutationFn: async ({ removeListed }, write) => {
+      if (writePressEnded(write)) return notArchived;
       // Another bot that came to sit under this one since the confirm
       // opened would go with it: nothing is stopped or archived then.
       if (botHasBotBelow(handle.store.getState(), bot.id)) {
@@ -266,12 +283,12 @@ export function ArchiveBotDialog(props: {
       }
       let result: ArchiveBotResult | null = null;
       try {
-        result = await archiveBotAndGroup();
+        result = await archiveBotAndGroup(write);
         return result;
       } finally {
         // Only an archived result archived the bot itself.
         if (result?.kind === "archived") {
-          removeListed();
+          if (!writePressEnded(write)) removeListed();
           // Still leaving until the task shows it archived, or gone.
           endBotLeavingWhenShown(epicId, bot.id, handle.store, (state) =>
             Object.hasOwn(state.chats.byId, bot.id)

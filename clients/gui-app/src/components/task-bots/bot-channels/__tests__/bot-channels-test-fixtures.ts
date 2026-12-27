@@ -415,6 +415,7 @@ interface ServerState extends PlacesState {
   mentionsUpdateGate: Promise<void> | null;
   /** Service names keyed by provider and install key. */
   serviceNameByInstall: Partial<Record<string, ConnectorServiceName>>;
+  serviceNameReadFailure: BotConnectorSettingsFailure | null;
   serviceNameUpdateFailure: BotConnectorSettingsFailure | null;
   onServiceNameUpdateFailure: (() => void) | null;
   githubRemoveFailure: BotConnectorSettingsFailure | null;
@@ -1736,6 +1737,8 @@ function answerServiceNames(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult | undefined {
   if (request.op === "service-name.get") {
+    if (state.serviceNameReadFailure !== null)
+      return state.serviceNameReadFailure;
     const key = `${request.query.provider}:${request.query.installKey}`;
     const found = state.serviceNameByInstall[key];
     return {
@@ -1902,6 +1905,7 @@ export function createServer(init: Partial<ServerState>): Server {
     mentionsUpdateFailure: null,
     mentionsUpdateGate: null,
     serviceNameByInstall: {},
+    serviceNameReadFailure: null,
     serviceNameUpdateFailure: null,
     onServiceNameUpdateFailure: null,
     githubRemoveFailure: null,

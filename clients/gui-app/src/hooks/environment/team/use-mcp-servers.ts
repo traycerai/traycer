@@ -102,19 +102,23 @@ export function useConfigurationMcpServersQuery(
   poll: boolean,
 ): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   const source = useConfigurationSource();
+  return useEnvironmentMcpServersQuery(
+    source.kind === "pool" ? source.environmentId : null,
+    poll,
+  );
+}
+
+/** The same list for Settings search, outside the page's source boundary. */
+export function useEnvironmentMcpServersQuery(
+  environmentId: string | null,
+  poll: boolean,
+): UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError> {
   return useEnvironmentCloudOwnRead({
     method: MCP_SERVERS_LIST_METHOD,
-    params: {
-      environmentId: source.kind === "pool" ? source.environmentId : "",
-    },
+    params: { environmentId: environmentId ?? "" },
     read: async (cloud) =>
-      (
-        await listConfigurationMcpServers(
-          cloud,
-          source.kind === "pool" ? source.environmentId : "",
-        )
-      ).servers,
-    enabled: source.kind === "pool",
+      (await listConfigurationMcpServers(cloud, environmentId ?? "")).servers,
+    enabled: environmentId !== null,
     poll,
   });
 }
@@ -505,6 +509,7 @@ const SET_ENABLED_METHOD = "environment.configuration.mcpServers.setEnabled";
  * item is written or removed.
  */
 export function useFencedMcpServerSetEnabled() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const press = useCloudSavePress();
   return usePressCapturedMutation<
@@ -533,6 +538,7 @@ export function useFencedMcpServerSetEnabled() {
               { environmentId, serverId, enabled },
               fence.stamp,
             );
+            if (answer.outcome === "saved") handOver(environmentId);
             noteServerSwitched(queries, environmentId, answer, knownWhenSent);
             return answer;
           } catch (error) {
@@ -545,6 +551,7 @@ export function useFencedMcpServerSetEnabled() {
 
 /** One DELETE of the selected tools row. Items stay until that request's fence passes. */
 export function useFencedMcpServerRemove() {
+  const handOver = useEnvironmentHandOver();
   const queries = useQueryClient();
   const viewerId = useServicesViewerId();
   const press = useCloudSavePress();
@@ -577,11 +584,13 @@ export function useFencedMcpServerRemove() {
                 );
               }
               try {
-                return await deleteConfigurationMcpServer(
+                const answer = await deleteConfigurationMcpServer(
                   cloud,
                   { environmentId, serverId },
                   fence.stamp,
                 );
+                if (answer.outcome === "saved") handOver(environmentId);
+                return answer;
               } catch (error) {
                 throw environmentCloudHostError(
                   "environment.configuration.mcpServers.delete",

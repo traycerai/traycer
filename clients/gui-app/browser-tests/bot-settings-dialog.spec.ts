@@ -950,3 +950,119 @@ test.describe("a Channels change and its answer", () => {
     await expect(editor.getByText("Couldn't save Channels.")).toBeInViewport();
   });
 });
+
+test.describe("Local computer channels and triggers", () => {
+  async function openLocalSettings(
+    page: Page,
+    teamAvailable: boolean,
+  ): Promise<Locator> {
+    const teamQuery = teamAvailable ? "&settings-local-team" : "";
+    await page.goto(
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-local&settings-webhooks=none${teamQuery}`,
+    );
+    await page.waitForFunction("window.__botRowProbe?.ready === true");
+    const more = page
+      .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+      .getByTestId(`epic-sidebar-more-${BOT_ID}`);
+    await more.click();
+    await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+    const editor = page.getByRole("dialog").filter({
+      has: page.getByRole("tablist", { name: "Edit bot" }),
+    });
+    await expect(editor).toBeVisible();
+    return editor;
+  }
+
+  async function expectMoveRequest(
+    page: Page,
+    purpose: string,
+    teamAvailable: boolean,
+  ): Promise<void> {
+    const move = page.getByRole("dialog", { name: /Move MacBook Pro to/ });
+    await expect(move).toBeVisible();
+    await expect(move).toContainText(purpose);
+    if (teamAvailable) {
+      await expect(
+        move.getByRole("heading", { name: "Move MacBook Pro to…" }),
+      ).toBeVisible();
+    } else {
+      await expect(
+        move.getByRole("heading", { name: "Move MacBook Pro to Personal" }),
+      ).toBeVisible();
+    }
+    await move.getByRole("button", { name: "Not now", exact: true }).click();
+    await expect(move).toBeHidden();
+  }
+
+  test("desktop Local offers Slack and Telegram; Slack opens the team chooser", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const editor = await openLocalSettings(page, true);
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    const slack = editor.getByRole("button", {
+      name: "Add to Slack",
+      exact: true,
+    });
+    await expect(slack).toBeVisible();
+    await expect(
+      editor.getByRole("button", { name: "Add to Telegram", exact: true }),
+    ).toBeVisible();
+
+    await slack.click();
+    await expectMoveRequest(page, "To add this bot to Slack", true);
+    await expect(slack).toBeVisible();
+  });
+
+  test("phone Local Slack opens a direct Personal move", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await openLocalSettings(page, false);
+    await editor.getByRole("tab", { name: "Channels" }).click();
+    const slack = editor.getByRole("button", {
+      name: "Add to Slack",
+      exact: true,
+    });
+    await expect(slack).toBeVisible();
+
+    await slack.click();
+    await expectMoveRequest(page, "To add this bot to Slack", false);
+    await expect(slack).toBeVisible();
+  });
+
+  test("desktop Local offers Webhook and GitHub trigger tiles", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const editor = await openLocalSettings(page, true);
+    await editor.getByRole("tab", { name: "Triggers" }).click();
+    const webhook = editor.getByRole("button", {
+      name: "Webhook",
+      exact: true,
+    });
+    const github = editor.getByRole("button", {
+      name: "GitHub",
+      exact: true,
+    });
+    await expect(webhook).toBeVisible();
+    await expect(github).toBeVisible();
+
+    await webhook.click();
+    await expectMoveRequest(page, "To add a webhook to this bot", true);
+    await expect(webhook).toBeVisible();
+  });
+
+  test("phone Local GitHub opens a direct Personal move", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const editor = await openLocalSettings(page, false);
+    await editor.getByRole("tab", { name: "Triggers" }).click();
+    const github = editor.getByRole("button", {
+      name: "GitHub",
+      exact: true,
+    });
+    await expect(github).toBeVisible();
+
+    await github.click();
+    await expectMoveRequest(page, "To add a GitHub trigger to this bot", false);
+    await expect(github).toBeVisible();
+  });
+});

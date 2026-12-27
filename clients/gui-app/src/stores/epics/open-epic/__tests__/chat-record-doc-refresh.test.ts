@@ -22,6 +22,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type {
+  ChatOldHistory,
   ChatRecordSummaryStreamV112,
   ChatRecordSummaryV110,
   ChatRecordSummaryV116,
@@ -305,6 +306,329 @@ const INGEST_PATHS: readonly {
       table.applyConfirmedMutation({ kind: "upsert", record: row }),
   },
 ];
+
+const HISTORY_STATES = [
+  { version: 1, state: "new" },
+  { version: 1, state: "unfolded" },
+  { version: 1, state: "folded", messageId: "msg-1", at: 42 },
+] as const satisfies readonly ChatOldHistory[];
+
+const PLACE_NOTES = [
+  { parentBefore: "parent-1" },
+  { parentBefore: null },
+  { parentBefore: "parent-1", madeNew: true },
+] as const;
+
+describe("createChatRecordTable - a chat's place before", () => {
+  it.each(INGEST_PATHS)(
+    "fills the place from $path at the held revision",
+    ({ ingest }) => {
+      for (const state of HISTORY_STATES) {
+        for (const note of PLACE_NOTES) {
+          const table = freshTable();
+          table.applyRecords(
+            [record({ revision: 4, oldHistory: state })],
+            null,
+          );
+
+          ingest(
+            table,
+            record({ revision: 4, oldHistory: { ...state, ...note } }),
+          );
+
+          const actual = table.current().byId[CHAT_ID].oldHistory;
+          expect(actual).toEqual({ ...state, ...note });
+        }
+      }
+    },
+  );
+
+  it.each(INGEST_PATHS)(
+    "keeps the held place when $path replaces the fact with a folded row from an older reader",
+    ({ ingest }) => {
+      for (const parentBefore of ["parent-1", null] as const) {
+        const table = freshTable();
+        table.applyRecords(
+          [
+            record({
+              revision: 4,
+              oldHistory: { version: 1, state: "unfolded", parentBefore },
+            }),
+          ],
+          null,
+        );
+
+        ingest(
+          table,
+          record({
+            revision: 5,
+            oldHistory: {
+              version: 1,
+              state: "folded",
+              messageId: "msg-2",
+              at: 84,
+            },
+          }),
+        );
+
+        const actual = table.current().byId[CHAT_ID].oldHistory;
+        expect(actual).toEqual({
+          version: 1,
+          state: "folded",
+          messageId: "msg-2",
+          at: 84,
+          parentBefore,
+        });
+      }
+    },
+  );
+
+  it("keeps the first place stated at one revision", () => {
+    const table = freshTable();
+    table.applyRecords(
+      [
+        record({
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 4,
+        oldHistory: { version: 1, state: "unfolded", parentBefore: "parent-2" },
+      }),
+    });
+
+    expect(table.current().byId[CHAT_ID].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: "parent-1",
+    });
+  });
+
+  it("takes the newer row's place at a higher revision", () => {
+    const table = freshTable();
+    table.applyRecords(
+      [
+        record({
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 5,
+        oldHistory: { version: 1, state: "unfolded", parentBefore: "parent-2" },
+      }),
+    });
+
+    expect(table.current().byId[CHAT_ID].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: "parent-2",
+    });
+  });
+
+  it("takes a whole noted fact at the same revision when no fact was held", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4 })], null);
+
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        revision: 4,
+        oldHistory: {
+          version: 1,
+          state: "unfolded",
+          parentBefore: null,
+          madeNew: true,
+        },
+      }),
+    });
+
+    expect(table.current().byId[CHAT_ID].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    });
+  });
+
+  it("does not add an unstated place when neither row has one", () => {
+    const table = freshTable();
+    table.applyRecords([record({ revision: 4 })], null);
+
+    expect(
+      table.applyDelta({
+        kind: "upsert",
+        epicId: "epic-doc",
+        record: record({
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      }),
+    ).toBeNull();
+    expect(table.current().byId[CHAT_ID].oldHistory).toBeUndefined();
+  });
+
+  it("merges the note between two same-revision rows of an environment list in either order", () => {
+    for (const rows of [
+      [
+        record({
+          ownerUserId: "env_team",
+          origin: "foreign",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+        record({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", parentBefore: null },
+        }),
+      ],
+      [
+        record({
+          ownerUserId: "env_team",
+          origin: "foreign",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", parentBefore: null },
+        }),
+        record({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+    ]) {
+      const table = freshTable();
+      table.applyRecords(rows, null);
+      expect(table.current().byId[CHAT_ID].oldHistory).toEqual({
+        version: 1,
+        state: "unfolded",
+        parentBefore: null,
+      });
+    }
+  });
+
+  it("merges the place when an environment row changes creator ownership in either order", () => {
+    const table = freshTable();
+    table.applyRecords(
+      [
+        record({
+          ownerUserId: "env_team",
+          origin: "foreign",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      null,
+    );
+    table.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        ownerUserId: "env_team",
+        origin: "own",
+        revision: 4,
+        oldHistory: { version: 1, state: "unfolded", parentBefore: null },
+      }),
+    });
+    expect(table.current().byId[CHAT_ID].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+    });
+
+    const secondTable = freshTable();
+    secondTable.applyRecords(
+      [
+        record({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+    secondTable.applyDelta({
+      kind: "upsert",
+      epicId: "epic-doc",
+      record: record({
+        ownerUserId: "env_team",
+        origin: "foreign",
+        revision: 4,
+        oldHistory: { version: 1, state: "unfolded" },
+      }),
+    });
+    expect(secondTable.current().byId[CHAT_ID].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: "parent-1",
+    });
+  });
+
+  it("merges a note across two same-revision rows in one answer in either order", () => {
+    const withNote = record({
+      revision: 4,
+      oldHistory: { version: 1, state: "unfolded", parentBefore: "parent-1" },
+    });
+    const withoutNote = record({
+      revision: 4,
+      oldHistory: { version: 1, state: "unfolded" },
+    });
+    for (const rows of [
+      [withoutNote, withNote],
+      [withNote, withoutNote],
+    ]) {
+      const table = freshTable();
+      table.applyRecords(rows, null);
+      expect(table.current().byId[CHAT_ID].oldHistory).toEqual({
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+      });
+    }
+  });
+
+  it("publishes nothing when the same row comes twice", () => {
+    const table = freshTable();
+    const noted = record({
+      revision: 4,
+      oldHistory: { version: 1, state: "unfolded", parentBefore: "parent-1" },
+    });
+    table.applyRecords([noted], null);
+
+    expect(
+      table.applyRecords([record({ ...noted })], table.ingestSeq()),
+    ).toBeNull();
+  });
+});
 
 /** A chat's role and place change together only on a newer stated role. */
 describe("createChatRecordTable - a chat's kind", () => {

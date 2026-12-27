@@ -367,3 +367,37 @@ describe("cloud-chat first-message-without-time minor", () => {
       expect(schema.safeParse(answer(fact)).success).toBe(false);
   });
 });
+
+describe("cloud summaries keep where a chat stood before", () => {
+  it.each([
+    ["an id", { version: 1, state: "unfolded", parentBefore: "parent-1" }],
+    ["null", { version: 1, state: "unfolded", parentBefore: null }],
+    ["missing", { version: 1, state: "unfolded" }],
+    [
+      "madeNew",
+      {
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+        madeNew: true,
+      },
+    ],
+  ] as const)(
+    "round-trips %s through the registered cloud readers",
+    (_label, oldHistory) => {
+      const summary = { ...SUMMARY, oldHistory };
+      const list =
+        hostRpcRegistry["epic.listCloudChats"][1].versions[6].contract;
+      const listAnswer = { chats: [summary] };
+      expect(list.responseSchema.parse(listAnswer)).toStrictEqual(listAnswer);
+
+      const head =
+        hostRpcRegistry["epic.resolveCloudChatHead"][1].versions[3].contract;
+      const headAnswer = {
+        chat: summary,
+        outcome: { status: "unpublished" },
+      };
+      expect(head.responseSchema.parse(headAnswer)).toStrictEqual(headAnswer);
+    },
+  );
+});

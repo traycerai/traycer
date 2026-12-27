@@ -652,7 +652,6 @@ export function connectorFailureLine(
     ...failed(line),
     retry: false,
   });
-  const changed = failed("The connector changed while you were connecting");
   const { accountLogin } = failure;
   const roleRefused = (line: string): ConnectorFailureLine => ({
     ...failed(line),
@@ -710,7 +709,7 @@ export function connectorFailureLine(
     case "connector_install_changed":
     case "connector_link_unavailable":
     case "revision_conflict":
-      return changed;
+      return failed(`Couldn't connect ${name}.`);
     case "teams_admin_consent_required":
       return adminNeeded;
     case "teams_admin_consent_invalid":

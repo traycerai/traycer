@@ -151,7 +151,9 @@ describe("ConnectorProposalLive GitHub", () => {
     });
 
     await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(wireCalls(wire, "prepare")).toHaveLength(1);
     expect(wireCalls(wire, "start")).toHaveLength(1);
     expect(card.runner.launchUrls).toEqual([LAUNCH_URL]);
@@ -473,7 +475,9 @@ describe("ConnectorProposalLive GitHub", () => {
         ).toBe(true),
       );
       await waitFor(() =>
-        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+        expect(
+          screen.queryByText("Finish connecting in your browser"),
+        ).toBeNull(),
       );
       expect(wireCalls(wire, "redeem")).toHaveLength(1);
       expect(card.botRefreshes()).toBe(0);
@@ -492,7 +496,9 @@ describe("ConnectorProposalLive GitHub", () => {
       expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
       // A list read began after the redeem answered, and settled the card.
       expect(trace.slice(trace.indexOf("redeem") + 1)).toContain("services");
-      expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull();
       expect(screen.queryByText(/link my account/i)).toBeNull();
       expectNoVendorPage(card);
     });
@@ -582,7 +588,9 @@ describe("ConnectorProposalLive GitHub", () => {
 
       await waitFor(() => expect(wireCalls(wire, "redeem")).toHaveLength(1));
       await waitFor(() =>
-        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+        expect(
+          screen.queryByText("Finish connecting in your browser"),
+        ).toBeNull(),
       );
       expect(screen.queryByText(/Connected/)).toBeNull();
       expect(card.botRefreshes()).toBe(0);

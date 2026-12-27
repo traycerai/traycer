@@ -1,5 +1,6 @@
 import { linearApp } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   recordNegotiatedStreamMethodVersions,
@@ -26,6 +27,7 @@ import {
   GITLAB_EVENTS,
   gitlabTrigger,
   onGitlab,
+  openRowMenu,
   rowLine,
 } from "./gitlab-test-support";
 
@@ -71,6 +73,93 @@ interface Stands {
 }
 
 describe("GitLab's row", () => {
+  it("saves a pinned name through GitLab's service-name route", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
+    server.state.serviceNameByInstall[
+      `gitlab:${GITLAB_CONNECTION.installKey}`
+    ] = {
+      name: "reviewer",
+      followsDisplayName: true,
+      version: "name-v1",
+      workspaceLabel: "Acme",
+      maxLength: 64,
+      username: "reviewer-acme",
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "GitLab settings" });
+
+    const menu = await openRowMenu(user);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Change name" }),
+    );
+    const field = await screen.findByRole("textbox", {
+      name: "Name in GitLab",
+    });
+    await user.clear(field);
+    await user.type(field, "critic");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toMatchObject([
+        {
+          write: {
+            provider: "gitlab",
+            installKey: GITLAB_CONNECTION.installKey,
+            version: "name-v1",
+            name: "critic",
+          },
+        },
+      ]),
+    );
+  });
+
+  it("clears a pinned GitLab name to follow the bot title", async () => {
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
+    server.state.serviceNameByInstall[
+      `gitlab:${GITLAB_CONNECTION.installKey}`
+    ] = {
+      name: "critic",
+      followsDisplayName: false,
+      version: "name-v1",
+      workspaceLabel: "Acme",
+      maxLength: 64,
+      username: "critic-acme",
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "GitLab settings" });
+
+    const menu = await openRowMenu(user);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Change name" }),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: "Use the bot’s name" }),
+    );
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toMatchObject([
+        {
+          write: {
+            provider: "gitlab",
+            installKey: GITLAB_CONNECTION.installKey,
+            version: "name-v1",
+            name: null,
+          },
+        },
+      ]),
+    );
+  });
+
   it.each<Stands>([
     {
       state: "is on",

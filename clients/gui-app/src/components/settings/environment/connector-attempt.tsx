@@ -100,7 +100,7 @@ function CancelAttempt(props: {
   );
 }
 
-/** The other ways on, for somebody whose browser trip didn't work out. */
+/** Reopen the approval page directly, with other recovery options in the menu. */
 export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
@@ -114,43 +114,47 @@ export function TroubleMenu(props: {
   const actions = returnActions(view);
   const limited = view.busy || view.copyLimit;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          {...ATTEMPT_LOOKS[props.look]}
-          disabled={locked}
-        >
-          {COPY.havingTrouble}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max min-w-48">
-        <DropdownMenuItem
-          disabled={locked || limited}
-          onSelect={actions.openAgain}
-        >
-          {COPY.openAgain}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={locked || limited}
-          onSelect={() => actions.submit({ kind: "copy" })}
-        >
-          {COPY.copyLink}
-        </DropdownMenuItem>
-        {onCopyRequest === null ? null : (
-          <DropdownMenuItem onSelect={onCopyRequest}>
-            {COPY.copyRequest}
+    <>
+      <Button
+        type="button"
+        {...ATTEMPT_LOOKS[props.look]}
+        disabled={locked || limited}
+        onClick={actions.openAgain}
+      >
+        Open the page again
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            {...ATTEMPT_LOOKS[props.look]}
+            disabled={locked}
+          >
+            {COPY.havingTrouble}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-max min-w-48">
+          <DropdownMenuItem
+            disabled={locked || limited}
+            onSelect={() => actions.submit({ kind: "copy" })}
+          >
+            {COPY.copyLink}
           </DropdownMenuItem>
-        )}
-        <DropdownMenuItem
-          disabled={locked || view.busy}
-          onSelect={props.onEnterCode}
-        >
-          {COPY.enterCode}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          {onCopyRequest === null ? null : (
+            <DropdownMenuItem onSelect={onCopyRequest}>
+              {COPY.copyRequest}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            disabled={locked || view.busy}
+            onSelect={props.onEnterCode}
+          >
+            {COPY.enterCode}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 

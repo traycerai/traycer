@@ -14,6 +14,7 @@ import {
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const CHAT_REGISTRY = getChatSessionRegistry();
@@ -127,7 +128,10 @@ function subscribeWorkingEpicIdsForTier(
       handles.some((handle) => !epicSubscriptions.has(handle));
     reconcileStoreSubscriptions(handles, epicSubscriptions, (handle) =>
       handle.store.subscribe((state, previous) => {
-        if (state.chats.allIds !== previous.chats.allIds) emitIfChanged();
+        if (
+          taskAsDrawn(state).chats.allIds !== taskAsDrawn(previous).chats.allIds
+        )
+          emitIfChanged();
       }),
     );
     if (membershipChanged) emitIfChanged();

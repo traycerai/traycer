@@ -57,6 +57,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type {
   EpicArtifactSync,
@@ -108,6 +109,9 @@ import {
 } from "./chat-record-evictions";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import { isChatVisibleToUser } from "./projection-helpers";
+import type { OpenChatRows } from "@/providers/open-chat-rows-context";
+import type { OpeningTakenBack } from "@/stores/chats/opening-taken-back";
+import { createChatsAhead, type ChatsAheadSource } from "./chats-ahead";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -615,6 +619,28 @@ export interface OpenEpicState {
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
+  /**
+   * The task's chats as the streams of its drawn chats brought them ahead of
+   * that list, in the order they came. The first is drawn (`useChatsAhead`);
+   * whatever acts on a chat reads {@link chats}, which lacks them. `null` once
+   * the list has settled, their computer has taken any of them back, or the
+   * task or its viewer has gone: this session then takes none any more.
+   */
+  readonly chatsAhead: ReadonlyArray<OpenChatRows> | null;
+  /**
+   * How what was shown of the task ahead of its answer has been taken back, by
+   * its computer or because the task or its viewer has gone. Until the task's
+   * list is in nothing of the task is drawn then (`showsTask`), whichever of
+   * its parts hears of it first. `refused` and `deleted` say what became of it:
+   * its tabs close.
+   */
+  readonly aheadTakenBack: OpeningTakenBack | null;
+  /**
+   * Whether the computer says, with chats it brought that way, that nobody else
+   * and no other computer has a part in the task. It holds beyond the task's
+   * list, for as long as one of their streams still says so.
+   */
+  readonly aloneInTask: boolean;
   /** Opaque revision observed on this session host's latest record-list answer. */
   readonly chatPublicationRedirectRevision: string | null;
   /** Null only before this viewer's first terminal record-list result. */
@@ -813,6 +839,18 @@ export interface OpenEpicState {
   readonly refusedChanges: readonly RefusedChange[];
   /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
   readonly conversionLoss: EpicConversionLoss | null;
+  /**
+   * The host's last word on the migration lesson (`epic.status.subscribe@1.6`),
+   * or `null` for none. A surface reads it through `useMigrationLesson`.
+   */
+  readonly lesson: EpicMigrationLesson | null;
+  /**
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -1045,6 +1083,8 @@ export interface OpenEpicState {
    * session; every accepted row write advances it.
    */
   peekChatIngestSeq: () => number;
+  /** Adds to {@link OpenEpicState.chatsAhead} until `source` ends them. */
+  showChatsAhead: (ahead: OpenChatRows, source: ChatsAheadSource) => void;
   /** Marks the record list authoritative after success or unsupported. */
   markChatRecordListAuthoritative: () => void;
   setChatRecordListFailed: (failed: boolean) => void;
@@ -2480,9 +2520,26 @@ export function createOpenEpicStore(
     }
   }
 
+  let listFailedWhileQuestioned = false;
+  const chatsAhead = createChatsAhead(
+    () =>
+      storeApi?.getState() ?? {
+        chatsAhead: null,
+        aheadTakenBack: null,
+        aloneInTask: false,
+      },
+    (next) => storeApi?.setState(next),
+    () => {
+      if (!listFailedWhileQuestioned) return;
+      listFailedWhileQuestioned = false;
+      storeApi?.getState().setChatRecordListFailed(true);
+    },
+  );
+
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
+    chatsAhead.close();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
     pendingReplacementAdoptions.clear();
@@ -7718,6 +7775,12 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
+          chatsAhead: [],
+          aheadTakenBack: null,
+          aloneInTask: false,
+          showChatsAhead: (ahead, source) => {
+            chatsAhead.show(ahead, source);
+          },
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
@@ -8187,6 +8250,10 @@ export function createOpenEpicStore(
             });
           },
           setChatRecordListFailed: (failed) => {
+            // The list fails with the refusal that is being asked about, whose
+            // answer says more.
+            listFailedWhileQuestioned = failed && chatsAhead.isQuestioned();
+            if (listFailedWhileQuestioned) return;
             if (get().chatRecordListFailed === failed) return;
             set({ chatRecordListFailed: failed });
             if (failed) {
@@ -8717,6 +8784,17 @@ export function createOpenEpicStore(
             runtime.command({ kind: "observe-lane-pins", payload: evidence });
           },
         });
+  // What draws them has left them already: it asks the same state.
+  const unsubscribeChatsAhead = store.subscribe((state) => {
+    if (state.accessLost || state.epicDeleted !== null) {
+      unsubscribeChatsAhead();
+      chatsAhead.close();
+    } else if (state.chatRecordListFailed) {
+      chatsAhead.fail();
+    } else if (state.chatRecordListAuthoritative) {
+      chatsAhead.settle();
+    }
+  });
   // The arm decides where records come from and which pins are held for them.
   unsubscribeInstalledArm = store.subscribe((state, previous) => {
     if (disposed || state.installedArm === previous.installedArm) return;
@@ -8729,6 +8807,7 @@ export function createOpenEpicStore(
     lastExternalViewer = nextUserId;
     externalViewerEpoch += 1;
     externalFactsTrusted = false;
+    chatsAhead.close();
     const current = store.getState();
     store.setState({
       chats: withoutExternalFacts(current.chats),
