@@ -184,8 +184,8 @@ vi.mock("@/lib/epic-selectors", () => {
 
 // A thread's tab reads its name from the task's records; these tests render
 // outside an Epic session and open no thread.
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 
 // TabItem resolves the tab's bound-host client for terminal renames; these

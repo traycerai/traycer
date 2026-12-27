@@ -266,6 +266,7 @@ export interface ToolSegment {
   // A message the call posted into a service: drawn as the message, with what
   // became of it under it.
   readonly connectorPost?: ConnectorPostStamp;
+  readonly reading?: "must_read" | "skippable";
   // The one quiet line the call leaves in the conversation.
   readonly connectorLine?: ConnectorLine;
   // The outside message this call answers, which it folds with.
@@ -561,6 +562,7 @@ export type MessageSegment =
       externalReply?: ExternalReplyStamp;
       /** Set on a message the bot posted into a service, drawn from its call. */
       connectorPost?: ConnectorPostStamp;
+      reading?: "must_read" | "skippable";
       /** The outside message it is about, which it folds with. */
       answersEvent?: AnswersEvent;
       /**
@@ -952,12 +954,21 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
+  outsideInputs?: {
+    readonly origins: ReadonlyMap<string, string> | undefined;
+    readonly byRow: ReadonlyMap<
+      string,
+      { outsideOnly: boolean; target?: string }
+    >;
+  };
+  excludedOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
     | "sender"
     | "replyable"
     | "late"
+    | "deliveryId"
     | "occurredAt"
     | "fromCreator"
     | "place"

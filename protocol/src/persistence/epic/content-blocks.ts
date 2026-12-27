@@ -1599,7 +1599,7 @@ export const toolCallBlockSchemaPreOutsideConversations = lazySchema(() =>
     ),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallBlockSchemaV174 = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
@@ -1623,6 +1623,11 @@ export const toolCallBlockSchema = lazySchema(() =>
           canCarryDeferredTrigger(value)),
       "Expected a standalone deferred trigger proposal",
     ),
+);
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaV174.safeExtend({
+    reading: z.enum(["must_read", "skippable"]).optional().catch(undefined),
+  }),
 );
 
 export type ToolCallBlock = z.infer<typeof toolCallBlockSchema>;

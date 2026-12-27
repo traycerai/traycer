@@ -110,17 +110,6 @@ export function newestIncidentNews(
   return newest;
 }
 
-/** The incidents of which the newest thing `rows` tell is that they are resolved. */
-export function resolvedIncidents(
-  rows: ReadonlyArray<ChatMessage>,
-): ReadonlySet<string> {
-  return new Set(
-    [...newestIncidentNews(rows).values()].flatMap(({ incident, resolved }) =>
-      resolved ? [incident] : [],
-    ),
-  );
-}
-
 /**
  * `rows` (projected) with many new PagerDuty incidents in a row, nothing drawn
  * between them, as one card on the first one's row. The other rows are not
