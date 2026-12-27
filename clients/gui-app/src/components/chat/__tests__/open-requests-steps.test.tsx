@@ -1022,6 +1022,186 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("2 need you");
   });
 
+  it.each([
+    ["wheel", () => fireEvent.wheel(window)],
+    ["key", () => fireEvent.keyDown(window, { key: "ArrowDown" })],
+    ["press", () => fireEvent.pointerDown(document.body)],
+    [
+      "dock list",
+      () => {
+        act(() => {
+          useChatDockOpenStore
+            .getState()
+            .setWorkerList(REQUEST_IDS.epicId, REQUEST_IDS.chatId, {
+              list: "working",
+              shown: true,
+            });
+        });
+      },
+    ],
+    [
+      "phone sheet",
+      () => {
+        mocks.phone = true;
+        fireEvent.click(screen.getByTestId("open-requests-chip"));
+      },
+    ],
+    ["window blur", () => fireEvent.blur(window)],
+  ] as const)(
+    "takes back a parked next-request jump after %s",
+    (_input, input) => {
+      renderOwn(QUESTIONS.slice(0, 3));
+      press("Next request");
+      press("Answer currency");
+      wait(1_200);
+
+      const parked =
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+        ];
+      expect(parked).toMatchObject({
+        target: { kind: "block", blockId: REGION.blockId },
+      });
+
+      input();
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+        ],
+      ).toMatchObject({ dropped: true });
+      expect(document.querySelector("[data-current-request]")).toBeNull();
+      expect(words()).toBe("2 need you");
+
+      if (screen.queryByTestId("open-requests-sheet") !== null)
+        fireEvent.keyDown(screen.getByTestId("open-requests-sheet"), {
+          key: "Escape",
+        });
+      press("Next request");
+      expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+        blockId: REGION.blockId,
+      });
+      expect(words()).toBe("1 of 2");
+    },
+  );
+
+  it("drops a parked jump when someone else settles its next request", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Answer currency");
+    wait(1_200);
+
+    seat([ACCOUNT]);
+
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ],
+    ).toMatchObject({ dropped: true });
+    expect(document.querySelector("[data-current-request]")).toBeNull();
+    expect(words()).toBe("1 needs you");
+  });
+
+  it("keeps the next request current when its parked jump was already taken", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Answer currency");
+    wait(1_200);
+    const jump =
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ];
+    if (jump === undefined) throw new Error("the next jump was not parked");
+
+    act(() => {
+      useChatTranscriptJumpStore
+        .getState()
+        .consumeJump("host-a", REQUEST_IDS.chatId, jump.requestId);
+    });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+
+    expect(
+      document
+        .querySelector("[data-current-request]")
+        ?.getAttribute("data-block-id"),
+    ).toBe(REGION.blockId);
+    expect(words()).toBe("1 of 2");
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ],
+    ).toBeUndefined();
+  });
+
+  it("keeps stepping when an old scroll check sees the answered card move out of view", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    const pane = placeCurrentCardInView(CURRENCY.blockId);
+    fireEvent.wheel(pane);
+    readerMoved();
+    fireEvent.scroll(pane);
+    readerMoved();
+    wait(100);
+    answerHere(CURRENCY);
+    block(CURRENCY.blockId).getBoundingClientRect = () => rect(-400, -200);
+    wait(100);
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+  });
+
+  it.each([
+    ["window blur", () => fireEvent.blur(window)],
+    [
+      "hidden document",
+      () => {
+        const visibility = vi.spyOn(document, "visibilityState", "get");
+        try {
+          visibility.mockReturnValue("hidden");
+          fireEvent(document, new Event("visibilitychange"));
+        } finally {
+          visibility.mockRestore();
+        }
+      },
+    ],
+  ] as const)(
+    "takes back the answer jump after %s without key or press",
+    (_leave, leave) => {
+      renderOwn(QUESTIONS.slice(0, 3));
+      press("Next request");
+      answerAndSettle(CURRENCY);
+
+      leave();
+      wait(1_200);
+
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+        ],
+      ).toMatchObject({
+        target: { kind: "block", blockId: CURRENCY.blockId },
+      });
+      expect(words()).toBe("2 need you");
+    },
+  );
+
+  it("continues after the focused answer button leaves without treating its blur as input", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    screen.getByRole("button", { name: "Answer currency" }).focus();
+    answerAndSettle(CURRENCY);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+  });
+
   it("keeps stepping after the app scrolls by itself", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");

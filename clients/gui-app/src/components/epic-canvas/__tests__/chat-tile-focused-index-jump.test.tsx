@@ -46,6 +46,7 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import {
+  chatTranscriptJumpKey,
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -411,6 +412,61 @@ describe("a jump in the Focused view over the Focused index", () => {
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
     expect(locateRequests).toEqual([]);
+  });
+
+  it("takes back a jump before its row arrives and scrolls nothing", async () => {
+    const messages = longChat();
+    const { focused, session } = await openDense({
+      ...allLoaded(messages),
+      focusedTailFrom: 190,
+      detailedTailFrom: 190,
+      scrollHeight: 40_000,
+    });
+    const target = ordinalIn(focused, "message-person");
+    locate = () => ({
+      found: true,
+      ordinal: target,
+      epoch: FOCUSED_EPOCH,
+      rowId: "message-person",
+      blockId: null,
+    });
+    await serveRanges(session, focused);
+    expect(mountedRow("message-person")).toBeNull();
+
+    const requestId = useChatTranscriptJumpStore
+      .getState()
+      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
+        kind: "message",
+        messageId: "message-person",
+      });
+    await settleLegendList();
+    const before = scrollTop();
+    expect(
+      session.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      ),
+    ).toBe(true);
+
+    act(() => {
+      expect(
+        useChatTranscriptJumpStore
+          .getState()
+          .dropJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, requestId),
+      ).toBe(true);
+    });
+    await serveRanges(session, focused);
+
+    expect(scrollTop()).toBe(before);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id)
+      ],
+    ).toBeUndefined();
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
   });
 
   it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {

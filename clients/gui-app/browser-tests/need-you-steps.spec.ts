@@ -234,6 +234,107 @@ async function checkReplyStreaming(page: Page, other: boolean): Promise<void> {
   ).toHaveAttribute("data-current-request", "", { timeout: 2_500 });
 }
 
+async function holdRequestAtTheEnd(
+  page: Page,
+  move: "wheel" | "page-down",
+): Promise<void> {
+  await openWindow(page, 5, "held");
+  for (let index = 1; index <= 4; index += 1) await next(page);
+  const highlight = page.locator(
+    `${PANE} [data-navigation-highlighted="true"]`,
+  );
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toHaveCount(0);
+  const card = page.locator('[data-block-id="block-question-4"]');
+  const before = await page.evaluate(() => ({
+    scrollTop: document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    )?.scrollTop,
+    cardTop: document
+      .querySelector('[data-block-id="block-question-4"]')
+      ?.getBoundingClientRect().top,
+  }));
+  expect(before.scrollTop).not.toBeUndefined();
+  expect(before.cardTop).not.toBeUndefined();
+
+  if (move === "wheel") {
+    await wheelConversation(page, 400);
+    await wheelConversation(page, 400);
+  } else {
+    await page.keyboard.press("PageDown");
+  }
+  await expect(page.locator(CURRENT)).toHaveAttribute(
+    "data-block-id",
+    "block-question-4",
+  );
+
+  const reply = "A complete update arrived. ".repeat(60);
+  await page.evaluate((text) => window.__needYou.reply(text), reply);
+  await expect(page.getByText(reply, { exact: true })).toBeAttached();
+  const pill = page.locator("[data-chat-scroll-pill]");
+  await expect(pill).toHaveAttribute(
+    "data-chat-scroll-pill-state",
+    "new-reply",
+  );
+  const afterReply = await page.evaluate(() => ({
+    scrollTop: document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    )?.scrollTop,
+    cardTop: document
+      .querySelector('[data-block-id="block-question-4"]')
+      ?.getBoundingClientRect().top,
+  }));
+  expect(afterReply).toEqual(before);
+  await expect(card).toBeInViewport();
+
+  await page.getByTestId("scroll-to-end-pill-arrow").click();
+  await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+    "5 need you",
+  );
+  await expect(page.locator(CURRENT)).toHaveCount(0);
+
+  const nextReply = "The newest update follows the reader's jump.";
+  await page.evaluate((text) => window.__needYou.reply(text), nextReply);
+  await expect(page.getByText(nextReply, { exact: true })).toBeInViewport();
+}
+
+async function leaveRequestAtTheEnd(
+  page: Page,
+  key: "Escape" | "End",
+): Promise<void> {
+  await openWindow(page, 5, "held");
+  for (let index = 1; index <= 4; index += 1) await next(page);
+  const highlight = page.locator(
+    `${PANE} [data-navigation-highlighted="true"]`,
+  );
+  await expect(highlight).toHaveCount(1);
+  await expect(highlight).toHaveCount(0);
+
+  await page.keyboard.press(key);
+
+  await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+    "5 need you",
+  );
+  await expect(page.locator(CURRENT)).toHaveCount(0);
+  const nextReply = "A long update arrives after Escape. ".repeat(60);
+  await page.evaluate((text) => window.__needYou.reply(text), nextReply);
+  const latest = page.getByText(nextReply, { exact: true });
+  await expect(latest).toBeAttached();
+  await expect
+    .poll(() =>
+      latest.evaluate((message) => {
+        const pane = message.closest("[data-testid='chat-messages-scroll']");
+        if (pane === null) return false;
+        const messageBottom = message.getBoundingClientRect().bottom;
+        const paneBounds = pane.getBoundingClientRect();
+        return (
+          messageBottom > paneBounds.top && messageBottom <= paneBounds.bottom
+        );
+      }),
+    )
+    .toBe(true);
+}
+
 test.describe("open request stepping on desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
@@ -492,6 +593,30 @@ test.describe("open request stepping on desktop", () => {
   }) => {
     await checkReplyStreaming(page, false);
     await checkReplyStreaming(page, true);
+  });
+
+  test("holds the current request during wheel input at the strict bottom", async ({
+    page,
+  }) => {
+    await holdRequestAtTheEnd(page, "wheel");
+  });
+
+  test("holds the current request during Page Down at the strict bottom", async ({
+    page,
+  }) => {
+    await holdRequestAtTheEnd(page, "page-down");
+  });
+
+  test("Escape at the bottom releases the request and follows the next reply", async ({
+    page,
+  }) => {
+    await leaveRequestAtTheEnd(page, "Escape");
+  });
+
+  test("End at the bottom releases the request and follows the next reply", async ({
+    page,
+  }) => {
+    await leaveRequestAtTheEnd(page, "End");
   });
 
   test("a jump to the newest reply clears the current request and follows later replies", async ({
