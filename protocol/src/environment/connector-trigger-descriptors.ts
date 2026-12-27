@@ -112,6 +112,7 @@ const triggerReader = lazySchema(() =>
           type: z.string(),
           required: z.boolean(),
           filled: z.literal(true).optional().catch(undefined),
+          proposedOnly: z.literal(true).optional().catch(undefined),
         }),
       )
       .max(64),
@@ -137,6 +138,7 @@ function knownTrigger(trigger: TriggerRead): KnownTrigger | null {
       type,
       required: parameter.required,
       ...(parameter.filled && { filled: true }),
+      ...(parameter.proposedOnly && { proposedOnly: true }),
     });
   }
   return {
@@ -249,9 +251,10 @@ export function validateTriggerProposal(
       "Use an offered scope kind: " + definition.scopeKinds.join(", ") + "."
     );
   }
-  // Whole-install and direct-message scopes stand alone. Every other
-  // current scope needs an identifier, even when it is a disconnected slug.
-  if (scopeKind === "all" || scopeKind === "dm") {
+  // Whole-install and direct-message scopes stand alone, and so do the tasks a
+  // bot started. Every other current scope needs an identifier, even when it is
+  // a disconnected slug.
+  if (scopeKind === "all" || scopeKind === "dm" || scopeKind === "started") {
     if (separator >= 0) return "Use " + scopeKind + " without an identifier.";
   } else if (separator < 0) {
     return "Use " + scopeKind + ":name or " + scopeKind + ":id.";

@@ -73,6 +73,7 @@ const EVERY_PLACE: Readonly<
   teams: "All channels",
   gitlab: "All connected projects",
   jira: "All projects",
+  traycer: "All notifications",
 };
 
 function everyPlace(provider: ConnectorProviderId | null): string {

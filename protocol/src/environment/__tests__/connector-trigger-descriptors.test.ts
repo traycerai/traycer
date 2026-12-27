@@ -5,6 +5,10 @@ import {
   connectorTriggerDescriptorsResponseSchema,
   validateTriggerProposal,
 } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import {
+  TRAYCER_TRIGGER_KIND,
+  TRAYCER_TRIGGER_SCOPE_KINDS,
+} from "@traycer/protocol/environment/traycer-trigger";
 
 const bindingSchema = {
   triggers: [
@@ -334,5 +338,69 @@ describe("parameters the server fills", () => {
         answered({ ...ids, filled: "yes" }),
       ),
     ).toStrictEqual(answered(unmarked));
+  });
+});
+
+describe("the Traycer trigger", () => {
+  const traycer = {
+    provider: "traycer",
+    bindingSchema: {
+      triggers: [
+        {
+          kind: TRAYCER_TRIGGER_KIND,
+          label: "Notification",
+          sender: "either",
+          requiresExistingConversation: false,
+          addressesBot: false,
+          parameters: [
+            { key: "kinds", type: "string-list", required: false },
+            {
+              key: "throttleMs",
+              type: "number",
+              required: false,
+              proposedOnly: true,
+            },
+          ],
+        },
+      ],
+      scopeKinds: [...TRAYCER_TRIGGER_SCOPE_KINDS],
+    },
+    installs: [{ installKey: "user-1", accountDisplayName: null }],
+  };
+
+  function propose(scopeKey: string): unknown {
+    return validateTriggerProposal(
+      {
+        catalogueId: "traycer",
+        scopeKey,
+        eventKind: TRAYCER_TRIGGER_KIND,
+        filters: { throttleMs: 300000 },
+      },
+      connectorTriggerDescriptorsResponseSchema.parse({
+        providers: [traycer],
+      }),
+    );
+  }
+
+  it("keeps that a parameter is only proposed, and adds no such key to one that isn't", () => {
+    expect(
+      connectorTriggerDescriptorsResponseReaderSchema.parse({
+        providers: [traycer],
+      }),
+    ).toStrictEqual({ providers: [traycer] });
+  });
+
+  it("accepts a proposal about the tasks the bot started", () => {
+    expect(propose("started")).toEqual({
+      state: "connected",
+      installKeys: ["user-1"],
+    });
+  });
+
+  it.each([
+    ["started:abc", "Use started without an identifier."],
+    ["task", "Use task:name or task:id."],
+  ])("refuses the scope %s", (scopeKey, message) => {
+    expect(propose(scopeKey)).toBe(message);
   });
 });
