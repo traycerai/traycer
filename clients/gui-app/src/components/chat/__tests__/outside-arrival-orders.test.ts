@@ -498,10 +498,15 @@ it("keeps accepted rows in order across snapshots and split indexes", () => {
     }
     // A submitted steer can be acknowledged after the approval opens.
     // Check acceptance, snapshot, first index slice, and the completed index.
-    if (steers.includes(order)) {
+    if (steers.includes(order) || order === "QE" || order === "QU") {
       const expected = order.startsWith("P")
         ? ["base", 1, "P1", "assistant:turn-P1", 1]
-        : ["base", 1, "assistant:turn-R1", 1];
+        : [
+            "base",
+            1,
+            order.startsWith("R") ? "assistant:turn-R1" : "assistant:Q1",
+            1,
+          ];
       for (const rows of trace.slice(-4)) {
         expect(
           rows.map((row) => row.count || row.key),

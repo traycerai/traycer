@@ -1745,10 +1745,16 @@ export function useRenderedMessages(
   // User records can be referenced from either partition (steer rows render
   // inside their nesting turn); build the lookup once per snapshot and thread
   // it everywhere instead of letting each walk rebuild it.
+  const activeStartedAt = input.activeTurn?.startedAt;
   const { userMessagesById, joiningTurnId } = useMemo(
     () =>
-      indexUserMessages(input.messages, activeTurnId, activeTurnUserMessageId),
-    [input.messages, activeTurnId, activeTurnUserMessageId],
+      indexUserMessages(
+        input.messages,
+        activeTurnId,
+        activeTurnUserMessageId,
+        activeStartedAt,
+      ),
+    [input.messages, activeTurnId, activeTurnUserMessageId, activeStartedAt],
   );
 
   // The live row's blocks merge INTO a persisted turn only when a persisted
@@ -3195,10 +3201,12 @@ function indexUserMessages(
   messages: ReadonlyArray<OpenMessage>,
   activeTurnId: string | null,
   starterId: string | null,
+  startedAt: number | undefined,
 ) {
   const userMessagesById = new Map<string, OpenUserMessage>();
   let inTurn = false;
-  let joiningTurnId: string | null = null;
+  let joined = false;
+  let laterArrival = false;
   for (const message of messages) {
     if (message.role !== "user") {
       if (activeTurnId !== null && message.turnId === activeTurnId)
@@ -3210,13 +3218,18 @@ function indexUserMessages(
     // The transcript orders them even before the steer block is available.
     if (message.messageId === starterId) inTurn = true;
     else if (
-      inTurn &&
       message.message.kind === "external" &&
       message.providerHistory !== "excluded"
-    )
-      joiningTurnId = activeTurnId;
+    ) {
+      if (inTurn) joined = true;
+      else if (startedAt !== undefined && message.timestamp > startedAt)
+        laterArrival = true;
+    }
   }
-  return { userMessagesById, joiningTurnId };
+  // A live approval can have neither a starter nor a persisted assistant row.
+  // Only then can a strictly later acceptance stand in for transcript order.
+  const joining = inTurn ? joined : laterArrival;
+  return { userMessagesById, joiningTurnId: joining ? activeTurnId : null };
 }
 
 /**
