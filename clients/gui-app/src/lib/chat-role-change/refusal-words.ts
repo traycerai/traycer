@@ -5,7 +5,6 @@ import {
   type Refusal,
 } from "@/lib/chat-role-change/role-change-store";
 import { ownValue } from "@/lib/own-value";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const BOT_CANNOT = "that bot cannot take it";
 
@@ -13,7 +12,6 @@ const BOT_CANNOT = "that bot cannot take it";
 export interface RefusalSubject {
   /** The name of the computer that was asked. */
   readonly computer: string;
-  readonly chat: Pick<ChatProjection, "chatKind" | "hostId">;
 }
 
 /** "Couldn't change: it is busy", or without a cause when none is known. */
@@ -30,36 +28,29 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
   busy: "it is busy",
   "not-updated": "it is not updated yet",
   "update-running": "it is not updated yet",
-  "connections-not-checked": "its connections could not be checked",
   "bot-archived": BOT_CANNOT,
   "bot-deleted": BOT_CANNOT,
   "not-a-bot": BOT_CANNOT,
   "bot-on-another-computer": BOT_CANNOT,
   "under-itself": BOT_CANNOT,
+  "on-another-computer": "it is on another computer now",
   "changed-since-asked": "it was changed somewhere else",
   [ONE_AT_A_TIME]: "only one chat can be changed at a time",
 };
 
 function causeWords(
-  { hostId, reason, connections }: Refusal,
-  { computer, chat }: RefusalSubject,
+  { reason, connections }: Refusal,
+  { computer }: RefusalSubject,
 ): string | null {
   switch (reason) {
     case COMPUTER_IS_OFF:
       return `${computer} is offline`;
-    case "clock-wrong":
-      return `the clock on ${computer} is wrong`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
       return provider === undefined
         ? null
         : `it has conversations from ${connectorProviderLabel(provider)}`;
     }
-    case "on-another-computer":
-      // Only a bot can be refused for others than itself.
-      return chat.chatKind !== "bot" || chat.hostId !== hostId
-        ? "it is on another computer now"
-        : "one of its threads is on another computer";
     default:
       return ownValue(CAUSES, reason) ?? null;
   }

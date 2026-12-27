@@ -103,18 +103,16 @@ function ChangeToList(props: ChangeToProps): ReactNode {
   const [search, setSearch] = useState("");
   const order = useTaskBotOrder(props.epicId);
   const state = useEpicStore((all) => all);
-  const isBot = chat.chatKind === "bot";
-  const worksFor = isBot
-    ? null
-    : owningBotId(state.chats.byId, chat.id, taskChatCensus(state));
+  const worksFor = owningBotId(
+    state.chats.byId,
+    chat.id,
+    taskChatCensus(state),
+  );
   const bots = offered.includes("agent")
     ? ownBotsInOrder(
         taskBotRows(state).filter(
           (bot) =>
-            bot.id !== chat.id &&
-            bot.chatKind === "bot" &&
-            bot.ownedByViewer &&
-            !bot.pendingMove,
+            bot.chatKind === "bot" && bot.ownedByViewer && !bot.pendingMove,
         ),
         (bot) => bot.id,
         order,
@@ -140,13 +138,12 @@ function ChangeToList(props: ChangeToProps): ReactNode {
         />
       ) : null}
       <CommandList label="Change to">
-        {wanted === "" && (isBot || offered.includes("bot")) ? (
+        {wanted === "" && offered.includes("bot") ? (
           <CommandGroup>
             <CommandItem
               value="own"
-              data-checked={isBot}
               onSelect={() => {
-                if (!isBot) onChoose({ kind: "bot" });
+                onChoose({ kind: "bot" });
               }}
             >
               <Bot aria-hidden className="text-muted-foreground" />A bot of its

@@ -834,13 +834,6 @@ export function roleChangeChat(
 export function previewChange(
   epicId: string,
   chatIds: readonly string[],
-  along:
-    | {
-        readonly workers: number;
-        readonly threadsToBots: number;
-        readonly archivedThreadsToBots: number;
-      }
-    | undefined,
 ): Extract<PreviewChatRoleChangeResponse, { kind: "change" }> {
   return {
     kind: "change",
@@ -851,7 +844,9 @@ export function previewChange(
     chats: chatIds.map((chatId) => ({
       chatId,
       status: "can-change",
-      ...(along ?? { workers: 0, threadsToBots: 0, archivedThreadsToBots: 0 }),
+      workers: 0,
+      threadsToBots: 0,
+      archivedThreadsToBots: 0,
       threadsMovedUp: 0,
     })),
   };

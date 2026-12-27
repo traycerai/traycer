@@ -148,22 +148,6 @@ describe("Change to…", () => {
     ).toBe("true");
   });
 
-  it("checks a bot's own place and does not list the bot itself", async () => {
-    await openRoleChangeWindow([
-      parent,
-      roleChangeChat("other", { createdAt: 2, chatKind: "bot" }),
-    ]);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Change to… parent" }),
-    );
-    expect(
-      screen.getByRole("option", { name: own }).getAttribute("data-checked"),
-    ).toBe("true");
-    expect(screen.getByRole("option", { name: "other" })).not.toBeNull();
-    expect(screen.queryByRole("option", { name: "parent" })).toBeNull();
-    fireEvent.click(screen.getByRole("option", { name: own }));
-  });
-
   it("disables a bot on another computer and names its computer", async () => {
     const officeBot = roleChangeChat("office-bot", {
       createdAt: 3,
@@ -299,17 +283,26 @@ describe("Change to…", () => {
       }),
     },
     {
+      label: "a bot",
+      chat: roleChangeChat("chat", { createdAt: 3, chatKind: "bot" }),
+    },
+    {
       label: "an archived chat",
       chat: roleChangeChat("chat", {
-        chatKind: "bot",
+        chatKind: "agent",
         archived: true,
         archivedAt: 50,
       }),
     },
-  ])("offers no button for $label", async ({ chat }) => {
-    // An archived bot has a row only with a live chat under it.
+  ])("offers no button for $label", async ({ label, chat }) => {
     const under = { ...worker, parentChatId: "chat" };
     await openRoleChangeWindow([parent, chat, under]);
+    if (label === "a bot") {
+      await openWorkers(1);
+      expect(
+        await screen.findByRole("button", { name: "Change to… worker" }),
+      ).not.toBeNull();
+    }
     expect(rowsNow(/^chat/)).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Change to… chat" }),
@@ -317,14 +310,31 @@ describe("Change to…", () => {
   });
 
   it("offers no button for a teammate's chat", async () => {
-    const other = roleChangeChat("other", { createdAt: 3, chatKind: "bot" });
-    const rig = await openRoleChangeWindow([parent, other]);
-    await screen.findByRole("button", { name: "Change to… other" });
-    giveToTeammate(rig, "other");
-    expect(rowsNow(/^other/)).toHaveLength(1);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await openWorkers(1);
+    await screen.findByRole("button", { name: "Change to… worker" });
+    giveToTeammate(rig, "worker");
+    expect(rowsNow(/^worker/)).toHaveLength(1);
     expect(
-      screen.queryByRole("button", { name: "Change to… other" }),
+      screen.queryByRole("button", { name: "Change to… worker" }),
     ).toBeNull();
+  });
+
+  it("offers a worker, but no bot, a button on a computer that is off and was never asked", async () => {
+    const onOffice = { originHostId: ROLE_CHANGE_OFFICE_HOST_ID };
+    const rig = await makeRoleChangeRig([
+      parent,
+      { ...worker, ...onOffice },
+      roleChangeChat("bot", { createdAt: 3, chatKind: "bot", ...onOffice }),
+    ]);
+    rig.office.turnOff();
+    await rig.render();
+    await openWorkers(1);
+    expect(
+      await screen.findByRole("button", { name: "Change to… worker" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Change to… bot" })).toBeNull();
+    expect(rig.office.previewRequests).toHaveLength(0);
   });
 
   it("offers no button to a viewer", async () => {
