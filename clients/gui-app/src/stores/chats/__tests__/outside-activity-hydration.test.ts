@@ -289,6 +289,42 @@ describe("outside activity in a long indexed transcript", () => {
     ).toBe(ANSWERED_COUNT);
   });
 
+  it("hydrates only the previews shown by opened lines", () => {
+    const { rows, skeleton } = makeIndex();
+    const closed = foldOutsideActivity({
+      rows,
+      turnEvents: new Map(),
+      opened: new Set(),
+      skeleton,
+    });
+    const opened = foldOutsideActivity({
+      rows,
+      turnEvents: new Map(),
+      opened: new Set([...closed.lines.values()].map((line) => line.id)),
+      skeleton,
+    });
+    const cards = opened.rows.flatMap((row) => {
+      if (row.kind !== "hydrated" || row.activity?.content.kind !== "preview")
+        return [];
+      return row.activity.content.cards;
+    });
+    const expected = cards.flatMap((card) =>
+      card.rows.flatMap((preview) =>
+        [preview.latest, preview.failure, preview.failure?.recipient].flatMap(
+          (part) =>
+            part && part.row.ordinal !== null ? [part.row.ordinal] : [],
+        ),
+      ),
+    );
+    const demands = activityDemands(opened.rows);
+
+    expect(cards).toHaveLength(17);
+    expect(cards.length).toBeLessThan(EVENT_COUNT);
+    expect(new Set(demands)).toEqual(new Set(expected));
+    expect(demands).toHaveLength(expected.length);
+    expect(demands.length).toBeLessThan(EVENT_COUNT + ANSWERED_COUNT);
+  });
+
   it("imports every opened conversation index without widening hydration across hidden rows", () => {
     const { rows, skeleton } = makeIndex();
     const closed = foldOutsideActivity({
@@ -297,8 +333,9 @@ describe("outside activity in a long indexed transcript", () => {
       opened: new Set(),
       skeleton,
     });
+    const closedLines = [...closed.lines.values()];
     const openKeys = new Set<string>();
-    for (const line of closed.lines.values()) {
+    for (const line of closedLines) {
       openKeys.add(line.id);
       for (const conversation of line.conversations) {
         openKeys.add(conversationId(line.id, conversation.id));
@@ -325,7 +362,7 @@ describe("outside activity in a long indexed transcript", () => {
       (row) =>
         row.kind === "hydrated" && row.activity?.content.kind === "preview",
     );
-    expect(activityRows.length).toBe(lines.length);
+    expect(activityRows.length).toBe(closedLines.length);
     const firstActivity = activityRows[0];
     if (firstActivity?.kind !== "hydrated")
       throw new Error("Expected the opened activity card row");
@@ -334,7 +371,9 @@ describe("outside activity in a long indexed transcript", () => {
       throw new Error("Expected activity card content");
     expect(content.cards).toHaveLength(4);
     expect(content.more).toBe(true);
-    expect(content.expanded.size).toBe(EVENT_COUNT);
+    const firstLine = closedLines[0];
+    if (!firstLine) throw new Error("expected the first activity line");
+    expect(content.expanded.size).toBe(firstLine.conversations.length);
     const beforeScroll = visibleOrdinalRange(activityRows, 0, 1);
     const afterScroll = visibleOrdinalRange(
       activityRows,
