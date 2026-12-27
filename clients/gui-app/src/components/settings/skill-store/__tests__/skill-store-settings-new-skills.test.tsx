@@ -267,7 +267,7 @@ describe("SO6: how the skills a followed repository adds later start", () => {
     await pick(user, newFrom(HANDLE), PROPOSING);
     await shows(shell, PROPOSING);
     await pick(user, newFrom(HANDLE), OFF_UNTIL);
-    await shows(shell, "off until you turn them on");
+    await shows(shell, "off until you turn it on");
     await pick(user, newFrom(HANDLE), "Auto-update");
     await shows(shell, "Auto-update");
 
@@ -296,7 +296,7 @@ describe("SO6: how the skills a followed repository adds later start", () => {
 
     await pick(user, newFrom(HANDLE), PROPOSING);
 
-    await shows(shell, "off until you turn them on");
+    await shows(shell, "off until you turn it on");
     expect(settingsSent(shell)).toEqual([
       sent({ set: "agents_propose", agentsPropose: true }),
     ]);
@@ -418,14 +418,12 @@ describe("SO8: Traycer's later skills", () => {
     await openSources(shell, "admin");
     const user = userEvent.setup();
     const cell = () => sourceRow(TRAYCER_SOURCE).textContent;
-    expect(cell()).toContain("New skills from Traycer are on from the start");
+    expect(cell()).toContain("It is on from the start");
 
     await pick(user, NEW_FROM_TRAYCER, "Off until");
 
     await waitFor(() => {
-      expect(cell()).toContain(
-        "New skills from Traycer stay off until you turn them on",
-      );
+      expect(cell()).toContain("It stays off until you turn it on");
     });
     expect(settingsSent(shell)).toEqual([
       { setting: "later_traycer_skills", on: false },
@@ -433,7 +431,7 @@ describe("SO8: Traycer's later skills", () => {
     await pick(user, NEW_FROM_TRAYCER, "On from the start");
 
     await waitFor(() => {
-      expect(cell()).toContain("New skills from Traycer are on from the start");
+      expect(cell()).toContain("It is on from the start");
     });
     expect(settingsSent(shell)[1]).toEqual({
       setting: "later_traycer_skills",

@@ -20,7 +20,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { AdminOnly } from "./admin-only";
 import { ChoiceSelect } from "./choice-select";
-import { LATER_SKILLS_ON_OR_OFF } from "./skill-starts";
+import { ADDED_SKILL_ON_OR_OFF } from "./skill-starts";
 import { focusOpenTab } from "./focus-open-tab";
 import { NewSkillsFromAgents } from "./new-skills-from-agents";
 import { PausedMark } from "./paused-mark";
@@ -31,10 +31,10 @@ import { skillCount } from "./skill-count";
 import { SkillListRead } from "./skill-list-read";
 import { TRAYCER } from "./skill-table-model";
 import { TableBox } from "./skill-table-parts";
-import { SkillsFrom, SourceRow } from "./source-row";
+import { ItWhenAdded, SkillsFrom, SourceHeads, SourceRow } from "./source-row";
 import { unavailableAria } from "./unavailable-aria";
 
-/** The Sources tab: where the environment's skills come from, a row for each source, and how new ones from there start. */
+/** The Sources tab: where the environment's skills come from, a row for each source, and what becomes of a skill that is added there. */
 export function SourcesTab(props: {
   readonly environment: SkillsPickEnvironment;
   /** The page's list could not be read, or not again. */
@@ -197,9 +197,10 @@ function SourcesTable(props: {
   const rows = listRows(environment, list);
   const repositories = props.repositories ?? [];
   return (
-    <TableBox label="Sources" rowCount={repositories.length + 1}>
-      {/* The line over the first row goes under the box's own. */}
-      <div role="rowgroup" className="-mt-px">
+    <TableBox label="Sources" rowCount={repositories.length + 2}>
+      <SourceHeads />
+      {/* Without titles over it, the line over the first row goes under the box's own. */}
+      <div role="rowgroup" className="@max-xl/skills:-mt-px">
         {repositories.map((repository, index) => {
           const theirs = rows.filter(({ skill }) =>
             repository.skills.some(({ skillId }) => skillId === skill?.skillId),
@@ -207,7 +208,7 @@ function SourcesTable(props: {
           return (
             <RepositoryRow
               key={repository.sourceId}
-              rowIndex={index + 1}
+              rowIndex={index + 2}
               environment={environment}
               repository={repository}
               repositories={repositories}
@@ -223,7 +224,7 @@ function SourcesTable(props: {
           );
         })}
         <TraycerRow
-          rowIndex={repositories.length + 1}
+          rowIndex={repositories.length + 2}
           environmentId={environment.environmentId}
           list={list}
           rows={rows.filter(({ skill }) => skill === null)}
@@ -257,16 +258,14 @@ function TraycerRow(props: {
           onShow={props.onShow}
         />
       }
-      newSkills={
+      whenAdded={
         <>
-          {on
-            ? "New skills from Traycer are "
-            : "New skills from Traycer stay "}
+          <ItWhenAdded does={on ? "is" : "stays"} />
           <ChoiceSelect
             look="word"
             label="What becomes of new skills from Traycer"
             value={on ? "on" : "off"}
-            choices={LATER_SKILLS_ON_OR_OFF}
+            choices={ADDED_SKILL_ON_OR_OFF}
             locked={list.reviewer ? null : LOCK_TOOLTIP_MEMBER}
             disabled={false}
             onPick={(picked) => change.mutate(picked === "on")}

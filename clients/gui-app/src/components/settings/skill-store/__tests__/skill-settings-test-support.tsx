@@ -35,8 +35,8 @@ export const moreFor = (repository: string): string => `More for ${repository}`;
 export const FOLDER = "Folder for new skills";
 export const PROPOSING = "Auto-update, agents open PRs";
 export const TRAYCER_SOURCE = "Traycer built-in";
-export const OFF_UNTIL = "Off until you turn them on";
-export const NO_NEW_ARRIVE = "New skills don't arrive by themselves.";
+export const OFF_UNTIL = "Off until you turn it on";
+export const NO_NEW_ARRIVE = "It doesn't arrive by itself.";
 
 export const ADMINS_ONLY = "Only admins change this.";
 export const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
@@ -93,10 +93,15 @@ export function sourcesTable(): HTMLElement {
   return screen.getByRole("table", { name: "Sources" });
 }
 
+/** The table's rows under its titles, top to bottom. */
+function sourceRows(): HTMLElement[] {
+  const [, ...rows] = within(sourcesTable()).getAllByRole("row");
+  return rows;
+}
+
 /** The names of the table's rows, top to bottom. */
 export function sourceNames(): string[] {
-  return within(sourcesTable())
-    .getAllByRole("row")
+  return sourceRows()
     .map((row) => within(row).getAllByRole("cell")[0].firstElementChild)
     .map((mark) => mark?.nextElementSibling?.textContent ?? "");
 }
@@ -105,7 +110,7 @@ export function sourceNames(): string[] {
 export function sourceRow(name: string): HTMLElement {
   const at = sourceNames().indexOf(name);
   if (at === -1) throw new Error(`No source is called ${name}.`);
-  return within(sourcesTable()).getAllByRole("row")[at];
+  return sourceRows()[at];
 }
 
 /** Under the switch: how agents' new skills start, or what still arrives while they add none. */

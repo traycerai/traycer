@@ -155,7 +155,7 @@ describe("AD6 and AD7: what is picked on following", () => {
 
     expect(sourceNames()).toContain("acme/skills");
     expect(picker(newFrom("acme/skills")).textContent).toBe(
-      "off until you turn them on",
+      "off until you turn it on",
     );
   });
 

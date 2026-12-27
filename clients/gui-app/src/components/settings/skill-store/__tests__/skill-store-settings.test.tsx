@@ -119,7 +119,7 @@ describe("SO1: under the switch", () => {
     );
   });
 
-  it("has the picker's words behind the switch and not in the table, whose rows are numbered from the first repository", async () => {
+  it("has the picker's words behind the switch and not in the table, whose rows are numbered from its titles", async () => {
     await openSources(teamShell(), "admin");
 
     expect(underSwitch().contains(picker(NEW_FROM_AGENTS))).toBe(true);
@@ -127,8 +127,13 @@ describe("SO1: under the switch", () => {
       within(sourcesTable())
         .getAllByRole("row")
         .map((row) => row.getAttribute("aria-rowindex")),
-    ).toEqual(["1", "2"]);
-    expect(sourcesTable().getAttribute("aria-rowcount")).toBe("2");
+    ).toEqual(["1", "2", "3"]);
+    expect(sourcesTable().getAttribute("aria-rowcount")).toBe("3");
+    expect(
+      within(sourcesTable())
+        .getAllByRole("columnheader")
+        .map((title) => title.textContent),
+    ).toEqual(["Source", "When a skill is added there", "More"]);
   });
 });
 
@@ -195,7 +200,7 @@ describe("Sources for someone who is no admin", () => {
       expect(picker(NEW_FROM_AGENTS).textContent).toBe("Self-evolving");
       expect(picker(newFrom(HANDLE)).textContent).toBe("Auto-update");
       expect(picker(NEW_FROM_TRAYCER).textContent).toBe(
-        "off until you turn them on",
+        "off until you turn it on",
       );
       for (const control of adminControls()) {
         expect(isLocked(control)).toBe(true);

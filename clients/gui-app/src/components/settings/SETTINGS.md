@@ -1533,8 +1533,9 @@ whose change it was. `/deleted` is read only for a deleted skill that a chat's
 card opens.
 
 Sources (`skill-store/sources-tab.tsx`) is a table with a row for each place
-skills come from, and a sentence there on what happens with its new ones, whose
-words are the controls (`source-row.tsx`). What a skill already here does is set
+skills come from, and a sentence there that finishes the title over it, "When a
+skill is added there", and whose words are the controls (`source-row.tsx`). Where
+the table is too narrow for titles, the sentence says the whole. What a skill already here does is set
 on the skill, never here. A row's count opens Shared with that source ticked.
 
 - Over the table stands the switch that lets agents add and edit skills. Off,

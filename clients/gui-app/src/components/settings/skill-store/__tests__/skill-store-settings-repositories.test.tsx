@@ -191,7 +191,7 @@ describe("SO10 and SO11: what each source says", () => {
     ).toBeNull();
   });
 
-  it("says of an imported repository that new skills don't arrive, with nothing to press in the sentence", async () => {
+  it("says of an imported repository that a new skill doesn't arrive, with nothing to press in the sentence", async () => {
     await openSources(shellWith([importedRepository()]), "admin");
 
     const sentence = within(sourceRow("acme/library")).getByText(NO_NEW_ARRIVE);
