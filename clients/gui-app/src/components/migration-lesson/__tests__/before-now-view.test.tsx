@@ -30,6 +30,8 @@ function View(props: {
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}
+      archived={null}
+      notKnownLine={null}
     />
   );
 }
@@ -47,6 +49,8 @@ function chat(
     kind,
     isUnder: upper,
     threadOf: kind === "thread" ? "bot" : null,
+    isNew: false,
+    isArchived: false,
   };
 }
 

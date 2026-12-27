@@ -1,0 +1,1019 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type {
+  HostRequestAuthority,
+  HostRequestOptions,
+  RequestOfMethod,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
+import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  invalidateEpicChatRecords,
+  useEpicSyncChatRecords,
+} from "@/hooks/chats/use-epic-chat-records";
+import { useDictationInTask } from "@/lib/epics/writing-in-task";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  lessonSnapshot,
+  makeRig,
+  parsed,
+} from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
+
+const HOST_ID = mockLocalHostEntry.hostId;
+const EPOCH_ONE = "lesson-epoch-1";
+const EPOCH_TWO = "lesson-epoch-2";
+const FIRST_MIGRATED_AT = 42;
+const DUE_COPY = "What changed in this task";
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
+const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
+
+type ListResponse = ResponseOfMethod<HostRpcRegistry, "epic.listChatRecords">;
+type CloseResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "epic.closeMigrationLesson"
+>;
+
+interface TaskProps {
+  readonly revision: number;
+  readonly dialogOpen: boolean;
+  readonly dictationEpicId: string | null;
+  readonly dictationPending: boolean;
+}
+
+interface WindowTaskOptions {
+  readonly ignoreCloseAbort: boolean;
+  readonly listAnswer: () => Promise<ListResponse>;
+  readonly closeAnswer: () => Promise<CloseResponse>;
+}
+
+class LateAnswerMessenger extends MockHostMessenger<HostRpcRegistry> {
+  override request<Method extends keyof HostRpcRegistry & string>(
+    method: Method,
+    params: RequestOfMethod<HostRpcRegistry, Method>,
+    options: HostRequestOptions,
+  ): Promise<ResponseOfMethod<HostRpcRegistry, Method>> {
+    const authority: HostRequestAuthority = {
+      ...options.authority,
+      abortSignal: new AbortController().signal,
+    };
+    return super.request(method, params, { ...options, authority });
+  }
+}
+
+function dueLesson(
+  migratedAt: number,
+  hideForOtherTasks: "off" | "unset",
+): EpicMigrationLesson {
+  return { state: "due", migratedAt, hideForOtherTasks };
+}
+
+const firstLaunch = vi.hoisted(() => ({ open: false }));
+const unknownWords = vi.hoisted(() => ({
+  openThere: "Open this task there to update it." as string | null,
+}));
+
+vi.mock(
+  "@/components/migration-lesson/use-first-launch-window-is-open",
+  () => ({ useFirstLaunchWindowIsOpen: () => firstLaunch.open }),
+);
+
+vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
+  useNotUpdatedWords: () => ({
+    line: "Not updated yet",
+    notice: "",
+    openThere: unknownWords.openThere,
+  }),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  firstLaunch.open = false;
+  unknownWords.openThere = "Open this task there to update it.";
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+function unknownChat(
+  chatId: string,
+  originHostId: string,
+  createdAt: number,
+): ChatRecordSummaryV116 {
+  return {
+    chatId,
+    ownerUserId: "lesson-viewer",
+    originHostId,
+    title: chatId,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    parentKind: "none",
+    createdAt,
+    updatedAt: createdAt + 1,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    publicId: null,
+    pendingMove: false,
+    ownerEpoch: 0,
+  };
+}
+
+function listOf(chats: readonly ChatRecordSummaryV116[]): ListResponse {
+  return {
+    kind: "snapshot",
+    publicationRedirectRevision: null,
+    listStamp: null,
+    chats: [...chats],
+  };
+}
+
+function saved(): CloseResponse {
+  return { outcome: "saved" };
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (reason: Error) => void;
+} {
+  let resolvePromise: (value: T) => void = () => {
+    throw new Error("deferred promise was not initialized");
+  };
+  let rejectPromise: (reason: Error) => void = () => {
+    throw new Error("deferred promise was not initialized");
+  };
+  const promise = new Promise<T>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+  return { promise, resolve: resolvePromise, reject: rejectPromise };
+}
+
+async function openTask(options: WindowTaskOptions) {
+  const { rig, transport } = await makeRig(6);
+  const epicId = rig.handle.epicId;
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, retryDelay: 0 },
+      mutations: { retry: false },
+    },
+  });
+  const calls = { list: 0 };
+  const requestIds = { next: 0 };
+  let listAnswer = options.listAnswer;
+  let closeAnswer = options.closeAnswer;
+  const messengerOptions = {
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestIds.next += 1;
+      return `lesson-request-${String(requestIds.next)}`;
+    },
+    handlers: {
+      "epic.listChatRecords": () => {
+        calls.list += 1;
+        return listAnswer();
+      },
+      "epic.closeMigrationLesson": () => closeAnswer(),
+    },
+  };
+  const messenger = options.ignoreCloseAbort
+    ? new LateAnswerMessenger(messengerOptions)
+    : new MockHostMessenger<HostRpcRegistry>(messengerOptions);
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "lesson-token",
+    }),
+  );
+  const client = spine.createRequester(mockLocalHostEntry);
+  handleHostIds.set(rig.handle, HOST_ID);
+  useAuthStore.setState({
+    contextMetadata: { userId: "lesson-viewer", username: "lesson-viewer" },
+  });
+
+  function Task(props: TaskProps): ReactNode {
+    useEpicSyncChatRecords(epicId);
+    useDictationInTask(props.dictationEpicId, props.dictationPending);
+    return (
+      <>
+        <button type="button" data-testid="outside-app-control">
+          Outside control
+        </button>
+        <div
+          data-testid="epic-pane"
+          className="relative"
+          data-revision={props.revision}
+        >
+          <div data-testid="epic-shell" data-epic-shell-root="true" />
+          <EpicMigrationModal tabId="lesson-tab" />
+          <textarea data-testid="beside-window-textarea" />
+          <button
+            type="button"
+            data-testid="hosted-chat-control"
+            data-hosted-tile-instance-id="tile-1"
+            data-hosted-canvas-pane-id="pane-1"
+            data-hosted-view-tab-id="lesson-tab"
+            data-hosted-view-tab-kind="epic"
+          >
+            Open chat input
+          </button>
+          <Dialog open={props.dialogOpen}>
+            <DialogContent>
+              <DialogTitle>Another task window</DialogTitle>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </>
+    );
+  }
+
+  function Wrapper(props: { readonly children: ReactNode }): ReactNode {
+    return createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        EpicSessionContext.Provider,
+        { value: rig.handle },
+        createElement(
+          EpicSessionHostClientContext.Provider,
+          { value: client },
+          props.children,
+        ),
+      ),
+    );
+  }
+
+  let taskProps: TaskProps = {
+    revision: 0,
+    dialogOpen: false,
+    dictationEpicId: null,
+    dictationPending: false,
+  };
+  let view = render(createElement(Task, taskProps), { wrapper: Wrapper });
+  const renderAgain = (changes: Partial<TaskProps>): void => {
+    taskProps = { ...taskProps, ...changes, revision: taskProps.revision + 1 };
+    view.rerender(createElement(Task, taskProps));
+  };
+  const comeBack = (): void => {
+    view.unmount();
+    view = render(createElement(Task, taskProps), { wrapper: Wrapper });
+  };
+  const say = async (lesson: unknown, epoch: string): Promise<void> => {
+    await act(async () => {
+      transport.send(lessonSnapshot(lesson, epoch, null));
+      await rig.handle.flush();
+    });
+  };
+  const drop = async (): Promise<void> => {
+    await act(async () => {
+      transport.drop();
+      await rig.handle.flush();
+    });
+  };
+  const reconnect = async (lesson: unknown, epoch: string): Promise<void> => {
+    await act(async () => {
+      transport.reconnect(6, lessonSnapshot(lesson, epoch, null));
+      await rig.handle.flush();
+    });
+  };
+  const sendFrame = async (frame: StreamFrameEnvelope): Promise<void> => {
+    await act(async () => {
+      transport.send(frame);
+      await rig.handle.flush();
+    });
+  };
+  const changeAccess = async (
+    permissionRole: "owner" | "editor" | null,
+    securityEpoch: number,
+    epoch: string,
+  ): Promise<void> => {
+    await sendFrame(
+      parsed({
+        kind: "permissionChanged",
+        authorityEpoch: epoch,
+        securityEpoch,
+        permissionRole,
+      }),
+    );
+  };
+  const refreshList = async (): Promise<void> => {
+    const before = calls.list;
+    invalidateEpicChatRecords(queryClient, HOST_ID);
+    await waitFor(() => expect(calls.list).toBeGreaterThan(before));
+    await waitFor(() => {
+      const state = rig.handle.store.getState();
+      expect(
+        state.chatRecordListFailed ||
+          (state.chatRecordListAuthoritative &&
+            state.chatRecordListCycle === state.statusCycle),
+      ).toBe(true);
+    });
+  };
+  const waitForCurrentWholeList = async (): Promise<void> => {
+    await waitFor(() => {
+      const state = rig.handle.store.getState();
+      expect(state.chatRecordListAuthoritative).toBe(true);
+      expect(state.chatRecordListFailed).toBe(false);
+      expect(state.chatRecordListCycle).toBe(state.statusCycle);
+    });
+  };
+  return {
+    epicId,
+    rig,
+    transport,
+    messenger,
+    queryClient,
+    closeCalls: () =>
+      messenger.calls.filter(
+        ({ method }) => method === "epic.closeMigrationLesson",
+      ),
+    listCalls: () => calls.list,
+    setListAnswer: (answer: () => Promise<ListResponse>) => {
+      listAnswer = answer;
+    },
+    setCloseAnswer: (answer: () => Promise<CloseResponse>) => {
+      closeAnswer = answer;
+    },
+    waitForWholeList: async () => {
+      await waitForCurrentWholeList();
+    },
+    refreshList,
+    say,
+    drop,
+    reconnect,
+    sendFrame,
+    changeAccess,
+    renderAgain,
+    leave: () => view.unmount(),
+    comeBack,
+    windowNode: () => screen.queryByTestId("epic-migration-modal"),
+  };
+}
+
+function defaultTask(): WindowTaskOptions {
+  return {
+    ignoreCloseAbort: false,
+    listAnswer: () => Promise.resolve(listOf([])),
+    closeAnswer: () => Promise.resolve(saved()),
+  };
+}
+
+function taskWithChats(
+  chats: readonly ChatRecordSummaryV116[],
+): WindowTaskOptions {
+  return {
+    ignoreCloseAbort: false,
+    listAnswer: () => Promise.resolve(listOf(chats)),
+    closeAnswer: () => Promise.resolve(saved()),
+  };
+}
+
+function closeRefused(): Promise<CloseResponse> {
+  return Promise.resolve({ outcome: "refused", reason: "not-saved" });
+}
+
+async function dueTask(migratedAt: number, hideForOtherTasks: "off" | "unset") {
+  const task = await openTask(defaultTask());
+  await task.waitForWholeList();
+  await task.say(dueLesson(migratedAt, hideForOtherTasks), EPOCH_ONE);
+  await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  return task;
+}
+
+function boxState(): string | null {
+  return screen
+    .getByRole("checkbox", {
+      name: "Don't show for other migrated tasks",
+    })
+    .getAttribute("data-state");
+}
+
+function runZeroDelayTimersForReal(): void {
+  const fakeSetTimeout = globalThis.setTimeout;
+  const fakeClearTimeout = globalThis.clearTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay) =>
+    delay === undefined || delay === 0
+      ? REAL_SET_TIMEOUT(callback, 0)
+      : fakeSetTimeout(callback, delay),
+  );
+  vi.spyOn(globalThis, "clearTimeout").mockImplementation((id) => {
+    REAL_CLEAR_TIMEOUT(id);
+    fakeClearTimeout(id);
+  });
+}
+
+describe("the migration lesson window", () => {
+  it("waits for a first-launch window and another dialog, then opens after both close", async () => {
+    firstLaunch.open = true;
+    const task = await openTask(defaultTask());
+    task.renderAgain({ dialogOpen: true });
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT - 1, "unset"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
+
+    firstLaunch.open = false;
+    task.renderAgain({ dialogOpen: true });
+    expect(task.windowNode()).toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Another task window" }),
+    ).not.toBeNull();
+    task.renderAgain({ dialogOpen: false });
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
+  it("does not open before the list; opens once its real answer is applied", async () => {
+    const answer = deferred<ListResponse>();
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => answer.promise,
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(1));
+    await task.say(dueLesson(FIRST_MIGRATED_AT, "unset"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+    answer.resolve(listOf([]));
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
+  it("polls again after a new epoch makes the old list stale", async () => {
+    const nextList = deferred<ListResponse>();
+    let reads = 0;
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => {
+        reads += 1;
+        if (reads === 1) return Promise.resolve(listOf([]));
+        if (reads === 2) return nextList.promise;
+        return Promise.resolve(listOf([]));
+      },
+    });
+    await task.waitForWholeList();
+    await task.say({ state: "pending" }, EPOCH_ONE);
+    await task.drop();
+    await task.reconnect(dueLesson(FIRST_MIGRATED_AT + 1, "unset"), EPOCH_TWO);
+    expect(task.windowNode()).toBeNull();
+    await waitFor(() => expect(reads).toBe(2));
+    expect(task.windowNode()).toBeNull();
+    nextList.resolve(listOf([]));
+    await task.refreshList();
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
+  it("does not open when the current list request failed", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    task.setListAnswer(() => Promise.reject(new Error("list failed")));
+    await task.refreshList();
+    await waitFor(() => {
+      expect(task.rig.handle.store.getState().chatRecordListFailed).toBe(true);
+    });
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 2, "unset"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+  });
+
+  it("shows the remote unknown-role sentence only for an offline, current other computer", async () => {
+    const chats = [
+      unknownChat("remote unknown", "remote-host", 1000),
+      unknownChat("local unknown", HOST_ID, 1001),
+    ];
+    const task = await openTask(taskWithChats(chats));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 2, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const sentence = screen.getByText("Open this task there to update it.");
+    expect(sentence.closest("button")?.textContent).toContain(
+      "remote unknownNot updated yetOpen this task there to update it.",
+    );
+    expect(
+      screen.getAllByText("Open this task there to update it."),
+    ).toHaveLength(1);
+
+    unknownWords.openThere = null;
+    task.renderAgain({});
+    expect(screen.queryByText("Open this task there to update it.")).toBeNull();
+    expect(screen.getByText("Not updated yet")).not.toBeNull();
+  });
+
+  it("Open, then `drop`: same DOM node. New connection says `pending`: same node. Then `due`, same `migratedAt`: same DOM node, box as the person left it.", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 3, "unset");
+    const original = task.windowNode();
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Don't show for other migrated tasks",
+    });
+    fireEvent.click(checkbox);
+    expect(boxState()).toBe("unchecked");
+    await task.drop();
+    expect(task.windowNode()).toBe(original);
+    await task.reconnect({ state: "pending" }, EPOCH_TWO);
+    expect(task.windowNode()).toBe(original);
+    await task.reconnect(dueLesson(FIRST_MIGRATED_AT + 3, "unset"), EPOCH_TWO);
+    expect(task.windowNode()).toBe(original);
+    expect(boxState()).toBe("unchecked");
+  });
+
+  it("opens after `pending` was interrupted and a new connection says `due`", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    await task.say({ state: "pending" }, EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+    await task.drop();
+    await task.reconnect(dueLesson(FIRST_MIGRATED_AT + 4, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.listCalls()).toBe(2));
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(boxState()).toBe("unchecked");
+  });
+
+  it("opens after the host restarts and finishes a migration", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    task.setListAnswer(() => Promise.reject(new Error("host restarted")));
+    await task.drop();
+    await task.refreshList();
+    await waitFor(() => {
+      expect(task.rig.handle.store.getState().chatRecordListFailed).toBe(true);
+    });
+
+    await task.sendFrame(
+      parsed({
+        kind: "migrationStarted",
+        authorityEpoch: EPOCH_ONE,
+      }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+
+    task.setListAnswer(() => Promise.resolve(listOf([])));
+    await task.reconnect({ state: "pending" }, EPOCH_TWO);
+    await task.waitForWholeList();
+    expect(task.windowNode()).toBeNull();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 24, "off"), EPOCH_TWO);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(screen.getByTestId("epic-migration-layer")).not.toBeNull();
+  });
+
+  it("closes on a current no-lesson word without sending a close request", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 5, "off");
+    await task.say(undefined, EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(task.closeCalls()).toHaveLength(0);
+  });
+
+  it("starts a new visit with an empty box and no lit row for another migratedAt", async () => {
+    const chat = unknownChat("new chat", HOST_ID, 1000);
+    const task = await openTask(taskWithChats([chat]));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 6, "unset"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: "Don't show for other migrated tasks",
+      }),
+    );
+    const chatRow = screen.getByRole("button", { name: /new chat/ });
+    fireEvent.click(chatRow);
+    expect(chatRow.getAttribute("aria-pressed")).toBe("true");
+
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 7, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(boxState()).toBe("unchecked");
+    expect(
+      screen
+        .getByRole("button", { name: /new chat/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("sets its tick once and keeps it when a later due word changes the saved tick", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 8, "unset");
+    expect(boxState()).toBe("checked");
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 8, "off"), EPOCH_ONE);
+    expect(boxState()).toBe("checked");
+  });
+
+  it.each([
+    ["refused", () => closeRefused()],
+    ["thrown error", () => Promise.reject(new Error("close failed"))],
+  ])(
+    "keeps the window with Close after a %s, and Close sends nothing more",
+    async (_kind, answer) => {
+      const migratedAt = FIRST_MIGRATED_AT + (_kind === "refused" ? 9 : 22);
+      const task = await dueTask(migratedAt, "unset");
+      task.setCloseAnswer(answer);
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      await waitFor(() =>
+        expect(screen.getByText("Couldn't save. Try again.")).not.toBeNull(),
+      );
+      const beforeClose = task.closeCalls().length;
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(task.closeCalls()).toHaveLength(beforeClose);
+      expect(task.windowNode()).toBeNull();
+    },
+  );
+
+  it("ignores the late first answer while the second save is still pending", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      ignoreCloseAbort: true,
+    });
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 10, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const lateFirst = deferred<CloseResponse>();
+    const second = deferred<CloseResponse>();
+    const firstRequestStarted = deferred<void>();
+    const secondRequestStarted = deferred<void>();
+    const firstAnswerReturned = deferred<void>();
+    const secondAnswerReturned = deferred<void>();
+    let press = 0;
+    task.setCloseAnswer(() => {
+      press += 1;
+      if (press === 1) {
+        firstRequestStarted.resolve(undefined);
+        return lateFirst.promise.then((answer) => {
+          firstAnswerReturned.resolve(undefined);
+          return answer;
+        });
+      }
+      secondRequestStarted.resolve(undefined);
+      return second.promise.then((answer) => {
+        secondAnswerReturned.resolve(undefined);
+        return answer;
+      });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    runZeroDelayTimersForReal();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await firstRequestStarted.promise;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(screen.getByText("Couldn't save. Try again.")).not.toBeNull();
+    const retryButton = screen.getByRole("button", { name: "Continue" });
+    expect((retryButton as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(retryButton);
+    lateFirst.resolve(saved());
+    await act(async () => firstAnswerReturned.promise);
+    await secondRequestStarted.promise;
+    expect(task.closeCalls()).toHaveLength(2);
+    expect(task.windowNode()).not.toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Continue" })
+        .disabled,
+    ).toBe(true);
+    second.resolve(saved());
+    await act(async () => secondAnswerReturned.promise);
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(2);
+  });
+
+  it("disables Continue while one request is on its way", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 11, "off");
+    const answer = deferred<CloseResponse>();
+    task.setCloseAnswer(() => answer.promise);
+    const button = screen.getByRole("button", { name: "Continue" });
+    fireEvent.click(button);
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(button);
+    await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
+    answer.resolve(saved());
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+  });
+
+  it("sends the saved tick with Continue", async () => {
+    const cases = [
+      { tick: "unset", expected: "on", migratedAt: FIRST_MIGRATED_AT + 25 },
+      { tick: "off", expected: "off", migratedAt: FIRST_MIGRATED_AT + 26 },
+    ] as const;
+    for (const { tick, expected, migratedAt } of cases) {
+      const task = await dueTask(migratedAt, tick);
+      fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+      await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
+      expect(task.closeCalls()[0]?.params).toEqual({
+        epicId: task.epicId,
+        migratedAt,
+        hideForOtherTasks: expected,
+      });
+      await waitFor(() => expect(task.windowNode()).toBeNull());
+      task.leave();
+    }
+  });
+
+  it("disables the box during save and enables it again after refusal", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 27, "off");
+    const answer = deferred<CloseResponse>();
+    task.setCloseAnswer(() => answer.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Don't show for other migrated tasks",
+    });
+    expect((checkbox as HTMLButtonElement).disabled).toBe(true);
+    answer.resolve({ outcome: "refused", reason: "not-saved" });
+    await waitFor(() =>
+      expect(screen.getByText("Couldn't save. Try again.")).not.toBeNull(),
+    );
+    expect((checkbox as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(checkbox);
+    expect(boxState()).toBe("checked");
+  });
+
+  it("Escape closes immediately without starting another request during a save", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 28, "off");
+    const answer = deferred<CloseResponse>();
+    task.setCloseAnswer(() => answer.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
+    fireEvent.keyDown(task.windowNode() as HTMLElement, {
+      key: "Escape",
+      code: "Escape",
+    });
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(task.closeCalls()).toHaveLength(1);
+    answer.resolve(saved());
+  });
+
+  it("does not close on Escape outside the task or a click beside the lesson", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 29, "off");
+    const outside = screen.getByTestId("outside-app-control");
+    act(() => outside.focus());
+    fireEvent.keyDown(outside, { key: "Escape", code: "Escape" });
+    fireEvent.click(screen.getByTestId("beside-window-textarea"));
+    expect(task.windowNode()).not.toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
+  });
+
+  it.each([
+    { tick: "unset", state: "checked", migratedAt: FIRST_MIGRATED_AT + 12 },
+    { tick: "off", state: "unchecked", migratedAt: FIRST_MIGRATED_AT + 13 },
+  ] as const)("Escape saves seen with the $tick box", async (row) => {
+    const { tick, state, migratedAt } = row;
+    const task = await dueTask(migratedAt, tick);
+    expect(boxState()).toBe(state);
+    fireEvent.keyDown(task.windowNode() as HTMLElement, {
+      key: "Escape",
+      code: "Escape",
+    });
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(task.closeCalls()).toHaveLength(1);
+    expect(task.closeCalls()[0]?.params).toEqual({
+      epicId: task.epicId,
+      migratedAt,
+    });
+  });
+
+  it("keeps its tick and lit row when the task leaves the front and comes back", async () => {
+    const chat = unknownChat("remembered chat", HOST_ID, 1000);
+    const task = await openTask(taskWithChats([chat]));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 14, "unset"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Don't show for other migrated tasks",
+    });
+    fireEvent.click(checkbox);
+    const chatRow = screen.getByRole("button", { name: /remembered chat/ });
+    fireEvent.click(chatRow);
+    expect(chatRow.getAttribute("aria-pressed")).toBe("true");
+    task.leave();
+    task.comeBack();
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(boxState()).toBe("unchecked");
+    expect(
+      screen
+        .getByRole("button", { name: /remembered chat/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("announces that a pressed remote chat is not updated yet", async () => {
+    const task = await openTask(
+      taskWithChats([unknownChat("remote unknown", "remote-host", 1000)]),
+    );
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 30, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: /remote unknown/ }));
+    expect(screen.getByRole("status").textContent).toBe(
+      "remote unknown is not updated yet.",
+    );
+  });
+
+  it("stays open when the role changes, and closes on lost access without saving", async () => {
+    const open = await dueTask(FIRST_MIGRATED_AT + 15, "off");
+    const original = open.windowNode();
+    await open.changeAccess("owner", 2, EPOCH_ONE);
+    await open.changeAccess("editor", 3, EPOCH_ONE);
+    expect(open.windowNode()).toBe(original);
+    expect(open.closeCalls()).toHaveLength(0);
+    await open.changeAccess(null, 4, EPOCH_ONE);
+    await waitFor(() => expect(open.windowNode()).toBeNull());
+    expect(open.closeCalls()).toHaveLength(0);
+    open.leave();
+  });
+
+  it("discards a due word held by typing when access is lost", async () => {
+    const held = await openTask(defaultTask());
+    await held.waitForWholeList();
+    const field = screen.getByTestId("beside-window-textarea");
+    act(() => {
+      field.focus();
+      fireEvent.input(field, { target: { value: "message" } });
+    });
+    await held.say(dueLesson(FIRST_MIGRATED_AT + 16, "off"), EPOCH_ONE);
+    expect(held.windowNode()).toBeNull();
+    await held.changeAccess(null, 2, EPOCH_ONE);
+    expect(held.rig.handle.store.getState().accessLost).toBe(true);
+    expect(held.rig.handle.store.getState().lesson).toBeNull();
+    await held.sendFrame({
+      ...lessonSnapshot(undefined, EPOCH_ONE, null),
+      securityEpoch: 3,
+    });
+    expect(held.rig.handle.store.getState().accessLost).toBe(true);
+    await act(async () => {
+      held.rig.openStateLaneSocket();
+      held.rig.deliverStateSnapshot(EPOCH_ONE, "cold", 2);
+      await held.rig.handle.flush();
+    });
+    expect(held.rig.handle.store.getState().accessLost).toBe(false);
+    act(() => screen.getByTestId("outside-app-control").focus());
+    expect(held.windowNode()).toBeNull();
+    await held.sendFrame({
+      ...lessonSnapshot(
+        dueLesson(FIRST_MIGRATED_AT + 16, "off"),
+        EPOCH_ONE,
+        null,
+      ),
+      securityEpoch: 3,
+    });
+    expect(held.windowNode()).toBeNull();
+    await held.refreshList();
+    expect(held.rig.handle.store.getState().accessLost).toBe(false);
+    expect(held.rig.handle.store.getState().lesson).toEqual(
+      dueLesson(FIRST_MIGRATED_AT + 16, "off"),
+    );
+    await held.waitForWholeList();
+    await waitFor(() => expect(held.windowNode()).not.toBeNull());
+  });
+
+  it.each(["input", "paste", "composition"] as const)(
+    "%s keeps the lesson away until the person leaves the text field",
+    async (kind) => {
+      const task = await openTask(defaultTask());
+      await task.waitForWholeList();
+      const field = screen.getByTestId("beside-window-textarea");
+      act(() => field.focus());
+      if (kind === "input") {
+        fireEvent.input(field, { target: { value: "typed" } });
+      } else if (kind === "paste") {
+        fireEvent.paste(field);
+      } else {
+        fireEvent.compositionStart(field);
+      }
+      await task.say(dueLesson(FIRST_MIGRATED_AT + 17, "off"), EPOCH_ONE);
+      if (kind === "composition") {
+        fireEvent.compositionEnd(field);
+      }
+      expect(task.windowNode()).toBeNull();
+      act(() => screen.getByTestId("outside-app-control").focus());
+      await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    },
+  );
+
+  it("does not treat focus alone as typing", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    act(() => screen.getByTestId("beside-window-textarea").focus());
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 18, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
+  it("leaves focus in a hosted chat during the wait, then returns it to the lesson", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    act(() => {
+      task.rig.handle.store.setState({
+        migration: {
+          status: "running",
+          phase: "prepare",
+          chunksDone: 0,
+          chunksTotal: 1,
+        },
+      });
+    });
+    const hostedChatControl = screen.getByTestId("hosted-chat-control");
+    act(() => hostedChatControl.focus());
+    expect(document.activeElement).toBe(hostedChatControl);
+
+    act(() => {
+      task.rig.handle.store.setState({
+        migration: {
+          status: "idle",
+          phase: null,
+          chunksDone: 0,
+          chunksTotal: 0,
+        },
+      });
+    });
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 23, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+
+    act(() => hostedChatControl.focus());
+    expect(document.activeElement).toBe(task.windowNode());
+
+    const outside = screen.getByTestId("outside-app-control");
+    act(() => outside.focus());
+    expect(document.activeElement).toBe(outside);
+  });
+
+  it("holds for dictation of this task, but not a dictation of another task", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    task.renderAgain({
+      dictationEpicId: task.rig.handle.epicId,
+      dictationPending: true,
+    });
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 19, "off"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+    task.renderAgain({ dictationPending: false });
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+
+    task.leave();
+    firstLaunch.open = false;
+    const otherTask = await openTask(defaultTask());
+    await otherTask.waitForWholeList();
+    otherTask.renderAgain({
+      dictationEpicId: "another-task",
+      dictationPending: true,
+    });
+    await otherTask.say(dueLesson(FIRST_MIGRATED_AT + 21, "off"), EPOCH_ONE);
+    await waitFor(() => expect(otherTask.windowNode()).not.toBeNull());
+  });
+
+  it("shows the wait window during migration, then opens the lesson for its due word", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    act(() => {
+      task.rig.handle.store.setState({
+        migration: {
+          status: "running",
+          phase: "prepare",
+          chunksDone: 0,
+          chunksTotal: 1,
+        },
+      });
+    });
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 20, "off"), EPOCH_ONE);
+    expect(screen.queryByRole("heading", { name: DUE_COPY })).toBeNull();
+    act(() => {
+      task.rig.handle.store.setState({
+        migration: {
+          status: "idle",
+          phase: null,
+          chunksDone: 0,
+          chunksTotal: 0,
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: DUE_COPY })).not.toBeNull(),
+    );
+  });
+});
