@@ -16,12 +16,10 @@ import {
   accountWriteLifetimeCurrent,
   captureAccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { runExclusiveRetry } from "./reconnect-send-order";
-import {
-  chatSendSettled,
-  type ChatSessionState,
-  type ChatSessionStoreHandle,
-  type PendingUserMessage,
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+  PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import {
   dropUnsentMessages,
@@ -167,24 +165,14 @@ export function useUnsentSends(
         const sent = content !== null && sendNow.current(message, content);
         if (sent === false) toast("Message not sent. Try again.");
         // Waits on the folder question; the person who dismisses it knows.
-        if ((await sent) && !message.spoken)
-          await chatSendSettled(handle.store, messageId);
+        await sent;
       };
-      const attempt = message.spoken
-        ? prepareAndSend()
-        : runExclusiveRetry(messageId, prepareAndSend);
-      void attempt
-        .catch(() => {
-          toast(
-            "Couldn't retry this message. Check the chat before trying again.",
-          );
-        })
-        .finally(() => {
-          pressed.current.delete(messageId);
-          setRetrying(new Set(pressed.current));
-        });
+      void prepareAndSend().finally(() => {
+        pressed.current.delete(messageId);
+        setRetrying(new Set(pressed.current));
+      });
     },
-    [handle.store, hostId, supplyFiles],
+    [hostId, supplyFiles],
   );
 
   const edit = useCallback(
@@ -245,7 +233,6 @@ export function useUnsentSends(
       messages.map((message): [string, UnsentSend] => [
         message.messageId,
         {
-          deliveryUnknown: message.reason === null && !message.spoken,
           reason: message.reason,
           retry: canAct ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),
