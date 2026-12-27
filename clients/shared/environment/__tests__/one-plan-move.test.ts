@@ -221,6 +221,42 @@ describe("one-plan-move authn client", () => {
     ).rejects.toMatchObject({ kind: "unavailable" });
   });
 
+  it("readOnePlanMovePlan leaves out rows of a kind it doesn't know and refuses a broken known row", async () => {
+    const snapshot = makeSnapshot(
+      { variables: { FOO: "bar" } },
+      { bindingKind: "local", environmentId: null, teamId: null },
+    );
+    const plan = buildPlanFixture({
+      direction: "local_to_personal",
+      sourceSnapshot: snapshot,
+      targetTeamId: null,
+    });
+    const target: OnePlanMoveTarget = {
+      direction: "local_to_personal",
+      targetEnvironmentId: null,
+      targetTeamId: null,
+      sourceSnapshot: snapshot,
+      isThisHost: true,
+    };
+    const readRows = (rows: readonly unknown[]): Promise<OnePlanMovePlan> => {
+      const { cloud } = fakeCloud(() => ({
+        status: 200,
+        text: JSON.stringify({ ...plan, rows }),
+      }));
+      return readOnePlanMovePlan(cloud, HOST_ID, target);
+    };
+
+    const parsed = await readRows([
+      { ...plan.rows[0], id: "unknown", settingKind: "machine_skill" },
+      ...plan.rows,
+    ]);
+
+    expect(parsed.rows).toEqual(plan.rows);
+    await expect(
+      readRows([{ ...plan.rows[0], label: undefined }]),
+    ).rejects.toMatchObject({ kind: "unavailable" });
+  });
+
   it.each([
     ["local_to_personal", null, "local", null, null],
     ["personal_to_local", "keep-personal", "personal", "env-personal", null],

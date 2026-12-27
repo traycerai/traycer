@@ -303,12 +303,6 @@ function applySingleCloudOperation(
     upsertEnvironmentItem(acc.items, op);
     return;
   }
-  if (op.op === "stage_environment_skill") {
-    if (!acc.skills.some((entry) => entry.skillKey === op.skillKey)) {
-      acc.skills.push({ skillKey: op.skillKey, name: op.name });
-    }
-    return;
-  }
   if (op.op === "stage_model_provider_key") {
     const exists = acc.modelProviderKeys.some(
       (entry) =>

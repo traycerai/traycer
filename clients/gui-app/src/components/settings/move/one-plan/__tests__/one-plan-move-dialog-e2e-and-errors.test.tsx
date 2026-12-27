@@ -1042,7 +1042,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     if (served === undefined) throw new Error("Expected a served plan");
 
     // Compare every cell in order so duplicate rows and misplaced values fail.
-    // This plan moves one variable, shell, connector and skill.
+    // This plan moves one variable, shell and connector, and replaces a skill.
     const rows = (category: MoveRow["category"]) =>
       served.rows.filter((row) => row.category === category);
     const rendered = within(body)
@@ -1152,9 +1152,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(postMove.declarative.mcpServers).toEqual(
       initialSnapshot.declarative.mcpServers,
     );
-    expect(postMove.declarative.skills.map((skill) => skill.name)).toEqual([
-      "git-review",
-    ]);
+    expect(postMove.declarative.skills).toEqual([]);
 
     // Post-confirm pick & navigation.
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({

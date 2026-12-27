@@ -22,9 +22,10 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  OnePlanMovePlan,
-  OnePlanMoveTarget,
+import {
+  onePlanMovePlanSchema,
+  type OnePlanMovePlan,
+  type OnePlanMoveTarget,
 } from "@traycer-clients/shared/environment/one-plan-move";
 import type { MoveCloudEnvironmentSnapshot } from "@traycer/protocol/environment/move-plan";
 import type {
@@ -644,6 +645,30 @@ afterEach(() => {
   });
 });
 
+function makeMoveRow(input: {
+  readonly id: string;
+  readonly category: OnePlanMovePlan["rows"][number]["category"];
+  readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
+  readonly harnessId: string | null;
+  readonly label: string;
+  readonly before: string | null;
+}): OnePlanMovePlan["rows"][number] {
+  return {
+    id: input.id,
+    category: input.category,
+    settingKind: input.settingKind,
+    key: input.id,
+    keys: [input.id],
+    harnessId: input.harnessId,
+    os: null,
+    label: input.label,
+    before: input.before,
+    after: null,
+    beforeDetail: null,
+    afterDetail: null,
+  };
+}
+
 describe("Move review", () => {
   it("preserves spaces in both replacement values and blocks Confirm during submission", () => {
     const before = 'shell "a b"';
@@ -760,31 +785,75 @@ describe("Move review", () => {
     },
   );
 
-  it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
-    function makeMoveRow(input: {
-      readonly id: string;
-      readonly category: OnePlanMovePlan["rows"][number]["category"];
-      readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
-      readonly harnessId: string | null;
-      readonly label: string;
-      readonly before: string | null;
-    }): OnePlanMovePlan["rows"][number] {
-      return {
-        id: input.id,
-        category: input.category,
-        settingKind: input.settingKind,
-        key: input.id,
-        keys: [input.id],
-        harnessId: input.harnessId,
-        os: null,
-        label: input.label,
-        before: input.before,
-        after: null,
-        beforeDetail: null,
-        afterDetail: null,
-      };
-    }
+  it("counts and lists only the rows it knows from a store's answer", () => {
+    const stays = makeMoveRow({
+      id: "stay-mcp",
+      category: "stay",
+      settingKind: "machine_connector",
+      harnessId: "claude",
+      label: "local-mcp",
+      before: "On",
+    });
+    const moves = makeMoveRow({
+      id: "move-var",
+      category: "move",
+      settingKind: "variable",
+      harnessId: null,
+      label: "MOVED_VAR",
+      before: "m",
+    });
+    const plan = onePlanMovePlanSchema.parse({
+      planId: "00000000-0000-4000-8000-000000000003",
+      planHash: "2".repeat(64),
+      direction: "local_to_personal",
+      targetEnvironmentId: "env-personal",
+      targetTeamId: null,
+      firstMoveToPersonal: false,
+      sourceSnapshotHash: null,
+      destRevision: "1",
+      overrideRevision: "1",
+      sharingGeneration: 1,
+      rows: [
+        stays,
+        { ...stays, id: "stay-unknown", settingKind: "machine_skill" },
+        moves,
+        { ...moves, id: "move-unknown", settingKind: "machine_skill" },
+      ],
+      summary: {
+        replacedCount: 0,
+        gainCount: 0,
+        stayCount: 2,
+        moveCount: 2,
+        keepCount: 0,
+        departCount: 0,
+        sameCount: 0,
+        hasRemoteAccessChange: false,
+        offlineWipePending: false,
+        requiresExecutableWrite: false,
+        footerNote: "Review carefully.",
+      },
+    });
 
+    const review = buildMoveReview({
+      plan,
+      hostName: TEST_HOST_NAME,
+      destination: { kind: "personal" },
+    });
+
+    expect(review.subtitle).toBe("1 setting moves · 1 item stays host-only");
+    expect(
+      review.sections.map((section) =>
+        section.kind === "stay" || section.kind === "move"
+          ? [section.kind, section.groups.map((group) => group.title)]
+          : [section.kind],
+      ),
+    ).toEqual([
+      ["stay", ["1 connector"]],
+      ["move", ["1 variable"]],
+    ]);
+  });
+
+  it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     const baseSummary = {
       replacedCount: 0,
       gainCount: 1,
@@ -1166,30 +1235,6 @@ describe("Move review", () => {
   });
 
   it("dedupes multiple copies on the same provider and marks own host keep entries that share a name", async () => {
-    function makeMoveRow(input: {
-      readonly id: string;
-      readonly category: OnePlanMovePlan["rows"][number]["category"];
-      readonly settingKind: OnePlanMovePlan["rows"][number]["settingKind"];
-      readonly harnessId: string | null;
-      readonly label: string;
-      readonly before: string | null;
-    }): OnePlanMovePlan["rows"][number] {
-      return {
-        id: input.id,
-        category: input.category,
-        settingKind: input.settingKind,
-        key: input.id,
-        keys: [input.id],
-        harnessId: input.harnessId,
-        os: null,
-        label: input.label,
-        before: input.before,
-        after: null,
-        beforeDetail: null,
-        afterDetail: null,
-      };
-    }
-
     const baseSummary = {
       replacedCount: 0,
       gainCount: 0,
