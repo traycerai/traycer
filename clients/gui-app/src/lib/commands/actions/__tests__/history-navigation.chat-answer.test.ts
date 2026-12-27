@@ -46,6 +46,8 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   openStoreForTestAtHost,
@@ -388,14 +390,31 @@ describe("Back with nothing to wait for", () => {
   });
 
   it("steps at once onto a closed tab that is no chat", () => {
+    holdAnswers();
+    const specId = "saved-spec";
+    session.store.setState({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifacts: {
+        allIds: [specId],
+        byId: { [specId]: artifactProjection(specId) },
+      },
+    });
     const { history, go } = closed(
-      { ...chatTile, type: "spec" },
+      {
+        id: specId,
+        instanceId: "saved-spec-instance",
+        type: "spec",
+        name: "Saved spec",
+        hostId: LOOKUP_HOST_ID,
+      },
       (landing, current) => [landing, current],
     );
 
+    expect(historyStepWaits({ history }, -1)).toBe(false);
     goBack({ history });
 
     expect(go).toHaveBeenCalledWith(-1);
+    expect(computer.requests).toHaveLength(0);
   });
 });
 
