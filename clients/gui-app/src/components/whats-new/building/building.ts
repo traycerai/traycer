@@ -35,7 +35,13 @@ import {
   socketAt,
   WALL_HEIGHT,
 } from "./rooms";
-import { isSetupStep, roomOf, TOUR_SERVICES, type TourScene } from "./scene";
+import {
+  FLOOR,
+  isSetupStep,
+  roomOf,
+  TOUR_SERVICES,
+  type TourScene,
+} from "./scene";
 import {
   drawScaffold,
   drawShell,
@@ -67,16 +73,15 @@ const darkness = (alpha: number): string => `rgba(4,12,16,${alpha})`;
 /** The middle of the lift, left of the rooms. */
 const LIFT_X = -26;
 /** Where the person's bot stops on each floor, and what it stands on. */
-const STOPS = [150, 62, 88, 62, 62, SANDBOXES[0]];
+const STOPS = [150, 48, 62, 88, 62, SANDBOXES[0]];
 const STEPS_UP = [10, 0, 0, 0, 0, 8];
 /** On the roof it waits by the laptop, until that is shut. */
 const STOP_BY_THE_LAPTOP = 100;
 /** In the setup it stands beside the boxes it brings in. */
 const STOP_BY_THE_BOXES = 118;
-/** When the library hands out the skill's edit: once it is accepted. */
-const EDIT_ACCEPTED = 3;
 /** Where the person's own bots wait, once the one that rode along is there. */
 const FRIENDS_AT = [70, 104];
+
 /** How far into its work a room is shown when nothing moves, in seconds. */
 const CALM_TIME = 2;
 /** How long a bot of the setup's crew takes to drop in, in seconds. */
@@ -88,9 +93,9 @@ const GLOW_DIMMED = 0.35;
 const CEILING_LAMPS: ReadonlyArray<readonly [x: number, color: string] | null> =
   [
     [60, "#e8b865"],
+    [90, "#d9685c"],
     [60, "#db8455"],
     [90, "#e8b23f"],
-    [75, "#5cc48f"],
     [46, "#c9b0ff"],
     null,
   ];
@@ -101,17 +106,17 @@ const LAMPS: ReadonlyArray<readonly Lamp[]> = [
     [150, 50, 90, "255,214,150"],
   ],
   [
+    [90, 14, 90, "255,205,140"],
+    [48, 62, 60, "255,226,163"],
+    [237, 32, 60, "180,210,255"],
+  ],
+  [
     [60, 14, 90, "255,190,130"],
     [184, 40, 100, "120,220,235"],
   ],
   [
     [90, 14, 90, "255,200,120"],
     [144, 60, 70, "255,150,100"],
-  ],
-  [
-    [75, 14, 80, "190,255,210"],
-    [27, 72, 60, "255,225,150"],
-    [184, 40, 110, "255,205,140"],
   ],
   [
     [46, 14, 90, "205,185,255"],
@@ -261,8 +266,7 @@ export function createBuilding(options: {
     if (roomOf(scene.step) !== floor) return clock;
     if (!scene.lamp) return 0;
     if (calm) return CALM_TIME;
-    const since = clock - lampOnAt;
-    return floor === 3 ? Math.max(0, since - EDIT_ACCEPTED) : since;
+    return clock - lampOnAt;
   }
 
   /** Who stands on a floor: on the first one, the person's own agents. */
@@ -303,7 +307,8 @@ export function createBuilding(options: {
     world.save();
     world.translate(0, floorTop(floor));
     // The environment floor papers its own wall behind its furniture.
-    if (floor !== 4) world.drawImage(rooms[floor].canvas, 0, 0);
+    if (floor !== FLOOR.environments)
+      world.drawImage(rooms[floor].canvas, 0, 0);
     const inView = roomOf(scene.step) === floor;
     const awake = inView ? scene.lamp : lightsOn || visited.has(floor);
     // The light on the switchboard's floor finds Slack on the line.
@@ -313,7 +318,7 @@ export function createBuilding(options: {
       world,
       floor,
       {
-        furniture: rooms[4].canvas,
+        furniture: rooms[FLOOR.environments].canvas,
         caller,
         opening: scene.opening,
         lit: awake,
@@ -423,7 +428,8 @@ export function createBuilding(options: {
     for (let floor = 0; floor < FLOOR_COUNT; floor++) drawFloor(floor);
     drawLift();
     const onStep = clamp((bot.x - 104) / 36, 0, 1) * STEPS_UP[bot.floor];
-    const napping = scene.step === 5 && isNapping(roomTime(5));
+    const napping =
+      scene.step === FLOOR.sandboxes && isNapping(roomTime(FLOOR.sandboxes));
     const drawOwnBot = (feet: number): void =>
       drawBot(
         { x: bot.x, feet, cell: 3 },
@@ -558,8 +564,8 @@ export function createBuilding(options: {
 
   /** The services' own marks, drawn in the page's resolution to stay sharp. */
   function paintServiceMarks(here: number | null): void {
-    // Behind the wall of the room below.
-    if (here === 0) return;
+    // Behind the raised wall of a room below.
+    if (here !== null && here < FLOOR.connectors) return;
     TOUR_SERVICES.forEach((_service, i) => {
       const mark = marks[i];
       if (!drawable(mark)) return;
@@ -573,7 +579,7 @@ export function createBuilding(options: {
       out.drawImage(
         mark,
         toX(x + 15) - wide / 2,
-        toY(floorTop(1) + y + 9) - tall / 2,
+        toY(floorTop(FLOOR.connectors) + y + 9) - tall / 2,
         wide,
         tall,
       );
@@ -702,7 +708,8 @@ export function createBuilding(options: {
   function goalStop(): number {
     if (scene.step === "work") return STOP_BY_THE_BOXES;
     const byTheLaptop =
-      scene.step === 5 && (!scene.lamp || roomTime(5) < LAPTOP_SHUTS);
+      scene.step === FLOOR.sandboxes &&
+      (!scene.lamp || roomTime(FLOOR.sandboxes) < LAPTOP_SHUTS);
     return byTheLaptop ? STOP_BY_THE_LAPTOP : STOPS[goalFloor()];
   }
 
@@ -919,7 +926,8 @@ export function createBuilding(options: {
       const past = scene;
       scene = next;
       stale = true;
-      if (next.lamp && !past.lamp) lampOnAt = clock;
+      const again = next.round !== past.round;
+      if (next.lamp && (again || !past.lamp)) lampOnAt = clock;
       const lit = next.lamp ? roomOf(next.step) : null;
       if (lit !== null) visited.add(lit);
       if (next.look !== past.look) dressing = true;

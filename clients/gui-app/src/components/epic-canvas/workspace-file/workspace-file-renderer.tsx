@@ -1,4 +1,3 @@
-import { useThemeRevision } from "@/providers/use-theme-revision";
 import {
   useCallback,
   useEffect,
@@ -19,7 +18,7 @@ import type { DiffClickToEditAdapter } from "@/components/diff/use-diff-click-to
 import type { DiffContentFrameFileIdentity } from "@/components/diff/diff-content-primitive";
 import { EmptyOriginEditAffordance } from "@/components/diff/empty-origin-edit-affordance";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
-import { resolveDiffThemeName } from "@/lib/git/diff-rendering";
+import { useDiffThemeName } from "@/lib/git/diff-rendering";
 import { DIFF_PANEL_UNSAFE_CSS } from "@/lib/git/diff-tokens-css";
 import {
   clearSourceFindHighlights,
@@ -92,9 +91,8 @@ export function WorkspaceFileRenderer(props: {
     revealNonce,
     wordWrap,
   } = props;
-  useThemeRevision();
   const { resolvedTheme } = useResolvedTheme();
-  const themeName = resolveDiffThemeName(resolvedTheme);
+  const themeName = useDiffThemeName(resolvedTheme);
   const [container, setContainer] = useState<HTMLElement | null>(null);
   // `cacheKey` must stay unique-and-stable for as long as `Editor`'s
   // `persistState` (always on - see `editorOptions` in

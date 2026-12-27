@@ -1127,7 +1127,12 @@ describe("an administrator's approval while the page is open", () => {
         surface: "chat",
         onReturn,
       });
-      await screen.findByText(line);
+      await waitFor(() =>
+        expect(
+          document.querySelector('[data-connector-status="Teams"]')
+            ?.textContent,
+        ).toBe(line),
+      );
       await settled(page.harness);
 
       await approve(page);

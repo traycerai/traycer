@@ -48,14 +48,16 @@ const mocks = vi.hoisted(() => ({
   acquired: [] as Array<readonly [string, string, boolean]>,
   handles: new Map<string, ChatSessionStoreHandle>(),
   phone: false,
+  settingsHost: null as string | null,
 }));
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
-  useApprovalSettingsReachOn: () => ({
-    canOpenJudge: true,
-    canDraftRule: true,
-  }),
+  useApprovalSettingsReachOn: (hostId: string) => {
+    const reached =
+      mocks.settingsHost === null || mocks.settingsHost === hostId;
+    return { canOpenJudge: reached, canDraftRule: reached };
+  },
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.phone,
@@ -190,6 +192,7 @@ beforeEach(() => {
   mocks.acquired.length = 0;
   mocks.handles.clear();
   mocks.phone = false;
+  mocks.settingsHost = null;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   resetDockStore();
 });
@@ -484,6 +487,41 @@ describe("OpenRequestsReader with an approval a child agent's turn waits on", ()
     );
     expect(parent.store.getState().approvalDecision).not.toHaveBeenCalled();
   });
+
+  it("denies a child's command on the child's session", () => {
+    const { parent, child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(child.store.getState().approvalDecision).toHaveBeenCalledWith(
+      "run",
+      { approved: false },
+    );
+    expect(parent.store.getState().approvalDecision).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reached: "the child's", settingsHost: "host-b", offered: true },
+    { reached: "the parent's", settingsHost: "host-a", offered: false },
+  ])(
+    "offers a rule for a child's command when only the Settings of $reached computer can be opened: $offered",
+    ({ settingsHost, offered }) => {
+      mocks.settingsHost = settingsHost;
+      const { child } = holdWaitingChild();
+      const reason = {
+        rule: "Force Push",
+        text: "This rewrites remote history.",
+        tier: "soft",
+      } as const;
+      setApprovals(child, [waitingCommand("run", { reason })], []);
+      renderSurface();
+
+      expect(screen.queryByTestId("approval-allow-from-now-on") !== null).toBe(
+        offered,
+      );
+    },
+  );
 
   it("denies a child's file edit on the child's session", () => {
     const { child } = holdWaitingChild();
