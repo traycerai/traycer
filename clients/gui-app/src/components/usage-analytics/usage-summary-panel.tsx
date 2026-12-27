@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -554,7 +555,7 @@ interface AccountSandboxUsageProps {
 }
 
 function useAccountSandboxReport(props: AccountSandboxUsageProps) {
-  const targetHostId = props.client?.getActiveHostId() ?? null;
+  const targetHostId = useRequesterHostId(props.client);
   const pool = targetHostId === POOL_HOST_ID;
   const support = useHostMethodSupport(
     targetHostId,

@@ -177,7 +177,7 @@ export default defineConfig({
     vitestRunTemp(),
     ...compiledAsShipped([
       REACT_COMPILER_REGRESSION_FILES,
-      /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list)\.(?:ts|tsx)$/,
+      /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list|sweep-host-list|use-requester-host-id)\.(?:ts|tsx)$/,
     ]),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
