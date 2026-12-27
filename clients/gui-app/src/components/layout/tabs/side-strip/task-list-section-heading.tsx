@@ -1,16 +1,9 @@
 import type { ReactNode } from "react";
-import {
-  Factory,
-  Layers,
-  Monitor,
-  Share2,
-  User,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
+import { Monitor, Share2, User, Users, type LucideIcon } from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
+import { TASK_KIND_ICON } from "@/lib/epics/listed-task-kind";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
 import type {
   TaskListHeading,
@@ -24,8 +17,8 @@ const SECTION_ICON: Readonly<Record<TaskListHeadingKind, LucideIcon>> = {
   shared: Share2,
   mine: User,
   others: Users,
-  factories: Factory,
-  tasks: Layers,
+  factories: TASK_KIND_ICON.factory,
+  tasks: TASK_KIND_ICON.task,
 };
 
 /**

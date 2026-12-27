@@ -1,4 +1,3 @@
-import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
@@ -660,7 +659,6 @@ function DialogFooter({
 }) {
   return (
     <div
-      ref={keepNoticesAbove}
       data-slot="dialog-footer"
       className={cn(
         // `bg-foreground/5`, not `bg-muted/50`: the footer band renders on

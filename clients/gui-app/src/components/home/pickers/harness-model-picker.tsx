@@ -161,7 +161,11 @@ import {
   useHostAsleep,
   useUnlessAsleep,
 } from "@/lib/host/asleep-sandbox-context";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import type { HostQueryResult } from "@/hooks/host/use-host-query";
+import {
+  useReactiveHostReadiness,
+  type ReactiveHostReadiness,
+} from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
   hostLabelAtSentenceStart,
@@ -494,7 +498,15 @@ function useChipLook(
   pick: Parameters<typeof pickerProfilePresentation>[0],
   answers: Pick<
     ModelLookInput,
-    "target" | "catalog" | "placeholder" | "accountAnswered"
+    | "target"
+    | "catalog"
+    | "placeholder"
+    | "accountAnswered"
+    | "accountPending"
+    | "accountFailed"
+    | "accountAt"
+    | "catalogAt"
+    | "requester"
   >,
 ): {
   /** `null` for a sandbox's pick, which `chipModelName` names. */
@@ -518,6 +530,53 @@ function useChipLook(
   return sandboxName === null
     ? { savedLook: look, heldModelName: look.name }
     : { savedLook: null, heldModelName: sandboxName };
+}
+
+function accountRead(input: {
+  readonly providersQuery: HostQueryResult<ProvidersListResponse>;
+  readonly runTargetReadiness: ReactiveHostReadiness;
+  readonly runTargetReachability: HostReachability;
+  readonly targetHostId: string;
+  readonly ownTarget: boolean;
+  readonly activityEnabled: boolean;
+  readonly readsTarget: boolean;
+  readonly available: boolean;
+}) {
+  const {
+    providersQuery,
+    runTargetReadiness,
+    runTargetReachability,
+    targetHostId,
+  } = input;
+  return {
+    accountAnswered: providersQuery.data !== undefined,
+    requester:
+      input.ownTarget && runTargetReadiness.hostId === targetHostId
+        ? runTargetReadiness.requestContextUserId
+        : null,
+    accountPending:
+      input.activityEnabled &&
+      input.readsTarget &&
+      input.available &&
+      runTargetReachability.status === "reachable" &&
+      runTargetReadiness.canExecute &&
+      !providersQuery.computerNeeded &&
+      providersQuery.isPending &&
+      providersQuery.isFetching &&
+      providersQuery.failureCount === 0,
+    accountFailed:
+      providersQuery.isError ||
+      providersQuery.failureCount > 0 ||
+      providersQuery.computerNeeded ||
+      runTargetReachability.status === "unreachable",
+    accountAt: providersQuery.isPlaceholderData
+      ? 0
+      : providersQuery.dataUpdatedAt,
+  };
+}
+
+function previousSignIn(open: boolean, look: SavedModelLook | null) {
+  return open ? null : (look?.lastSignIn ?? null);
 }
 
 function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
@@ -1020,7 +1079,17 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     target: targetHostId,
     catalog: selectedModelsQuery.data,
     placeholder: selectedModelsQuery.isPlaceholderData,
-    accountAnswered: providersQuery.data !== undefined,
+    ...accountRead({
+      providersQuery,
+      runTargetReadiness,
+      runTargetReachability,
+      targetHostId,
+      ownTarget: sandboxPick.target === null,
+      activityEnabled,
+      readsTarget,
+      available: hostUnavailableLabel === null,
+    }),
+    catalogAt: selectedModelsQuery.dataUpdatedAt,
   });
   const ultracodeControls = useUltracodePickerControls(
     store,
@@ -1621,6 +1690,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         maxModeRequired={presentation.maxModeRequired}
         profileLabel={presentation.profileLabel}
         profileAccentDot={presentation.profileAccentDot}
+        lastSignIn={previousSignIn(visibleOpen, savedLook)}
         isLoading={presentation.isLoading}
         disabled={disabled}
         labelDisplay={props.labelDisplay}
