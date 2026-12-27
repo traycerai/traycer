@@ -12269,6 +12269,16 @@ describe("<ChatTile />", () => {
     },
   );
 
+  const otherTabWaiting =
+    "Your messages in another tab are still waiting to send.";
+
+  async function claimWaitingMessageInAnotherTab(): Promise<void> {
+    const sibling = createReconnectOwner();
+    onTestFinished(() => sibling.release());
+    expect(sibling.claim({ userId: "owner-1", ...CHAT_ADDRESS })).toBe(true);
+    await expect(sibling.ready()).resolves.toBe(true);
+  }
+
   describe("over a sleeping sandbox the chat's creator sends from", () => {
     const CHAT_SENDS = () =>
       Object.values(usePendingSandboxSendStore.getState().sends);
@@ -12565,6 +12575,26 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent).toHaveLength(0);
     });
 
+    it("checks another tab's waiting messages after a sleeping sandbox file is ready", async () => {
+      installFreshIndexedDb();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+      vi.mocked(startSandboxWake).mockClear();
+      const before = toastTexts().length;
+
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+      await claimWaitingMessageInAnotherTab();
+
+      await expect(setupAsk.answer).resolves.toBe(false);
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
+      expect(toastTexts().slice(before)).toEqual([otherTabWaiting]);
+    });
+
     it("says so when it does not hold a setup card's ask, as the chat holds a message already", async () => {
       installFreshIndexedDb();
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
@@ -12607,6 +12637,37 @@ describe("<ChatTile />", () => {
 
       await expect(setupAsk.answer).resolves.toBe(false);
       expect(CHAT_SENDS()).toHaveLength(0);
+    });
+
+    it("keeps a new draft behind this tab's own waiting message when its sandbox sleeps", async () => {
+      const { authority, content } = await parkOnComputer(null, true);
+      pasteComputerDraft("later draft");
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+          state: "suspended",
+        }),
+      ];
+      await content("Cloud copy", false);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      vi.mocked(startSandboxWake).mockClear();
+
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+
+      expect(await screen.findByText("Not sent. Try again.")).toBeTruthy();
+      expect(screen.queryByText(otherTabWaiting)).toBeNull();
+      expect(chatDraftPlainText()).toBe("later draft");
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
     });
 
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
@@ -28586,22 +28647,75 @@ describe("<ChatTile />", () => {
           expect(drawn()).toBe(1);
         });
 
-        it.each([
+        it("keeps the sleeping sandbox draft on Enter while another tile owns a reconnect send and still allows Resume", async () => {
+          const chat = await mountOwnSandboxChat(
+            boxRow({ state: "suspended" }),
+          );
+          await chat.cloudCopy();
+          await claimWaitingMessageInAnotherTab();
+          const draft = chatDraftPlainText();
+          expect(draft).not.toBe("");
+          vi.mocked(startSandboxWake).mockClear();
+
+          fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
+
+          expect(await screen.findByText(otherTabWaiting)).toBeTruthy();
+          expect(chatDraftPlainText()).toBe(draft);
+          expect(boxText()).toContain(draft);
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+          expect(startSandboxWake).not.toHaveBeenCalled();
+          expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+
+          fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+          await waitFor(() =>
+            expect(chat.runSandboxVerb).toHaveBeenCalledOnce(),
+          );
+          expect(chat.runSandboxVerb.mock.calls[0]).toContain("resume");
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+
+        const offers = [
           {
             way: "a next step",
             message: nextStepsAssistantMessage,
+            stageFolder: false,
             button: () =>
               getButtonContainingText("/implementation-validation all"),
           },
           {
             way: "Implement on a plan",
             message: planAssistantMessage,
+            stageFolder: true,
             button: () =>
               screen.getByRole<HTMLButtonElement>("button", {
                 name: "Implement",
               }),
           },
-        ])(
+        ];
+
+        it.each(offers)(
+          "refuses $way on the suspended copy before a sibling's waiting message",
+          async ({ message, button, stageFolder }) => {
+            setCourierDetailedView(CHAT_ARTIFACT.id, true);
+            const chat = await mountOwnSandboxChat(
+              boxRow({ state: "suspended" }),
+            );
+            await chat.cloudCopyWith([openMessageSchema.parse(message())]);
+            if (stageFolder) stageChatWorktreeDraft("/wt/a");
+            await claimWaitingMessageInAnotherTab();
+            vi.mocked(startSandboxWake).mockClear();
+            const before = toastTexts().length;
+
+            fireEvent.click(button());
+
+            expect(toastTexts().slice(before)).toEqual([otherTabWaiting]);
+            expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+            expect(startSandboxWake).not.toHaveBeenCalled();
+            expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+          },
+        );
+
+        it.each(offers)(
           "gives the sandbox's reason for $way over the cloud's copy while the sandbox resumes",
           async ({ message, button }) => {
             setCourierDetailedView(CHAT_ARTIFACT.id, true);

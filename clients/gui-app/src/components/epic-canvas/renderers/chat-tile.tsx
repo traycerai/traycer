@@ -8185,17 +8185,43 @@ function useChatTileSessionViewModel(
         : null,
     [onStartSandbox, sandboxSleeps],
   );
-  // What a staged folder change would stop, only the running sandbox can say:
-  // the press starts it, and the next one asks.
+  const evictedSend = props.evictedSend ?? null;
+  const firstWaiting = evictedSend?.parked[0];
+  const reconnectingQueue = firstWaiting?.session !== undefined;
   const submitHeldMessage = useCallback(
-    (submit: ChatComposerSubmitInput): boolean => {
-      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
-        startAsleepSandbox?.();
+    (
+      submit: ChatComposerSubmitInput,
+      source: "composer" | "action" | "deferred-action",
+    ): boolean => {
+      if (profile === null) return false;
+      // A sibling can claim the chat while a next step's file is being saved.
+      if (evictedSend?.maySubmit(submit, profile.userId) === false) {
+        if (submit.onTabBlocked === undefined)
+          toast("Your messages in another tab are still waiting to send.");
         return false;
       }
-      return submitBoundSandboxMessage(submit);
+      if (
+        source === "composer" &&
+        (reconnectingQueue || evictedSend?.awaitingAck === true)
+      )
+        return false;
+      // Only the running sandbox can say what a folder change would stop.
+      const rebind =
+        judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true;
+      if (rebind) startAsleepSandbox?.();
+      const held = !rebind && submitBoundSandboxMessage(submit);
+      if (!held && source === "deferred-action")
+        toast("Message not sent. Try again.");
+      return held;
     },
-    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
+    [
+      evictedSend,
+      judgeGatedSend,
+      profile,
+      reconnectingQueue,
+      startAsleepSandbox,
+      submitBoundSandboxMessage,
+    ],
   );
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
@@ -8268,9 +8294,6 @@ function useChatTileSessionViewModel(
       activeHostId,
     ],
   );
-  const evictedSend = props.evictedSend ?? null;
-  const firstWaiting = evictedSend?.parked[0];
-  const reconnectingQueue = firstWaiting?.session !== undefined;
   const handBackParked = evictedSend?.handBackParked ?? null;
   const dropArmedEvictedSend = useCallback((): void => {
     const armed = pendingSubmitRef.current;
@@ -8555,7 +8578,8 @@ function useChatTileSessionViewModel(
           },
         }).accepted;
       }
-      if (props.restingSandbox !== undefined) return submitHeldMessage(input);
+      if (props.restingSandbox !== undefined)
+        return submitHeldMessage(input, "composer");
       return submitOrdinaryMessage(input, liveState, profile.userId);
     },
     [
@@ -8812,7 +8836,8 @@ function useChatTileSessionViewModel(
         restartConfirmed: false,
       };
       const { file } = step;
-      if (sendsHeld && file === undefined) return submitHeldMessage(submit);
+      if (sendsHeld && file === undefined)
+        return submitHeldMessage(submit, "action");
       // An armed send is not yet a send: the dialog's confirm dispatches it.
       const send = (files: SuppliedFiles): boolean | Promise<boolean> =>
         submitThroughRebindGate({
@@ -8826,9 +8851,7 @@ function useChatTileSessionViewModel(
       // The press has long returned when these end, so a refusal is told here.
       const hold = (press: WritePress): boolean => {
         if (writePressEnded(press)) return false;
-        const held = submitHeldMessage(submit);
-        if (!held) toast("Message not sent. Try again.");
-        return held;
+        return submitHeldMessage(submit, "deferred-action");
       };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
         const outcome = await supplyChatFiles(content, press);
@@ -8907,7 +8930,7 @@ function useChatTileSessionViewModel(
       restore: { content, browserAnnotations: [] },
       restartConfirmed: false,
     };
-    if (sendsHeld) return submitHeldMessage(submit);
+    if (sendsHeld) return submitHeldMessage(submit, "action");
     const outcome = submitThroughRebindGate({
       submit,
       dispatch: (message) => dispatchUserSend(message, null),
