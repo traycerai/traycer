@@ -334,6 +334,27 @@ function secretsAndPlaces(text: string): {
     )
       places.push([from, from + value.length]);
   };
+  // When a config is incomplete the box still shows it. Even an arbitrary
+  // variable or header name may carry a credential in these sections.
+  if (isConfigText(text)) {
+    const tokens =
+      /\b(?:env|environment|headers|http_headers)["']?\s*[:=]\s*\{|\.(?:env|http_headers)\]|[}\[]|[:=]\s*(["']?)/gi;
+    let inSection = false;
+    for (let token = tokens.exec(text); token; token = tokens.exec(text)) {
+      const [whole, quote] = token;
+      if (quote === undefined) {
+        inSection = whole !== "}" && whole !== "[";
+      } else if (inSection) {
+        const at = tokens.lastIndex;
+        const value = quote
+          ? quotedAt(text, at, quote)
+          : readAt(text, at, /[^\s,}]+/);
+        addLogin(value, at);
+        // A quoted value can itself contain a closing brace, as in `${TOKEN}`.
+        tokens.lastIndex += value.length;
+      }
+    }
+  }
   for (const match of text.matchAll(/:\/\/[^\s/:@"']*:([^\s/"']+)@/g)) {
     const [whole, password = ""] = match;
     addLogin(password, match.index + whole.length - 1 - password.length);
@@ -700,7 +721,7 @@ function webDraft(address: string, name: string): ServerDraft {
   return {
     kind: "web",
     address,
-    name: readableName(name),
+    name,
     key: "",
     wantsKey: false,
     keyHeader: null,
@@ -1002,11 +1023,10 @@ function forwardedServer(
   variables: Variables,
   name: string,
 ): ServerDraft | null {
-  const forwarder = words.findIndex((word) =>
-    /^(?:mcp-remote|supergateway)(?:@.*)?$/.test(word),
-  );
-  if (forwarder < 1) return null;
-  const rest = words.slice(forwarder);
+  if (words[0] !== "npx") return null;
+  const runner = packageWord(words);
+  if (!/^(?:mcp-remote|supergateway)(?:@.*)?$/.test(runner)) return null;
+  const rest = words.slice(words.indexOf(runner) + 1);
   const address = rest.find((word) => /^https?:\/\//.test(word));
   if (address === undefined) return null;
   const draft = headerDraft();
@@ -1040,16 +1060,32 @@ function commandServer(
       line.slice(0, line.length - words.length).map(assignment),
     ),
   };
-  const forwarded = forwardedServer(line, variables, name);
+  const forwarded = forwardedServer(words, variables, name);
   if (forwarded !== null) return forwarded;
   const [program = "", flag = "", script = ""] = words;
+  let suggested = "";
   if (
     /^(?:sh|bash|zsh)$/.test(program) &&
     /^-l?c$/.test(flag) &&
     script !== "" &&
     !hasShellOperators(script)
-  )
-    return commandServer(commandWords(script), variables, name);
+  ) {
+    // The script can suggest a name, but the shell and its positional
+    // arguments are part of the command that the person supplied.
+    const inner = commandWords(script);
+    const assigned = variablesOf(inner);
+    const names = Object.keys(assigned);
+    if (names.length > 0) {
+      variables = { ...assigned, ...variables };
+      words = [
+        program,
+        flag,
+        withoutVariables(script, names, names),
+        ...words.slice(3),
+      ];
+    }
+    if (name === "") suggested = commandName(withoutAssignments(inner));
+  }
   if (/^(?:docker|podman)$/.test(program)) {
     const container = containerVariables(words);
     words = container.words;
@@ -1058,7 +1094,7 @@ function commandServer(
   return {
     ...webDraft(commandLine(words), name),
     kind: "command",
-    name: readableName(name) || commandName(words),
+    name: name || suggested || commandName(words),
     variables: Object.keys(variables),
   };
 }
@@ -1098,6 +1134,8 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   if (!isFields(value)) return null;
   const address = firstText(value, [...ADDRESS_FIELDS, "uri"]);
   if (address !== undefined) {
+    const url = webAddress(address);
+    if (url === null) return null;
     const draft = headerDraft();
     const headers = firstFields(
       { ...value, inner: firstFields(value, ["requestInit"]).headers },
@@ -1120,30 +1158,28 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
       Boolean(value.env_http_headers)
     )
       draft.wantsKey = true;
-    return noted(
-      { ...webDraft(address, name), ...draft },
-      JSON.stringify(value),
-    );
+    return noted({ ...webDraft(url, name), ...draft }, JSON.stringify(value));
   }
   const nested = isFields(value.command) ? value.command : {};
   const command = nested.path ?? value.command;
   const args = nested.args ?? value.args;
+  if (args !== undefined && !isWordList(args)) return null;
   let words: readonly string[];
-  if (Array.isArray(command)) words = command.map(String);
+  if (isWordList(command)) words = command;
   else if (typeof command !== "string" || command === "") return null;
   // Beside its arguments, a path is one program, spaces and all.
   else
     words =
       /\s/.test(command) &&
       !(
-        Array.isArray(args) &&
-        args.length > 0 &&
+        args !== undefined &&
         /^(?:[/~]|\.\.?[\\/]|\\\\|[A-Za-z]:[\\/])/.test(command)
       )
         ? commandWords(command)
         : [command];
+  if (!words[0]) return null;
   return commandServer(
-    [...words, ...(Array.isArray(args) ? args.map(String) : [])],
+    [...words, ...(args ?? [])],
     texts(
       firstFields({ ...value, inner: nested.env }, [
         "inner",
@@ -1155,10 +1191,30 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   );
 }
 
-function settingsServers(entries: Fields): readonly ServerDraft[] {
-  return Object.entries(entries).flatMap(
-    ([name, value]) => settingsServer(name, value) ?? [],
+function isWordList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((word) => typeof word === "string")
   );
+}
+
+/** Keep a supplied label verbatim, except when it contains a credential.
+ * Generated names use a stricter guess because they come from arbitrary text. */
+function configName(id: string): string {
+  for (const word of id.split(/[\s/=:]+/))
+    if ((KEY_PREFIX.test(word) || TOKEN_START.test(word)) && isSurelyKey(word))
+      return "";
+  return /[:=]/.test(id) && secretsIn(id).length > 0 ? "" : id;
+}
+
+function settingsServers(entries: Fields): readonly ServerDraft[] {
+  const servers: ServerDraft[] = [];
+  for (const [id, value] of Object.entries(entries)) {
+    const server = settingsServer(configName(id), value);
+    if (server !== null) servers.push(server);
+    else if (isFields(value) && ("command" in value || "url" in value))
+      return [];
+  }
+  return servers;
 }
 
 /** JSON as people paste it: single quotes, comments, trailing commas. */
@@ -1213,36 +1269,29 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
   const quote = text.indexOf('"');
   const whole = { from: brace, json: text.slice(brace, end + 1) };
   const inner = { from: quote, json: `{${text.slice(quote, end + 1)}}` };
-  const tries = /^\s*"[^"]+"\s*:\s*\{/.test(text)
-    ? [inner, whole]
-    : [whole, inner];
-  for (const { from, json } of tries) {
-    const read = from < 0 ? null : looseJson(json);
-    if (!isFields(read)) continue;
-    const nested = isFields(read.mcp)
-      ? firstFields({ servers: read.mcp.servers, mcp: read.mcp }, [
-          "servers",
-          "mcp",
-        ])
-      : undefined;
-    const listed = [
-      read.mcpServers,
-      read.mcp_servers,
-      read.servers,
-      nested,
-    ].find(isFields);
-    const single =
-      firstText(read, ADDRESS_FIELDS) !== undefined || Boolean(read.command);
-    const servers =
-      listed === undefined && single
-        ? settingsServers({
-            [firstText(read, ["name", "server_label"]) ?? ""]: read,
-          })
-        : settingsServers(listed ?? read);
-    const around = `${text.slice(0, from)} ${text.slice(end + 1)}`;
-    if (servers.length > 0)
-      return servers.map((server) => noted(server, around));
-  }
+  const { from, json } = /^\s*"[^"]+"\s*:\s*\{/.test(text) ? inner : whole;
+  const read = from < 0 ? null : looseJson(json);
+  if (!isFields(read)) return null;
+  const nested = isFields(read.mcp)
+    ? firstFields({ servers: read.mcp.servers, mcp: read.mcp }, [
+        "servers",
+        "mcp",
+      ])
+    : undefined;
+  const listed = [read.mcpServers, read.mcp_servers, read.servers, nested].find(
+    isFields,
+  );
+  const single =
+    firstText(read, [...ADDRESS_FIELDS, "uri"]) !== undefined ||
+    Boolean(read.command);
+  const servers =
+    listed === undefined && single
+      ? settingsServers({
+          [firstText(read, ["name", "server_label"]) ?? ""]: read,
+        })
+      : settingsServers(listed ?? read);
+  const around = `${text.slice(0, from)} ${text.slice(end + 1)}`;
+  if (servers.length > 0) return servers.map((server) => noted(server, around));
   return null;
 }
 
@@ -1270,7 +1319,8 @@ function tomlValue(text: string): unknown {
   try {
     return JSON.parse(json);
   } catch {
-    return text.replace(/^['"]|['"]$/g, "");
+    if (/^'[^']*'$/.test(text)) return text.slice(1, -1);
+    return /^["'[{]/.test(text) ? undefined : text;
   }
 }
 
@@ -1314,8 +1364,11 @@ function tomlServers(text: string): readonly ServerDraft[] | null {
     if (/^\s*\[\[?[^\]]*\]\]?\s*(?:#.*)?$/.test(line)) table = null;
     const [, name, value] =
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
-    if (table !== null && name !== undefined && value !== undefined)
-      table.set(name, tomlValue(value));
+    if (table !== null && name !== undefined && value !== undefined) {
+      const parsed = tomlValue(value);
+      if (parsed === undefined) return null;
+      table.set(name, parsed);
+    } else if (table !== null && line.trim() !== "") return null;
     else around += `${line}\n`;
   }
   const read = settingsServers(tableFields(servers));
@@ -1370,7 +1423,7 @@ function clientCommandServers(
       i += 1;
   }
   address ??= plain.find((word) => /^https?:\/\//.test(word));
-  const name = plain.find((word) => word !== address) ?? "";
+  const name = configName(plain.find((word) => word !== address) ?? "");
   if (run === null && address !== undefined)
     return [
       noted({ ...webDraft(address, name), ...draft }, commandLine(words)),
@@ -1625,7 +1678,19 @@ export function readCommand(line: string): PastedServer {
   return commandServer(commandWords(line), {}, "");
 }
 
+/** An incomplete config must not fall through to searching prose for keys or links. */
+export function isConfigText(text: string): boolean {
+  return /^(?:\{|\[mcp_servers\b|"[^"]+"\s*:\s*\{|\x60{3}(?:jsonc?|toml)\b)/i.test(
+    text.trimStart(),
+  );
+}
+
 export function readPaste(pasted: string): PasteReading {
+  // Typography fixes for copied prose must not change quoted config values.
+  if (/^\s*\{/.test(pasted)) {
+    const servers = jsonServers(pasted);
+    if (servers !== null) return serversOnly(servers);
+  }
   const text = pasted
     .replace(/[\u200b\ufeff]/g, "")
     .replace(/\u00a0/g, " ")
@@ -1662,12 +1727,14 @@ export function readPaste(pasted: string): PasteReading {
   if (command && hasShellOperators(line))
     return { servers: [], key: null, keys: [], notes: [], text: line };
 
-  const servers =
-    toolServers(body) ??
-    jsonServers(body) ??
-    tomlServers(body) ??
-    (command ? [commandServer(commandWords(line), {}, "")] : null);
-  if (servers === null) return readProse(text);
+  const servers = command
+    ? [commandServer(commandWords(line), {}, "")]
+    : (toolServers(body) ?? jsonServers(body) ?? tomlServers(body));
+  if (servers === null) {
+    if (isConfigText(text))
+      return { servers: [], key: null, keys: [], notes: [], text: pasted };
+    return readProse(text);
+  }
   const around = fenced === undefined ? "" : text.replace(fenced, " ");
   return serversOnly(servers.map((server) => noted(server, around)));
 }

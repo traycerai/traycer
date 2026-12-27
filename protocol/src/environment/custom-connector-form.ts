@@ -10,6 +10,7 @@ import {
   holdsBrokenMark,
   mistakesMark,
   isCommandLine,
+  isConfigText,
   isPlaceholder,
   keyEnding,
   looksLikeKey,
@@ -140,6 +141,8 @@ export interface CustomConnectorForm {
   readonly target: CustomConnectorTarget | null;
   /** The person or the paste says the box holds a command. */
   readonly asCommand: boolean;
+  /** A command already extracted from a paste, with its variables handled. */
+  readonly parsedCommand: boolean;
   /** The person wants their own connector for a service Traycer has. */
   readonly asCustom: boolean;
   readonly name: string;
@@ -193,6 +196,7 @@ const EMPTY_FORM: Omit<CustomConnectorForm, "mode" | "services"> = {
   read: "",
   target: null,
   asCommand: false,
+  parsedCommand: false,
   asCustom: false,
   name: "",
   nameTyped: false,
@@ -735,7 +739,19 @@ function takeServer(
     found: foundWords(server),
     warnings: [...held.warnings, ...serverWarnings(server)],
   };
-  return settleBox(showText(next, server.address, false));
+  // The paste already established the kind. A program can look like a key,
+  // a service name or a host when its arguments are empty.
+  const shown = showText(next, server.address, false);
+  if (server.kind === "command")
+    return {
+      ...shown,
+      read: server.address,
+      parsedCommand: true,
+      target: { kind: "command" },
+      warnings: [...next.warnings, ...unusedLines(next)],
+    };
+  const url = webAddress(server.address);
+  return url === null ? shown : settleAddress(shown, server.address, url);
 }
 
 /** What the form holds for a web address and leaves out for anything else. */
@@ -859,11 +875,21 @@ function isUnknownWord(text: string): boolean {
   return text.length >= 8 && !/\s/.test(text) && !isCommandLine(text);
 }
 
+const UNREADABLE_CONFIG = "Couldn't read this config.";
+
 function takeUnread(
   form: CustomConnectorForm,
   reading: PasteReading,
 ): CustomConnectorForm {
   const { text } = reading;
+  if (text !== null && isConfigText(text))
+    return {
+      ...showText(form, text, false),
+      target: null,
+      asCommand: false,
+      read: text.trim(),
+      errors: { box: UNREADABLE_CONFIG },
+    };
   const service =
     text === null || form.mode.kind !== "add" || isCommandLine(text)
       ? null
@@ -968,6 +994,7 @@ export function typeInBox(
   return changed(form, {
     box,
     arrived: arrivesAtOnce(form.box, box),
+    parsedCommand: false,
     found: null,
     warnings: [],
     errors: withoutErrors(form.errors, ["box"]),
@@ -1116,6 +1143,7 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
   if (text === form.read) return showSettled(form, text);
+  if (isConfigText(text)) return takeTyped(form, readPaste(text));
   if (editsCommand(form)) {
     const url = webAddress(text);
     if (url !== null) return settleAddress(showSettled(form, text), text, url);
@@ -1482,10 +1510,13 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     );
   const { target } = form;
   if (target === null || text !== form.read) {
+    if (isConfigText(text)) return stopped(UNREADABLE_CONFIG, null);
     if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
       return stopped("This address is too long", null);
     if (isUnknownWord(text)) return stopped("Not an address", "key");
-    return stopped("Not an address", mayBeCommand(text) ? "command" : null);
+    return mayBeCommand(text)
+      ? stopped("Not an address", "command")
+      : stopped("Paste an address or a command", null);
   }
   if (target.kind === "command") {
     if (hasShellOperators(text)) return stopped("Paste one command only", null);
@@ -1606,6 +1637,8 @@ export type CustomConnectorStep =
 function readBeforeSave(form: CustomConnectorForm): CustomConnectorForm {
   const { mode, target } = form;
   const text = boxText(form);
+  if (text === form.read && (form.parsedCommand || isConfigText(text)))
+    return form;
   if (editsCommand(form)) {
     if (
       mode.kind !== "edit" ||
