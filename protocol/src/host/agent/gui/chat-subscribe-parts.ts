@@ -3,6 +3,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 export const CHAT_SUBSCRIBE_PARTS_MINOR = 76;
 export const CHAT_PART_FRAME_BYTES = 600_000;
+export const CHAT_PART_TRANSFER_LIMIT = 8;
 export const CHAT_PART_MAX_CREDIT = 8 * 1024 * 1024;
 
 // Zero is a valid state watermark, never an attachment or transfer identity.
@@ -114,7 +115,7 @@ const fragment = lazySchema(() =>
         f.length <= f.begin.bytes &&
         f.end === (f.length === f.begin.bytes) &&
         f.end === (f.objectEnd && f.begin.objects === 1) &&
-        f.begin.objects - 1 <= f.begin.bytes - f.length
+        f.begin.objects - (f.objectEnd ? 1 : 0) <= f.begin.bytes - f.length
       );
     }),
 );
@@ -122,7 +123,19 @@ const fragment = lazySchema(() =>
 const signal = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("probe"), bootstrap: id, through: count }),
-    z.strictObject({ type: z.literal("retired"), handle, lastUse: count }),
+    // Freeze further references before capturing this fence, including
+    // references queued but not sent. Re-send the same fence until released.
+    // A receiver owes BOTH Applied(lastUse) and terminal dispositions for
+    // every pending transfer. A byte receipt alone satisfies neither.
+    z.strictObject({
+      type: z.literal("retired"),
+      handle,
+      lastUse: count,
+      pending: z
+        .array(id)
+        .max(CHAT_PART_TRANSFER_LIMIT)
+        .refine((ids) => new Set(ids).size === ids.length),
+    }),
     z.strictObject({ type: z.literal("cancelled"), transfer: id }),
   ]),
 );
@@ -169,7 +182,7 @@ const control = lazySchema(() =>
       through: count,
     }),
     z.strictObject({
-      type: z.enum(["cancel", "cancelAck", "repeatTransfer"]),
+      type: z.enum(["cancel", "cancelAck", "repeatTransfer", "finished"]),
       generation: id,
       transfer: id,
     }),

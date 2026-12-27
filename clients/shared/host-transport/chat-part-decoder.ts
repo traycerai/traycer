@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   CHAT_SUBSCRIBE_PARTS_MINOR,
@@ -8,7 +10,11 @@ import {
   type ChatPartOffer,
   type ChatPartServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
-import { chatSubscribeV175 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { ChatPartWindow } from "./chat-part-window";
+import {
+  chatSubscribeV175,
+  type ChatOpeningTranscriptState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   BULK_CHUNK_SIZE_BYTES,
@@ -32,6 +38,7 @@ export interface ChatPartReservation {
     frame: ChatPartServerFrame,
     bytes: Uint8Array | null,
   ) => void;
+  readonly withdraw: (state: ChatOpeningTranscriptState) => void;
   readonly dispose: () => void;
 }
 
@@ -44,14 +51,19 @@ export interface ChatPartReader {
 }
 
 interface Attachment {
+  readonly budget: ChatPartWindow;
   readonly offer: ChatPartOffer;
   readonly reader: ChatPartReservation;
   allowOpening: boolean;
+  ordinaryPreview: boolean;
+  producerSeen: boolean;
+  retired: { readonly generation: number; readonly transfer: number } | null;
   opening: { readonly generation: number; readonly transfer: number } | null;
   bootstrap: {
     readonly generation: number;
     readonly transfer: number;
     readonly through: number;
+    readonly identity: string;
   } | null;
 }
 
@@ -79,7 +91,15 @@ function fits(
 export class ChatPartDecoder {
   private nextAttempt = 1;
   private active: Attachment | null = null;
-  constructor(private readonly send: (frame: StreamFrameEnvelope) => void) {}
+  private fenced = false;
+  constructor(
+    private readonly send: (frame: StreamFrameEnvelope) => void,
+    private readonly reconnect: () => void,
+  ) {}
+  disconnect(): void {
+    if (this.active) this.fenced = true;
+    this.reset();
+  }
 
   open(
     version: SchemaVersion | null,
@@ -87,6 +107,7 @@ export class ChatPartDecoder {
     allowOpening: boolean,
   ): { parts?: ChatPartOffer } {
     this.reset();
+    this.fenced = false;
     if (
       version?.major !== 1 ||
       version.minor !== CHAT_SUBSCRIBE_PARTS_MINOR ||
@@ -109,9 +130,17 @@ export class ChatPartDecoder {
       return {};
     }
     this.active = {
+      budget: new ChatPartWindow(credit, () => {
+        if (this.active?.offer.attempt !== attempt) return;
+        this.disconnect();
+        this.reconnect();
+      }),
+      retired: null,
       offer: result.data,
       reader: reservation,
       allowOpening,
+      ordinaryPreview: false,
+      producerSeen: false,
       opening: null,
       bootstrap: null,
     };
@@ -121,12 +150,14 @@ export class ChatPartDecoder {
   reset(): void {
     const current = this.active;
     this.active = null;
+    current?.budget.dispose();
     current?.reader.dispose();
   }
 
   private control(attempt: number, control: ChatPartControl): void {
     const current = this.active;
     if (!current || attempt !== current.offer.attempt) return;
+    if (!current.producerSeen) return;
     if (control.type === "repeatBegin") {
       if (current.bootstrap) return;
     } else if (!current.bootstrap) {
@@ -155,8 +186,17 @@ export class ChatPartDecoder {
       attempt,
       control,
     });
-    if (parsed.success)
-      this.send(guardHostDispatch(parsed.data, () => this.active === current));
+    if (!parsed.success || !current.budget.control(parsed.data.control)) return;
+    const preview = current.opening;
+    this.send(
+      guardHostDispatch(
+        parsed.data,
+        () =>
+          this.active === current &&
+          (!preview || current.opening === preview) &&
+          (control.type !== "repeatBegin" || !current.bootstrap),
+      ),
+    );
   }
 
   /** A normal snapshot declines the offer. A provisional opening retains
@@ -167,21 +207,39 @@ export class ChatPartDecoder {
     checked: () => void,
   ): "legacy" | "preview" | "consumed" {
     const current = this.active;
+    if (this.fenced) return "consumed";
     if (envelope.kind === "turnData") {
       if (current) this.receive(current, envelope, bytes, checked);
       return "consumed";
     }
     if (!current) return "legacy";
     if (bytes !== null) return "consumed";
+    if (current.bootstrap) return "consumed";
     if (envelope.kind === "openingTranscriptState") {
-      if (!chatSubscribeV175.serverFrameSchema.safeParse(envelope).success)
+      const parsed = chatSubscribeV175.serverFrameSchema.safeParse(envelope);
+      if (!parsed.success || parsed.data.kind !== "openingTranscriptState")
         return "consumed";
-      current.allowOpening = false;
-      current.opening = null;
+      const { state } = parsed.data;
+      this.retireOpening(current);
+      current.reader.withdraw(state);
+      if (
+        state !== "frozen" &&
+        state !== "questioned" &&
+        this.active === current
+      )
+        this.disconnect();
       return "preview";
     }
-    if (current.bootstrap) return "consumed";
-    if (current.allowOpening && envelope.kind === "openingTranscript")
+    if (current.allowOpening && envelope.kind === "openingTranscript") {
+      if (!chatSubscribeV175.serverFrameSchema.safeParse(envelope).success)
+        return "consumed";
+      current.ordinaryPreview = true;
+      return "preview";
+    }
+    if (
+      current.ordinaryPreview &&
+      (envelope.kind === "skeletonChunk" || envelope.kind === "range")
+    )
       return "preview";
     if (
       envelope.kind !== "snapshot" ||
@@ -190,6 +248,16 @@ export class ChatPartDecoder {
       return "consumed";
     this.reset();
     return "legacy";
+  }
+
+  private retireOpening(current: Attachment): void {
+    current.ordinaryPreview = false;
+    current.allowOpening = false;
+    if (current.opening) {
+      current.retired = current.opening;
+      current.budget.forget(current.opening.transfer);
+      current.opening = null;
+    }
   }
 
   private receive(
@@ -208,47 +276,74 @@ export class ChatPartDecoder {
     )
       return;
     const bound = current.bootstrap;
-    if (!bound && packet.type === "fragment") {
-      if (
-        current.allowOpening &&
-        packet.begin?.purpose.type === "opening" &&
-        !current.opening
-      ) {
-        current.opening = { generation, transfer: packet.transfer };
-      }
-      if (
-        current.opening?.generation === generation &&
-        current.opening.transfer === packet.transfer
-      ) {
-        if (!packet.begin || packet.begin.purpose.type === "opening")
-          current.reader.receive(frame, bytes);
-        return;
-      }
-    }
-    if (packet.type === "fragment" && packet.begin?.purpose.type === "opening")
-      return;
-    if (bound && bound.generation !== generation) return;
+    if (bound && generation !== bound.generation) return;
     if (
-      packet.type === "fragment" &&
-      packet.begin?.purpose.type === "snapshot"
-    ) {
-      const { transfer } = packet;
-      const { through } = packet.begin.purpose;
-      if (bound && (transfer !== bound.transfer || through !== bound.through))
-        return;
-      if (!bound) {
-        current.allowOpening = false;
-        current.opening = null;
-        current.bootstrap = { generation, transfer, through };
+      "transfer" in packet &&
+      current.retired?.generation === generation &&
+      packet.transfer === current.retired.transfer
+    )
+      return;
+    current.producerSeen = true;
+    if (packet.type === "fragment" && bytes) {
+      const { transfer, begin } = packet;
+      // The parsed schema fixes key order. Keep only a bounded witness.
+      const identity = begin
+        ? JSON.stringify(packet) + bytesToHex(sha256(bytes))
+        : "";
+      if (begin?.purpose.type === "opening") {
+        if (
+          !current.allowOpening ||
+          current.ordinaryPreview ||
+          bound ||
+          (current.opening &&
+            (current.opening.generation !== generation ||
+              current.opening.transfer !== transfer))
+        )
+          return;
+        if (!current.budget.accept(generation, packet, identity)) return;
+        current.opening ??= { generation, transfer };
+      } else if (
+        current.opening?.generation === generation &&
+        current.opening.transfer === transfer
+      ) {
+        if (begin || !current.budget.accept(generation, packet, identity))
+          return;
+      } else if (begin?.purpose.type === "snapshot") {
+        if (bound) {
+          if (bound.identity === identity)
+            this.control(attempt, {
+              type: "began",
+              generation,
+              bootstrap: transfer,
+            });
+          return;
+        }
+        this.retireOpening(current);
+        if (!current.budget.accept(generation, packet, identity)) return;
+        current.bootstrap = {
+          generation,
+          transfer,
+          through: begin.purpose.through,
+          identity,
+        };
         checked();
-      }
-      this.control(attempt, { type: "began", generation, bootstrap: transfer });
-      if (bound || this.active !== current) return;
+        this.control(attempt, {
+          type: "began",
+          generation,
+          bootstrap: transfer,
+        });
+      } else if (!bound) {
+        this.control(attempt, { type: "repeatBegin" });
+        return;
+      } else if (
+        (begin && transfer === bound.transfer) ||
+        !current.budget.accept(generation, packet, identity)
+      )
+        return;
     } else if (!bound) {
-      // Do not seat or credit any suffix that outruns the initial begin.
       this.control(attempt, { type: "repeatBegin" });
       return;
     }
-    current.reader.receive(frame, bytes);
+    if (this.active === current) current.reader.receive(frame, bytes);
   }
 }

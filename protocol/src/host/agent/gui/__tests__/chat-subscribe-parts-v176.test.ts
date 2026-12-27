@@ -156,3 +156,22 @@ it("binds each new object to a bounded, versioned definition only at its first b
   ).toBe(false);
   expect(read({ objectOffset: 1 })).toBe(false);
 });
+
+it("requires an explicit bounded release fence even without a pending dependency", () => {
+  const retired = {
+    type: "retired",
+    handle: { slot: 2, incarnation: 3 },
+    lastUse: 54,
+  };
+  const read = (extra: Record<string, unknown>) =>
+    chatSubscribeV176.serverFrameSchema.safeParse({
+      ...data,
+      hasBinaryPayload: false,
+      packet: { ...retired, ...extra },
+    }).success;
+  expect(read({})).toBe(false);
+  expect(read({ pending: [] })).toBe(true);
+  expect(read({ pending: [40, 41] })).toBe(true);
+  expect(read({ pending: [40, 40] })).toBe(false);
+  expect(read({ pending: [1, 2, 3, 4, 5, 6, 7, 8, 9] })).toBe(false);
+});

@@ -556,8 +556,9 @@ export class PoolChatHandshakeChanged extends Error {}
  */
 export class ChatStreamClient {
   private readonly session: IStreamSession;
-  private readonly parts = new ChatPartDecoder((frame) =>
-    this.session.sendClientFrame(frame, null),
+  private readonly parts = new ChatPartDecoder(
+    (frame) => this.session.sendClientFrame(frame, null),
+    () => this.session.requestReconnect(),
   );
   private readonly callbacks: ChatStreamCallbacks;
   private readonly epicId: string;
@@ -642,7 +643,11 @@ export class ChatStreamClient {
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (status === "closed") this.parts.reset();
+      if (
+        status === "closed" ||
+        (status === "reconnecting" && continuity !== "held")
+      )
+        this.parts.disconnect();
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);

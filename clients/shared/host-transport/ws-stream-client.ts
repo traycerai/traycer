@@ -9,7 +9,6 @@ import {
 } from "./local-open-auth";
 import type {
   SchemaVersion,
-  StreamMethodVersionRegistry,
   VersionedStreamRpcRegistry,
 } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
@@ -5203,11 +5202,6 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 }
 
-interface PreparedStreamSubscribeRequest {
-  readonly onWireVersion: SchemaVersion;
-  readonly onWirePayload: unknown;
-}
-
 /**
  * The version {@link prepareStreamSubscribeRequest} would declare, without the
  * payload transform - the whole of what a manifest can predict about a
@@ -5249,36 +5243,14 @@ function predictedSubscribeSchemaVersion(
  * open-ack selection has already chosen the highest shared installed major
  * before this request is prepared.
  */
-export function prepareStreamSubscribeRequest(
-  registry: VersionedStreamRpcRegistry,
-  method: string,
-  myCanonical: SchemaVersion,
-  theirCanonical: SchemaVersion,
-  params: unknown,
-): PreparedStreamSubscribeRequest {
-  const onWireVersion = selectStreamSubscribeVersion(
-    myCanonical,
-    theirCanonical,
-  );
-  if (schemaVersionEqual(onWireVersion, myCanonical)) {
-    return { onWireVersion, onWirePayload: params };
-  }
-  const methodRegistry = registry[method] as StreamMethodVersionRegistry;
-  const olderLine = methodRegistry[myCanonical.major];
-  const olderEntry = olderLine.versions[onWireVersion.minor];
-  return {
-    onWireVersion,
-    onWirePayload: olderEntry.contract.openRequestSchema.parse(params),
-  };
-}
-
 import {
+  prepareStreamSubscribeRequest,
   selectStateSubscribeLine,
   selectStreamSubscribeVersion,
   STATE_STREAM_VERSION_UNAVAILABLE,
   stateStreamNeedsSelection,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
-export { selectStreamSubscribeVersion };
+export { selectStreamSubscribeVersion, prepareStreamSubscribeRequest };
 
 type SessionPhase = "idle" | "dialing" | "awaitingOpenAck" | "subscribed";
 
