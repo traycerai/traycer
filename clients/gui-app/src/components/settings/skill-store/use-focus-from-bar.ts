@@ -21,7 +21,7 @@ export function focusTable(
 export const TICKABLE_TABLE = "tickable-table";
 
 /**
- * For a window that one of the bar's buttons opens (`onCloseAutoFocus`): back
+ * For a window or menu that one of the bar's buttons opens (`onCloseAutoFocus`): back
  * to that button, or to the table where the bar went with the last tick. The
  * Settings window behind would otherwise take the keyboard.
  */

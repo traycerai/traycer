@@ -293,6 +293,8 @@ function SetModeMenu(props: {
           ref={keepNoticesAbove}
           align="end"
           className="w-max"
+          // The bar can go with the last tick while the menu is still closing.
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           {settings.map(({ setting, count }) => (
             <DropdownMenuItem
