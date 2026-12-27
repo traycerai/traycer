@@ -1,7 +1,31 @@
-import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
+import { opensReleasedWayOnThisMachine } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { readHostSignIn } from "@traycer-clients/shared/host-transport/host-sign-in";
+import {
+  currentCredentialReport,
+  useHostCredentialStatusStore,
+} from "@/stores/host/host-credential-status-store";
+import { useReactiveLocalHostEntry } from "./use-reactive-local-host-entry";
 
 export function useHostCredentialStatus(hostId: string | null) {
-  return useHostCredentialStatusStore((state) =>
-    hostId === null ? null : (state.reports[hostId] ?? null),
+  return useHostCredentialStatusStore(
+    (state) => currentCredentialReport(state, hostId)?.state ?? null,
+  );
+}
+
+export function useHostNeedsSignIn(hostId: string | null): boolean {
+  const local = useReactiveLocalHostEntry();
+  const userId = useAuthStore(accountUserId);
+  const report = useHostCredentialStatusStore((state) =>
+    currentCredentialReport(state, hostId),
+  );
+  return (
+    local !== null &&
+    local.hostId === hostId &&
+    userId !== null &&
+    opensReleasedWayOnThisMachine(local, userId) &&
+    report !== undefined &&
+    report.connection !== null &&
+    readHostSignIn(report.state, report.connection.canProvision) === false
   );
 }

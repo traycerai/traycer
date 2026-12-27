@@ -132,6 +132,7 @@ function pageSourcesFor(
  * (`height` null), a chat card follows its page's own height.
  */
 interface CommentFrameSizing {
+  readonly openingNotice?: ReactNode;
   readonly height: number | null;
   /** See `ArtifactPagesFrame`. */
   readonly onCutPress?: () => void;
@@ -196,6 +197,7 @@ export function HtmlArtifactCommentSurface(
         toolbarControls={props.toolbarControls}
         menuItems={props.menuItems}
         versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
         keepPlaceFor={props.keepPlaceFor}
         raiseToComment={props.raiseToComment}
         commentable={props.commentable}
@@ -511,6 +513,7 @@ function HtmlArtifactCommentFrame(
         }
         menuItems={props.menuItems}
         versionItem={props.versionItem}
+        openingNotice={props.openingNotice}
         keepPlaceFor={props.keepPlaceFor}
       />
       {/* Whatever the page on show: a draft begun on the current version
