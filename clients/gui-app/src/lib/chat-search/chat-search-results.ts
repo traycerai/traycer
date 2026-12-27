@@ -10,6 +10,12 @@
  * host states for a single page - a chat is listed once, and a title match
  * wins over a message match - applied to everything on screen.
  */
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
+import type { OutsideSearchWriter } from "@traycer/protocol/host/chat-search/writer";
+import { externalHead } from "@/components/chat/external-sender-label";
 import type {
   ChatSearchChatMark,
   ChatSearchChatMatch,
@@ -291,6 +297,9 @@ export function collapseIdenticalSnippets(
     if (seen.has(identity)) continue;
     seen.add(identity);
     const key = JSON.stringify([
+      hit.tier,
+      hit.writer?.kind,
+      hit.writer?.kind === "external" ? hit.writer.provider : null,
       chatSearchRoleLabels(hit).short,
       hit.snippet.text.replace(/\s+/g, " ").trim(),
     ]);
@@ -311,16 +320,47 @@ export interface ChatSearchRoleLabels {
   readonly full: string;
 }
 
+function outsideRoleLabels(writer: OutsideSearchWriter): ChatSearchRoleLabels {
+  const service = connectorHeaderLabel(connectorProviderLabel(writer.provider));
+  const name = connectorHeaderLabel(writer.displayName ?? "") || service;
+  const { place, number } = externalHead({
+    sender: writer,
+    place: writer.place,
+  });
+  const label = name + place + (number === null ? "" : " " + number);
+  const shown = label === "You" ? `You · ${service}` : label;
+  return { short: shown, full: shown };
+}
+
+function agentRoleLabels(name: string | null): ChatSearchRoleLabels {
+  const label = connectorHeaderLabel(name ?? "");
+  const title = label === "You" ? "You · Agent" : label;
+  return {
+    short: title || "Other agent",
+    full: title ? "From " + title : "From another agent",
+  };
+}
+
 /** Who wrote a row, with compact and accessible vocabulary. */
-export function chatSearchRoleLabels(hit: {
-  readonly tier: ChatSearchMessageHit["tier"];
-  readonly interAgent: boolean;
-}): ChatSearchRoleLabels {
+export function chatSearchRoleLabels(
+  hit: Pick<ChatSearchMessageHit, "tier" | "interAgent" | "writer">,
+): ChatSearchRoleLabels {
   switch (hit.tier) {
-    case "user":
-      return hit.interAgent
-        ? { short: "Other agent", full: "From another agent" }
-        : { short: "You", full: "You" };
+    case "user": {
+      const { writer } = hit;
+      switch (writer?.kind) {
+        case "external":
+          return outsideRoleLabels(writer);
+        case "self":
+          return { short: "You", full: "You" };
+        case "agent":
+          return agentRoleLabels(writer.title);
+        default:
+          return hit.interAgent
+            ? agentRoleLabels(null)
+            : { short: "Message", full: "Message" };
+      }
+    }
     case "assistant":
       return { short: "Agent", full: "Agent reply" };
     case "notice":

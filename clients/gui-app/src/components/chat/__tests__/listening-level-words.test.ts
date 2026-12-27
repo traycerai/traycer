@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ExternalMessagePlace } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { externalNoteSentence } from "@/components/chat/external-sender-label";
+import {
+  externalNoteSentence,
+  externalSenderOwnName,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
 import { listeningAsk } from "@/components/chat/segments/request-card-text";
 
 const PLACE: ExternalMessagePlace = {
@@ -66,3 +70,39 @@ describe("a listening level in a chat", () => {
     },
   );
 });
+
+it("leaves account IDs off old Slack author lines", () => {
+  expect(
+    slackSenderName({
+      kind: "slack",
+      content: { type: "doc", content: [] },
+      author: { slackUserId: "U123", displayName: "U123", traycerUserId: null },
+      ts: "1.0",
+      trigger: "mention",
+      followUp: false,
+      omitted: [],
+    }),
+  ).toBe("Slack user");
+});
+
+it.each<{
+  standing: "app" | "member" | "outside";
+  displayName: string;
+  expected: string | null;
+}>([
+  { standing: "app", displayName: "B012ACDE", expected: null },
+  { standing: "member", displayName: "UUSER123", expected: null },
+  { standing: "outside", displayName: "UWRITER9", expected: null },
+  { standing: "app", displayName: "UA23BC4YZ", expected: null },
+  { standing: "member", displayName: "U023ABCDE45", expected: null },
+  { standing: "outside", displayName: "U023ABCDE45", expected: null },
+  { standing: "app", displayName: "B2B", expected: "B2B" },
+  { standing: "app", displayName: "AUTOMATION", expected: "AUTOMATION" },
+])(
+  "recognizes Slack's saved $standing label $displayName without an account id",
+  ({ standing, displayName, expected }) => {
+    expect(
+      externalSenderOwnName({ provider: "slack", standing, displayName }),
+    ).toBe(expected);
+  },
+);

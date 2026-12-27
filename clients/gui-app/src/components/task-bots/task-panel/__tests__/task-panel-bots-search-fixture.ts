@@ -219,6 +219,7 @@ export function messageMatch(
       tier,
       createdAt: 1,
       interAgent: false,
+      writer: tier === "user" ? { kind: "self" } : undefined,
       truncated: false,
       snippet: { text, highlights: [] },
     },

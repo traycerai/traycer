@@ -1,6 +1,9 @@
 import { use, type ReactNode } from "react";
 import { Bot } from "lucide-react";
-import { isConnectionNote } from "@/components/chat/external-sender-label";
+import {
+  isConnectionNote,
+  slackSenderName,
+} from "@/components/chat/external-sender-label";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
@@ -37,10 +40,9 @@ function usePersonFace(
   const identify = usePersonIdentityResolver();
   const slack = message.slackMessage;
   if (slack !== undefined) {
-    const name = slack.author.displayName?.trim() ?? "";
     return {
       userId: slack.author.traycerUserId ?? slack.author.slackUserId,
-      name: name.length > 0 ? name : "Slack user",
+      name: slackSenderName(slack),
       avatarUrl: null,
     };
   }
