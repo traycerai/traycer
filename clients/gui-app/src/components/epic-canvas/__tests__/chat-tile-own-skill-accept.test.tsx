@@ -148,16 +148,19 @@ const PROPOSAL_TURN = skillTurn(
   "traycer_save_skill",
   PROPOSAL,
 );
-/** What the person said next, and the bot's turn that accepted the proposal. */
-const ACCEPT_TURNS = [
-  { ...opening(), messageId: "message-later", timestamp: 250 },
-  skillTurn(
-    "accept",
-    300,
-    "traycer_reconcile_skill",
-    change({ skillId: "notes", version: "notes-settled" }),
-  ),
-];
+/** What the person said next, and the bot's turn that accepted the proposal with `toolName`. */
+function acceptTurns(toolName: string): readonly Message[] {
+  return [
+    { ...opening(), messageId: "message-later", timestamp: 250 },
+    skillTurn(
+      "accept",
+      300,
+      toolName,
+      change({ skillId: "notes", version: "notes-settled" }),
+    ),
+  ];
+}
+const ACCEPT_TURNS = acceptTurns("traycer_finish_skill_review");
 
 /** Records that the bot accepted the proposal, which `by` had made, just now. */
 function acceptInStore(by: Author): void {
@@ -222,23 +225,27 @@ async function expectSkillsLines(lines: readonly LineInTurn[]): Promise<void> {
 }
 
 describe("a bot's accept of a proposed skill change, in its chat", () => {
-  it("turns the line of the bot's own proposal into the change, and has none itself", async () => {
-    shell.skills = [
-      listedSkill({
-        skillId: "notes",
-        waiting: [waitingChange({ version: "notes-proposed" })],
-      }),
-    ];
-    await openWith([opening(), PROPOSAL_TURN]);
-    await expectSkillsLines([
-      ["assistant:turn-proposal", "Proposed a change to notes · Review"],
-    ]);
+  // The second is what older chats, and computers from before the new name, call it.
+  it.each(["traycer_finish_skill_review", "traycer_reconcile_skill"])(
+    "turns the line of the bot's own proposal into the change, and has none itself, accepted with %s",
+    async (tool) => {
+      shell.skills = [
+        listedSkill({
+          skillId: "notes",
+          waiting: [waitingChange({ version: "notes-proposed" })],
+        }),
+      ];
+      await openWith([opening(), PROPOSAL_TURN]);
+      await expectSkillsLines([
+        ["assistant:turn-proposal", "Proposed a change to notes · Review"],
+      ]);
 
-    acceptInStore(BOT);
-    emitMessages([opening(), PROPOSAL_TURN, ...ACCEPT_TURNS]);
+      acceptInStore(BOT);
+      emitMessages([opening(), PROPOSAL_TURN, ...acceptTurns(tool)]);
 
-    await expectSkillsLines([["assistant:turn-proposal", "Updated notes"]]);
-  });
+      await expectSkillsLines([["assistant:turn-proposal", "Updated notes"]]);
+    },
+  );
 
   /** The proposal as a change of a worker's, made after the bot's reply. */
   const WORKERS_PROPOSAL = { ...workerChange("notes", 200), change: PROPOSAL };
