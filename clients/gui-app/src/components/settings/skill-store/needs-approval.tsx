@@ -313,7 +313,9 @@ function WaitingTable(props: {
           decides
             ? review(
                 "Review all with an agent",
-                "Opens a chat with all of these attached.",
+                table.shown.length === 0
+                  ? null
+                  : "Opens a chat with all of these attached.",
                 table.shown,
               )
             : null
