@@ -16,7 +16,11 @@ import {
   matchesCloudChatTaskQueryKey,
   readCachedCloudChatsForTask,
 } from "@/lib/chats/cloud-chat-list-cache";
-import { statedCloudChatPublicId } from "@/lib/chats/chat-open-tile-ref";
+import {
+  canvasWithKnownChatIds,
+  statedCloudChatPublicId,
+  withKnownChatTilePublicId,
+} from "@/lib/chats/chat-open-tile-ref";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
@@ -537,20 +541,38 @@ export function resolveCurrentChatOwnerHostId(input: {
  * A fresh instance of `tile` bound to `ownerHostId`. Everything that says whose
  * chat it is (`ownerUserId`, the draft's owner) carries over.
  */
-export function buildRelocatedChatNode(
-  tile: EpicArtifactRef,
-  ownerHostId: string,
-  preferredName: string | undefined,
-): EpicArtifactRef {
-  return {
-    ...tile,
-    instanceId: uuidv4(),
-    hostId: ownerHostId,
-    name:
-      preferredName !== undefined && preferredName.length > 0
-        ? preferredName
-        : tile.name,
-  };
+export function buildRelocatedChatNode(input: {
+  readonly epicId: string;
+  readonly tile: EpicArtifactRef;
+  readonly ownerHostId: string;
+  readonly ownerUserId?: string | undefined;
+  readonly destinationPublicId?: string | null | undefined;
+  readonly preferredName?: string | undefined;
+}): EpicArtifactRef {
+  const {
+    epicId,
+    tile,
+    ownerHostId,
+    ownerUserId,
+    destinationPublicId,
+    preferredName,
+  } = input;
+  const publicId = tile.publicId ?? destinationPublicId;
+  return withKnownChatTilePublicId(
+    epicId,
+    {
+      ...tile,
+      instanceId: uuidv4(),
+      hostId: ownerHostId,
+      ...(typeof publicId === "string" ? { publicId } : {}),
+      name:
+        preferredName !== undefined && preferredName.length > 0
+          ? preferredName
+          : tile.name,
+    },
+    ownerUserId,
+    undefined,
+  );
 }
 
 function matchesStaleMovedChatTile(
@@ -623,13 +645,22 @@ export function replaceMovedChatTabsInEpic(args: {
     if (canvas === undefined) continue;
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
-        const tile = canvas.tilesByInstanceId[instanceId];
+        const held = canvas.tilesByInstanceId[instanceId];
+        if (held?.type !== "chat") continue;
+        const tile = withKnownChatTilePublicId(epicId, held, undefined, state);
         if (!matchesStaleMovedChatTile(tile, args)) continue;
         state.replacePublishedChatTileInTab(
           tab.tabId,
           pane.id,
           instanceId,
-          buildRelocatedChatNode(tile, ownerHostId, name),
+          buildRelocatedChatNode({
+            epicId,
+            tile,
+            ownerHostId,
+            ownerUserId: args.ownerUserId,
+            destinationPublicId: args.publicId,
+            preferredName: name,
+          }),
         );
         replaced = true;
       }
@@ -681,7 +712,9 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
   let replaced = false;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
-      const tile = canvas.tilesByInstanceId[instanceId];
+      const held = canvas.tilesByInstanceId[instanceId];
+      if (held?.type !== "chat") continue;
+      const tile = withKnownChatTilePublicId(epicId, held, undefined, store);
       if (
         !matchesStaleMovedChatTile(tile, {
           chatId: node.id,
@@ -713,7 +746,14 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
         tabId,
         pane.id,
         instanceId,
-        buildRelocatedChatNode(tile, node.hostId, node.name),
+        buildRelocatedChatNode({
+          epicId,
+          tile,
+          ownerHostId: node.hostId,
+          ownerUserId: node.ownerUserId,
+          destinationPublicId: node.publicId,
+          preferredName: node.name,
+        }),
       );
       replaced = true;
     }
@@ -952,7 +992,10 @@ export function relocateMovedChatsInCanvas(
   queryClient: QueryClient,
 ): EpicCanvasState {
   const replacements = new Map<string, EpicCanvasTileRef>();
-  for (const [instanceId, tile] of Object.entries(canvas.tilesByInstanceId)) {
+  const identified = canvasWithKnownChatIds(epicId, canvas, undefined);
+  for (const [instanceId, tile] of Object.entries(
+    identified.tilesByInstanceId,
+  )) {
     if (tile?.type !== "chat") continue;
     const ownerHostId = resolveCurrentChatOwnerHostId({
       queryClient,
@@ -973,12 +1016,12 @@ export function relocateMovedChatsInCanvas(
     });
     replacements.set(
       instanceId,
-      buildRelocatedChatNode(tile, ownerHostId, undefined),
+      buildRelocatedChatNode({ epicId, tile, ownerHostId }),
     );
   }
   if (replacements.size === 0) return canvas;
 
-  const plan = buildRelocatedCanvasPlan(canvas, replacements);
+  const plan = buildRelocatedCanvasPlan(identified, replacements);
   const { nextActivePaneId, forcedActiveTabByPaneId } =
     resolveCrossPaneActiveSurvivor(canvas, plan);
   return {

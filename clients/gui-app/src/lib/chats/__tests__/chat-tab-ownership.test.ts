@@ -528,6 +528,37 @@ describe("replaceMovedChatTabsInEpic", () => {
     },
   );
 
+  it("replaces a saved source with the already identified destination of the same owner", () => {
+    const publicId = "claimed-bot";
+    const source = {
+      ...chatTab("inst-source", OLD_HOST),
+      ownerUserId: VIEWER_ID,
+    };
+    const destination = {
+      ...chatTab("inst-destination", NEW_HOST),
+      ownerUserId: VIEWER_ID,
+      publicId,
+    };
+    const tab = openTaskTab([source, destination], "inst-source");
+
+    expect(
+      replaceMovedChatTabsInEpic({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        publicId,
+        ownerHostId: NEW_HOST,
+        sourceHostId: OLD_HOST,
+        ownerUserId: VIEWER_ID,
+        name: undefined,
+      }),
+    ).toBe(true);
+
+    expect(tab.pane()).toEqual({
+      tabInstanceIds: [destination.instanceId],
+      activeTabId: destination.instanceId,
+    });
+  });
+
   it("keeps the remembered mark on the tab that replaces a moved bot's", () => {
     const tab = openTaskTab(
       [tileSavedWithMark(chatTab("inst-source", OLD_HOST), SAVED_BOT_MARK)],

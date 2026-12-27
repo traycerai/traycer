@@ -1,3 +1,4 @@
+import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import {
   matchesConfirmedDeletion,
   type ChatDeletion,
@@ -152,6 +153,7 @@ import {
   TILE_NOT_PLACED,
   type PlacedCanvas,
   type TilePlacement,
+  type TileIdentity,
   findAddressTile,
   findPaneTabForRef,
   findPaneTabForRefExcept,
@@ -1772,6 +1774,37 @@ function updateTabCanvas(
   };
 }
 
+function chatMatchInTab<T extends TileIdentity>(
+  state: EpicCanvasStore,
+  tabId: string,
+  canvas: EpicCanvasState,
+  node: T,
+): { readonly canvas: EpicCanvasState; readonly node: T } {
+  return chatIdsForCanvasMatch({
+    taskId: state.tabsById[tabId]?.epicId,
+    canvas,
+    node,
+    state,
+  });
+}
+
+function updateTabCanvasForMatch(
+  state: EpicCanvasStore,
+  tabId: string,
+  matching: {
+    readonly node: EpicCanvasTileRef;
+    readonly update: (
+      canvas: EpicCanvasState,
+      node: EpicCanvasTileRef,
+    ) => EpicCanvasState;
+  },
+): Partial<EpicCanvasStore> {
+  return updateTabCanvas(state, tabId, (canvas) => {
+    const match = chatMatchInTab(state, tabId, canvas, matching.node);
+    return matching.update(match.canvas, match.node);
+  });
+}
+
 /**
  * The phone's second slots once `removedInstanceId` has given way to
  * `liveRef` on `canvas`: a slot that named it names the tile that took over,
@@ -1795,7 +1828,8 @@ function secondaryTilesAfterReplace(
     canvas.tilesByInstanceId[replaced.removedInstanceId] !== undefined
   )
     return slots;
-  const survivor = findPaneTabForRef(canvas, replaced.liveRef);
+  const match = chatMatchInTab(state, replaced.tabId, canvas, replaced.liveRef);
+  const survivor = findPaneTabForRef(match.canvas, match.node);
   if (survivor === null) return slots;
   const { instanceId } = survivor;
   const wasOpen =
@@ -2205,7 +2239,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       // places nothing.
       const placeInTabCanvas = (
         tabId: string,
-        place: (canvas: EpicCanvasState) => PlacedCanvas,
+        node: EpicCanvasTileRef,
+        place: (
+          canvas: EpicCanvasState,
+          node: EpicCanvasTileRef,
+        ) => PlacedCanvas,
         authority: ChatPlacementAuthority | undefined,
       ): Omit<PlacedFocusTarget, "target"> => {
         const ran: {
@@ -2214,10 +2252,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         } = { placed: null, receipt: undefined };
         const accepted = setGuardedCanvasState(
           (state) =>
-            updateTabCanvas(state, tabId, (canvas) => {
-              const placed = place(canvas);
-              ran.placed = placed;
-              return placed.canvas;
+            updateTabCanvasForMatch(state, tabId, {
+              node,
+              update: (canvas, identified) => {
+                const placed = place(canvas, identified);
+                ran.placed = placed;
+                return placed.canvas;
+              },
             }),
           undefined,
           authority === undefined
@@ -2300,7 +2341,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                   targetPane.activeTabId,
                   targetPane.tabInstanceIds,
                 );
-          const existing = findPaneTabForRef(before, node);
+          const match = chatMatchInTab(get(), tabId, before, node);
+          const existing = findPaneTabForRef(match.canvas, match.node);
           flushChatTabViewportHandoff([
             ...(targetInstanceId === null ? [] : [targetInstanceId]),
             ...(existing !== null ? [existing.instanceId] : []),
@@ -2313,10 +2355,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         }
         const placed = placeInTabCanvas(
           tabId,
-          (canvas) =>
+          node,
+          (canvas, identified) =>
             placeAtPaneEdge(canvas, targetPaneId, position, {
               kind: "node",
-              node,
+              node: identified,
             }),
           authority,
         );
@@ -3005,7 +3048,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, false, null),
+            node,
+            (canvas, identified) => placeTile(canvas, identified, false, null),
             undefined,
           ).placement;
         },
@@ -3013,9 +3057,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         openSidePaneTileInTab: (tabId, node) => {
           if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
-              openTileInSidePane(canvas, node),
-            ),
+            updateTabCanvasForMatch(state, tabId, {
+              node,
+              update: (canvas, identified) =>
+                openTileInSidePane(canvas, identified),
+            }),
           );
         },
 
@@ -3028,9 +3074,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         openBotsPaneTileInTab: (tabId, node) => {
           if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
-              openTileInBotsPane(canvas, node),
-            ),
+            updateTabCanvasForMatch(state, tabId, {
+              node,
+              update: (canvas, identified) =>
+                openTileInBotsPane(canvas, identified),
+            }),
           );
         },
 
@@ -3063,9 +3111,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         fixChatPaneInTab: (tabId, node, isBot) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
-              withFixedChatPane(canvas, node, isBot),
-            ),
+            updateTabCanvasForMatch(state, tabId, {
+              node,
+              update: (canvas, identified) =>
+                withFixedChatPane(canvas, identified, isBot),
+            }),
           );
         },
 
@@ -3093,7 +3143,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const before = canvasForExistingTab(get(), tabId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, preview, null),
+            node,
+            (canvas, identified) =>
+              placeTile(canvas, identified, preview, null),
             authority,
           );
           const canvas = canvasForExistingTab(get(), tabId);
@@ -3111,7 +3163,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTile(canvas, node, true, null),
+            node,
+            (canvas, identified) => placeTile(canvas, identified, true, null),
             undefined,
           ).placement;
         },
@@ -3161,9 +3214,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               pendingCreateArtifactIds,
               pendingCreateTerminalIdentities,
             };
-            const canvasUpdate = updateTabCanvas(baseState, tabId, (canvas) =>
-              restoreTilePreviewCanvas(canvas, node, preferredPaneId),
-            );
+            const canvasUpdate = updateTabCanvasForMatch(baseState, tabId, {
+              node,
+              update: (canvas, identified) =>
+                restoreTilePreviewCanvas(canvas, identified, preferredPaneId),
+            });
             if (canvasUpdate === baseState) {
               return withoutRestored === state.closedTilePayloadsByTabId
                 ? state
@@ -3202,7 +3257,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         openTileInBackgroundTab: (tabId, node) =>
           placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInBackgroundTab(canvas, node),
+            node,
+            (canvas, identified) =>
+              placeTileInBackgroundTab(canvas, identified),
             undefined,
           ).placement,
 
@@ -3260,7 +3317,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const before = canvasForExistingTab(get(), tabId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInBackgroundTab(canvas, node),
+            node,
+            (canvas, identified) =>
+              placeTileInBackgroundTab(canvas, identified),
             authority,
           );
           const after = canvasForExistingTab(get(), tabId);
@@ -3276,7 +3335,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             return TILE_NOT_PLACED;
           return placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            ref,
+            (canvas, identified) =>
+              placeTileInPane(canvas, paneId, identified, options),
             undefined,
           ).placement;
         },
@@ -3303,7 +3364,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             before === null ? null : findPaneById(before.root, paneId);
           const placed = placeInTabCanvas(
             tabId,
-            (canvas) => placeTileInPane(canvas, paneId, ref, options),
+            ref,
+            (canvas, identified) =>
+              placeTileInPane(canvas, paneId, identified, options),
             options.authority,
           );
           const canvas = canvasForExistingTab(get(), tabId);
@@ -3574,7 +3637,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           // both before `set()` commits the move.
           const before = canvasForExistingTab(get(), tabId);
           if (before !== null) {
-            const existing = findPaneTabForRef(before, node);
+            const match = chatMatchInTab(get(), tabId, before, node);
+            const existing = findPaneTabForRef(match.canvas, match.node);
             if (existing !== null && existing.pane.id !== targetPaneId) {
               flushChatTabViewportHandoff([
                 existing.instanceId,
@@ -3588,14 +3652,16 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             }
           }
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
-              dropOnTabStrip(
-                canvas,
-                { kind: "node", node },
-                targetPaneId,
-                targetIndex,
-              ),
-            ),
+            updateTabCanvasForMatch(state, tabId, {
+              node,
+              update: (canvas, identified) =>
+                dropOnTabStrip(
+                  canvas,
+                  { kind: "node", node: identified },
+                  targetPaneId,
+                  targetIndex,
+                ),
+            }),
           );
         },
 
@@ -3956,8 +4022,20 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           publishedInstanceId,
           liveRef,
         ) => {
-          const canvas = get().canvasByTabId[tabId];
-          if (copyYieldsToOtherOwner(canvas, publishedInstanceId, liveRef))
+          const state = get();
+          const canvas = state.canvasByTabId[tabId];
+          const match =
+            canvas === undefined
+              ? null
+              : chatMatchInTab(state, tabId, canvas, liveRef);
+          if (
+            match !== null &&
+            copyYieldsToOtherOwner(
+              match.canvas,
+              publishedInstanceId,
+              match.node,
+            )
+          )
             return;
           // The dedup path of `replaceTab` CLOSES the copy rather than
           // swapping it; if the copy was its pane's only tab, that pane goes
@@ -3971,17 +4049,23 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             pane !== null &&
             pane.tabInstanceIds.length === 1 &&
             pane.tabInstanceIds[0] === publishedInstanceId &&
-            findPaneTabForRefExcept(before, liveRef, publishedInstanceId) !==
-              null
+            match !== null &&
+            findPaneTabForRefExcept(
+              match.canvas,
+              match.node,
+              publishedInstanceId,
+            ) !== null
           ) {
             flushChatTabViewportHandoff(
               paneRemovalDissolveHandoffTargets(before.root, paneId),
             );
           }
           set((state) => {
-            const updated = updateTabCanvas(state, tabId, (canvas) =>
-              replaceTab(canvas, paneId, publishedInstanceId, liveRef),
-            );
+            const updated = updateTabCanvasForMatch(state, tabId, {
+              node: liveRef,
+              update: (canvas, identified) =>
+                replaceTab(canvas, paneId, publishedInstanceId, identified),
+            });
             if (updated === state) return state;
             // The one tile this removes is the published copy, and it must
             // not come back: keep the closed-tile ledger as it was.

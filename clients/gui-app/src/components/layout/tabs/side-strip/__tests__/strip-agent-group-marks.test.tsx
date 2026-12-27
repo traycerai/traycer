@@ -1,3 +1,4 @@
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { queryClient } from "@/lib/query-client";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
@@ -15,6 +16,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { StripAgent } from "../strip-task-agents";
@@ -60,6 +62,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   openTile.mockReset();
+  __resetTabNavigationControllerForTesting();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
@@ -278,6 +281,78 @@ describe("an open task's nested agent row", () => {
       expect(row.getAttribute("aria-label")).toContain("on screen");
     },
   );
+
+  it("fills and focuses the saved tab of an agent clicked in an inactive task", async () => {
+    const chatId = "bot-a";
+    const hostId = "host-a";
+    const publicId = "claimed-bot-a";
+    warmEpic(EPIC_ID, [chat(chatId, { hostId })]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("expected the warm task");
+
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTabWithId("tab-1", EPIC_ID, "Task");
+    const saved = {
+      type: "chat",
+      id: chatId,
+      instanceId: "saved-agent",
+      name: "Bot",
+      ownerUserId: OWNER,
+      hostId,
+    } as const;
+    canvas.openTileInTab(tabId, saved);
+    handle.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId,
+          title: chatId,
+          ownerUserId: OWNER,
+          originHostId: hostId,
+          pendingMove: false,
+          runSettingsSummary: null,
+          ownerEpoch: 0,
+          publicId,
+        },
+      ],
+      null,
+      true,
+      useAuthStore.getState().contextMetadata?.userId ?? "",
+    );
+    const other = canvas.openEpicTabWithId("other-tab", "other-task", "Other");
+    const items = [tabId, other].map(
+      (id) =>
+        ({
+          kind: "tab",
+          id,
+          ref: { kind: "epic", id },
+        }) as const,
+    );
+    useTabsStore.setState({
+      items,
+      activeItemId: other,
+      stripOrder: items.map((item) => item.ref),
+    });
+    renderGroup({
+      ...groupOf(EPIC_ID, [plainRow(agent(chatId, chatId))]),
+      active: false,
+    });
+
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        saved.instanceId
+      ],
+    ).toEqual(saved);
+    fireEvent.click(screen.getByTestId(`strip-agent-${chatId}`));
+
+    await waitFor(() => {
+      const state = useEpicCanvasStore.getState();
+      const tiles = Object.values(
+        state.canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+      ).filter((tile) => tile?.type === "chat");
+      expect(tiles).toEqual([{ ...saved, publicId }]);
+      expect(state.activeTabId).toBe(tabId);
+    });
+  });
 
   it("draws no extra mark for a chat the task does not place", () => {
     warmKinds();

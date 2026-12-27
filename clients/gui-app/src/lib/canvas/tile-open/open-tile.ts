@@ -56,7 +56,7 @@ import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
-import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
+import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import {
   addressHeldByOtherChat,
   openTileHit,
@@ -222,26 +222,25 @@ export function openTileExistingInstanceIn(
 ): string | null {
   if (!state.openTabOrder.includes(tabId)) return null;
   const canvas = state.canvasByTabId[tabId];
-  return canvas === undefined
-    ? null
-    : (openTileHit(withKnownOpenChatId(intent, state, tabId), canvas)
-        ?.instanceId ?? null);
+  if (canvas === undefined) return null;
+  const match = openChatMatch(intent, state, tabId, canvas);
+  return openTileHit(match.intent, match.canvas)?.instanceId ?? null;
 }
 
-function withKnownOpenChatId(
+function openChatMatch(
   intent: TileOpenIntent,
   state: CanvasTiles,
   tabId: string,
-): TileOpenIntent {
-  const taskId = state.tabsById[tabId]?.epicId;
-  if (taskId === undefined) return intent;
-  const node = withKnownChatTilePublicId(
-    taskId,
-    intent.node,
-    intent.addressOwnerUserId,
+  canvas: EpicCanvasState,
+): { readonly intent: TileOpenIntent; readonly canvas: EpicCanvasState } {
+  const match = chatIdsForCanvasMatch({
+    taskId: state.tabsById[tabId]?.epicId,
+    canvas,
+    node: intent.node,
+    checkedOwner: intent.addressOwnerUserId,
     state,
-  );
-  return node === intent.node ? intent : { ...intent, node };
+  });
+  return { intent: { ...intent, node: match.node }, canvas: match.canvas };
 }
 
 function maybeDedupeStaleMovedChat(
@@ -263,9 +262,13 @@ function maybeDedupeStaleMovedChat(
     tabId,
     node: intent.node,
   });
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[tabId];
   // The resolver refuses this open, so it must not take over a copy either.
-  if (canvas !== undefined && addressHeldByOtherChat(intent, canvas)) return;
+  if (canvas !== undefined) {
+    const match = openChatMatch(intent, state, tabId, canvas);
+    if (addressHeldByOtherChat(match.intent, match.canvas)) return;
+  }
   replacePublishedCopyTabs(tabId, intent.node);
 }
 
@@ -309,9 +312,15 @@ function openTileThrough(
   // tabs on different hosts, and a saved published copy of the chat likewise.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
-  const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
-  const plan = resolveTileOpen({
+  const match = openChatMatch(
     intent,
+    latestStore,
+    tabId,
+    latestStore.canvasByTabId[tabId] ?? createEmptyCanvas(),
+  );
+  const { canvas } = match;
+  const plan = resolveTileOpen({
+    intent: match.intent,
     settings: useSettingsStore.getState().tilePlacement,
     canvas,
     resolveTargetTabForEpic: () => tabId,

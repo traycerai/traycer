@@ -10,6 +10,7 @@ import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
+  canvasWithKnownChatIds,
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
   knownChatPublicId,
@@ -207,8 +208,10 @@ function openTabOfChatInView(
   viewTabId: string,
   input: Omit<TaskChatOpen, "name">,
 ): EpicCanvasTileRef | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
-  if (canvas === undefined) return null;
+  const state = useEpicCanvasStore.getState();
+  const saved = state.canvasByTabId[viewTabId];
+  if (saved === undefined) return null;
+  const canvas = canvasWithKnownChatIds(input.taskId, saved, state);
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (

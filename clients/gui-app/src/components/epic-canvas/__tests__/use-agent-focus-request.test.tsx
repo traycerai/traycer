@@ -180,9 +180,13 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmChats: () => [],
-}));
+vi.mock(
+  import("@/hooks/environment/use-environment-arms"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useEnvironmentArmChats: () => [],
+  }),
+);
 
 vi.mock(
   "@traycer-clients/shared/host-client/host-rpc-routing",

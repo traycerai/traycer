@@ -1,3 +1,5 @@
+import { isChatTabTileRef } from "@/stores/epics/canvas/types";
+import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import type { RouterHistory } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
@@ -11,6 +13,7 @@ import {
   resolveNestedFocusTarget,
 } from "@/lib/epic-nested-focus-route";
 import {
+  fillChatTilePublicId,
   useEpicCanvasStore,
   type ClosedTilePayload,
 } from "@/stores/epics/canvas/store";
@@ -530,7 +533,11 @@ function resolveRestoredTileNode(
   useEpicCanvasStore
     .getState()
     .discardClosedTilePayload(tabId, preserved.node.instanceId);
-  return buildRelocatedChatNode(preserved.node, movedHostId, undefined);
+  return buildRelocatedChatNode({
+    epicId,
+    tile: preserved.node,
+    ownerHostId: movedHostId,
+  });
 }
 
 /**
@@ -545,13 +552,27 @@ function showRestoredTile(
 ): void {
   const state = useEpicCanvasStore.getState();
   const canvas = state.canvasByTabId[tabId];
-  const openTab =
-    node === closedNode || canvas === undefined
-      ? null
-      : findPaneTabForRef(canvas, node);
-  if (openTab !== null) {
-    state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
-    return;
+  if (node !== closedNode && canvas !== undefined) {
+    const match = chatIdsForCanvasMatch({
+      taskId: state.tabsById[tabId]?.epicId,
+      canvas,
+      node,
+      state,
+    });
+    const openTab = findPaneTabForRef(match.canvas, match.node);
+    if (openTab !== null) {
+      const saved = canvas.tilesByInstanceId[openTab.instanceId];
+      if (
+        saved !== undefined &&
+        isChatTabTileRef(saved) &&
+        isChatTabTileRef(openTab.ref) &&
+        typeof openTab.ref.publicId === "string"
+      ) {
+        fillChatTilePublicId(tabId, saved, openTab.ref.publicId);
+      }
+      state.setActiveTileTab(tabId, openTab.pane.id, openTab.instanceId);
+      return;
+    }
   }
   state.restoreClosedTilePreview(tabId, preferredPaneId, node);
 }

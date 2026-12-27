@@ -1,3 +1,7 @@
+import {
+  chatIdsForCanvasMatch,
+  withKnownChatTilePublicId,
+} from "@/lib/chats/chat-open-tile-ref";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   readAddressServingHost,
@@ -443,6 +447,7 @@ export function useRouteFocusRequest(input: {
 
 function describeRouteFocusRequest(
   input: {
+    readonly epicId: string;
     readonly focusArtifactId: string | undefined;
     readonly focusAgentPublicId: string | undefined;
     readonly activeArtifactId: string | null;
@@ -481,6 +486,7 @@ function describeRouteFocusRequest(
 function activeTileMatchesRequest(
   answer: AgentFocusOpen | null,
   input: {
+    readonly epicId: string;
     readonly activeArtifactId: string | null;
     readonly activeArtifactRef: EpicCanvasTileRef | null;
   },
@@ -491,10 +497,10 @@ function activeTileMatchesRequest(
   const active = input.activeArtifactRef;
   return (
     active?.type === "chat" &&
-    sameChat(active, {
-      id: answer.target.id,
-      publicId: answer.publicId,
-    })
+    sameChat(
+      withKnownChatTilePublicId(input.epicId, active, undefined, undefined),
+      { id: answer.target.id, publicId: answer.publicId },
+    )
   );
 }
 
@@ -558,7 +564,12 @@ function answeredPlacementIn(
   pendingTile: () => string | null,
 ): AnsweredPlacement {
   const { chatId, hostId, ownerUserId, publicId } = answered;
-  if (chatId === null || hostId === null || ownerUserId === null) {
+  if (
+    chatId === null ||
+    hostId === null ||
+    ownerUserId === null ||
+    publicId === null
+  ) {
     return "places";
   }
   const probe = {
@@ -568,10 +579,20 @@ function answeredPlacementIn(
     addressOwnerUserId: ownerUserId,
   };
   const canvas = state.canvasByTabId[tab.tabId];
-  const hit =
+  const match =
     state.openTabOrder.includes(tab.tabId) && canvas !== undefined
-      ? openTileHit(probe, canvas)
+      ? chatIdsForCanvasMatch({
+          taskId: tab.epicId,
+          canvas,
+          node: probe.node,
+          checkedOwner: ownerUserId,
+          state,
+        })
       : null;
+  const hit =
+    match === null
+      ? null
+      : openTileHit({ ...probe, node: match.node }, match.canvas);
   if (
     hasUnprovenChatOccupant(
       state,

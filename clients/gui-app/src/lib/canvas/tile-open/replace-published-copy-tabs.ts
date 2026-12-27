@@ -1,3 +1,4 @@
+import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import { v4 as uuidv4 } from "uuid";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -57,8 +58,16 @@ function replaceCopiesOf(
   owner: { readonly userId: string; readonly hostId: string },
 ): PublishedChatTileRef | null {
   const store = useEpicCanvasStore.getState();
-  const canvas = store.canvasByTabId[tabId];
-  if (canvas === undefined) return null;
+  const saved = store.canvasByTabId[tabId];
+  if (saved === undefined) return null;
+  const match = chatIdsForCanvasMatch({
+    taskId: store.tabsById[tabId]?.epicId,
+    canvas: saved,
+    node,
+    checkedOwner: owner.userId,
+    state: store,
+  });
+  const { canvas } = match;
   let kept: PublishedChatTileRef | null = null;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
@@ -66,13 +75,13 @@ function replaceCopiesOf(
       if (
         tile === undefined ||
         !isPublishedChatTileRef(tile) ||
-        !sameChat(tile, { ...node, ownerUserId: owner.userId }) ||
+        !sameChat(tile, { ...match.node, ownerUserId: owner.userId }) ||
         tile.ownerHostId !== owner.hostId
       ) {
         continue;
       }
       store.replacePublishedChatTileInTab(tabId, pane.id, instanceId, {
-        ...node,
+        ...match.node,
         instanceId: uuidv4(),
       });
       const after = useEpicCanvasStore.getState().canvasByTabId[tabId];

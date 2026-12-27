@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
+import { chatIdsForCanvasMatch } from "@/lib/chats/chat-open-tile-ref";
 import {
   findPaneTabForRef,
   type TileIdentity,
@@ -40,11 +40,10 @@ function taskPresence(state: TabsStoreState, tabId: string): TaskPresence {
  * pane (global dedupe), so there is at most one such tile.
  */
 function onScreenTileOf(
-  canvas: EpicCanvasState | undefined,
+  canvas: EpicCanvasState,
   node: TileIdentity,
-  presence: TaskPresence,
+  presence: Exclude<TaskPresence, "hidden">,
 ): AgentOnScreen | null {
-  if (canvas === undefined || presence === "hidden") return null;
   const found = findPaneTabForRef(canvas, node);
   if (
     found === null ||
@@ -67,12 +66,15 @@ export function useAgentOnScreen(
   const presence = useTabsStore((state) => taskPresence(state, tabId));
   return useEpicCanvasStore(
     useShallow((state) => {
-      const taskId = state.tabsById[tabId]?.epicId;
-      const identified =
-        taskId === undefined
-          ? node
-          : withKnownChatTilePublicId(taskId, node, undefined, state);
-      return onScreenTileOf(state.canvasByTabId[tabId], identified, presence);
+      const canvas = state.canvasByTabId[tabId];
+      if (presence === "hidden" || canvas === undefined) return null;
+      const match = chatIdsForCanvasMatch({
+        taskId: state.tabsById[tabId]?.epicId,
+        canvas,
+        node,
+        state,
+      });
+      return onScreenTileOf(match.canvas, match.node, presence);
     }),
   );
 }

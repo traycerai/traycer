@@ -1,3 +1,4 @@
+import { withKnownChatTilePublicId } from "@/lib/chats/chat-open-tile-ref";
 import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 /**
  * Runs one {@link TileOpenPlan}. The resolver decides,
@@ -43,6 +44,7 @@ import { markTileOpenRequested } from "./tile-open-provenance";
 import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
+  isChatTabTileRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type { TileOpenPlan } from "./intent";
@@ -135,7 +137,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
-    fillCheckedChatPublicId(args, tabId, existingInstanceId);
+    fillFocusedChatPublicId(args, tabId, existingInstanceId);
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -246,26 +248,25 @@ function permitExistingFocus(
   );
 }
 
-/** Record the checked identity only on the instance admitted for focus. */
-function fillCheckedChatPublicId(
+/** Record the exact identity on the instance admitted for focus. */
+function fillFocusedChatPublicId(
   args: Pick<ExecuteTileOpenArgs, "node" | "addressAuthority">,
   tabId: string,
   instanceId: string,
 ): void {
-  const { node, addressAuthority } = args;
-  if (
-    addressAuthority === undefined ||
-    node.type !== "chat" ||
-    typeof node.publicId !== "string"
-  )
+  const state = useEpicCanvasStore.getState();
+  const taskId = state.tabsById[tabId]?.epicId;
+  const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  if (taskId === undefined || tile === undefined || !isChatTabTileRef(tile))
     return;
-  const tile =
-    useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-      instanceId
-    ];
-  if (tile?.type === "chat" && typeof tile.publicId !== "string") {
-    fillChatTilePublicId(tabId, tile, node.publicId);
-  }
+  if (typeof tile.publicId === "string") return;
+  const identified = withKnownChatTilePublicId(taskId, tile, undefined, state);
+  const checkedId =
+    args.addressAuthority !== undefined && args.node.type === "chat"
+      ? args.node.publicId
+      : null;
+  const publicId = identified.publicId ?? checkedId;
+  if (typeof publicId === "string") fillChatTilePublicId(tabId, tile, publicId);
 }
 
 /** Receives the placement a canvas reducer reported for one open. */
@@ -423,7 +424,7 @@ function applyTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
-      fillCheckedChatPublicId(args, tabId, plan.instanceId);
+      fillFocusedChatPublicId(args, tabId, plan.instanceId);
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,
