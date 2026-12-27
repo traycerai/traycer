@@ -266,7 +266,7 @@ function publish(chat: Session, h: History, epoch: number) {
     );
 }
 
-function startTurn(h: History, id: string, at: number, starter: string | null) {
+function startTurn(h: History, id: string, at: number, starter: string) {
   if (h.active) finish(h, at - 1);
   h.active = id;
   h.events.push(event("turn.started", id, starter, at));
@@ -371,7 +371,9 @@ function change(h: History, code: string, id: string, at: number) {
     );
     return;
   }
-  if (!h.active) startTurn(h, id, at, null);
+  // An autonomous turn has a host-generated starter ID with no user row.
+  // In QE and QU, Focused also omits the approval-only body before acceptance.
+  if (!h.active) startTurn(h, id, at, "autonomous-" + id);
   const last = h.messages.at(-1);
   if (last?.role !== "assistant") throw new Error("Missing active turn");
   h.messages[h.messages.length - 1] = {
@@ -427,7 +429,7 @@ function replay(
         deliver();
       }
       if (code === "X" && !h.active) {
-        startTurn(h, "finishing-" + id, at - 1, null);
+        startTurn(h, "finishing-" + id, at - 1, "autonomous-" + id);
         deliver();
       }
       if (code === "R" && h.active) {
