@@ -1,5 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { barFaults, readBarTexts } from "./support/comm-graph-bar.ts";
+import {
+  barFaults,
+  expectTwoRows,
+  readBar,
+  splitWidths,
+  type BarBoxes,
+} from "./support/comm-graph-bar.ts";
 import {
   boxOf,
   centreOf,
@@ -39,6 +45,10 @@ const mark = (page: Page, id: number) =>
 const earlier = (page: Page) =>
   page.getByTestId("comm-graph-transport-earlier");
 const later = (page: Page) => page.getByTestId("comm-graph-transport-later");
+const speedButton = (page: Page) =>
+  page.getByTestId("comm-graph-transport-speed");
+const liveButton = (page: Page) =>
+  page.getByTestId("comm-graph-transport-follow-live");
 const asked = (page: Page) => page.getByLabel("Asked for");
 
 /** Changes the feed without moving the mouse or the focus. */
@@ -83,70 +93,15 @@ async function resizeBar(page: Page, width: number): Promise<void> {
   }, width);
 }
 
-/** Whether the track lies below all of the controls. */
+/** Whether the track lies below the controls. */
 async function hasOwnRow(page: Page): Promise<boolean> {
   const slider = await boxOf(track(page));
-  const buttons = await bar(page).locator("button:visible").all();
-  const bottoms = await Promise.all(
-    buttons.map(async (button) => {
-      const box = await boxOf(button);
-      return box.y + box.height;
-    }),
-  );
-  return slider.y >= Math.max(...bottoms);
+  const play = await boxOf(page.getByTestId("comm-graph-transport-play"));
+  return slider.y >= play.y + play.height;
 }
 
-/** What the bar has inside its padding. */
-async function insideOf(page: Page): Promise<Omit<Box, "y" | "height">> {
-  return bar(page).evaluate((element) => {
-    const { left, width } = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    const start = Number.parseFloat(style.paddingLeft);
-    const end = Number.parseFloat(style.paddingRight);
-    return { x: left + start, width: width - start - end };
-  });
-}
-
-/**
- * The controls in one row from one side of the bar to the other, with nothing
- * between them but what is left over, before the later mark, and the track in a
- * row across the whole of the bar.
- */
-async function expectTwoRows(page: Page): Promise<void> {
-  const inside = await insideOf(page);
-  const slider = await boxOf(track(page));
-  expect(slider.x).toBeCloseTo(inside.x, 1);
-  expect(slider.width).toBeCloseTo(inside.width, 1);
-  expect(await hasOwnRow(page)).toBe(true);
-  const controls = await Promise.all(
-    [
-      "play",
-      "speed",
-      "earlier",
-      "later",
-      "cursor-time-reserve",
-      "follow-live",
-    ].map((part) => boxOf(page.getByTestId(`comm-graph-transport-${part}`))),
-  );
-  const middles = controls.map((box) => box.y + box.height / 2);
-  for (const middle of middles) {
-    expect(Math.abs(middle - middles[0])).toBeLessThanOrEqual(1);
-  }
-  const [play, speed, first, last, time, live] = controls;
-  const between = (one: Box, next: Box) => next.x - one.x - one.width;
-  expect(play.x).toBeCloseTo(inside.x, 1);
-  expect(live.x + live.width).toBeCloseTo(inside.x + inside.width, 1);
-  expect(between(first, last)).toBeGreaterThan(0);
-  for (const gap of [
-    between(play, speed),
-    between(speed, first),
-    between(last, time),
-    between(time, live),
-  ]) {
-    expect(gap).toBeGreaterThanOrEqual(-0.1);
-    expect(gap).toBeLessThanOrEqual(play.width / 3 + 0.1);
-  }
-}
+const barBoxes = async (page: Page): Promise<BarBoxes> =>
+  (await readBar(page)).boxes;
 
 async function heightOf(page: Page): Promise<number> {
   return (await boxOf(bar(page))).height;
@@ -227,26 +182,25 @@ test.describe("communication graph transport bar over part of a log", () => {
     await page.mouse.up();
   });
 
-  for (const end of [
-    { name: "Earlier messages", mark: earlier },
-    { name: "Later messages", mark: later },
+  for (const { name, button, width } of [
+    { name: "Earlier messages mark", button: earlier, width: 240 },
+    { name: "Later messages mark", button: later, width: 240 },
+    { name: "speed button", button: speedButton, width: 110 },
   ]) {
-    test(`a focused ${end.name} mark that hides hands its focus to the slider`, async ({
+    test(`a focused ${name} that hides hands its focus to the slider`, async ({
       page,
     }) => {
       await openBar(page, "");
-      await end.mark(page).focus();
-      await expect(end.mark(page)).toBeFocused();
+      await button(page).focus();
+      await expect(button(page)).toBeFocused();
 
-      await resizeBar(page, 240);
+      await resizeBar(page, width);
 
-      await expect(end.mark(page)).toBeHidden();
+      await expect(button(page)).toBeHidden();
       await expect(track(page)).toBeFocused();
     });
   }
 
-  const speedButton = (page: Page) =>
-    page.getByTestId("comm-graph-transport-speed");
   for (const move of [
     {
       to: "the speed button",
@@ -343,15 +297,13 @@ test.describe("communication graph transport bar over part of a log", () => {
     await expect(asked(page)).toHaveText("message 21");
   });
 
-  // Both limits go by the bar's content width, 16px under its own: the marks
-  // hide under 18rem, a bar of 304px, and the track always takes a row of its
-  // own under 24rem, a bar of 400px. A little above that it has 6rem beside the
-  // controls, in English and the app's font.
+  // In English and the app's font, the marks hide in a bar under some 254px and
+  // the track has 6rem beside the controls from some 402px.
   for (const { width, marked, ownRow } of [
-    { width: 303, marked: false, ownRow: true },
-    { width: 305, marked: true, ownRow: true },
-    { width: 399, marked: true, ownRow: true },
-    { width: 410, marked: true, ownRow: false },
+    { width: 240, marked: false, ownRow: true },
+    { width: 270, marked: true, ownRow: true },
+    { width: 390, marked: true, ownRow: true },
+    { width: 415, marked: true, ownRow: false },
   ]) {
     test(`a bar ${String(width)}px wide ${marked ? "shows" : "hides"} both end marks, with the track ${ownRow ? "below" : "beside"} the controls`, async ({
       page,
@@ -360,7 +312,7 @@ test.describe("communication graph transport bar over part of a log", () => {
       await expect(earlier(page)).toBeVisible({ visible: marked });
       await expect(later(page)).toBeVisible({ visible: marked });
       expect(await hasOwnRow(page)).toBe(ownRow);
-      if (marked && ownRow) await expectTwoRows(page);
+      if (ownRow) expectTwoRows(await readBar(page));
 
       await track(page).focus();
       await page.keyboard.press("Home");
@@ -428,29 +380,13 @@ test.describe("communication graph transport bar over part of a log", () => {
     });
   }
 
-  const liveButton = (page: Page) =>
-    page.getByTestId("comm-graph-transport-follow-live");
-  const liveIcon = (page: Page) => liveButton(page).locator("svg.lucide-radio");
-  const liveLabel = (page: Page) =>
-    page.getByTestId("comm-graph-transport-live-label");
-
   test("a 240px bar with a 20px font keeps its controls in one row, with the live button an icon named on hover", async ({
     page,
   }) => {
     await openBar(page, "?width=240&font=20");
-    await expect(liveIcon(page)).toBeVisible();
-    // Kept for its name alone.
-    expect((await boxOf(liveLabel(page))).width).toBeLessThanOrEqual(1);
-    const slider = await boxOf(track(page));
-    const controls = await bar(page).locator("button:visible").all();
-    const centres = await Promise.all(
-      controls.map(async (control) => (await centreOf(control)).y),
-    );
-    expect(centres.length).toBe(3);
-    for (const centre of centres) {
-      expect(centre).toBeLessThan(slider.y);
-      expect(Math.abs(centre - centres[0])).toBeLessThanOrEqual(1);
-    }
+    const drawn = await readBar(page);
+    expect(drawn).toMatchObject({ icon: "whole", words: "none" });
+    expectTwoRows(drawn);
 
     await expect(liveButton(page)).toHaveAccessibleName(/ Live$/);
     await liveButton(page).hover();
@@ -501,14 +437,12 @@ test.describe("communication graph transport bar over part of a log", () => {
     }
   });
 
-  // 14rem of content, the narrowest that has room for the label.
   test("a 240px bar with the default font shows the live button's label, with no hover text", async ({
     page,
   }) => {
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await openBar(page, "?width=240");
-    await expect(liveIcon(page)).toBeHidden();
-    expect((await boxOf(liveLabel(page))).width).toBeGreaterThan(1);
+    expect(await readBar(page)).toMatchObject({ icon: "none", words: "whole" });
 
     await liveButton(page).hover();
     // Past the delay a tooltip opens after.
@@ -538,6 +472,24 @@ test.describe("communication graph transport bar over part of a log", () => {
     await expect(asked(page)).toHaveText("first");
     await expectFollowLiveInside(page);
     await page.keyboard.press("End");
+    await expect(asked(page)).toHaveText("live");
+  });
+
+  test("a bar with its end marks hidden still goes to both ends", async ({
+    page,
+  }) => {
+    await openBar(page, "?width=240");
+    await expect(earlier(page)).toBeHidden();
+    await expect(later(page)).toBeHidden();
+
+    await pressOn(page, 15);
+    await page.keyboard.press("Home");
+    await expect(asked(page)).toHaveText("first");
+    await page.keyboard.press("End");
+    await expect(asked(page)).toHaveText("live");
+
+    await pressOn(page, 15);
+    await page.getByRole("button", { name: "Follow live" }).click();
     await expect(asked(page)).toHaveText("live");
   });
 
@@ -655,14 +607,16 @@ function xBetween(one: TrackLayout, other: TrackLayout): number {
   return furthest.x;
 }
 
-/** The boxes of the track, and of the controls and the time beside it. */
-async function boxesBesideTrack(page: Page) {
-  return Promise.all(
-    ["track", "speed", "follow-live", "cursor-time"].map((part) =>
-      boxOf(page.getByTestId(`comm-graph-transport-${part}`)),
-    ),
-  );
+/** The bar in the interface's own font. */
+interface LoadedBar {
+  readonly boxes: BarBoxes;
+  readonly height: number;
 }
+
+const loadedBar = async (page: Page): Promise<LoadedBar> => ({
+  boxes: await barBoxes(page),
+  height: await heightOf(page),
+});
 
 /**
  * A press at `point` in the fallback font, the interface's let in with the
@@ -672,8 +626,8 @@ async function boxesBesideTrack(page: Page) {
 async function expectHeldThroughFont(
   page: Page,
   before: BeforeFont,
-  point: { readonly x: number; readonly y: number },
-  loaded: Box,
+  point: Point,
+  loaded: LoadedBar,
 ): Promise<void> {
   const letFontIn = await openBeforeFont(page, before);
   // The longest speed there is.
@@ -683,22 +637,22 @@ async function expectHeldThroughFont(
   await expect(asked(page)).not.toHaveText("live");
   const pressed = await asked(page).innerText();
   const marksAtPress = await markPlaces(page);
-  const boxesAtPress = await boxesBesideTrack(page);
+  const boxesAtPress = await barBoxes(page);
   const textAtPress = await textWidth(page);
 
   await letFontIn();
 
   expect(await textWidth(page)).not.toBe(textAtPress);
   expect(await markPlaces(page)).toEqual(marksAtPress);
-  expect(await boxesBesideTrack(page)).toEqual(boxesAtPress);
-  expect(barFaults(await readBarTexts(page))).toEqual([]);
+  expect(await barBoxes(page)).toEqual(boxesAtPress);
+  expect(barFaults(await readBar(page))).toEqual([]);
   await page.mouse.move(point.x, point.y + 1);
   await expect(asked(page)).toHaveText(pressed);
 
   await page.mouse.up();
 
   await expect(asked(page)).toHaveText(pressed);
-  await expect.poll(() => boxOf(track(page))).toEqual(loaded);
+  await expect.poll(() => loadedBar(page)).toEqual(loaded);
 }
 
 test.describe("a font that arrives while the track is held", () => {
@@ -715,6 +669,7 @@ test.describe("a font that arrives while the track is held", () => {
       const y = (await centreOf(track(page))).y;
       await letFontIn();
       const loaded = await trackLayout(page);
+      const bar = await loadedBar(page);
       const point = { x: xBetween(fallback, loaded), y };
       await page.mouse.click(point.x, point.y);
       await expect(asked(page)).not.toHaveText("live");
@@ -726,19 +681,19 @@ test.describe("a font that arrives while the track is held", () => {
       await expect(asked(page)).not.toHaveText(inLoaded);
       await letFontInAgain();
 
-      await expectHeldThroughFont(page, before, point, loaded.track);
+      await expectHeldThroughFont(page, before, point, bar);
     });
   }
 
-  // The time takes a row of its own at the first widths, the track at the others.
-  for (const from of [180, 400]) {
-    test(`keeps a bar from ${String(from)}px, whose rows the font would change, until the release`, async ({
+  // The gaps change at the first widths, and the track's row at the others.
+  for (const from of [325, 390]) {
+    test(`keeps a bar from ${String(from)}px, whose height the font would change, until the release`, async ({
       page,
     }) => {
       const heights = () =>
         bar(page).evaluate(async (element, least) => {
           const found: number[] = [];
-          for (let width = least; width <= least + 30; width += 1) {
+          for (let width = least; width <= least + 40; width += 1) {
             element.parentElement?.style.setProperty("width", `${width}px`);
             await new Promise((done) =>
               requestAnimationFrame(() => requestAnimationFrame(done)),
@@ -754,58 +709,236 @@ test.describe("a font that arrives while the track is held", () => {
       const fallback = await heights();
       await letFontIn();
       const loaded = await heights();
-      // A width at which the two fonts give the bar different rows.
+      // A width at which the two fonts give the bar different heights.
       const at = fallback.findIndex(
         (height, index) => height !== loaded[index],
       );
-      expect(at, "a width whose rows the font changes").toBeGreaterThanOrEqual(
-        0,
-      );
+      expect(
+        at,
+        "a width whose height the font changes",
+      ).toBeGreaterThanOrEqual(0);
       const query = `?font=16&width=${String(from + at)}`;
       const before = { query, fallback: "system-ui" };
       await openBar(page, query);
-      const loadedTrack = await boxOf(track(page));
-      const loadedHeight = await heightOf(page);
+      const inOwnFont = await loadedBar(page);
       const letFontInAgain = await openBeforeFont(page, before);
       const fallbackTrack = await boxOf(track(page));
-      expect(await heightOf(page)).not.toBe(loadedHeight);
+      expect(await heightOf(page)).not.toBe(inOwnFont.height);
       await letFontInAgain();
       const point = {
         x: fallbackTrack.x + fallbackTrack.width * 0.6,
         y: fallbackTrack.y + fallbackTrack.height / 2,
       };
 
-      await expectHeldThroughFont(page, before, point, loadedTrack);
+      await expectHeldThroughFont(page, before, point, inOwnFont);
     });
   }
+});
+
+test.describe("a much narrower font that arrives while the track is held", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  /** The bar as it is pressed, and once the narrower font is in. */
+  async function narrowWhileHeld(page: Page, width: number) {
+    await openBar(page, `?width=${String(width)}&family=mono&adjust=140`);
+    const point = await pointOn(page, 16);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down();
+    await expect(asked(page)).toHaveText("message 16");
+    const marksAtPress = await markPlaces(page);
+    const pressed = await readBar(page);
+    const textAtPress = await textWidth(page);
+
+    await drawIn(page, '"Figtree Variable"');
+    await frames(page);
+
+    expect(await textWidth(page)).toBeLessThan(textAtPress);
+    expect(await markPlaces(page)).toEqual(marksAtPress);
+    await page.mouse.move(point.x, point.y + 1);
+    await expect(asked(page)).toHaveText("message 16");
+    const drawn = await readBar(page);
+    expect(barFaults(drawn)).toEqual([]);
+    return { pressed, drawn };
+  }
+
+  test("leaves a bar of one row as it was", async ({ page }) => {
+    const { pressed, drawn } = await narrowWhileHeld(page, 800);
+
+    expect(drawn.boxes).toEqual(pressed.boxes);
+    await page.mouse.up();
+  });
+
+  test("shows the end marks it has room for, and leaves the track in its row", async ({
+    page,
+  }) => {
+    const { pressed, drawn } = await narrowWhileHeld(page, 270);
+
+    expect(pressed.boxes.earlier).toBeNull();
+    expect(drawn.boxes.earlier).not.toBeNull();
+    expect(drawn.boxes.track).toEqual(pressed.boxes.track);
+    expectTwoRows(drawn);
+    await page.mouse.up();
+  });
+});
+
+/** The full time, and what a bar with too little room for it draws. */
+const TIMES = [
+  {
+    locale: "fr-CA",
+    full: /^\d\d h \d\d min \d\d s$/,
+    compact: /^\d\d:\d\d:\d\d$/,
+    minutes: /^\d\d:\d\d$/,
+  },
+  {
+    locale: "da-DK",
+    full: /^\d\d\.\d\d\.\d\d$/,
+    // Without words in it, it is as short as it gets.
+    compact: /^\d\d\.\d\d\.\d\d$/,
+    minutes: /^\d\d\.\d\d$/,
+  },
+];
+
+test.describe("a narrow bar in a wide font", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  for (const { locale, full, compact, minutes } of TIMES) {
+    test.describe(() => {
+      test.use({ locale });
+
+      // 240px is the narrowest a person can drag a tile to.
+      for (const { width, font, time, shown } of [
+        { width: 240, font: 10, time: full, shown: { ends: true } },
+        { width: 240, font: 16, time: compact, shown: { ends: false } },
+        { width: 240, font: 20, time: minutes, shown: { ends: false } },
+        { width: 150, font: 16, time: null, shown: { ends: false } },
+      ]) {
+        test(`keeps its controls in one row, ${String(width)}px wide with ${String(font)}px text in ${locale}`, async ({
+          page,
+        }) => {
+          await openBar(
+            page,
+            `?width=${String(width)}&font=${String(font)}&family=mono&adjust=115`,
+          );
+          const whileLive = await barBoxes(page);
+          await pressOn(page, 16);
+
+          const drawn = await readBar(page);
+          expectTwoRows(drawn);
+          expect(drawn.boxes).toEqual(whileLive);
+          expect(drawn.boxes.earlier !== null).toBe(shown.ends);
+          expect(drawn.boxes.later !== null).toBe(shown.ends);
+          if (time === null) {
+            expect(drawn).toMatchObject({ time: null, icon: "whole" });
+          } else {
+            expect(drawn.time).toMatch(time);
+            expect(barFaults(drawn)).toEqual([]);
+          }
+          // A screen reader has the whole time in every form, and only that.
+          const said = page.getByTestId("comm-graph-transport-cursor-time");
+          await expect(said).toHaveText(full);
+          const texts = (await bar(page).ariaSnapshot())
+            .split("\n")
+            .filter((line) => line.startsWith("- text:"));
+          expect(texts).toEqual([`- text: ${await said.innerText()}`]);
+        });
+      }
+    });
+  }
+
+  test("takes a press on each control at its start, where the texts have no room in full", async ({
+    page,
+  }) => {
+    await openBar(page, "?width=240&family=mono&adjust=115");
+    expect((await readBar(page)).icon).toBe("whole");
+
+    await playAt(page, 2);
+    await page.getByRole("button", { name: "Play timeline" }).click();
+
+    await expect(
+      page.getByRole("button", { name: "Pause playback" }),
+    ).toBeVisible();
+  });
+
+  // A font can have a × wider than its digits: it is as wide as a Chinese
+  // character in some.
+  for (const { name, query, families } of [
+    { name: "the app's font", query: "", families: null },
+    { name: "a wide font", query: "?family=mono&adjust=105", families: null },
+    {
+      name: "a font whose × is wide",
+      query: "?family=mono&adjust=105",
+      families: '"Wide Sign", "Wide Mono"',
+    },
+  ]) {
+    test.describe(() => {
+      test.use({ locale: "fr-CA" });
+
+      test(`never has two rows of controls, in ${name}`, async ({ page }) => {
+        await openBar(page, query);
+        await page.addStyleTag({
+          content: `@font-face {
+            font-family: "Wide Sign";
+            src: local("Menlo"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("Liberation Mono"), local("Courier New");
+            size-adjust: 260%;
+            unicode-range: U+D7;
+          }`,
+        });
+        // Fails where none of those fonts is there.
+        await page.evaluate(async () => {
+          await document.fonts.load('1rem "Wide Sign"', "×");
+        });
+        if (families !== null) await drawIn(page, families);
+        await pressOn(page, 16);
+
+        expect(await splitWidths(page, { from: 100, to: 600 })).toEqual([]);
+      });
+    });
+  }
+
+  test("keeps play, the live button and the track where nothing else has room", async ({
+    page,
+  }) => {
+    await openBar(page, "?width=110&family=mono&adjust=115");
+
+    const drawn = await readBar(page);
+
+    expectTwoRows(drawn);
+    expect(drawn.icon).toBe("whole");
+    expect(drawn.boxes).toMatchObject({
+      speed: null,
+      earlier: null,
+      later: null,
+      clock: null,
+    });
+  });
 });
 
 test.describe("a bar whose controls would leave the track under 6rem beside them", () => {
   test.use({ locale: "fr-CA", viewport: { width: 1000, height: 600 } });
 
-  // 398px is under the 24rem below which the track always has its own row.
-  for (const { width, font } of [
-    { width: 398, font: 16 },
-    { width: 400, font: 16 },
-    { width: 410, font: 16 },
-    { width: 430, font: 16 },
-    { width: 410, font: 20 },
-    { width: 500, font: 20 },
+  // At 105% of the font's size, a 400px bar has room for the texts in full only
+  // with the smaller gaps between the controls.
+  for (const { width, font, adjust } of [
+    { width: 400, font: 16, adjust: 105 },
+    { width: 410, font: 16, adjust: 100 },
+    { width: 430, font: 16, adjust: 100 },
+    { width: 410, font: 20, adjust: 100 },
+    { width: 500, font: 20, adjust: 100 },
   ]) {
-    test(`${String(width)}px wide, with ${String(font)}px text in a wide font, gives it a row across the whole of the bar`, async ({
+    test(`${String(width)}px wide, with ${String(font)}px text in a wide font at ${String(adjust)}%, gives it a row across the whole of the bar`, async ({
       page,
     }) => {
       await openBar(
         page,
-        `?width=${String(width)}&font=${String(font)}&family=mono`,
+        `?width=${String(width)}&font=${String(font)}&family=mono&adjust=${String(adjust)}`,
       );
       await expect(earlier(page)).toBeVisible();
       await expect(later(page)).toBeVisible();
-      await expectTwoRows(page);
+      expectTwoRows(await readBar(page));
 
       for (const id of [16, 12, 19]) await pressOn(page, id);
 
-      expect(barFaults(await readBarTexts(page))).toEqual([]);
+      expect(barFaults(await readBar(page))).toEqual([]);
     });
   }
 
@@ -820,7 +953,7 @@ test.describe("a bar whose controls would leave the track under 6rem beside them
         page,
       }) => {
         await openBar(page, family);
-        const inside = await insideOf(page);
+        const { inside } = await readBar(page);
         const outer = (await boxOf(bar(page))).width;
         const beside = inside.width - (await boxOf(track(page))).width;
         const from = beside + 6 * 16 + outer - inside.width;
@@ -832,7 +965,7 @@ test.describe("a bar whose controls would leave the track under 6rem beside them
         expect(least).toBeLessThan(6 * 16 + 0.5);
 
         await resizeBar(page, from - 0.25);
-        await expectTwoRows(page);
+        expectTwoRows(await readBar(page));
       });
     });
   }
@@ -841,24 +974,31 @@ test.describe("a bar whose controls would leave the track under 6rem beside them
     page,
   }) => {
     await openBar(page, "?width=420");
-    expect(await hasOwnRow(page)).toBe(true);
+    const before = await readBar(page);
+    expectTwoRows(before);
     const point = await pointOn(page, 16);
     await page.mouse.move(point.x, point.y);
     await page.mouse.down();
     await expect(asked(page)).toHaveText("message 16");
-    const boxes = await boxesBesideTrack(page);
 
     await feed(page, "Older page lands");
     await feed(page, "Newer page lands");
     await frames(page);
 
-    expect(await boxesBesideTrack(page)).toEqual(boxes);
+    expect(await barBoxes(page)).toEqual(before.boxes);
     await page.mouse.move(point.x, point.y + 1);
     await expect(asked(page)).toHaveText("message 16");
 
     await page.mouse.up();
     await expect(marks(page)).toHaveCount(30);
-    expect(await hasOwnRow(page)).toBe(false);
+    // The rows of a width are the same without the marks.
+    const after = await readBar(page);
+    expect(after.boxes).toEqual({
+      ...before.boxes,
+      earlier: null,
+      later: null,
+    });
+    expectTwoRows(after);
   });
 });
 
@@ -867,33 +1007,45 @@ test.describe("a bar whose live button has room for its words only without the l
 
   test("shows them while the mark is gone", async ({ page }) => {
     await openBar(page, "?width=320");
-    const words = page.getByTestId("comm-graph-transport-live-label");
-    const wordsWidth = async () => (await boxOf(words)).width;
+    const words = async () => (await readBar(page)).words;
     await expect(later(page)).toBeVisible();
-    expect(await wordsWidth()).toBeLessThanOrEqual(1);
+    expect(await words()).toBe("none");
 
     await feed(page, "Newer page lands");
     await expect(later(page)).toHaveCount(0);
-    await expect.poll(wordsWidth).toBeGreaterThan(16);
+    await expect.poll(words).toBe("whole");
 
     await feed(page, "Newest rows go");
     await expect(later(page)).toBeVisible();
-    await expect.poll(wordsWidth).toBeLessThanOrEqual(1);
+    await expect.poll(words).toBe("none");
   });
 });
 
 test.describe("a resize while the track is held", () => {
   test.use({ locale: "fr-CA", viewport: { width: 1000, height: 600 } });
 
-  // One row, two of them on both sides of 24rem, and one again.
-  const WIDTHS = [600, 420, 240, 800];
+  // One row, two of them with the end marks and without, and one again. With what
+  // reaches the bar at each: the older messages, then no longer the newest.
+  const STEPS = [
+    { width: 600, lands: null },
+    { width: 420, lands: "Older page lands" },
+    { width: 240, lands: "Newest rows go" },
+    { width: 800, lands: "Next message arrives" },
+  ];
+
+  /** The bar over the messages from 11 to the newest. */
+  async function openAtNewest(page: Page): Promise<void> {
+    await openBar(page, "");
+    await feed(page, "Newer page lands");
+    await expect(marks(page)).toHaveCount(20);
+  }
 
   test("lays the bar out anew, and asks for the message at the pointer's place in it", async ({
     page,
   }) => {
-    await openBar(page, "");
+    await openAtNewest(page);
     const boxes = [];
-    for (const width of WIDTHS) {
+    for (const { width } of STEPS) {
       await resizeBar(page, width);
       boxes.push(await boxOf(track(page)));
     }
@@ -904,7 +1056,7 @@ test.describe("a resize while the track is held", () => {
       2;
     // What the bar shows, and asks for at x, at each width without a drag.
     const shown = [];
-    for (const width of WIDTHS) {
+    for (const { width, lands } of STEPS) {
       await resizeBar(page, width);
       const at = await boxOf(track(page));
       expect(await hasOwnRow(page)).toBe(width < 500);
@@ -912,29 +1064,43 @@ test.describe("a resize while the track is held", () => {
       await expect(asked(page)).not.toHaveText("live");
       shown.push({
         width,
+        lands,
         asked: await asked(page).innerText(),
-        track: await boxOf(track(page)),
+        boxes: await barBoxes(page),
         marks: await markPlaces(page),
       });
     }
     expect(new Set(shown.map((at) => at.asked)).size).toBeGreaterThan(1);
 
-    await openBar(page, "");
+    expect(shown.map((at) => at.boxes.earlier !== null)).toEqual([
+      true,
+      true,
+      false,
+      true,
+    ]);
+
+    await openAtNewest(page);
     const start = await boxOf(track(page));
     const y = start.y + start.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await expect(asked(page)).toHaveText(shown[WIDTHS.length - 1].asked);
+    await expect(asked(page)).toHaveText(shown[STEPS.length - 1].asked);
 
     for (const [index, at] of shown.entries()) {
+      if (at.lands !== null) await feed(page, at.lands);
       await resizeBar(page, at.width);
-      expect(await boxOf(track(page))).toEqual(at.track);
+      expect(await barBoxes(page)).toEqual(at.boxes);
       expect(await markPlaces(page)).toEqual(at.marks);
       // The pointer is captured, so it asks from above or below the track too.
       await page.mouse.move(x, y + (index % 2 === 0 ? 1 : 0));
       await expect(asked(page)).toHaveText(at.asked);
     }
+
     await page.mouse.up();
+    // Messages 1 to 26 of 30.
+    await expect(marks(page)).toHaveCount(26);
+    await expect(earlier(page)).toHaveCount(0);
+    await expect(later(page)).toBeVisible();
   });
 });
 
@@ -969,7 +1135,7 @@ test.describe("a text size set in another window while the track is held", () =>
           await page.mouse.click(x, (await centreOf(track(page))).y);
           await expect(asked(page)).not.toHaveText("live");
           const askedAfter = await asked(page).innerText();
-          const boxesAfter = await boxesBesideTrack(page);
+          const boxesAfter = await barBoxes(page);
 
           const otherWindow = await openOtherWindow(page, query(from));
           await openBar(page, query(from));
@@ -987,8 +1153,8 @@ test.describe("a text size set in another window while the track is held", () =>
             "font-size",
             `${String(to)}px`,
           );
-          await expect.poll(() => boxesBesideTrack(page)).toEqual(boxesAfter);
-          expect(barFaults(await readBarTexts(page))).toEqual([]);
+          await expect.poll(() => barBoxes(page)).toEqual(boxesAfter);
+          expect(barFaults(await readBar(page))).toEqual([]);
           // Still the marks of the messages it was pressed on.
           expect(await markPlaces(page)).toEqual(after.marks);
           await expect(asked(page)).toHaveText(pressed);
@@ -1001,6 +1167,79 @@ test.describe("a text size set in another window while the track is held", () =>
       }
     });
   }
+});
+
+test.describe("a mark's label over the controls", () => {
+  test.use({ locale: "fr-CA", viewport: { width: 1000, height: 600 } });
+
+  const label = (page: Page) => page.getByRole("tooltip");
+
+  const playButton = (page: Page) =>
+    page.getByTestId("comm-graph-transport-play");
+  /** The last control before the bar. */
+  const outside = (page: Page) =>
+    page.getByRole("button", { name: "Use a 20px font" });
+
+  /** The pointer on a mark below the speed button, with the focus on Play. */
+  async function hoverBelowSpeed(page: Page): Promise<void> {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await openBar(page, "?width=398&family=mono");
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    // Pressed twice: it does not play on.
+    await playButton(page).click();
+    await playButton(page).click();
+    await expect(playButton(page)).toBeFocused();
+    const point = await pointOn(page, 12);
+    const speed = await boxOf(speedButton(page));
+    expect(point.x).toBeGreaterThan(speed.x);
+    expect(point.x).toBeLessThan(speed.x + speed.width);
+    await page.mouse.move(point.x, point.y);
+  }
+
+  for (const { key, from, focused } of [
+    { key: "Tab", from: playButton, focused: "speed" },
+    { key: "Tab", from: outside, focused: "play" },
+    { key: "Shift", from: playButton, focused: "play" },
+  ]) {
+    test(`closes as ${key} shows the focus on the ${focused} button`, async ({
+      page,
+    }) => {
+      await hoverBelowSpeed(page);
+      await from(page).focus();
+      await page.clock.runFor(1_000);
+      await expect(label(page)).toBeVisible();
+
+      await page.keyboard.press(key);
+
+      const button = page.getByTestId(`comm-graph-transport-${focused}`);
+      await expect(button).toBeFocused();
+      expect(await button.evaluate((e) => e.matches(":focus-visible"))).toBe(
+        true,
+      );
+      await expect(label(page)).toHaveCount(0);
+      // Nor does the pointer open it again, until the focus is elsewhere.
+      const point = await pointOn(page, 12);
+      await page.mouse.move(point.x, point.y + 1);
+      await page.clock.runFor(1_000);
+      await expect(label(page)).toHaveCount(0);
+
+      await track(page).focus();
+      await page.mouse.move(point.x, point.y);
+      await page.clock.runFor(1_000);
+      await expect(label(page)).toBeVisible();
+    });
+  }
+
+  test("does not open once a button shows its focus", async ({ page }) => {
+    await hoverBelowSpeed(page);
+    await page.clock.runFor(100);
+
+    await page.keyboard.press("Tab");
+    await expect(speedButton(page)).toBeFocused();
+    await page.clock.runFor(1_000);
+
+    await expect(label(page)).toHaveCount(0);
+  });
 });
 
 /** The id Chrome gives the mouse as a pointer. */
@@ -1083,7 +1322,7 @@ test.describe("a font that arrives after a text size set in another window", () 
     page,
   }) => {
     await openBar(page, "?font=16");
-    const loadedTrack = await boxOf(track(page));
+    const loaded = await loadedBar(page);
     const otherWindow = await openOtherWindow(page, "?font=20");
     const letFontIn = await openBeforeFont(page, {
       query: "?font=20",
@@ -1097,20 +1336,20 @@ test.describe("a font that arrives after a text size set in another window", () 
     await page.mouse.move(point.x, point.y);
     await expect(asked(page)).toHaveText("message 14");
     const marksBefore = await markPlaces(page);
-    const boxesBefore = await boxesBesideTrack(page);
+    const boxesBefore = await barBoxes(page);
     const textBefore = await textWidth(page);
 
     await letFontIn();
 
     expect(await textWidth(page)).not.toBe(textBefore);
     expect(await markPlaces(page)).toEqual(marksBefore);
-    expect(await boxesBesideTrack(page)).toEqual(boxesBefore);
-    expect(barFaults(await readBarTexts(page))).toEqual([]);
+    expect(await barBoxes(page)).toEqual(boxesBefore);
+    expect(barFaults(await readBar(page))).toEqual([]);
     await page.mouse.move(point.x, point.y + 1);
     await expect(asked(page)).toHaveText("message 14");
 
     await page.mouse.up();
-    await expect.poll(() => boxOf(track(page))).toEqual(loadedTrack);
+    await expect.poll(() => loadedBar(page)).toEqual(loaded);
   });
 
   test("is measured with, when the size goes back to the first", async ({
@@ -1135,7 +1374,7 @@ test.describe("a font that arrives after a text size set in another window", () 
     await useTextSize(page, otherWindow, 16);
 
     expect(await trackLayout(page)).toEqual(loaded);
-    expect(barFaults(await readBarTexts(page))).toEqual([]);
+    expect(barFaults(await readBar(page))).toEqual([]);
     await page.mouse.move(x, y + 1);
     await expect(asked(page)).not.toHaveText(pressed);
     await page.mouse.up();
@@ -1276,12 +1515,12 @@ test.describe("a finger on the track while the mouse holds it", () => {
       await page.mouse.down();
       await expect(asked(page)).toHaveText("message 16");
       const marksAtPress = await markPlaces(page);
-      const boxesAtPress = await boxesBesideTrack(page);
+      const boxesAtPress = await barBoxes(page);
       const textAtPress = await textWidth(page);
       const expectHeld = async () => {
         await expect(asked(page)).toHaveText("message 16");
         expect(await markPlaces(page)).toEqual(marksAtPress);
-        expect(await boxesBesideTrack(page)).toEqual(boxesAtPress);
+        expect(await barBoxes(page)).toEqual(boxesAtPress);
       };
       await feed(page, "Next message arrives");
       await feed(page, "Next message arrives");

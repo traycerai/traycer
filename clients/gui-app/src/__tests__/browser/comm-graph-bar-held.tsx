@@ -23,8 +23,8 @@ import "@/index.css";
  * numbered log, drawn at the store's cursor and docked at the bottom, as in its
  * tile. The buttons change the feed as pages and messages do. `?width=` sets the
  * width of the bar in pixels, `?font=` the interface font size, and
- * `?family=mono` a wide interface font. Two buttons set the font size, in the
- * settings that every window of the app shares.
+ * `?family=mono` a wide interface font, at `&adjust=` percent of its size. Two
+ * buttons set the font size, in the settings that every window of the app shares.
  */
 
 const EPIC = "comm-graph-bar-held-epic";
@@ -118,7 +118,9 @@ const font = query.get("font") ?? "16";
 useSettingsStore.getState().setUiFontSize(Number(font));
 // Set before the bar mounts, as the app has it by then.
 document.documentElement.style.fontSize = `${font}px`;
-if (query.get("family") === "mono") await setWideMonoFont();
+if (query.get("family") === "mono") {
+  await setWideMonoFont(`${query.get("adjust") ?? "100"}%`);
+}
 const container = document.getElementById("root");
 if (container === null) throw new Error("no #root");
 createRoot(container).render(

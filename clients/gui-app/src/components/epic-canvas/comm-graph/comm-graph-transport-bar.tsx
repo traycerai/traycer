@@ -31,6 +31,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -126,14 +127,19 @@ interface CommGraphBar extends CommGraphHeldRows {
   readonly markers: ReadonlyArray<CommGraphTransportMarker>;
 }
 
-/** The widths the texts beside the track keep, in pixels, or `null` for their own. */
-interface CommGraphTextWidths {
+/**
+ * The widths the texts beside the track keep, in pixels, and the length they
+ * count as for the gaps between the controls, or `null` for their own.
+ */
+interface CommGraphKeptWidths {
+  readonly counted: string | null;
   readonly speed: number | null;
   readonly time: number | null;
   readonly label: number | null;
 }
 
-const OWN_WIDTHS: CommGraphTextWidths = {
+const OWN_WIDTHS: CommGraphKeptWidths = {
+  counted: null,
   speed: null,
   time: null,
   label: null,
@@ -142,7 +148,7 @@ const OWN_WIDTHS: CommGraphTextWidths = {
 /** What a drag keeps from its start to its end. */
 interface CommGraphDrag {
   readonly bar: CommGraphBar;
-  readonly widths: CommGraphTextWidths;
+  readonly widths: CommGraphKeptWidths;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -183,19 +189,23 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
   // in and let another go, and marks that moved under the pointer would make
   // the place it holds mean another message. So would a track that changed its
-  // width or its row. The texts beside it decide both, and keep the widths they
-  // were drawn at when another font arrives. A change of the text size, which can
-  // come from another window, is like one of the tile's size: it lays the bar out
-  // anew, and the texts keep the widths they have then.
+  // width or its row. The texts beside it and the gaps between them decide both,
+  // and keep the widths they were drawn at when another font arrives. A change of
+  // the text size, which can come from another window, is like one of the tile's
+  // size: it lays the bar out anew, and they keep the widths they have then.
   const [drag, setDrag] = useState<CommGraphDrag | null>(null);
   const widths = drag?.widths ?? OWN_WIDTHS;
   const bar = drag?.bar ?? current;
   const isEmpty = bar.events.length === 0;
+  const hasEarlier = bar.older !== "end" && !isEmpty;
+  const hasLater = bar.newer !== "end" && !isEmpty;
+  const rowRef = useRef<HTMLDivElement | null>(null);
   const speedTextRef = useRef<HTMLSpanElement | null>(null);
   const timeRef = useRef<HTMLSpanElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
   const drawnWidths = useCallback(
-    (): CommGraphTextWidths => ({
+    (): CommGraphKeptWidths => ({
+      counted: countedWidth(rowRef.current),
       speed: drawnWidth(speedTextRef.current),
       time: drawnWidth(timeRef.current),
       label: drawnWidth(labelRef.current),
@@ -209,7 +219,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   const isDragging = drag !== null;
   useLayoutEffect(() => {
     if (!isDragging) return;
-    const keep = (next: CommGraphTextWidths) =>
+    const keep = (next: CommGraphKeptWidths) =>
       setDrag((held) => (held === null ? null : { ...held, widths: next }));
     return onRootFontSizeChange(() => {
       // Both commit here, so that no move can read the track between them.
@@ -218,8 +228,10 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
       flushSync(() => keep(next));
     });
   }, [drawnWidths, isDragging]);
+  const barRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const focusTrack = useCallback(() => trackRef.current?.focus(), []);
+  const speedRef = useFocusHandedOn(focusTrack);
 
   const { moveTo } = transport;
   const seekToFraction = useCallback(
@@ -231,21 +243,34 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     [bar, moveTo],
   );
 
+  const rowStyle: RowStyle = {
+    "--comm-graph-bar-texts": widths.counted ?? `${BAR_LETTERS}ch`,
+    "--bar-speed-text":
+      widths.speed === null
+        ? `${LONGEST_SPEED_TEXT.length}ch`
+        : `${widths.speed}px`,
+  };
+  const trackStyle: AbsentRoomStyle = {
+    "--bar-absent": absentRoom({ isEmpty, hasEarlier, hasLater }),
+  };
+
   return (
     <div
       data-testid="comm-graph-transport"
-      className="@container w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2"
+      // In the font of its texts, for the limits in `ch` (`styles/comm-graph.css`).
+      className="@container/comm-graph-bar w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2 text-ui-xs font-medium"
+      ref={barRef}
     >
       <div
-        // The least tile a split gives is 195px high. At 20px text a notice, the
-        // canvas's upper controls and three rows here take 173px of it, which
-        // leaves 22px for the space between and around the rows: 4 x 0.25rem.
-        // Every narrow bar has it, also one of two rows: a space that depends on
-        // the rows would have to be measured, and change the canvas a second
-        // time after each change of the tile.
-        className="flow-root pt-1.5 pb-0.5 [reading-flow:source-order] @max-[24rem]:flex @max-[24rem]:flex-wrap @max-[24rem]:gap-1 @max-[24rem]:py-1 @max-[24rem]:[reading-flow:normal]"
+        className={cn(
+          "comm-graph-bar-row flow-root pt-[calc(0.125rem+var(--bar-gap)/2)] pb-[calc(var(--bar-gap)/2-0.125rem)] [reading-flow:source-order] comm-graph-bar-least:[--bar-speed:0px]",
+          hasEarlier &&
+            "[--bar-earlier:calc(1.5rem+var(--bar-gap))] comm-graph-bar-endless:[--bar-earlier:0px]",
+        )}
+        style={rowStyle}
+        ref={rowRef}
       >
-        <div className="float-left mr-2 mb-1 flex gap-2 @max-[24rem]:m-0 @max-[24rem]:gap-1">
+        <div className="float-left mb-1 flex gap-(--bar-gap)">
           <ButtonGroup>
             <Button
               type="button"
@@ -266,19 +291,23 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
               variant="outline"
               aria-label={`Playback speed ${transport.speed}x`}
               data-testid="comm-graph-transport-speed"
-              className="tabular-nums"
+              ref={speedRef}
+              className="tabular-nums comm-graph-bar-least:hidden"
               onClick={transport.cycleSpeed}
             >
-              <ReservedText
-                longest={LONGEST_SPEED_TEXT}
-                width={widths.speed}
-                textRef={speedTextRef}
+              {/* No wider than it counts as, in a font whose × is wide too. */}
+              <span
+                ref={speedTextRef}
+                className="flex max-w-(--bar-speed-text) justify-center *:shrink-0"
+                style={{ width: widths.speed ?? undefined }}
               >
-                {speedText(transport.speed)}
-              </ReservedText>
+                <ReservedText longest={LONGEST_SPEED_TEXT}>
+                  {speedText(transport.speed)}
+                </ReservedText>
+              </span>
             </Button>
           </ButtonGroup>
-          {bar.older === "end" || isEmpty ? null : (
+          {!hasEarlier ? null : (
             <CommGraphEndMark
               label="Earlier messages"
               testId="comm-graph-transport-earlier"
@@ -301,22 +330,60 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
             timeWidth={widths.time}
             labelRef={labelRef}
             labelWidth={widths.label}
-            hasLater={bar.newer !== "end"}
+            hasLater={hasLater}
             onFocusLost={focusTrack}
           />
         )}
-        <CommGraphTransportTrackArea
-          transport={transport}
-          bar={bar}
-          isLogEmpty={commGraphIsLogEmpty(held)}
-          trackRef={trackRef}
-          onSeekToFraction={seekToFraction}
-          onDragStart={startDrag}
-          onDragEnd={endDrag}
-        />
+        <div
+          className="mb-1 flow-root min-w-[min(100%,calc(6rem+var(--bar-gap)+var(--bar-absent)))]"
+          style={trackStyle}
+        >
+          <CommGraphTransportTrackArea
+            transport={transport}
+            bar={bar}
+            isLogEmpty={commGraphIsLogEmpty(held)}
+            barRef={barRef}
+            trackRef={trackRef}
+            onSeekToFraction={seekToFraction}
+            onDragStart={startDrag}
+            onDragEnd={endDrag}
+          />
+        </div>
       </div>
     </div>
   );
+}
+
+interface RowStyle extends CSSProperties {
+  readonly "--comm-graph-bar-texts": string;
+  readonly "--bar-speed-text": string;
+}
+
+interface AbsentRoomStyle extends CSSProperties {
+  readonly "--bar-absent": string;
+}
+
+/**
+ * The room of the controls that are not there, which the track leaves too. So
+ * the bar has the same rows at a width with the end marks and without, and the
+ * canvas above it keeps its height as one comes and goes. An empty log leaves the
+ * room its texts would count as, which is at least what they take.
+ */
+function absentRoom(props: {
+  readonly isEmpty: boolean;
+  readonly hasEarlier: boolean;
+  readonly hasLater: boolean;
+}): string {
+  const { isEmpty, hasEarlier, hasLater } = props;
+  const ends = [hasEarlier, hasLater].filter((isThere) => !isThere).length;
+  const others = `1.625rem + 2px + ${RESERVED_TIME_TEXT.length + FOLLOW_LIVE_LABEL.length}ch + 2 * var(--bar-gap)`;
+  return `calc(${ends} * (1.5rem + var(--bar-gap)) + ${isEmpty ? others : "0px"})`;
+}
+
+function countedWidth(element: Element | null): string | null {
+  if (element === null) return null;
+  const style = getComputedStyle(element);
+  return style.getPropertyValue("--comm-graph-bar-texts");
 }
 
 function drawnWidth(element: Element | null): number | null {
@@ -340,25 +407,20 @@ function onRootFontSizeChange(onChange: () => void): () => void {
 }
 
 /**
- * The mark of an end with more messages beyond it, which leads to them. It goes
- * once they are held, or hides in a bar that gets too narrow for it, and a
- * person who had it focused must not be left without a place in the bar.
+ * Calls `onFocusLost` when a button of the bar goes, or hides in a bar that gets
+ * too narrow for it, while a person has it focused: they must not be left
+ * without a place in the bar. Returns the button's ref.
  */
-function CommGraphEndMark(props: {
-  readonly label: string;
-  readonly testId: string;
-  readonly icon: ReactNode;
-  readonly onPress: () => void;
-  readonly onFocusLost: () => void;
-}) {
-  const { onFocusLost } = props;
+function useFocusHandedOn(
+  onFocusLost: () => void,
+): RefObject<HTMLButtonElement | null> {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const button = buttonRef.current;
     if (button === null) return;
     const isHidden = () => button.getClientRects().length === 0;
     // A hidden button has lost its focus by the time its size is reported, so
-    // the mark keeps in mind that it had it. Leaving the window keeps it too.
+    // it is kept in mind that it had it. Leaving the window keeps it too.
     let hadFocus = document.activeElement === button;
     const handleFocus = () => {
       hadFocus = true;
@@ -384,6 +446,21 @@ function CommGraphEndMark(props: {
       if (document.activeElement === button) onFocusLost();
     };
   }, [onFocusLost]);
+  return buttonRef;
+}
+
+/**
+ * The mark of an end with more messages beyond it, which leads to them. It goes
+ * once they are held.
+ */
+function CommGraphEndMark(props: {
+  readonly label: string;
+  readonly testId: string;
+  readonly icon: ReactNode;
+  readonly onPress: () => void;
+  readonly onFocusLost: () => void;
+}) {
+  const buttonRef = useFocusHandedOn(props.onFocusLost);
   return (
     <TooltipWrapper
       label={props.label}
@@ -398,11 +475,7 @@ function CommGraphEndMark(props: {
         variant="ghost"
         aria-label={props.label}
         data-testid={props.testId}
-        // 18rem is what both marks need: with them the controls over a track of
-        // its own take 17.6rem, measured in Chrome. In less they would need
-        // another row, and the bar would change its height as a mark comes and
-        // goes.
-        className="shrink-0 @max-[18rem]:hidden"
+        className="pointer-events-auto shrink-0 comm-graph-bar-endless:hidden"
         onClick={props.onPress}
       >
         {props.icon}
@@ -413,12 +486,11 @@ function CommGraphEndMark(props: {
 
 /**
  * A BAR TOO NARROW FOR A TRACK TO DRAG ON GIVES IT A ROW OF ITS OWN, across the
- * whole bar and below the controls. Under 24rem it always does, whichever
- * controls are there. From there on what stands beside the track depends on the
- * language and the font, 18.1rem in English in the app's own and 23.8rem in
- * French in a monospaced one, measured in Chrome. So the controls float to the
- * two sides there: a box that is a `flow-root` takes the room between floats, or
- * goes below them all where that is less than its least width.
+ * whole bar and below the controls: one that beside them has less than 6rem.
+ * The controls float to the two sides. A box that is a `flow-root` takes the
+ * room between floats, or goes below them all where that is less than its least
+ * width. The controls at the end are given no more room than those at the start
+ * leave, so the two floats are always in one row.
  *
  * FLOATS HAVE TO COME FIRST, so the track is the last of the bar's elements.
  * `reading-order` keeps it between the controls for the Tab key.
@@ -426,12 +498,12 @@ function CommGraphEndMark(props: {
  * The room below each row is the row's own margin. A gap would need to know
  * whether there is a second one.
  */
-const TRACK_BOX =
-  "relative mb-1 flow-root h-6 min-w-24 rounded-sm bg-muted/40 @max-[24rem]:m-0 @max-[24rem]:min-w-0 @max-[24rem]:basis-full";
+const TRACK_BOX = "comm-graph-bar-track relative h-6 rounded-sm bg-muted/40";
 
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;
   readonly bar: CommGraphBar;
+  readonly barRef: RefObject<HTMLDivElement | null>;
   readonly trackRef: RefObject<HTMLDivElement | null>;
   readonly onSeekToFraction: (fraction: number) => void;
   readonly onDragStart: () => void;
@@ -467,8 +539,8 @@ function CommGraphTransportTrackArea(
 }
 
 function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
-  const { bar, onDragEnd, onDragStart, onSeekToFraction, trackRef, transport } =
-    props;
+  const { bar, barRef, trackRef, transport } = props;
+  const { onDragEnd, onDragStart, onSeekToFraction } = props;
   const { events, markers, track } = bar;
   const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
   const cursorIndex = commGraphCursorIndex(events, transport.cursor);
@@ -490,6 +562,30 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
   }, []);
 
   useEffect(() => cancelHoverDelay, [cancelHoverDelay]);
+
+  const endHover = useCallback(() => {
+    cancelHoverDelay();
+    setHoverArmed(false);
+    setHoverPointer(null);
+  }, [cancelHoverDelay]);
+
+  // A label can lie over the controls, and a person who goes through them by
+  // key has to see the one they are on. The pointer that rests on the track
+  // meanwhile gets no label, until it moves after that. A key pressed on a button
+  // that got its focus from a press shows the focus too.
+  const handleFocusShown = useEffectEvent(() => {
+    if (hasFocusShownOnButton(barRef.current)) endHover();
+  });
+  useEffect(() => {
+    const element = barRef.current;
+    if (element === null) return;
+    element.addEventListener("focusin", handleFocusShown);
+    element.addEventListener("keydown", handleFocusShown);
+    return () => {
+      element.removeEventListener("focusin", handleFocusShown);
+      element.removeEventListener("keydown", handleFocusShown);
+    };
+  }, [barRef]);
 
   const pointerOnTrack = useCallback(
     (clientX: number): PointerOnTrack | null => {
@@ -555,6 +651,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
         }
         return;
       }
+      if (hasFocusShownOnButton(barRef.current)) return;
       // Armed from a move as well as from entering, because a track that
       // mounts under a resting pointer is never entered.
       if (!hoverArmed && hoverDelayRef.current === null) {
@@ -568,7 +665,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       // not change, and the label is keyed so the same tick is not remounted.
       setHoverPointer(pointer);
     },
-    [hoverArmed, onSeekToFraction, pointerOnTrack],
+    [barRef, hoverArmed, onSeekToFraction, pointerOnTrack],
   );
 
   // `pointerleave` alone is not enough: it is not delivered while the track
@@ -584,12 +681,6 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
     },
     [onDragEnd],
   );
-
-  const handlePointerLeave = useCallback(() => {
-    cancelHoverDelay();
-    setHoverArmed(false);
-    setHoverPointer(null);
-  }, [cancelHoverDelay]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
@@ -644,7 +735,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       onPointerUp={handleRelease}
       onPointerCancel={handleRelease}
       onLostPointerCapture={handleRelease}
-      onPointerLeave={handlePointerLeave}
+      onPointerLeave={endHover}
       onKeyDown={handleKeyDown}
     >
       {/* Elapsed fill: everything the graph is currently showing. */}
@@ -690,6 +781,11 @@ function positionText(
   return transport.cursorMs === null
     ? event
     : `${event}, ${cursorTimeText(transport.cursorMs)}`;
+}
+
+/** Whether a button in `element` has the focus, and the focus shows. */
+function hasFocusShownOnButton(element: Element | null): boolean {
+  return (element?.querySelector("button:focus-visible") ?? null) !== null;
 }
 
 interface PointerOnTrack {
@@ -861,13 +957,16 @@ function CommGraphEmptyTrack(props: {
 
 /**
  * The controls at the bar's end: the mark of later messages, the time and the
- * Live badge. In a narrow bar they share what the other controls leave of the
- * row. They stay side by side, and the badge's label is the one thing here that
- * gives way. Where they do not fit with the badge's icon either, they have a row
- * of their own.
+ * Live badge. They take the room of all their texts in full where the bar has
+ * it. Where it has not, they give way in turn, by CSS alone
+ * (`styles/comm-graph.css`): the badge's words for its icon, the words in the
+ * time, the end marks, the seconds, and then the time itself.
  *
- * Measured by copies of both texts that are always there, so the answer is the
- * same whichever of its two forms the badge has.
+ * What gives way goes out of the drawing and not out of the page: a screen
+ * reader still has the badge's words and the whole time.
+ *
+ * The two boxes in here are as wide as their texts in full even where they stand
+ * out over the controls at the start, and so must not take their presses.
  */
 function CommGraphEndControls(props: {
   readonly transport: CommGraphTransport;
@@ -877,74 +976,72 @@ function CommGraphEndControls(props: {
   readonly timeRef: RefObject<HTMLSpanElement | null>;
   /** The width the time keeps, or `null` for its own. */
   readonly timeWidth: number | null;
-  /** The label at the width it takes. */
   readonly labelRef: RefObject<HTMLSpanElement | null>;
-  /** The width the label keeps where it has the room, or `null` for its own. */
+  /** The width the badge's words keep, or `null` for their own. */
   readonly labelWidth: number | null;
 }) {
-  const { hasLater, labelRef, labelWidth, onFocusLost } = props;
-  const { timeRef, timeWidth, transport } = props;
-  const [hasLabelRoom, setHasLabelRoom] = useState(true);
-  const groupRef = useRef<HTMLDivElement | null>(null);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const labelBoxRef = useRef<HTMLSpanElement | null>(null);
-  useLayoutEffect(() => {
-    const [group, time, button, labelBox, label] = [
-      groupRef.current,
-      timeRef.current,
-      buttonRef.current,
-      labelBoxRef.current,
-      labelRef.current,
-    ];
-    if (group === null || time === null || button === null) return;
-    if (labelBox === null || label === null) return;
-    const read = (): void => {
-      const widthOf = (element: Element): number =>
-        element.getBoundingClientRect().width;
-      const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
-      const rest = widthOf(button) - widthOf(labelBox);
-      // The time, and the mark where there is one and the bar shows it.
-      const before = [...group.children]
-        .filter(
-          (child) => child !== button && child.getClientRects().length > 0,
-        )
-        .reduce((sum, child) => sum + widthOf(child) + gap, 0);
-      setHasLabelRoom(widthOf(group) >= before + rest + widthOf(label));
-    };
-    read();
-    const observer = new ResizeObserver(read);
-    for (const element of [group, time, label]) observer.observe(element);
-    return () => observer.disconnect();
-    // The mark's coming and going changes the room, and no observed size.
-  }, [hasLater, labelRef, timeRef]);
+  const { transport } = props;
   return (
-    <div
-      ref={groupRef}
-      className="float-right mb-1 ml-2 flex items-center justify-end gap-2 [reading-order:1] @max-[24rem]:m-0 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
-    >
-      {!hasLater ? null : (
-        <CommGraphEndMark
-          label="Later messages"
-          testId="comm-graph-transport-later"
-          icon={<ChevronLastIcon />}
-          onPress={transport.followLive}
-          onFocusLost={onFocusLost}
-        />
-      )}
-      <CommGraphCursorTime
-        cursorMs={transport.cursorMs}
-        timeRef={timeRef}
-        width={timeWidth}
-      />
-      <CommGraphFollowLiveButton
-        transport={transport}
-        hasLabelRoom={hasLabelRoom}
-        buttonRef={buttonRef}
-        labelBoxRef={labelBoxRef}
-        labelRef={labelRef}
-        labelWidth={labelWidth}
-      />
+    <div className="pointer-events-none float-right mb-1 ml-(--bar-gap) flex max-w-(--bar-room) justify-end [reading-order:1] *:shrink-0">
+      <div className="flex items-center justify-end gap-(--bar-gap) *:shrink-0">
+        <div className="flex items-center justify-end gap-(--bar-gap) *:shrink-0">
+          {!props.hasLater ? null : (
+            <CommGraphEndMark
+              label="Later messages"
+              testId="comm-graph-transport-later"
+              icon={<ChevronLastIcon />}
+              onPress={transport.followLive}
+              onFocusLost={props.onFocusLost}
+            />
+          )}
+          <CommGraphCursorTime
+            cursorMs={transport.cursorMs}
+            timeRef={props.timeRef}
+            width={props.timeWidth}
+          />
+        </div>
+        {/* Without the time its words would have room again for a pixel or two. */}
+        <div className="comm-graph-bar-live flex comm-graph-bar-timeless:max-w-(--bar-live-icon)">
+          <CommGraphFollowLiveButton
+            transport={transport}
+            labelRef={props.labelRef}
+            labelWidth={props.labelWidth}
+          />
+        </div>
+      </div>
     </div>
+  );
+}
+
+/**
+ * One line of `children`, or `fallback` in its place where that line is wider
+ * than this box. The line comes after a strut of no width, so it wraps where it
+ * does not fit; the second line is outside of what is drawn, and the fallback is
+ * a line above the end of whichever is the last.
+ *
+ * Letters are higher than their line where a person has set a least text size,
+ * so half a digit's width above and below it is drawn too, and the lines are far
+ * enough apart that nothing of the other one is.
+ */
+function FirstFit(props: {
+  readonly children: ReactNode;
+  readonly fallback: ReactNode;
+}) {
+  return (
+    <span className="-my-[0.5ch] box-content block h-lh min-w-0 overflow-y-clip py-[0.5ch]">
+      <span className="relative flex flex-wrap justify-end gap-y-[3ch]">
+        <span className="h-lh" />
+        <span className="h-lh shrink-0 whitespace-nowrap">
+          {props.children}
+        </span>
+        <span
+          aria-hidden
+          className="absolute inset-x-0 top-[calc(100%-2lh-3ch)] flex h-lh items-center justify-end whitespace-nowrap"
+        >
+          {props.fallback}
+        </span>
+      </span>
+    </span>
   );
 }
 
@@ -980,7 +1077,8 @@ function CommGraphEndControls(props: {
  * would measure a narrower rect and resolve the same screen position to a
  * different row. So the width is reserved by an invisible time and the reading
  * is laid over it: the footprint is a CONSTANT, and nothing moves when a
- * cursor appears.
+ * cursor appears. It is the constant of the whole time, also where only a
+ * shorter form of it is drawn.
  *
  * AND THE RESERVATION IS EXACT, because the clock it reserves for cannot vary
  * in width. Two earlier attempts reserved a MEASURED width - the newest row's
@@ -998,29 +1096,54 @@ function CommGraphCursorTime(props: {
   readonly width: number | null;
 }) {
   const { cursorMs, timeRef, width } = props;
+  const short = cursorMs === null ? null : shortTimeTexts(cursorMs);
   return (
     <span
-      ref={timeRef}
-      // The readout is a fixed handful of digits, and the badge's label is what
-      // should give up width.
-      className="relative shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
-      style={{ width: width ?? undefined }}
+      data-testid="comm-graph-transport-clock"
+      className="comm-graph-bar-clock text-muted-foreground tabular-nums comm-graph-bar-minutes:max-w-[5ch] comm-graph-bar-timeless:sr-only"
     >
-      <span
-        aria-hidden
-        data-testid="comm-graph-transport-cursor-time-reserve"
-        className="invisible"
+      <FirstFit
+        fallback={
+          short === null ? null : (
+            <span className="font-normal">
+              <span
+                data-testid="comm-graph-transport-cursor-time-compact"
+                className="comm-graph-bar-minutes:hidden"
+              >
+                {short.compact}
+              </span>
+              <span
+                data-testid="comm-graph-transport-cursor-time-minutes"
+                className="hidden comm-graph-bar-minutes:inline"
+              >
+                {short.minutes}
+              </span>
+            </span>
+          )
+        }
       >
-        {RESERVED_TIME_TEXT}
-      </span>
-      {cursorMs === null ? null : (
         <span
-          data-testid="comm-graph-transport-cursor-time"
-          className="absolute inset-0"
+          ref={timeRef}
+          className="relative block font-normal"
+          style={{ width: width ?? undefined }}
         >
-          {cursorTimeText(cursorMs)}
+          <span
+            aria-hidden
+            data-testid="comm-graph-transport-cursor-time-reserve"
+            className="invisible"
+          >
+            {RESERVED_TIME_TEXT}
+          </span>
+          {cursorMs === null ? null : (
+            <span
+              data-testid="comm-graph-transport-cursor-time"
+              className="absolute inset-0"
+            >
+              {cursorTimeText(cursorMs)}
+            </span>
+          )}
         </span>
-      )}
+      </FirstFit>
     </span>
   );
 }
@@ -1061,40 +1184,45 @@ function cursorTimeText(timestamp: number): string {
 }
 
 /**
+ * The same instant in less room: without the words some locales write in it,
+ * which are colons here, and without the seconds after that. Of the clock's own
+ * parts, so that it has the same hours, digits and separators.
+ */
+function shortTimeTexts(timestamp: number): {
+  readonly compact: string;
+  readonly minutes: string;
+} {
+  const parts = TRANSPORT_TIME_FORMAT.formatToParts(timestamp);
+  const seconds = parts.findIndex((part) => part.type === "second");
+  const texts = parts.map((part) =>
+    part.type === "literal" && /\p{Letter}/u.test(part.value)
+      ? ":"
+      : part.value,
+  );
+  return {
+    compact: texts.slice(0, seconds + 1).join(""),
+    minutes: texts.slice(0, seconds - 1).join(""),
+  };
+}
+
+/**
  * Any instant at all, because they are all the same width - see
  * {@link TRANSPORT_TIME_FORMAT}. Held as a constant rather than formatted per
  * render: this is read on every tick of playback.
  */
 const RESERVED_TIME_TEXT = cursorTimeText(0);
 
-interface ReservedTextStyle extends CSSProperties {
-  readonly "--text-width": string;
-}
-
-/**
- * A label in the room of the longest one its control shows, or of `width`
- * pixels. It asks for that width and can still be given less.
- */
+/** A label in the room of the longest one its control shows. */
 function ReservedText(props: {
   readonly longest: string;
-  readonly width: number | null;
-  readonly textRef: RefObject<HTMLSpanElement | null> | null;
   readonly children: string;
 }) {
-  const { children, longest, textRef, width } = props;
-  const style: ReservedTextStyle | undefined =
-    width === null ? undefined : { "--text-width": `${width}px` };
   return (
-    <span
-      ref={textRef}
-      // Without the variable the column is as wide as the longest text.
-      className="grid grid-cols-[minmax(0,var(--text-width))] text-left"
-      style={style}
-    >
+    <span className="grid text-left">
       <span aria-hidden className="invisible col-start-1 row-start-1">
-        {longest}
+        {props.longest}
       </span>
-      <span className="col-start-1 row-start-1">{children}</span>
+      <span className="col-start-1 row-start-1">{props.children}</span>
     </span>
   );
 }
@@ -1109,6 +1237,12 @@ const LONGEST_SPEED_TEXT = COMM_GRAPH_PLAYBACK_SPEEDS.map(speedText).reduce(
 
 const FOLLOW_LIVE_LABEL = "Follow live";
 
+/** How many characters the bar's texts have in full. */
+const BAR_LETTERS =
+  LONGEST_SPEED_TEXT.length +
+  RESERVED_TIME_TEXT.length +
+  FOLLOW_LIVE_LABEL.length;
+
 /**
  * The Live badge. A TOGGLE, not a one-way door: pressed while detached it
  * re-attaches and remembers where you were; pressed again while live it takes
@@ -1116,28 +1250,15 @@ const FOLLOW_LIVE_LABEL = "Follow live";
  */
 function CommGraphFollowLiveButton(props: {
   readonly transport: CommGraphTransport;
-  readonly hasLabelRoom: boolean;
-  readonly buttonRef: RefObject<HTMLButtonElement | null>;
-  /** What holds the label, or the icon in its place. */
-  readonly labelBoxRef: RefObject<HTMLSpanElement | null>;
   readonly labelRef: RefObject<HTMLSpanElement | null>;
   readonly labelWidth: number | null;
 }) {
-  const {
-    buttonRef,
-    hasLabelRoom,
-    labelBoxRef,
-    labelRef,
-    labelWidth,
-    transport,
-  } = props;
+  const { labelRef, labelWidth, transport } = props;
   const canReturn = transport.following && transport.returnCursor !== null;
   const label = transport.following ? "Live" : FOLLOW_LIVE_LABEL;
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
-  const shownRef = useRef<HTMLSpanElement | null>(null);
   const button = (
     <Button
-      ref={buttonRef}
       type="button"
       size="xs"
       variant="muted"
@@ -1146,7 +1267,7 @@ function CommGraphFollowLiveButton(props: {
       data-following={transport.following ? "true" : "false"}
       data-can-return={canReturn ? "true" : "false"}
       onClick={canReturn ? transport.returnToReplay : transport.followLive}
-      className="shrink-0 @max-[24rem]:shrink"
+      className="pointer-events-auto min-w-0 shrink"
     >
       <LivePulse
         size="xs"
@@ -1156,55 +1277,25 @@ function CommGraphFollowLiveButton(props: {
         ariaLabel={
           transport.following ? "Following live" : "Detached from live"
         }
-        className={undefined}
+        className="shrink-0"
       />
       {/*
         THE ROOM OF THE LONGER LABEL, in both states, for the reason the time
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <span
-        ref={labelBoxRef}
-        // No narrower than the icon in either form, so that both ask for the
-        // same room beside the time.
-        className="relative flex min-w-3 items-center"
+      <FirstFit
+        // Beside the dot, which alone does not say what it is.
+        fallback={<RadioIcon />}
       >
         <span
-          ref={shownRef}
-          data-testid="comm-graph-transport-live-label"
-          // May break anywhere, so that it asks for no width of its own: it is
-          // cut off until the icon has its place. At a kept width it asks for
-          // none either, and may stand out of it in a wider font.
-          className={cn(
-            "h-lh",
-            labelWidth === null || !hasLabelRoom
-              ? "overflow-hidden break-all whitespace-normal"
-              : "whitespace-nowrap",
-            !hasLabelRoom && "@max-[24rem]:sr-only",
-          )}
+          ref={labelRef}
+          className="block"
+          style={{ width: labelWidth ?? undefined }}
         >
-          <ReservedText
-            longest={FOLLOW_LIVE_LABEL}
-            width={labelWidth}
-            textRef={null}
-          >
-            {label}
-          </ReservedText>
+          <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
         </span>
-        {/* Beside the dot, which alone does not say what it is. */}
-        <RadioIcon
-          aria-hidden
-          className={cn("hidden", !hasLabelRoom && "@max-[24rem]:block")}
-        />
-        <span aria-hidden className="invisible absolute size-0 overflow-hidden">
-          <span
-            ref={labelRef}
-            data-text={FOLLOW_LIVE_LABEL}
-            className="block w-max whitespace-nowrap before:content-[attr(data-text)]"
-            style={{ width: labelWidth ?? undefined }}
-          />
-        </span>
-      </span>
+      </FirstFit>
     </Button>
   );
   return (
@@ -1217,9 +1308,8 @@ function CommGraphFollowLiveButton(props: {
       align="center"
       open={isTooltipOpen}
       onOpenChange={(next) => {
-        const text = shownRef.current;
-        // The label only where the button does not show it.
-        const isCut = text !== null && text.scrollWidth > text.clientWidth;
+        // The label only where the button shows its icon instead.
+        const isCut = (labelRef.current?.offsetTop ?? 0) > 0;
         setIsTooltipOpen(next && (canReturn || isCut));
       }}
     >

@@ -1,18 +1,36 @@
 import { expect, type Page } from "@playwright/test";
 import { resize } from "./comm-graph-tile.ts";
+import type { Box } from "./fixtures.ts";
 
 /**
- * The bar's texts and live button as a person sees them, and the tile widths at
- * which the button gives up its words.
+ * The bar's controls and texts as a person sees them, and the tile widths at
+ * which the live button gives up its words.
  */
 
 /** How much of a button's words, or of its icon, is drawn. */
 export type Drawn = "whole" | "cut" | "none";
 
-export interface BarTexts {
+/** Each part's box, or `null` for one that is not there or hidden. */
+export interface BarBoxes {
+  readonly play: Box | null;
+  readonly speed: Box | null;
+  readonly earlier: Box | null;
+  readonly later: Box | null;
+  /** The room of the time, which it has while live too. */
+  readonly clock: Box | null;
+  readonly live: Box | null;
+  readonly track: Box | null;
+}
+
+export interface BarReading {
+  readonly boxes: BarBoxes;
+  /** What the bar has inside its padding. */
+  readonly inside: Box;
   /** The speed, inside its button. */
   readonly speed: Drawn;
-  /** Whether all of the time's text is drawn, inside the bar. */
+  /** The time as it is drawn, in whichever form, or `null` where none is. */
+  readonly time: string | null;
+  /** Whether all of that text is drawn, inside the bar. */
   readonly isTimeWhole: boolean;
   /** Whether the time's middle is level with the live button's. */
   readonly isOnButtonsLine: boolean;
@@ -27,22 +45,30 @@ export interface BarTexts {
  * Reads the bar as it stands. Not through a locator: there is nothing to wait
  * for, and its time limit would fail a page that is only slow.
  */
-export async function readBarTexts(page: Page): Promise<BarTexts> {
+export async function readBar(page: Page): Promise<BarReading> {
   return page.evaluate(() => {
     const bar = document.querySelector('[data-testid="comm-graph-transport"]');
     if (bar === null) throw new Error("no bar");
-    const time = bar.querySelector(
-      '[data-testid="comm-graph-transport-cursor-time"]',
-    );
-    const live = bar.querySelector(
-      '[data-testid="comm-graph-transport-follow-live"]',
-    );
-    const speed = bar.querySelector(
-      '[data-testid="comm-graph-transport-speed"]',
-    );
-    if (time === null || live === null || speed === null) {
-      throw new Error("no time or button");
-    }
+    const part = (name: string) =>
+      bar.querySelector(`[data-testid="comm-graph-transport-${name}"]`);
+    const boxOfPart = (name: string) => {
+      const box = part(name)?.getBoundingClientRect();
+      // What only a screen reader has is a pixel wide.
+      if (box === undefined || box.width <= 1) return null;
+      return { x: box.x, y: box.y, width: box.width, height: box.height };
+    };
+    const boxes = {
+      play: boxOfPart("play"),
+      speed: boxOfPart("speed"),
+      earlier: boxOfPart("earlier"),
+      later: boxOfPart("later"),
+      clock: boxOfPart("clock"),
+      live: boxOfPart("follow-live"),
+      track: boxOfPart("track"),
+    };
+    const live = part("follow-live");
+    const speed = part("speed");
+    if (live === null || speed === null) throw new Error("no button");
     /** What of `box` nothing from `element` outwards clips away. */
     const drawn = (element: Element, box: DOMRect): DOMRect => {
       let { left, top, right, bottom } = box;
@@ -51,12 +77,16 @@ export async function readBarTexts(page: Page): Promise<BarTexts> {
         around !== null && around !== bar.parentElement;
         around = around.parentElement
       ) {
-        if (getComputedStyle(around).overflow === "visible") continue;
+        const { overflowX, overflowY } = getComputedStyle(around);
         const clip = around.getBoundingClientRect();
-        left = Math.max(left, clip.left);
-        top = Math.max(top, clip.top);
-        right = Math.min(right, clip.right);
-        bottom = Math.min(bottom, clip.bottom);
+        if (overflowX !== "visible") {
+          left = Math.max(left, clip.left);
+          right = Math.min(right, clip.right);
+        }
+        if (overflowY !== "visible") {
+          top = Math.max(top, clip.top);
+          bottom = Math.min(bottom, clip.bottom);
+        }
       }
       return new DOMRect(
         left,
@@ -117,21 +147,41 @@ export async function readBarTexts(page: Page): Promise<BarTexts> {
       }
       return "none";
     };
-    const timeBox = rangeOf(time).getBoundingClientRect();
-    const seen = drawn(time, timeBox);
+    const times = [
+      "cursor-time",
+      "cursor-time-compact",
+      "cursor-time-minutes",
+    ].flatMap((form) => {
+      const text = part(form);
+      if (text === null) return [];
+      const box = rangeOf(text).getBoundingClientRect();
+      const shown = drawnOf(text, [box]);
+      return shown === "none" ? [] : [{ text, box, shown }];
+    });
+    const time = times.at(0);
+    const timeBox = time?.box ?? new DOMRect();
     const around = bar.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    const start = Number.parseFloat(style.paddingLeft);
+    const end = Number.parseFloat(style.paddingRight);
     const button = live.getBoundingClientRect();
     const icons = [...live.querySelectorAll("svg")]
       .filter((icon) => icon.checkVisibility({ visibilityProperty: true }))
       .map((icon) => drawnOf(icon, [icon.getBoundingClientRect()]))
       .filter((icon) => icon !== "none");
     return {
+      boxes,
+      inside: {
+        x: around.x + start,
+        y: around.y,
+        width: around.width - start - end,
+        height: around.height,
+      },
       speed: wordsOf(speed, /×$/u),
+      time: time?.text.textContent ?? null,
       isTimeWhole:
-        time.checkVisibility({ visibilityProperty: true }) &&
-        timeBox.width > 0 &&
-        seen.width >= timeBox.width - 0.1 &&
-        seen.height >= timeBox.height - 1 &&
+        times.length === 1 &&
+        times[0].shown === "whole" &&
         timeBox.left >= around.left - 0.1 &&
         timeBox.right <= around.right + 0.1 &&
         timeBox.top >= around.top - 0.5 &&
@@ -153,10 +203,93 @@ export async function readBarTexts(page: Page): Promise<BarTexts> {
           );
         },
       ),
-      words: wordsOf(live, /^Follow live$/u),
+      words: wordsOf(live, /^(?:Follow live|Live)$/u),
       icon: icons.at(0) ?? "none",
     };
   });
+}
+
+/**
+ * The controls in one row from one side of the bar to the other, in their order,
+ * with nothing between them but what is left over after those at the start, and
+ * the track in a row below them, across the whole of the bar.
+ */
+export function expectTwoRows({ boxes, inside }: BarReading): void {
+  const isThere = (box: Box | null) => box !== null;
+  const { live, play, track } = boxes;
+  if (play === null || track === null || live === null) {
+    throw new Error("no play, live button or track");
+  }
+  expect(track.x).toBeCloseTo(inside.x, 1);
+  expect(track.width).toBeCloseTo(inside.width, 1);
+  const start = [play, boxes.speed, boxes.earlier].filter(isThere);
+  const end = [boxes.later, boxes.clock, live].filter(isThere);
+  const controls = [...start, ...end];
+  const middle = play.y + play.height / 2;
+  for (const box of controls) {
+    expect(Math.abs(box.y + box.height / 2 - middle)).toBeLessThanOrEqual(1);
+    expect(box.y + box.height).toBeLessThanOrEqual(track.y);
+  }
+  expect(play.x).toBeCloseTo(inside.x, 1);
+  expect(live.x + live.width).toBeCloseTo(inside.x + inside.width, 1);
+  for (const [index, box] of controls.slice(1).entries()) {
+    const before = controls[index];
+    const gap = box.x - before.x - before.width;
+    expect(gap).toBeGreaterThanOrEqual(-0.1);
+    if (index + 1 === start.length) continue;
+    expect(gap).toBeLessThanOrEqual(play.width / 3 + 0.1);
+  }
+}
+
+/**
+ * The widths of the bar, by half a pixel, at which its controls are not all in
+ * one row, or the track is neither between those of the two ends nor in a row
+ * below them, from side to side. The box the bar is in takes each width in turn.
+ */
+export async function splitWidths(
+  page: Page,
+  range: { readonly from: number; readonly to: number },
+): Promise<number[]> {
+  return page.evaluate(({ from, to }) => {
+    const bar = document.querySelector<HTMLElement>(
+      '[data-testid="comm-graph-transport"]',
+    );
+    const box = bar?.parentElement;
+    if (!bar || !box) throw new Error("no bar");
+    const track = bar.querySelector('[role="slider"]');
+    const [play, ...others] = bar.querySelectorAll("button");
+    if (track === null) throw new Error("no track");
+    const live = others[others.length - 1];
+    const padding = Number.parseFloat(getComputedStyle(bar).paddingLeft);
+    const isWhole = (): boolean => {
+      const row = play.getBoundingClientRect();
+      const slider = track.getBoundingClientRect();
+      const isLevel = (rect: DOMRect) => Math.abs(rect.top - row.top) <= 1;
+      const buttons = others
+        .map((button) => button.getBoundingClientRect())
+        .filter((rect) => rect.width > 0);
+      if (!buttons.every(isLevel)) return false;
+      if (isLevel(slider)) {
+        return buttons.every(
+          (rect) =>
+            rect.right <= slider.left + 0.1 || rect.left >= slider.right - 0.1,
+        );
+      }
+      const around = bar.getBoundingClientRect();
+      return (
+        slider.top >= row.bottom &&
+        Math.abs(slider.left - around.left - padding) <= 0.1 &&
+        Math.abs(slider.right - around.right + padding) <= 0.1 &&
+        Math.abs(live.getBoundingClientRect().right - slider.right) <= 0.1
+      );
+    };
+    const found: number[] = [];
+    for (let width = from; width <= to; width += 0.5) {
+      box.style.width = `${String(width)}px`;
+      if (!isWhole()) found.push(width);
+    }
+    return found;
+  }, range);
 }
 
 /**
@@ -164,7 +297,7 @@ export async function readBarTexts(page: Page): Promise<BarTexts> {
  * whole and clear of the controls, and the live button shows its whole words or
  * a whole icon, one of the two.
  */
-export function barFaults(bar: BarTexts): string[] {
+export function barFaults(bar: BarReading): string[] {
   const faults: string[] = [];
   if (bar.speed !== "whole") faults.push("speed not whole");
   if (!bar.isTimeWhole) faults.push("time not whole");
@@ -180,11 +313,8 @@ export function barFaults(bar: BarTexts): string[] {
   return faults;
 }
 
-/**
- * A width past the switch in every text size and font. A wider tile with 20px
- * text gives the words up again, as more comes into the row.
- */
-const MOST_PX = 350;
+/** A tile width at which the button shows its words in every text size and font. */
+const MOST_PX = 420;
 
 /**
  * The tile width from which the live button shows its words, to 1/64px, found
@@ -193,17 +323,17 @@ const MOST_PX = 350;
 export async function wordsFrom(page: Page, height: number): Promise<number> {
   const showsWordsAt = async (width: number): Promise<boolean> => {
     await resize(page, { width, height });
-    return (await readBarTexts(page)).words === "whole";
+    return (await readBar(page)).words === "whole";
   };
   expect(await showsWordsAt(MOST_PX), "words at the most width").toBe(true);
-  // Down to the icon, and no further: in a tile narrower still the time and the
-  // button have a row of their own, with the words again.
-  let without = MOST_PX - 8;
+  // Down to the icon, and no further: a bar narrower still hides its end marks,
+  // which leaves the words room again.
+  let without = MOST_PX - 16;
   while (await showsWordsAt(without)) {
-    without -= 8;
+    without -= 16;
     expect(without, "a width with the icon").toBeGreaterThan(160);
   }
-  let withWords = without + 8;
+  let withWords = without + 16;
   while (withWords - without > 1 / 64) {
     const middle = (without + withWords) / 2;
     if (await showsWordsAt(middle)) withWords = middle;
@@ -219,7 +349,7 @@ export async function barFaultsAt(
   form: "icon" | "words" | "either",
 ): Promise<string[]> {
   await resize(page, size);
-  const bar = await readBarTexts(page);
+  const bar = await readBar(page);
   const faults = barFaults(bar);
   if (!bar.isOnButtonsLine) faults.push("time off the button's line");
   if (form === "icon" && bar.icon !== "whole") faults.push("not the icon");

@@ -20,7 +20,8 @@ import {
 import {
   barFaults,
   barFaultsAt,
-  readBarTexts,
+  expectTwoRows,
+  readBar,
   wordsFrom,
 } from "./support/comm-graph-bar.ts";
 import { boxOf, fixture } from "./support/fixtures.ts";
@@ -511,7 +512,7 @@ async function timeFaults(page: Page): Promise<string[]> {
   const bar = page.getByTestId("comm-graph-transport");
   if ((await bar.count()) === 0) return ["no bar"];
   if (!(await bar.isVisible())) return [];
-  return barFaults(await readBarTexts(page)).map((fault) => `bar: ${fault}`);
+  return barFaults(await readBar(page)).map((fault) => `bar: ${fault}`);
 }
 
 async function cellFaults(page: Page, cell: Cell): Promise<string[]> {
@@ -790,16 +791,6 @@ async function frameFaults(page: Page): Promise<string[]> {
   });
 }
 
-/** Whether the time and the live button stand in a row below Play. */
-async function isTimeBelowPlay(page: Page): Promise<boolean> {
-  const play = await boxOf(page.getByRole("button", { name: "Play timeline" }));
-  const [time, live] = [
-    await boxOf(page.getByTestId("comm-graph-transport-cursor-time")),
-    await boxOf(page.getByTestId("comm-graph-transport-follow-live")),
-  ];
-  return [time, live].every((box) => box.y >= play.y + play.height - 0.5);
-}
-
 /** Opens the panel of the two agents' messages, and the request in it. */
 async function openRequest(page: Page): Promise<void> {
   await openFrom(page, edge(page));
@@ -979,10 +970,7 @@ test.describe("with the longest times", () => {
           const size = { width: 240, height: 195 };
           await load(page, { mode, text, family }, "pair", "replay");
           await resize(page, size);
-          // The longest times take a row of their own with the larger texts.
-          expect(await isTimeBelowPlay(page)).toBe(
-            text === 20 || (text === 16 && family === "mono"),
-          );
+          expectTwoRows(await readBar(page));
 
           expect([
             ...(await frameFaults(page)),

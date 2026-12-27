@@ -719,9 +719,9 @@ describe("the scrubber's own time readout", () => {
   });
 
   it("holds the same footprint whether or not there is a cursor", () => {
-    // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar's flex
-    // row beside a `flex-1 min-w-0` track, so one that mounts on the first
-    // seek takes its width out of the track - and the first seek is a
+    // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar
+    // beside a track that has what is left of the row, so one that mounts on the
+    // first seek takes its width out of the track - and the first seek is a
     // pointer-down on that track, which would then re-lay-out under the
     // finger that started it and resolve the rest of the drag against a rect
     // that had moved.

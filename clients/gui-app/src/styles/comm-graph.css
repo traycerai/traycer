@@ -68,3 +68,82 @@
     @slot;
   }
 }
+
+/* THE TIMELINE BAR (`comm-graph-transport-bar.tsx`) is the container
+   `comm-graph-bar`, in the font of its texts. Its controls stand in one row at
+   every width, and the track beside them or in a row below.
+
+   Each limit below is what a row needs: the controls, of a fixed size, in rem
+   and borders, and their texts, in ch, one for each character. That is what a
+   monospaced font has, and more than most others need. A text that needs more
+   still gets no more than that beside the others. The parts are: play 1.5rem;
+   the speed 1rem, 1px and 4ch; each end mark 1.5rem; the clock 8ch without words
+   and 5ch without seconds; Live 1.625rem, 2px, and its words 11ch or its icon
+   0.75rem; and the gaps, 0.25rem where they are close. */
+
+/* No room for both end marks beside the clock without words and Live's icon. The
+   two hide together, whichever is there, so that neither depends on the log. */
+@custom-variant comm-graph-bar-endless (@container comm-graph-bar (width < calc(8.875rem + 3px + 12ch)));
+
+/* Without the end marks, no room for that clock's seconds, then for the clock,
+   and in the end for the speed. */
+@custom-variant comm-graph-bar-minutes (@container comm-graph-bar (width < calc(5.375rem + 3px + 12ch)));
+@custom-variant comm-graph-bar-timeless (@container comm-graph-bar (width < calc(5.375rem + 3px + 9ch)));
+@custom-variant comm-graph-bar-least (@container comm-graph-bar (width < calc(5.125rem + 3px + 4ch)));
+
+/* What the bar's texts in full count as. Registered, so that a script reads it as
+   a length: a drag keeps the one it began with (`comm-graph-transport-bar.tsx`). */
+@property --comm-graph-bar-texts {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* The room the controls at the bar's end have beside those at its start, which
+   are play, the speed and the earlier mark. */
+@utility comm-graph-bar-row {
+  /* 0.5rem where there is room for all of it at that, with both end marks and
+     the texts in full, and 0.25rem where there is not. */
+  --bar-gap: clamp(
+    0.25rem,
+    (100cqw - 9.125rem - 3px - var(--comm-graph-bar-texts)) * 1000000,
+    0.5rem
+  );
+  --bar-speed: calc(1rem + 1px + var(--bar-speed-text));
+  --bar-earlier: 0px;
+  --bar-live-icon: calc(2.375rem + 2px);
+  --bar-room: calc(
+    100cqw - 1.5rem - var(--bar-speed) - var(--bar-earlier) - var(--bar-gap)
+  );
+}
+
+/* What gives way for a text that does not fit goes all at once: the difference
+   is multiplied until it is less than nothing or more than enough. The
+   percentage is of the parent, which is as wide as all of its texts in full,
+   since a percentage counts for nothing in the width a parent takes from its
+   content. */
+
+/* Live, whole or at the width of its icon. */
+@utility comm-graph-bar-live {
+  max-width: clamp(
+    var(--bar-live-icon),
+    (var(--bar-room) - 100% + 0.01px) * 1000000,
+    100%
+  );
+}
+
+/* The clock beside Live's icon, in full or at the width it has without words. */
+@utility comm-graph-bar-clock {
+  max-width: clamp(
+    8ch,
+    (var(--bar-room) - var(--bar-gap) - var(--bar-live-icon) - 100% + 0.01px) *
+      1000000,
+    100%
+  );
+}
+
+/* The gap before a track that stands beside the controls. One in a row of its
+   own begins where the bar does. */
+@utility comm-graph-bar-track {
+  margin-left: clamp(0px, (100cqw - 100% - 0.01px) * 1000000, var(--bar-gap));
+}

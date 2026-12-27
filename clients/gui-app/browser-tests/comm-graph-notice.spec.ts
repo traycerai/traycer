@@ -6,11 +6,7 @@ import {
   windowErrors,
 } from "./support/comm-graph-tile.ts";
 import { boxOf, fixture, nextFrames, type Box } from "./support/fixtures.ts";
-import {
-  barFaults,
-  readBarTexts,
-  switchFaults,
-} from "./support/comm-graph-bar.ts";
+import { barFaults, readBar, switchFaults } from "./support/comm-graph-bar.ts";
 
 /**
  * What a person presses on the canvas. The agents are left out: they are its
@@ -2213,23 +2209,7 @@ test("a time reached by a press on the track is whole in a 244px tile in a wide 
     "aria-valuetext",
     /^Event \d+, \d\d:\d\d:\d\d$/,
   );
-  await expect
-    .poll(() =>
-      page.getByTestId("comm-graph-transport-cursor-time").evaluate((time) => {
-        const words = document.createRange();
-        words.selectNodeContents(time);
-        const box = words.getBoundingClientRect();
-        const line = time.parentElement?.parentElement?.getBoundingClientRect();
-        return (
-          line !== undefined &&
-          box.left >= line.left - 0.5 &&
-          box.right <= line.right + 0.5 &&
-          box.top >= line.top - 0.5 &&
-          box.bottom <= line.bottom + 0.5
-        );
-      }),
-    )
-    .toBe(true);
+  await expect.poll(async () => barFaults(await readBar(page))).toEqual([]);
 });
 
 test.describe("the notice as the interface font changes", () => {
@@ -2331,9 +2311,7 @@ test.describe("a time twice as wide", () => {
       page.getByTestId("comm-graph-transport-cursor-time"),
     ).toHaveText(/^\d\d h \d\d min \d\d s$/);
 
-    await expect
-      .poll(async () => barFaults(await readBarTexts(page)))
-      .toEqual([]);
+    await expect.poll(async () => barFaults(await readBar(page))).toEqual([]);
   });
 });
 

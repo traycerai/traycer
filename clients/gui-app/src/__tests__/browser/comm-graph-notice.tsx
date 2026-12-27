@@ -182,7 +182,7 @@ function messagesOfThePair(): CommGraphEvent[] {
 
 const MESSAGES = query.has("messages") ? messagesOfThePair() : [];
 
-if (query.get("family") === "mono") await setWideMonoFont();
+if (query.get("family") === "mono") await setWideMonoFont("100%");
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
