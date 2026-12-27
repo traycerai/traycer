@@ -1450,7 +1450,7 @@ test.describe("what a canvas opens outside itself, as a panel comes to cover it"
     // The focus off the node, so that only the pointer holds its card.
     await tabTo(page, closeButton(page));
     await agentA(page, "graph").hover();
-    await expect(hoverCard(page)).toBeVisible();
+    await expect(openCard(page)).toBeVisible();
     await expect(agentA(page, "graph")).not.toBeFocused();
 
     await stopTimers(page);
@@ -1466,8 +1466,11 @@ test.describe("what a canvas opens outside itself, as a panel comes to cover it"
   test("closes the card of a node that has the focus", async ({ page }) => {
     await page.clock.install({ time: START });
     await openBeside(page, "graph");
+    // The press that opened the panel closed the node's card, and left the
+    // focus on the node. It opens again as the focus comes back.
+    await tabTo(page, closeButton(page));
     await tabTo(page, agentA(page, "graph"));
-    await expect(hoverCard(page)).toBeVisible();
+    await expect(openCard(page)).toBeVisible();
 
     await stopTimers(page);
 
@@ -1491,7 +1494,7 @@ test.describe("what a canvas opens outside itself, as a panel comes to cover it"
         name: "Office view of the communication graph",
       }),
     );
-    await expect(hoverCard(page)).toBeVisible();
+    await expect(openCard(page)).toBeVisible();
 
     await stopTimers(page);
 
