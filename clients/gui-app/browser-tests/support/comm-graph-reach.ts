@@ -47,6 +47,16 @@ const isShown = async (page: Page, selector: string): Promise<boolean> =>
 const more = (page: Page) =>
   page.getByTestId("tile").getByTestId("comm-graph-more");
 
+/**
+ * Waits until none of `gone` is there. It looks more often than `toHaveCount`,
+ * whose first look back is after 100ms, longer than any of these takes to close.
+ */
+async function expectGone(gone: Locator): Promise<void> {
+  await expect
+    .poll(() => gone.count(), { intervals: [10], message: String(gone) })
+    .toBe(0);
+}
+
 /** Leaves nothing with the focus, and nothing open over the tile. */
 export async function leave(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -54,9 +64,9 @@ export async function leave(page: Page): Promise<void> {
       document.activeElement.blur();
     }
   });
-  await expect(
+  await expectGone(
     page.locator('[data-slot="hover-card-content"], [role="tooltip"]'),
-  ).toHaveCount(0);
+  );
 }
 
 /** The controls of `selector` that no press of Tab comes to. */
@@ -64,8 +74,34 @@ export async function notReachedByTab(
   page: Page,
   selector: string,
 ): Promise<string[]> {
-  // Where the walk starts: just before the tile.
-  await page.getByTestId("tile").evaluate((tile) => {
+  // The page keeps what each press comes to, read as its key goes up, until one
+  // leaves the tile. To ask it after each press would take longer than the press.
+  const walk = await page.getByTestId("tile").evaluateHandle((tile) => {
+    const reached = new Set<Element>();
+    // As many as the tile has stops. One that is not counted here, such as a
+    // list that scrolls, takes a press more.
+    const stops = [...tile.querySelectorAll("*")].filter(
+      (element) =>
+        (element instanceof HTMLElement || element instanceof SVGElement) &&
+        element.tabIndex >= 0 &&
+        !element.matches(":disabled") &&
+        element.checkVisibility({ visibilityProperty: true }),
+    ).length;
+    const state = {
+      reached,
+      stops,
+      hasLeft: false,
+      end: (): void => undefined,
+    };
+    const read = ({ key }: KeyboardEvent): void => {
+      if (key !== "Tab" || state.hasLeft) return;
+      const focused = document.activeElement;
+      if (focused !== null && tile.contains(focused)) reached.add(focused);
+      else state.hasLeft = true;
+    };
+    window.addEventListener("keyup", read, true);
+    state.end = () => window.removeEventListener("keyup", read, true);
+    // Where the walk starts: just before the tile.
     const before = tile.previousElementSibling;
     const start =
       before instanceof HTMLElement && before.hasAttribute("data-tab-start")
@@ -75,20 +111,19 @@ export async function notReachedByTab(
     start.tabIndex = 0;
     tile.before(start);
     start.focus();
+    return state;
   });
+  const stops = await walk.evaluate((state) => state.stops);
   // More presses than the fullest tile has stops.
   for (let press = 0; press < 80; press += 1) {
+    if (press > stops && (await walk.evaluate(({ hasLeft }) => hasLeft))) break;
     await page.keyboard.press("Tab");
-    const isInside = await page.getByTestId("tile").evaluate((tile) => {
-      const focused = document.activeElement;
-      if (focused === null || !tile.contains(focused)) return false;
-      focused.setAttribute("data-reached", "");
-      return true;
-    });
-    if (!isInside) break;
   }
-  const left = await page.getByTestId("tile").evaluate((tile, controls) => {
-    const missed = [...tile.querySelectorAll(controls)]
+  const left = await walk.evaluate(({ reached, end }, controls) => {
+    end();
+    return [
+      ...document.querySelectorAll(`[data-testid="tile"] :is(${controls})`),
+    ]
       .filter(
         (element) =>
           element.closest(
@@ -96,7 +131,7 @@ export async function notReachedByTab(
           ) === null &&
           element.checkVisibility({ visibilityProperty: true }) &&
           !element.matches(":disabled") &&
-          !element.hasAttribute("data-reached"),
+          !reached.has(element),
       )
       .map(
         (element) =>
@@ -104,10 +139,6 @@ export async function notReachedByTab(
           element.getAttribute("data-testid") ??
           element.textContent.trim(),
       );
-    for (const element of tile.querySelectorAll("[data-reached]")) {
-      element.removeAttribute("data-reached");
-    }
-    return missed;
   }, selector);
   await leave(page);
   return left.map((name) => `${name.slice(0, 40)}: not reached by Tab`);
@@ -145,7 +176,7 @@ export async function menuFaults(
   const items = await menu.getByRole("menuitem").allInnerTexts();
   const names = new Set(items.map((item) => item.trim()));
   await page.keyboard.press("Escape");
-  await expect(menu).toHaveCount(0);
+  await expectGone(menu);
   await leave(page);
   return without
     .filter((item) => !names.has(item))
@@ -203,7 +234,7 @@ export async function legendFaults(page: Page): Promise<string[]> {
       .count()) > 0;
   if (isOnCanvas) await pressOn(page, button);
   else await page.keyboard.press("Escape");
-  await expect(card).toHaveCount(0);
+  await expectGone(card);
   await leave(page);
   return isRead ? [] : ["legend: last entry cannot be read"];
 }

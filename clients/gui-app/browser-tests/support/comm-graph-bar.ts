@@ -23,8 +23,14 @@ export interface BarTexts {
   readonly icon: Drawn;
 }
 
+/**
+ * Reads the bar as it stands. Not through a locator: there is nothing to wait
+ * for, and its time limit would fail a page that is only slow.
+ */
 export async function readBarTexts(page: Page): Promise<BarTexts> {
-  return page.getByTestId("comm-graph-transport").evaluate((bar) => {
+  return page.evaluate(() => {
+    const bar = document.querySelector('[data-testid="comm-graph-transport"]');
+    if (bar === null) throw new Error("no bar");
     const time = bar.querySelector(
       '[data-testid="comm-graph-transport-cursor-time"]',
     );

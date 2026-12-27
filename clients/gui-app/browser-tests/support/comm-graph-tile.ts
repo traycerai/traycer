@@ -178,7 +178,10 @@ export async function setTextSize(page: Page, text: number): Promise<void> {
 
 /** Fails where a size changes too late for its frame, as Chrome says it. */
 async function change(page: Page, next: TileChange): Promise<void> {
-  const errors = await page.getByTestId("tile").evaluate(async (tile, to) => {
+  // Not through a locator, whose time limit would fail a page that is only slow.
+  const errors = await page.evaluate(async (to) => {
+    const tile = document.querySelector<HTMLElement>('[data-testid="tile"]');
+    if (tile === null) throw new Error("no tile");
     const said: string[] = [];
     const listen = ({ message }: ErrorEvent): void => {
       said.push(message);
