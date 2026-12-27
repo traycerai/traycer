@@ -1751,7 +1751,7 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
-  it("offers no nested export on a row with nothing under it", () => {
+  it("omits nested export on a row with nothing under it", () => {
     seedArtifactTree();
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);

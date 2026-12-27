@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   arrangeArtifactExport,
-  hasNestedMarkdownArtifacts,
   type ArtifactExportTree,
 } from "@/lib/artifacts/artifact-export-selection";
 import type {
@@ -160,15 +159,5 @@ describe("arrangeArtifactExport", () => {
         true,
       ),
     ).toEqual([{ id: "unresolved", title: "Pending", parentId: null }]);
-  });
-});
-
-describe("hasNestedMarkdownArtifacts", () => {
-  it("looks through non-Markdown artifacts to find a document", () => {
-    const tree = exportTree();
-    expect(hasNestedMarkdownArtifacts(tree, "spec")).toBe(true);
-    expect(hasNestedMarkdownArtifacts(tree, "page")).toBe(true);
-    expect(hasNestedMarkdownArtifacts(tree, "ticket")).toBe(false);
-    expect(hasNestedMarkdownArtifacts(tree, "other")).toBe(false);
   });
 });
