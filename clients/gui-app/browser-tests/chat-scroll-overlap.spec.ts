@@ -4,7 +4,8 @@ import {
   stopOverlapWatch,
 } from "./support/chat-scroll-overlap-oracle";
 import { settle } from "./support/chat-scroll-oracle";
-import { fixture, nextFrames } from "./support/fixtures";
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
+import { installFrameReader } from "./support/painted-frames";
 
 /**
  * Overlapping rows and a collapsing content height in a long windowed chat.
@@ -189,4 +190,192 @@ test("picking the same turns across evict-and-rehydrate cycles keeps every row a
     await pickAndRest(page, 0);
     await readDown(page);
   });
+});
+
+declare global {
+  interface Window {
+    __stopPaintedRowOverlap: (() => string[]) | undefined;
+  }
+}
+
+test("growing a row above the view during an upward wheel scroll parks stale spare containers", async ({
+  page,
+}) => {
+  await open(page);
+  await installFrameReader(page);
+  // Visit turn 39 first so its rows stay mounted in the spare container pool
+  // when the reader jumps up to turn 28 and reads partway down that turn.
+  await pickAndRest(page, 39);
+  await pickAndRest(page, 28);
+  await pointAtTranscript(page);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: 360 }], 1);
+  await settle(page, PICK_REST_FRAMES);
+
+  const spareTopAtRest = await page.evaluate((selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller === null) return -1;
+    let furthest = -1;
+    for (const rowNode of scroller.querySelectorAll<HTMLElement>(
+      "[data-row-key], [data-testid='chat-transcript-placeholder-row']",
+    )) {
+      let node: HTMLElement | null = rowNode;
+      while (node !== null && node !== scroller) {
+        if (node.style.position === "absolute" && node.style.top !== "") {
+          if (node.offsetHeight > 0 && node.offsetTop > furthest) {
+            furthest = node.offsetTop;
+          }
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    return furthest;
+  }, SCROLL);
+  const scrollTopAtRest = await scrollTopOf(page);
+  expect(
+    spareTopAtRest - scrollTopAtRest,
+    "a spare container from turn 39 remains mounted below the view",
+  ).toBeGreaterThan(4000);
+
+  await page.evaluate((selector) => {
+    const containerOf = (
+      scroller: HTMLElement,
+      rowNode: HTMLElement,
+    ): HTMLElement | null => {
+      let node: HTMLElement | null = rowNode;
+      while (node !== null && node !== scroller) {
+        if (node.style.position === "absolute" && node.style.top !== "") {
+          return node;
+        }
+        node = node.parentElement;
+      }
+      return null;
+    };
+    const paintedOverlaps: string[] = [];
+    const seenFrames = new Set<number>();
+    const stop = window.__inEveryFrame((frame) => {
+      if (seenFrames.has(frame)) return;
+      const scroller = document.querySelector<HTMLElement>(selector);
+      if (scroller === null || scroller.clientHeight === 0) return;
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      const seenContainers = new Set<HTMLElement>();
+      const visible: Array<{
+        readonly key: string;
+        readonly top: number;
+        readonly height: number;
+      }> = [];
+      for (const rowNode of scroller.querySelectorAll<HTMLElement>(
+        "[data-row-key], [data-testid='chat-transcript-placeholder-row']",
+      )) {
+        const container = containerOf(scroller, rowNode);
+        if (
+          container === null ||
+          seenContainers.has(container) ||
+          container.offsetHeight <= 0 ||
+          container.offsetTop <= -1e6
+        ) {
+          continue;
+        }
+        seenContainers.add(container);
+        const rect = container.getBoundingClientRect();
+        const viewportTop = rect.top - scrollerTop;
+        if (
+          viewportTop < scroller.clientHeight &&
+          viewportTop + container.offsetHeight > 0
+        ) {
+          visible.push({
+            key:
+              rowNode.getAttribute("data-row-key") ??
+              `placeholder:${String(rowNode.getAttribute("data-ordinal"))}`,
+            top: container.offsetTop,
+            height: container.offsetHeight,
+          });
+        }
+      }
+      for (let i = 0; i < visible.length; i += 1) {
+        for (let j = i + 1; j < visible.length; j += 1) {
+          const a = visible[i];
+          const b = visible[j];
+          const overlap =
+            Math.min(a.top + a.height, b.top + b.height) -
+            Math.max(a.top, b.top);
+          if (overlap > 1) {
+            seenFrames.add(frame);
+            paintedOverlaps.push(
+              `frame ${String(frame)} overlap ${overlap.toFixed(0)}px ${a.key}[top=${String(a.top)} h=${String(a.height)}] and ${b.key}[top=${String(b.top)} h=${String(b.height)}] scrollTop=${scroller.scrollTop.toFixed(0)}`,
+            );
+            return;
+          }
+        }
+      }
+    });
+    window.__stopPaintedRowOverlap = () => {
+      stop();
+      return paintedOverlaps;
+    };
+  }, SCROLL);
+
+  await expectNoBrokenFrames(page, async () => {
+    await pointAtTranscript(page);
+    await wheelsDelivered(
+      page,
+      [
+        { deltaX: 0, deltaY: -60 },
+        { deltaX: 0, deltaY: -60 },
+      ],
+      1,
+    );
+    const grew = await page.evaluate(
+      ({ selector, targetTop }) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) return false;
+        let aboveRow: HTMLElement | null = null;
+        for (const rowNode of scroller.querySelectorAll<HTMLElement>(
+          "[data-row-key], [data-testid='chat-transcript-placeholder-row']",
+        )) {
+          let container: HTMLElement | null = rowNode;
+          while (container !== null && container !== scroller) {
+            if (
+              container.style.position === "absolute" &&
+              container.style.top !== ""
+            ) {
+              break;
+            }
+            container = container.parentElement;
+          }
+          if (
+            container === null ||
+            container === scroller ||
+            container.offsetHeight <= 0 ||
+            container.offsetTop <= -1e6
+          ) {
+            continue;
+          }
+          if (
+            container.offsetTop + container.offsetHeight <=
+            scroller.scrollTop
+          ) {
+            aboveRow = rowNode;
+            break;
+          }
+        }
+        const delta = Math.round(targetTop - scroller.scrollTop - 200);
+        if (aboveRow === null || delta <= 1000) return false;
+        aboveRow.style.height = `${String(aboveRow.offsetHeight + delta)}px`;
+        return true;
+      },
+      { selector: SCROLL, targetTop: spareTopAtRest },
+    );
+    expect(grew, "a mounted row above the viewport grew").toBe(true);
+    await settle(page, REST_FRAMES);
+  });
+
+  const paintedOverlaps = await page.evaluate(() => {
+    const stop = window.__stopPaintedRowOverlap;
+    if (stop === undefined) {
+      throw new Error("painted overlap watcher was not installed");
+    }
+    return stop();
+  });
+  expect(paintedOverlaps).toEqual([]);
 });
