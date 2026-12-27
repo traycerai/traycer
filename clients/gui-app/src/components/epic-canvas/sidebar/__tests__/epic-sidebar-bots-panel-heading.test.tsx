@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
@@ -53,9 +54,15 @@ import {
   chatsAheadOf,
   type ChatRowsAhead,
 } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  mountEpicSession,
+  openLoadedEpicSessionOf,
+  replaceMountedEpicSession,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   chatRowAhead,
+  listChatRecords,
   listedChatRecord,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -270,6 +277,28 @@ function renderPanelStack(
   );
 }
 
+/** `rows`, from a computer that knows of nobody else in the task. */
+function sendAhead(rows: ChatRowsAhead): {
+  readonly say: (word: OpeningTaskChats["word"]) => void;
+} {
+  const stream = createStore<OpeningTaskChats["word"]>(() => "open");
+  const ahead = chatsAheadOf(rows, true, OWNER_ID, HOST_ID);
+  if (ahead === null) throw new Error("the rows are the person's own");
+  act(() => {
+    handle.store.getState().showChatsAhead(ahead, {
+      word: stream.getState,
+      subscribe: stream.subscribe,
+    });
+  });
+  return {
+    say: (word) => {
+      act(() => {
+        stream.setState(word, true);
+      });
+    },
+  };
+}
+
 /** Bots and Sharing as one stack, so the Bots section can fold. */
 function renderBotsSharingStack(): void {
   renderPanelStack("sharing", "bots", "bots");
@@ -372,6 +401,80 @@ describe("the task column's Bots panel", () => {
     expect(headerTitleRow(section, "Bots")).toBe("Bots1");
     expect(within(section).getByText("Dana's helper")).toBeTruthy();
   });
+
+  it.each([false, true])(
+    "keeps the three carried rows counted while the local host restarts (early rows: %s)",
+    (early) => {
+      coolAllEpics();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: OWNER_ID, userName: "viewer", email: "viewer@example.com" },
+          { userId: OWNER_ID, username: "viewer" },
+          [],
+        );
+      const rows = ["Writer", "Reviewer", "Publisher"].map((title) =>
+        listedChatRecord({
+          chatId: title,
+          title,
+          parentChatId: null,
+          ownerUserId: OWNER_ID,
+          originHostId: HOST_ID,
+          docResident: false,
+        }),
+      );
+      let current = openLoadedEpicSessionOf(EPIC_ID, HOST_ID, OWNER_ID);
+      mountEpicSession(current);
+      handle = current;
+      if (early) sendAhead(rows.map((row) => chatRowAhead(row, {})));
+      listChatRecords(current, rows);
+      expect(current.store.getState().aloneInTask).toBe(early);
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots3");
+
+      for (const host of [POOL_HOST_ID, HOST_ID]) {
+        const next = openLoadedEpicSessionOf(EPIC_ID, host, OWNER_ID);
+        act(() => {
+          replaceMountedEpicSession(current, next);
+          current = next;
+          handle = next;
+          update();
+        });
+        expect(next.store.getState().chatRecordListAuthoritative).toBe(false);
+        expect(next.store.getState().chats.allIds).toHaveLength(3);
+        expect(
+          within(section).getAllByTestId("task-panel-bot-row"),
+        ).toHaveLength(3);
+        expect(headerTitleRow(section, "Bots")).toBe("Bots3");
+        if (host === HOST_ID) {
+          // A changed list of the same length is not the one we counted.
+          act(() =>
+            next.store
+              .getState()
+              .applyChatRecords(
+                [
+                  ...rows.slice(0, 2),
+                  { ...rows[2], chatId: "Other", title: "Other" },
+                ],
+                null,
+              ),
+          );
+          expect(
+            within(section).getAllByTestId("task-panel-bot-row"),
+          ).toHaveLength(3);
+          expect(within(section).getByText("Other")).toBeTruthy();
+          expect(headerTitleRow(section, "Bots")).toBe("Bots");
+        }
+        act(() => {
+          listChatRecords(next, host === HOST_ID ? rows.slice(0, 2) : []);
+        });
+        expect(headerTitleRow(section, "Bots")).toBe(
+          host === HOST_ID ? "Bots2" : "Bots3",
+        );
+      }
+    },
+  );
 
   it("keeps the answered total through a pool reconnect and a new binding", () => {
     const client = new PoolArmClient();
@@ -718,28 +821,6 @@ describe("the bots that came ahead of the task's own list", () => {
       {},
     ),
   );
-
-  /** `rows`, from a computer that knows of nobody else in the task. */
-  function sendAhead(rows: ChatRowsAhead): {
-    readonly say: (word: OpeningTaskChats["word"]) => void;
-  } {
-    const stream = createStore<OpeningTaskChats["word"]>(() => "open");
-    const ahead = chatsAheadOf(rows, true, OWNER_ID, HOST_ID);
-    if (ahead === null) throw new Error("the rows are the person's own");
-    act(() => {
-      handle.store.getState().showChatsAhead(ahead, {
-        word: stream.getState,
-        subscribe: stream.subscribe,
-      });
-    });
-    return {
-      say: (word) => {
-        act(() => {
-          stream.setState(word, true);
-        });
-      },
-    };
-  }
 
   /** The task's own list, saying the same. */
   function answerList(): void {

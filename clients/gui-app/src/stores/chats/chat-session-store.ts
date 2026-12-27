@@ -1,3 +1,7 @@
+import {
+  rememberSentPictures,
+  forgetSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
 import { computerReturnPossible } from "./chat-owner-return";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
@@ -5477,6 +5481,8 @@ function buildChatSessionStore(
     frame: ChatActionAckFrame,
   ): void => {
     const { status } = frame;
+    if (status === "rejected")
+      forgetSentPictures(options, { clientActionId: frame.clientActionId });
     if (frame.action === "send" && frame.status === "accepted")
       removeConfirmedDraftPrompts(
         options,
@@ -6099,6 +6105,7 @@ function buildChatSessionStore(
       input.pending.restore?.draftDeliveries !== undefined
     )
       settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    forgetSentPictures(options, { clientActionId });
     retireSweptEvidence(clientActionId);
     input.set((state) => ({
       pendingActions: withoutPendingAction(
@@ -6241,6 +6248,17 @@ function buildChatSessionStore(
     };
     const dispatched = () => {
       if (input.frame.kind === "send") {
+        // The writer can defer a waiting send, or reject it synchronously.
+        // Keep only the frame actually dispatched, including re-inlined retries.
+        if (
+          stillPending(input.get, pending.clientActionId, pending.submittedAt)
+        )
+          rememberSentPictures(
+            options,
+            input.frame,
+            input.frame.content,
+            pending.withdrawal?.signal,
+          );
         sendTimings.mark(input.frame.messageId, "dispatched");
         armUnconfirmedSendDeadline(
           { get: input.get, set: input.set },
@@ -8273,6 +8291,13 @@ function buildChatSessionStore(
           withdrawal?.signal,
         ),
       );
+      if (stillPending(get, clientActionId, submittedAt))
+        rememberSentPictures(
+          options,
+          { clientActionId, messageId: original.messageId },
+          wireContent,
+          withdrawal?.signal,
+        );
       armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
       return true;
     };
@@ -15199,6 +15224,9 @@ function buildChatSessionStore(
         return;
       }
       if (phase !== "withdrawn") return;
+      // An accepted create can be withdrawn before this window sees a row.
+      // Delivery names the message, including any retry under a new action.
+      forgetSentPictures(options, { messageId: delivery.messageId });
       const slot = get().failedSendRestoration;
       if (slot?.messageId === delivery.messageId) {
         releaseStagingRevisionFor(slot.clientActionId);
@@ -21635,6 +21663,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
           rawSet({
