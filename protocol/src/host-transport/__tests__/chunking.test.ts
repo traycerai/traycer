@@ -120,6 +120,34 @@ describe("OutboundChunkSource BULK QoS override at the exact body-size threshold
     );
   }
 
+  it("counts a command only when pulling its first frame, once across all chunks", () => {
+    let current = true;
+    const onDispatch = vi.fn();
+    const source = new OutboundChunkSource(
+      {
+        type: MuxFrameType.STREAM_FRAME,
+        streamId: 1,
+        qos: QosClass.INTERACTIVE,
+        json: null,
+        binary: new Uint8Array(BULK_CHUNK_SIZE_BYTES + 1),
+        dispatchIsCurrent: () => current,
+        onDispatch,
+      },
+      () => 1,
+      false,
+    );
+    expect(source.mayBegin()).toBe(true);
+    current = false;
+    expect(source.mayBegin()).toBe(false);
+    expect(onDispatch).not.toHaveBeenCalled();
+    current = true;
+    source.nextFrame();
+    expect(onDispatch).toHaveBeenCalledOnce();
+    current = false;
+    expect(source.mayBegin()).toBe(true);
+    source.nextFrame();
+    expect(onDispatch).toHaveBeenCalledOnce();
+  });
   it("keeps the requested class when the body is exactly at the threshold", () => {
     const binaryLen = BULK_QOS_BODY_THRESHOLD_BYTES - BODY_HEADER_LEN;
     const source = sourceWithBinaryBytes(binaryLen);

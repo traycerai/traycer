@@ -210,7 +210,8 @@ const signal = lazySchema(() =>
     }),
     z.strictObject({ type: z.literal("fenceRead"), ...readFence }),
     z.strictObject({
-      type: z.enum(["barrierConfirmed", "handoffComplete"]),
+      type: z.literal("barrierConfirmed"),
+      issued: count,
       ...barrierFields,
     }),
     z.strictObject({ type: z.literal("cancelled"), transfer: id }),
@@ -253,7 +254,7 @@ const control = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("repeatBegin") }),
     z.strictObject({
-      type: z.enum(["submissionBarrier", "handoffAccepted"]),
+      type: z.enum(["submissionBarrier", "poolClosed"]),
       generation: id,
       ...barrierFields,
     }),

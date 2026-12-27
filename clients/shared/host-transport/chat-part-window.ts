@@ -49,9 +49,19 @@ export class ChatPartWindow {
       : (this.outcomes.get(transfer) ?? "forgotten");
   }
 
+  private readonly readOwners = new Map<
+    number,
+    { generation: number; requestId: string }
+  >();
   fenceRead(generation: number, transfer: number, requestId: string) {
     const prior = this.terminal(transfer);
-    if (prior === "finished") return "installed";
+    const owner = this.readOwners.get(transfer);
+    if (
+      owner &&
+      (owner.generation !== generation || owner.requestId !== requestId)
+    )
+      return null;
+    if (prior === "finished") return owner ? "installed" : null;
     if (prior === "forgotten") return "unknown";
     const active = this.pending.get(transfer);
     if (
@@ -59,6 +69,8 @@ export class ChatPartWindow {
       (active.generation !== generation || active.requestId !== requestId)
     )
       return null;
+    if (!prior && !active)
+      this.readOwners.set(transfer, { generation, requestId });
     if (!this.complete(transfer, "cancelAck")) return null;
     return "absent";
   }
@@ -74,13 +86,20 @@ export class ChatPartWindow {
     }
     if (transfer !== this.bootstrap) {
       this.outcomes.set(transfer, outcome);
-      const identity = this.pending.get(transfer)?.begin;
+      const current = this.pending.get(transfer);
+      if (current?.requestId)
+        this.readOwners.set(transfer, {
+          generation: current.generation,
+          requestId: current.requestId,
+        });
+      const identity = current?.begin;
       if (identity) this.completedBegins.set(transfer, identity);
       if (this.outcomes.size > 64) {
         const oldest = this.outcomes.keys().next();
         if (!oldest.done) {
           this.outcomes.delete(oldest.value);
           this.completedBegins.delete(oldest.value);
+          this.readOwners.delete(oldest.value);
         }
       }
     }

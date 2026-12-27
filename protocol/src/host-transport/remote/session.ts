@@ -1,4 +1,4 @@
-import { hostDispatchIsCurrent } from "../dispatch-lifetime";
+import { beginHostDispatch, hostDispatchIsCurrent } from "../dispatch-lifetime";
 import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -3380,6 +3380,7 @@ export class RemoteSession<
       this.enqueueMessage(connection, {
         type: MuxFrameType.STREAM_FRAME,
         dispatchIsCurrent: () => hostDispatchIsCurrent(envelope),
+        onDispatch: () => beginHostDispatch(envelope),
         streamId,
         qos: stream.qos,
         json: { ...envelope },

@@ -1,4 +1,4 @@
-import { ChatLiveHandoff } from "./chat-live-handoff";
+import { ChatLiveHandoff, ChatSubmissions } from "./chat-live-handoff";
 import { ChatPartDecoder, type ChatPartReader } from "./chat-part-decoder";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
@@ -30,6 +30,7 @@ import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-tran
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   guardHostDispatch,
+  onHostDispatch,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
@@ -66,6 +67,11 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 export interface ChatStreamCallbacks {
   readonly parts?: ChatPartReader;
   readonly handoff?: ChatLiveHandoff;
+  readonly processReplacement?: (
+    frame: OpenChatSubscribeWindowedServerFrame,
+    apply: () => void,
+    processed: () => void,
+  ) => boolean;
   readonly replaceParts?: (handoff: ChatLiveHandoff) => void;
   /** Called for each wire subscribe, including retries without a status change. */
   readonly onSubscribeAttempt?: () => void;
@@ -561,6 +567,13 @@ export class ChatStreamClient {
   private readonly session: IStreamSession;
   private outgoing: ChatLiveHandoff | null = null;
   private commands = 0;
+  private opened = false;
+  private readonly submissions: ChatSubmissions;
+  get openingReplacement() {
+    return (
+      !this.closed && !this.opened && this.callbacks.handoff?.active === true
+    );
+  }
   private readonly claims = new Set<string>();
   private readonly parts = new ChatPartDecoder(
     (frame) => this.session.sendClientFrame(frame, null),
@@ -582,7 +595,12 @@ export class ChatStreamClient {
         through,
         watermark: this.commands,
       };
-      this.outgoing = new ChatLiveHandoff(key, this.session, this.claims);
+      this.outgoing = new ChatLiveHandoff(
+        key,
+        this.session,
+        this.claims,
+        this.submissions,
+      );
       replace(this.outgoing);
       return true;
     },
@@ -612,6 +630,8 @@ export class ChatStreamClient {
       }
     }
     this.callbacks = options.callbacks;
+    this.submissions =
+      this.callbacks.handoff?.submissions ?? new ChatSubmissions();
     this.epicId = options.epicId;
     this.chatId = options.chatId;
     this.closed = false;
@@ -671,7 +691,32 @@ export class ChatStreamClient {
         this.outgoing?.duplicate(envelope);
         return;
       }
-      if (this.callbacks.handoff?.consume(envelope)) return;
+      if (this.callbacks.handoff?.active) {
+        if (binaryPayload !== null) return;
+        if (
+          this.callbacks.handoff.consume(
+            envelope,
+            this.epicId,
+            this.chatId,
+            (frame, processed) => {
+              checked();
+              const apply = () => this.dispatchWindowedFrame(frame);
+              if (this.callbacks.processReplacement)
+                return this.callbacks.processReplacement(
+                  frame,
+                  apply,
+                  processed,
+                );
+              else {
+                apply();
+                processed();
+                return true;
+              }
+            },
+          )
+        )
+          return;
+      }
       const route = this.parts.route(
         envelope,
         binaryPayload,
@@ -694,13 +739,18 @@ export class ChatStreamClient {
         this.callbacks.handoff?.close();
         this.claims.clear();
         this.commands = 0;
+        this.submissions.clear();
       }
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
+      const opening = this.openingReplacement;
+      this.opened = status === "open";
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
+      if (opening && this.opened && !this.closed)
+        this.submissions.drain((id) => this.dispatchWaiting(id));
       // An unproved recovery must not replay on another generation. The
       // canvas will select and fence the next attempt when its carrier opens.
       if (awaitingRecoveryOpen && status === "reconnecting") {
@@ -720,7 +770,63 @@ export class ChatStreamClient {
    * field is not merely ignorable. See `projectChatClientFrameForVersion` for
    * exactly what a pre-`1.7` peer receives.
    */
+  private dispatchWaiting(id: string) {
+    const waiting = this.submissions.get(id);
+    if (!waiting) return;
+    const { frame, current, withdraw } = waiting;
+    const drop = () => {
+      if (this.submissions.take(id)) queueMicrotask(withdraw);
+    };
+    const check = () => {
+      if (this.closed || this.outgoing || this.submissions.get(id) !== waiting)
+        return false;
+      if (current() && hostDispatchIsCurrent(frame)) return true;
+      drop();
+      return false;
+    };
+    if (!check()) return;
+    let projected: ProjectedChatSubscribeClientFrame;
+    try {
+      projected = projectChatClientFrameForVersion(
+        frame,
+        this.session.getNegotiatedSchemaVersion(),
+      );
+    } catch {
+      drop();
+      return;
+    }
+    const envelope = guardHostDispatch({ ...projected }, check);
+    onHostDispatch(envelope, () => {
+      if (this.submissions.take(id)) this.commands++;
+    });
+    this.session.sendClientFrame(envelope, null);
+  }
+
+  sendGuarded(
+    frame: ChatSubscribeClientFrame,
+    current: () => boolean,
+    withdraw: () => void,
+  ) {
+    const tracking = this.callbacks.handoff?.active || this.parts.offered;
+    if (!tracking || !("clientActionId" in frame)) {
+      this.sendOrdinary(frame);
+      return;
+    }
+    const id = frame.clientActionId;
+    if (
+      this.submissions.add(id, frame, withdraw, current) &&
+      !this.openingReplacement
+    )
+      this.dispatchWaiting(id);
+  }
   sendAction(frame: ChatSubscribeClientFrame): void {
+    this.sendGuarded(
+      frame,
+      () => true,
+      () => {},
+    );
+  }
+  private sendOrdinary(frame: ChatSubscribeClientFrame) {
     if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
@@ -731,7 +837,6 @@ export class ChatStreamClient {
     } catch {
       return;
     }
-    if ("clientActionId" in projected) this.commands++;
     this.session.sendClientFrame(
       projected === frame
         ? projected

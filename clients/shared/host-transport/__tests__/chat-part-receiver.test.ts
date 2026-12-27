@@ -985,6 +985,9 @@ it("fences a lost read begin and distinguishes an installed predecessor on cance
     transfer: 3,
     installed: "installed",
   });
+  const before = c.controls().length;
+  c.signal({ ...fence, transfer: 3, lane: "background", order: 8 });
+  expect(c.controls()).toHaveLength(before);
   c.signal({ type: "cancelled", transfer: 3 });
   expect(c.controls().at(-1)).toMatchObject({ type: "finished", transfer: 3 });
   expect(c.committed).toEqual(["snapshot", "range"]);

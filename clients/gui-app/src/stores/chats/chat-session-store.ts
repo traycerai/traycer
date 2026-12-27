@@ -629,6 +629,8 @@ export type ChatStreamClientHandle = Pick<
   Partial<
     Pick<
       ChatStreamClient,
+      | "sendGuarded"
+      | "openingReplacement"
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
       | "spokenSendProtocolSupported"
@@ -5816,13 +5818,20 @@ function buildChatSessionStore(
     if (disposed) return false;
     if (streamClient === null) return false;
     const state = get();
-    return state.connectionStatus === "open" && state.access?.canAct === true;
+    return (
+      (state.connectionStatus === "open" ||
+        streamClient.openingReplacement === true) &&
+      state.access?.canAct === true
+    );
   };
 
   // A question opened to members is answerable by a viewer who cannot
   // otherwise act; the host checks the request's responders.
   const canSendResponderAction = (get: () => ChatSessionState): boolean =>
-    !disposed && streamClient !== null && get().connectionStatus === "open";
+    !disposed &&
+    streamClient !== null &&
+    (get().connectionStatus === "open" ||
+      streamClient.openingReplacement === true);
 
   const canSendInput = (input: SendActionInput): boolean =>
     input.responderAction === true
@@ -5963,7 +5972,24 @@ function buildChatSessionStore(
             });
             return false;
           });
-    client.sendAction(frame);
+    if (!client.sendGuarded) client.sendAction(frame);
+    else
+      client.sendGuarded(
+        frame,
+        () => {
+          const state = input.get();
+          return (
+            submissionEpoch === connectionEpoch &&
+            canSendInput(input) &&
+            (input.requiresConnectionGrant !== true ||
+              connectionChatAccessVerdict(state).kind === "allowed") &&
+            (input.frame.kind !== "stop" ||
+              input.frame.turnId === null ||
+              input.frame.turnId === state.activeTurn?.turnId)
+          );
+        },
+        () => settleWithdrawnAction(input, pending.clientActionId),
+      );
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
       armUnconfirmedSendDeadline(input, input.frame.clientActionId);
@@ -12195,6 +12221,9 @@ function buildChatSessionStore(
       const required = requiredHydrationOrdinalsOf(state);
       if (!partLease) return required;
       const free = (fromOrdinal: number) =>
+        partCapacity(
+          warmingOnly({ fromOrdinal, toOrdinal: fromOrdinal + 1 }),
+        ) &&
         !ownedRange(
           { fromOrdinal, toOrdinal: fromOrdinal + 1 },
           state.transcriptWindow,
@@ -19221,7 +19250,24 @@ function buildChatSessionStore(
             })
           : null;
       return {
-        ...(handoff ? { handoff } : {}),
+        ...(handoff
+          ? {
+              handoff,
+              processReplacement: (frame, apply, processed) => {
+                if (!streamGuard.isCurrent(streamGeneration)) return false;
+                const before = acceptedParts;
+                apply();
+                if (
+                  !streamGuard.isCurrent(streamGeneration) ||
+                  (frame.kind === "snapshot" && acceptedParts === before)
+                )
+                  return false;
+                confirmParts = processed;
+                confirmSeatedParts();
+                return true;
+              },
+            }
+          : {}),
         ...(parts
           ? {
               parts,
@@ -19287,14 +19333,7 @@ function buildChatSessionStore(
         // Guarded like every frame above rather than passed through: whatever
         // binds these must not apply a hydration response from a stream
         // generation this store has already replaced.
-        onWindowedSnapshot: guarded((frame) => {
-          const before = acceptedParts;
-          callbacks.onWindowedSnapshot(frame);
-          if (handoff && acceptedParts !== before) {
-            confirmParts = () => handoff.accepted();
-            confirmSeatedParts();
-          }
-        }),
+        onWindowedSnapshot: guarded(callbacks.onWindowedSnapshot),
         onSkeletonChunk: guarded(callbacks.onSkeletonChunk),
         onIndexChanged: guarded(callbacks.onIndexChanged),
         onRange: guarded(callbacks.onRange),

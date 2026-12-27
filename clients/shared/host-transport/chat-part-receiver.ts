@@ -414,7 +414,10 @@ class ChatPartReceiver implements ChatPartReservation {
             new TextDecoder("utf-8", { fatal: true }).decode(item.bytes),
           ),
         );
-        if (item.settlement && frame.kind !== "actionAck")
+        if (
+          item.settlement &&
+          (frame.kind !== "actionAck" || frame.action !== "stop")
+        )
           throw new Error("Invalid settlement");
         return frame;
       },

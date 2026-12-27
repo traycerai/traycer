@@ -136,6 +136,7 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 /** One logical outbound message, before body encoding. */
 export interface OutboundMessage {
+  readonly onDispatch?: () => void;
   readonly dispatchIsCurrent?: () => boolean;
   readonly type: MuxFrameTypeValue;
   readonly streamId: number;
@@ -459,6 +460,7 @@ export class OutboundChunkSource {
    */
   onDrained: (() => void) | null = null;
 
+  private readonly onDispatch: (() => void) | undefined;
   private readonly dispatchIsCurrent: (() => boolean) | undefined;
 
   mayBegin(): boolean {
@@ -485,6 +487,7 @@ export class OutboundChunkSource {
   ) {
     this.type = message.type;
     this.dispatchIsCurrent = message.dispatchIsCurrent;
+    this.onDispatch = message.onDispatch;
     this.streamId = message.streamId;
     this.nextSeq = nextSeq;
     this.compress = compress;
@@ -548,6 +551,7 @@ export class OutboundChunkSource {
       json: null,
       binary: compressed ?? slice,
     };
+    if (first) this.onDispatch?.();
     if (last && this.onDrained !== null) {
       const onDrained = this.onDrained;
       this.onDrained = null;

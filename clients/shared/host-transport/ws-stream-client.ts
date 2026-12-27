@@ -1,4 +1,7 @@
-import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  beginHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { HostTransportEndpoint } from "./host-messenger";
 import {
   LocalOpenAuth,
@@ -2361,7 +2364,7 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     }
     if (!this.writeEnvelope(socket, envelope, binaryPayload)) {
       this.onSendFailure(socket);
-    }
+    } else beginHostDispatch(envelope);
   }
 
   onServerFrame(handler: ServerFrameHandler): void {

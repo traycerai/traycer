@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import * as draftPort from "@/lib/persist/landing-sends-port";
 import { chatOf, snapshotOf } from "./focused-exchange-chat-fixtures";
 import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -1997,26 +1998,27 @@ it("recovers a 20 MiB row after the first capacity signal is lost, without resen
         cut: 3,
         through: 2,
         watermark: 1,
+        issued: 5,
       },
     },
     null,
   );
-  ordinary.emit(hostSnapshot(h, 2), null);
-  ordinary.emit(
-    {
-      ...runningQueue,
-      kind: "actionAck",
-      clientActionId: stop,
-      action: "stop",
-      status: "accepted",
-      code: null,
-      reason: null,
-    },
-    null,
-  );
-  ordinary.emit(
+  const key = { bootstrap: 1, cut: 3, through: 2, watermark: 1 };
+  replacement(ordinary, key, 3, replacementSnapshot(h));
+  replacement(ordinary, key, 4, {
+    ...runningQueue,
+    kind: "actionAck",
+    clientActionId: stop,
+    action: "stop",
+    status: "accepted",
+    code: null,
+    reason: null,
+  });
+  replacement(
+    ordinary,
+    key,
+    5,
     hostSkeleton(h, 2, { fromOrdinal: 0, toOrdinal: h.rows.length }),
-    null,
   );
   const reads = ordinary
     .framesOfKind("loadRange")
@@ -2249,6 +2251,13 @@ it.each([false, true])(
     release();
   },
 );
+it("serves a foreground hold past an ineligible ordinary warm hold", () => {
+  const { port, store } = openForPassiveProof();
+  store.getState().warmTranscriptOrdinals([1]);
+  store.getState().warmTranscriptOrdinals([3]);
+  store.getState().holdTranscriptOrdinal(7);
+  expect(port.requests().map((r) => r.fromOrdinal)).toEqual([1, 7]);
+});
 it("serves a parked restore past an ineligible passive reader", () => {
   const { port, store, ask } = openForPassiveProof();
   ask(1);
@@ -2272,6 +2281,41 @@ it("charges the same row when an index revision exchanges ordinals", () => {
   expect(charge(7)).toBe(true);
 });
 
+it.each([true, false])(
+  "fences a queued Stop before the first byte and rechecks authority %s",
+  async (allowed) => {
+    const { store, session, fake } = openForPassiveProof();
+    const sent = vi
+      .spyOn(session, "sendClientFrame")
+      .mockImplementationOnce(() => {});
+    const stop = store.getState().stopTurn();
+    if (!stop) throw Error("missing Stop");
+    const queued = sent.mock.calls.at(0)?.[0];
+    if (!queued) throw Error("missing submission");
+    expect(queued.kind).toBe("stop");
+    expect(hostDispatchIsCurrent(queued)).toBe(true);
+    expect(hostDispatchIsCurrent(queued)).toBe(true);
+    controlSignal(session, {
+      type: "capacityExceeded",
+      bootstrap: 1,
+      cut: 2,
+      through: 1,
+    });
+    expect(hostDispatchIsCurrent(queued)).toBe(false);
+    expect(controlsOf(session).at(-1)).toMatchObject({
+      type: "submissionBarrier",
+      watermark: 0,
+    });
+    const next = fake.sessions[1];
+    next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+    if (!allowed) store.setState({ access: null });
+    next.emitStatus("open");
+    await Promise.resolve();
+    expect(next.framesOfKind("stop")).toHaveLength(allowed ? 1 : 0);
+    expect(Object.hasOwn(store.getState().pendingActions, stop)).toBe(allowed);
+    sent.mockRestore();
+  },
+);
 function submitSteer(store: HeldRecordsPort["handle"]["store"]) {
   const id = store.getState().queueSteerNow("queue-1", null, false, {
     initiatorId: "tile",
@@ -2292,6 +2336,43 @@ const refusalOf = (clientActionId: string) => ({
   code: "QUEUE_STEER_RESTART_UNCONFIRMED",
   steerRestartReasons: ["images"],
 });
+function replacementSnapshot(h: Parameters<typeof hostSnapshot>[0]) {
+  const frame = hostSnapshot(h, 2);
+  return {
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+    },
+  };
+}
+function replacement(
+  session: FakeStreamSession,
+  key: { bootstrap: number; cut: number; through: number; watermark: number },
+  sequence: number,
+  frame: object,
+) {
+  const { bootstrap, cut, through, watermark } = key;
+  session.emit(
+    {
+      kind: "replacementEffect",
+      hasBinaryPayload: false,
+      handoff: {
+        attempt: 1,
+        generation: 3,
+        bootstrap,
+        cut,
+        through,
+        watermark,
+      },
+      sequence,
+      frame,
+    },
+    null,
+  );
+}
 function controlSignal(session: FakeStreamSession, packet: object) {
   session.emit(
     {
@@ -2304,6 +2385,51 @@ function controlSignal(session: FakeStreamSession, packet: object) {
     null,
   );
 }
+it("repairs a replacement delta exactly once and continues after its snapshot", () => {
+  const { session, store, fake, h } = openForPassiveProof();
+  const key = { bootstrap: 1, cut: 2, through: 1, watermark: 0 };
+  controlSignal(session, {
+    type: "capacityExceeded",
+    bootstrap: 1,
+    cut: 2,
+    through: 1,
+  });
+  const next = fake.sessions[1];
+  next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+  next.emitStatus("open");
+  const probe = { type: "barrierConfirmed", ...key, issued: 3 };
+  controlSignal(next, probe);
+  const delta = {
+    kind: "blockDelta",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    hasBinaryPayload: false,
+    event: { type: "text.delta", timestamp: 100, blockId: "live", delta: "?" },
+  };
+  const snapshot = replacementSnapshot(h);
+  replacement(next, key, 3, delta);
+  expect(controlsOf(next).at(-1)).toMatchObject({
+    type: "repeatState",
+    next: 2,
+  });
+  replacement(next, key, 2, snapshot);
+  replacement(next, key, 3, delta);
+  controlSignal(next, probe);
+  replacement(next, key, 2, snapshot);
+  replacement(next, key, 3, delta);
+  next.emit(delta, null);
+  replacement(next, { ...key, cut: 3 }, 4, delta);
+  expect(controlsOf(next).at(-1)).toMatchObject({
+    type: "applied",
+    through: 3,
+  });
+  const message = store
+    .getState()
+    .transcriptWindow.records.messages.get("new-turn")?.record;
+  expect(message?.role === "assistant" ? message.blocks : []).toContainEqual(
+    expect.objectContaining({ text: "streaming?" }),
+  );
+});
 it.each(["late", "before snapshot", "lost acceptance"] as const)(
   "preserves steer across a live terminal with decision %s",
   (mode) => {
@@ -2321,8 +2447,9 @@ it.each(["late", "before snapshot", "lost acceptance"] as const)(
       controlSignal(session, terminal);
       const ordinary = fake.sessions[1];
       ordinary.negotiatedSchemaVersion = { major: 1, minor: 76 };
-      ordinary.emitStatus("open");
       const stop = store.getState().stopTurn();
+      expect(ordinary.framesOfKind("stop")).toHaveLength(0);
+      ordinary.emitStatus("open");
       if (!stop) throw Error("missing Stop");
       expect(ordinary.framesOfKind("stop")).toHaveLength(1);
       // The old client still owns the barrier even if its first copy and
@@ -2335,25 +2462,40 @@ it.each(["late", "before snapshot", "lost acceptance"] as const)(
       expect(barriers.length).toBeGreaterThanOrEqual(3);
       expect(new Set(barriers.map((c) => JSON.stringify(c))).size).toBe(1);
       expect(barriers[0]).toMatchObject({ watermark: 1, cut: 2 });
-      const confirm = { ...terminal, type: "barrierConfirmed", watermark: 1 };
-      controlSignal(ordinary, confirm);
+      const confirm = {
+        ...terminal,
+        type: "barrierConfirmed",
+        watermark: 1,
+        issued: 3,
+      };
       const refusal = refusalOf(steer);
-      if (mode !== "late") ordinary.emit(refusal, null);
-      expect(store.getState().steerRestartRefusals.length).toBe(
-        mode === "late" ? 0 : 1,
-      );
-      ordinary.emit(hostSnapshot(h, 2), null);
-      if (mode === "late")
-        expect(Object.hasOwn(store.getState().pendingActions, steer)).toBe(
-          true,
-        );
-      ordinary.emit(refusal, null);
-      ordinary.emit(refusal, null);
-      if (mode === "lost acceptance") vi.advanceTimersByTime(30001);
-      expect(
-        controlsOf(ordinary).filter((c) => c.type === "handoffAccepted").length,
-      ).toBe(mode === "lost acceptance" ? 2 : 1);
-      controlSignal(ordinary, { ...confirm, type: "handoffComplete" });
+      const snapshot = replacementSnapshot(h);
+      replacement(ordinary, confirm, 2, refusal);
+      expect(store.getState().steerRestartRefusals).toHaveLength(0);
+      controlSignal(ordinary, confirm);
+      const early = mode !== "late";
+      if (early) replacement(ordinary, confirm, 3, snapshot);
+      expect(controlsOf(ordinary).at(-1)).toMatchObject({
+        type: "repeatState",
+        next: 2,
+      });
+      replacement(ordinary, confirm, 2, early ? refusal : snapshot);
+      expect(store.getState().steerRestartRefusals).toHaveLength(early ? 1 : 0);
+      vi.advanceTimersByTime(30001);
+      expect(controlsOf(ordinary)).toContainEqual({
+        type: "repeatState",
+        generation: 3,
+        bootstrap: 1,
+        next: 3,
+      });
+      replacement(ordinary, confirm, 3, early ? snapshot : refusal);
+      if (mode === "lost acceptance") controlSignal(ordinary, confirm);
+      replacement(ordinary, confirm, 2, early ? refusal : snapshot);
+      replacement(ordinary, confirm, 3, early ? snapshot : refusal);
+      expect(controlsOf(ordinary).at(-1)).toMatchObject({
+        type: "applied",
+        through: 3,
+      });
       expect(store.getState().steerRestartRefusals).toEqual([
         expect.objectContaining({
           clientActionId: steer,
@@ -2431,7 +2573,6 @@ it("repairs a last missing refusal on the old owner before minting a barrier", (
         type: "effect",
         through: 2,
         length: data.length,
-        settlement: true,
       },
     },
     data,

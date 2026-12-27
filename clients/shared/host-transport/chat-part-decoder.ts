@@ -262,6 +262,9 @@ export class ChatPartDecoder {
     }
   }
 
+  get offered() {
+    return this.active !== null;
+  }
   get bound() {
     return !!this.active?.bootstrap;
   }

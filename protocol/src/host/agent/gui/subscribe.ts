@@ -12012,6 +12012,33 @@ export const chatSubscribeV175 = defineStreamRpcContract({
  * Leave the live action and snapshot unions alone: consumers only see
  * committed values after the transfer reader assembles them.
  */
+// Keep the nested 1.75 projection named in declarations. Inlining the
+// entire schema a second time exceeds the declaration emitter's limit.
+export type ChatReplacementState = z.infer<
+  typeof openChatSubscribeWindowedServerFrameSchemaV175
+>;
+const replacementState: z.ZodType<ChatReplacementState> =
+  openChatSubscribeWindowedServerFrameSchemaV175;
+export const chatReplacementEffectSchema = lazySchema(() =>
+  z.strictObject({
+    kind: z.literal("replacementEffect"),
+    hasBinaryPayload: z.literal(false),
+    handoff: chatHandoffSchema,
+    sequence: z.number().int().positive(),
+    frame: replacementState,
+  }),
+);
+type ChatServerFrameV176 =
+  | ChatReplacementState
+  | z.infer<typeof chatPartServerFrameSchema>
+  | z.infer<typeof chatReplacementEffectSchema>;
+const serverFrameV176: z.ZodType<ChatServerFrameV176> = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...openChatSubscribeWindowedServerFrameSchemaV175.options,
+    chatPartServerFrameSchema,
+    chatReplacementEffectSchema,
+  ]),
+);
 export const chatSubscribeV176 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_PARTS_MINOR } as const,
@@ -12021,12 +12048,7 @@ export const chatSubscribeV176 = defineStreamRpcContract({
       handoff: chatHandoffSchema.optional(),
     }),
   ),
-  serverFrameSchema: lazySchema(() =>
-    z.discriminatedUnion("kind", [
-      ...openChatSubscribeWindowedServerFrameSchemaV175.options,
-      chatPartServerFrameSchema,
-    ]),
-  ),
+  serverFrameSchema: serverFrameV176,
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptionsV171,

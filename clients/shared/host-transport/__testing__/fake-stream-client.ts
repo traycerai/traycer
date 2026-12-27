@@ -1,3 +1,7 @@
+import {
+  beginHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { StreamMethodSupport } from "@traycer/protocol/host-transport/stream-session";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -50,6 +54,8 @@ export class FakeStreamSession implements IStreamSession {
     _binaryPayload: Uint8Array | null,
   ): void {
     if (this.closed || (this.status !== "open" && !this.held)) return;
+    if (!hostDispatchIsCurrent(frame)) return;
+    beginHostDispatch(frame);
     this.sentFrames.push(frame);
   }
 
