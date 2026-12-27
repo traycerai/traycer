@@ -218,7 +218,8 @@ export function TaskMessageReader(props: SourceProps) {
         : expected.id === viewer && personal;
     const localOwner = () => {
       const record = cache.getQueryData<HostOwnership>(key);
-      return record?.hostId === hostId ? record.owner : null;
+      const read = record?.hostId === hostId ? record.owner : null;
+      return read ?? readHostDirectoryEntry(hostId)?.owner ?? null;
     };
     const ownerMatches = (
       live: HostOwnerRead | null,

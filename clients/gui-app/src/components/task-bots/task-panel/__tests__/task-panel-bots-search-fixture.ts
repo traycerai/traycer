@@ -150,7 +150,14 @@ let remote: Omit<typeof defaultRemote, "owner"> & {
     | typeof defaultRemote.owner
     | { kind: "team"; id: string; name: string };
 } = defaultRemote;
+let localHost = mockLocalHostEntry;
 let directoryChanged: () => void;
+export function changeLocalOwner(
+  owner: NonNullable<typeof mockLocalHostEntry.owner>,
+) {
+  localHost = { ...mockLocalHostEntry, owner };
+  directoryChanged();
+}
 export function changeRemoteOwner(owner: typeof remote.owner) {
   remote = { ...defaultRemote, owner };
   directoryChanged();
@@ -288,11 +295,12 @@ beforeEach(() => {
     authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID),
     { hostId: HOST_ID, owner: { kind: "user", id: OWNER_ID } },
   );
+  localHost = mockLocalHostEntry;
   remote = defaultRemote;
   installHostConnectionRegistrySource({
     directory: {
       findById: (id) => {
-        if (id === HOST_ID) return mockLocalHostEntry;
+        if (id === HOST_ID) return localHost;
         return id === OTHER_HOST_ID ? remote : null;
       },
       onDirectoryChanged: (listener) => {
@@ -322,7 +330,7 @@ beforeEach(() => {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    findHostById: (hostId) => (hostId === HOST_ID ? localHost : null),
     messenger,
   });
   const context = createRequestContextFixture({

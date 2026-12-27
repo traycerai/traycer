@@ -7,6 +7,7 @@ import {
   THREAD_ID,
   secondSearch,
   remoteHandshake,
+  changeLocalOwner,
   changeRemoteOwner,
   remoteClient,
   answer,
@@ -141,6 +142,28 @@ it("keeps the open computer's answer when its owner is confirmed, and drops it w
   expect(expand.isConnected).toBe(false);
   await screen.findByText("Message search isn't available right now.");
   expect(requests).toHaveLength(1);
+});
+
+it("drops the local result when the directory owner changes to a team with no cached ownership read", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  changeLocalOwner({ kind: "user", id: OWNER_ID });
+  panel.searchHandler = () => answer([{ ...local, matchCount: 2 }]);
+  await search();
+  const expand = await screen.findByRole("button", {
+    expanded: false,
+    name: /2/,
+  });
+  expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+  expect(requests).toHaveLength(1);
+
+  act(() =>
+    changeLocalOwner({ kind: "team", id: "other-team", name: "Other team" }),
+  );
+  expect(expand.isConnected).toBe(false);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(requests).toHaveLength(1);
+  expect(screen.queryByText(local.best.snippet.text)).toBeNull();
 });
 
 it("sends nothing through the previous viewer's session when another person signs in", async () => {
