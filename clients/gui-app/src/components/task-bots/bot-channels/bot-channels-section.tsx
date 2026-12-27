@@ -1,3 +1,4 @@
+import { ChannelDestination } from "./channel-destination";
 import {
   Fragment,
   useEffect,
@@ -101,6 +102,7 @@ import type { SlackRow } from "./use-slack-row";
 import { teamsRowShown, useTeamsAppReach, useTeamsRow } from "./use-teams-row";
 import {
   settleBotTeamsList,
+  takeChannelOpening,
   useBotSettingsDialogStore,
 } from "../bot-settings-dialog-store";
 import { SandboxRemovedLine } from "../sandbox-removed-line";
@@ -655,7 +657,30 @@ function drawsOtherChats(
   );
 }
 
+/** Wait for Channels' own rights. A refused opening must not run on a later refresh. */
+function useChannelOpening({ form, mentions }: ChannelSectionProps) {
+  const destination = useBotSettingsDialogStore(({ target }) =>
+    target?.taskId === form.bot.taskId &&
+    target.botChatId === form.bot.botChatId
+      ? target.removeFrom
+      : undefined,
+  );
+  const { channels } = form;
+  const waiting =
+    channels.isPending ||
+    channels.isFetching ||
+    mentions.canEditUnread ||
+    mentions.pending;
+  const refused =
+    channels.isError || !form.canEdit || !mentions.canEdit || mentions.failed;
+  useEffect(() => {
+    if (destination && !waiting && refused) takeChannelOpening(destination);
+  }, [destination, waiting, refused]);
+  return waiting || refused ? undefined : destination;
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
+  const opening = useChannelOpening(props);
   const { form, mentions } = props;
   const { channels } = form;
   useRenamedBotMentionsQuery(
@@ -708,13 +733,15 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList
-      {...props}
-      telegram={telegram}
-      mentionsUnread={mentionsUnread}
-      channels={chats ?? []}
-      chatsRead={chats !== null}
-    />
+    <ChannelDestination value={opening}>
+      <ChannelList
+        {...props}
+        telegram={telegram}
+        mentionsUnread={mentionsUnread}
+        channels={chats ?? []}
+        chatsRead={chats !== null}
+      />
+    </ChannelDestination>
   );
 }
 

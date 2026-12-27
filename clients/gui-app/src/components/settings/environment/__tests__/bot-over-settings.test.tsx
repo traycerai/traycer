@@ -44,6 +44,8 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import {
   createServer,
   DISABLED_SLACK,
+  telegramConnected,
+  telegramRead,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -78,6 +80,7 @@ setupDialogChannelsHooks();
 setupHeldTask();
 
 interface Page {
+  readonly service?: "telegram";
   /** The Settings page with the connector's row is on screen. */
   readonly shown: boolean;
   /** The bots the connector's row lists. */
@@ -98,7 +101,7 @@ function SettingsPage(props: Page): ReactNode {
       {props.shown ? (
         <ul>
           <ConnectorRow
-            connector="sentry"
+            connector={props.service ?? "sentry"}
             connecting={false}
             connected
             onLit={null}
@@ -112,7 +115,7 @@ function SettingsPage(props: Page): ReactNode {
                 bots: props.bots,
                 more: 0,
               }}
-              catalogueId="sentry"
+              catalogueId={props.service ?? "sentry"}
               canEdit={false}
               adding={null}
             />
@@ -280,6 +283,47 @@ describe("a bot opened over Settings", () => {
       expect(targetOpen()).toBe(false);
       expect(editBot().getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it.each(["Cancel", "Remove"])(
+    "opens Telegram's question from Connectors and returns focus after %s and closing Channels",
+    async (action) => {
+      const user = userEvent.setup();
+      const server = createServer({
+        channels: [],
+        telegram: telegramRead(telegramConnected({})),
+        places: placesPage({ paused: null }),
+      });
+      const page = renderPage(server, true);
+      page.change({ service: "telegram" });
+      const more = await screen.findByRole("button", {
+        name: "More for Triage Bot",
+      });
+      const row = screen.getAllByRole("listitem")[0];
+      await user.click(more);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Remove from Telegram" }),
+      );
+      readList(true);
+      const question = await screen.findByRole("dialog", {
+        name: "Remove Telegram from Triage Bot?",
+      });
+      expect(opsOf(server, "telegram.remove")).toEqual([]);
+      await user.click(within(question).getByRole("button", { name: action }));
+      await waitFor(() => expect(question.isConnected).toBe(false));
+      if (action === "Remove") {
+        await waitFor(() =>
+          expect(opsOf(server, "telegram.remove")).toHaveLength(1),
+        );
+        page.change({ service: "telegram", bots: [] });
+      }
+      expect(targetOpen()).toBe(true);
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(action === "Cancel" ? more : row),
+      );
+      expect(targetOpen()).toBe(false);
     },
   );
 

@@ -89,7 +89,7 @@ interface SlackAppRead {
   readonly holder: SlackAppHold | null;
 }
 
-export function botSlackAppQueryOptions(
+function botSlackAppQueryOptions(
   args: SlackAppRead & { readonly viewer: BotConnectorViewer },
 ) {
   const { viewer, bot, botName, renamed, enabled, holder } = args;

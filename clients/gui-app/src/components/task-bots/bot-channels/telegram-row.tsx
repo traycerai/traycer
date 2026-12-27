@@ -426,6 +426,7 @@ function EditorControls(
             {
               ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
               destructive: true,
+              asksRemoval: true,
               disabled: locked || telegram.removing,
             },
           ]}

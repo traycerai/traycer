@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
@@ -586,6 +587,14 @@ describe("adding a bot with less access", () => {
 
     await connectTeams();
     expect(screen.queryByText("Couldn't connect.")).toBeNull();
+  });
+
+  it("opens the Teams question from Connectors", async () => {
+    await removeFromConnectors("teams", null);
+    const server = teamsServer(CONNECTED, {});
+    open(server);
+    await screen.findByRole("dialog", { name: /^Remove @.* from Teams/u });
+    expect(opsOf(server, "teams-app.disconnect")).toEqual([]);
   });
 
   it("waits for an earlier write in flight before sending the bot in", async () => {

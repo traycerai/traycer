@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   act,
   fireEvent,
@@ -442,6 +443,21 @@ describe("the menu of the row", () => {
     expect(
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
     ).toEqual([`Copy ${ADDRESS}`, `Copy ${ADDRESS} 2`, "Remove from GitHub"]);
+  });
+
+  it("opens GitHub's question from Connectors on the first visit to Channels", async () => {
+    await removeFromConnectors("github", null);
+    const server = githubServer([ACME], {});
+    world.mount(server, {});
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Reviewer from GitHub?",
+    });
+    expect(opsOf(server, "github.remove")).toEqual([]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(opsOf(server, "github.remove")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("asks, removes once for two quick presses, and leaves the press that adds it back", async () => {

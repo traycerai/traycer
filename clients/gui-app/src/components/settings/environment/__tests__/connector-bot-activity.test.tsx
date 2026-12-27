@@ -1,19 +1,4 @@
 import "../../../../../__tests__/test-browser-apis";
-import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
-import { channelAccessAnswer } from "@/components/task-bots/bot-channels/__tests__/channel-access-fixtures";
-import {
-  createServer,
-  slackService,
-  chatMention,
-  telegramConnected,
-  telegramRead,
-  type Server,
-} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import {
-  INSTALLED,
-  EVERYWHERE,
-  INSTALL,
-} from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
   answerPlaces,
   isPlacesRequest,
@@ -120,7 +105,6 @@ type OpenLookup = (
 ) => number | null;
 
 interface ServerReads {
-  readonly channels?: Server;
   readonly places?: Readonly<Record<string, PlacesState>>;
   /** Each bot's triggers, by the bot's chat. */
   readonly bindings: Readonly<
@@ -159,14 +143,6 @@ function botServer(reads: ServerReads) {
         const places = reads.places?.[provider];
         if (places) return Promise.resolve(answerPlaces(places, request));
       }
-      if (reads.channels) {
-        const { client: channelClient } = reads.channels;
-        const origin = channelClient.signIn();
-        if (!origin) throw new Error("Expected a signed-in bot client");
-        return channelClient.send(request, origin);
-      }
-      const access = channelAccessAnswer(request);
-      if (access) return Promise.resolve(access);
       if (request.op === "bots.list") return reads.bots();
       if (request.op === "bindings.list")
         return Promise.resolve({
@@ -1398,7 +1374,6 @@ describe("chat service pause under a connector", () => {
       name: "More for Build bot",
     });
     await user.click(more);
-    await screen.findByRole("menuitem", { name: "Remove from Discord" });
     const actions = await screen.findAllByRole("menuitem");
     expect(actions.map((action) => action.textContent)).toEqual([
       "Pause in Discord",
@@ -1529,238 +1504,6 @@ describe("chat service pause under a connector", () => {
     expect(discord.getAllByRole("listitem")[0].textContent).toBe(
       "Build botEdit",
     );
-  });
-
-  async function removalMenu(
-    provider: string,
-    channels: Server,
-    installKey: string | null,
-  ) {
-    const catalogueId = provider === "jira" ? "atlassian" : provider;
-    const row = {
-      ...chat(catalogueId, true),
-      usedBy: {
-        environmentId: "env-a",
-        installKey,
-        connected: true,
-        connectedBy: null,
-        bots: [{ ...BOT, canEdit: true }],
-        more: 0,
-      },
-    };
-    const view = await openList(
-      {
-        ...NO_READS,
-        channels,
-        places: { [provider]: settings({ paused: null }) },
-      },
-      row,
-    );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "More for Build bot" }),
-    );
-    await waitFor(() => expect(view.harness.queryClient.isFetching()).toBe(0));
-    return view.server;
-  }
-
-  it.each([
-    ["slack", false, true],
-    ["linear", true, false],
-    ["teams", false, true],
-    ["jira", false, true],
-    ["github", true, false],
-    ["telegram", false, true],
-    ["discord", true, false],
-  ] as const)(
-    "does not offer removal of %s with Pause rights alone",
-    async (provider, mayChange, canEditMentions) => {
-      const channels = createServer({ mayChange, canEditMentions });
-      const server = await removalMenu(provider, channels, EVENTS_INSTALL_KEY);
-      expect(server.sent("channels.list")).toHaveLength(1);
-      expect(server.sent("mentions.list")).toHaveLength(1);
-      expect(
-        screen.getByRole("menuitem", { name: /^Pause in /u }),
-      ).toBeDefined();
-      expect(screen.queryByRole("menuitem", { name: /^Remove/u })).toBeNull();
-      expect(server.sent("slack-app.disconnect")).toEqual([]);
-      expect(server.sent("mentions.update")).toEqual([]);
-    },
-  );
-
-  it("refuses to clear a replacement Linear installation", async () => {
-    const channels = createServer({
-      descriptors: [INSTALLED],
-      mentions: [EVERYWHERE],
-    });
-    const server = await removalMenu("linear", channels, "previous-install");
-    expect(
-      screen.queryByRole("menuitem", { name: "Remove from Linear" }),
-    ).toBeNull();
-    expect(server.sent("mentions.update")).toEqual([]);
-  });
-
-  it.each(["linear", "jira", "teams"] as const)(
-    "removes the live shared %s connection through the Channels choice",
-    async (provider) => {
-      const teams = provider === "teams";
-      const channels = createServer({
-        descriptors: teams ? [] : [{ ...INSTALLED, provider }],
-        mentions: teams ? [] : [{ ...EVERYWHERE, provider }],
-        chatMentions: teams ? [chatMention("teams")] : [],
-      });
-      const server = await removalMenu(
-        provider,
-        channels,
-        teams ? null : INSTALL,
-      );
-      await userEvent.click(
-        await screen.findByRole("menuitem", { name: /^Remove from /u }),
-      );
-      await waitFor(() =>
-        expect(server.sent("mentions.update")).toMatchObject([
-          {
-            write: {
-              provider,
-              scopeKeys: [],
-              installKey: teams ? "teams-install" : INSTALL,
-            },
-          },
-        ]),
-      );
-      expect(server.sent("teams-app.disconnect")).toEqual([]);
-      expect(server.sent("jira-app.disconnect")).toEqual([]);
-      expect(screen.queryByText("Couldn't load it.")).toBeNull();
-    },
-  );
-
-  it.each(["jira", "teams"] as const)(
-    "offers no removal for a missing %s app with no shared connection",
-    async (provider) => {
-      await removalMenu(provider, createServer({}), null);
-      expect(
-        screen.queryByRole("menuitem", { name: /^Remove from /u }),
-      ).toBeNull();
-    },
-  );
-
-  const slackApp = {
-    state: "connected",
-    name: "Build Bot",
-    installKey: EVENTS_INSTALL_KEY,
-    openUrl: "https://slack.com/app_redirect?app=A1&team=T1",
-  } as const;
-
-  it("honours Slack's own refusal even when Channels allows changes", async () => {
-    const channels = createServer({
-      slackApp,
-      chatServices: [slackService({ canEdit: false })],
-    });
-    const server = await removalMenu("slack", channels, null);
-    await waitFor(() =>
-      expect(server.sent("chat-services.list")).toHaveLength(1),
-    );
-    expect(
-      screen.queryByRole("menuitem", { name: "Remove from Slack" }),
-    ).toBeNull();
-  });
-
-  it("disconnects a bot's own Slack app after confirmation", async () => {
-    const channels = createServer({
-      slackApp,
-      chatServices: [slackService({})],
-    });
-    const server = await removalMenu("slack", channels, null);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Remove from Slack" }),
-    );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Remove @Build Bot from Slack?",
-    });
-    expect(server.sent("slack-app.disconnect")).toEqual([]);
-    await userEvent.click(
-      within(dialog).getByRole("button", { name: "Remove" }),
-    );
-    await waitFor(() =>
-      expect(server.sent("slack-app.disconnect")).toHaveLength(1),
-    );
-  });
-
-  it("honours Telegram's own refusal even when Channels allows changes", async () => {
-    const channels = createServer({
-      telegram: { ...telegramRead(telegramConnected({})), canEdit: false },
-    });
-    const server = await removalMenu("telegram", channels, null);
-    await waitFor(() => expect(server.sent("telegram.get")).toHaveLength(1));
-    expect(
-      screen.queryByRole("menuitem", { name: "Remove from Telegram" }),
-    ).toBeNull();
-  });
-
-  it("opens Channels to edit a shared Slack handle and its bindings together", async () => {
-    const server = await removalMenu("slack", createServer({}), null);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Remove from Slack" }),
-    );
-    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-      botChatId: BOT.botChatId,
-      initialTab: "channels",
-    });
-    expect(server.sent("slack-app.disconnect")).toEqual([]);
-  });
-
-  it("keeps a refused Jira removal focused and retries the same app", async () => {
-    let attempts = 0;
-    const channels = createServer({
-      jiraApp: (request) => {
-        const { op } = request;
-        if (op === "jira-app.get")
-          return Promise.resolve({
-            kind: "ok",
-            answer: { op, jiraApp: jiraAppOf("connected", BOT.title) },
-          });
-        if (op !== "jira-app.disconnect") return null;
-        attempts++;
-        if (attempts === 1) return Promise.resolve({ kind: "unavailable" });
-        return Promise.resolve({
-          kind: "ok",
-          answer: { op, jiraApp: jiraAppOf("none", BOT.title) },
-        });
-      },
-    });
-    const server = await removalMenu("jira", channels, null);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Remove from Jira" }),
-    );
-    const question = await screen.findByRole("dialog", {
-      name: "Remove Build bot from Jira?",
-    });
-    const confirm = within(question).getByRole("button", { name: "Remove" });
-    await userEvent.click(confirm);
-    await within(question).findByText("Couldn't remove it. Try again.");
-    expect(document.activeElement).toBe(confirm);
-    await userEvent.click(confirm);
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    const writes = server.sent("jira-app.disconnect");
-    expect(writes).toHaveLength(2);
-    expect(writes[1]).toEqual(writes[0]);
-  });
-
-  it("asks before Remove from Telegram through the same question as the button", async () => {
-    const channels = createServer({
-      telegram: telegramRead(telegramConnected({})),
-    });
-    const server = await removalMenu("telegram", channels, null);
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Remove from Telegram" }),
-    );
-    const question = await screen.findByRole("dialog", {
-      name: "Remove Telegram from Build bot?",
-    });
-    expect(server.sent("telegram.remove")).toEqual([]);
-    await userEvent.click(
-      within(question).getByRole("button", { name: "Remove" }),
-    );
-    await waitFor(() => expect(server.sent("telegram.remove")).toHaveLength(1));
   });
 
   it("keeps Resume and shows the failure beside the bot", async () => {

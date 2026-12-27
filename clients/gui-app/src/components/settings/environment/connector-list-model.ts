@@ -1,5 +1,3 @@
-import type { DiscordListing } from "./discord-connection-model";
-import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
@@ -956,12 +954,6 @@ export function botCount(count: number, more: boolean): string {
 
 /** What the usage read says of a connected service. */
 export interface ConnectorUse {
-  /** A removal on Discord is for this server alone. */
-  readonly discordServer?: {
-    readonly server: DiscordServer;
-    readonly remove: DiscordListing["removeBot"];
-    readonly busy: boolean;
-  };
   readonly configuredOnly?: boolean;
   readonly environmentId: string;
   /** The connected account shown on the service row, when known. */

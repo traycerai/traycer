@@ -443,7 +443,3 @@ export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
   if (trip !== null) return browserTrip(trip);
   return showFailedPress(settled(entry, newName), facts);
 }
-
-export function discordRemovalLine(server: string | null): string {
-  return `It stops answering in ${server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @unknown-role.`;
-}

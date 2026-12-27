@@ -22,12 +22,6 @@ function outOfSight(element: Element): boolean {
   return element.closest("[hidden]") !== null;
 }
 
-/** Settings can itself be a dialog. Ignore overlays over the list. */
-function inOverlay(target: Element, root: HTMLElement): boolean {
-  const overlay = target.closest(OVERLAY);
-  return overlay !== null && !overlay.contains(root);
-}
-
 /** A dialog holds the page, so focus is its to place. */
 function underDialog(root: HTMLElement): boolean {
   return [
@@ -216,15 +210,13 @@ export function useConnectorFocus(
     };
     const follow = (event: Event): void => {
       const { target } = event;
-      if (!(target instanceof Element) || inOverlay(target, root)) return;
+      if (!(target instanceof Element) || target.closest(OVERLAY) !== null)
+        return;
       // The person moved on from what they saved.
       if (event.type === "pointerdown") awaited = false;
       // No change to the list follows a dialog closing, so look now, once
       // the dialog is done placing focus.
-      if (
-        event.type === "focusin" &&
-        (awaited || target === root || target.matches("li[data-connector]"))
-      )
+      if (event.type === "focusin" && (awaited || target === root))
         queueMicrotask(recover);
       if (event.type === "focusin" && target === root) return;
       if (event.type === "focusin" && pressed && root.contains(target)) {
@@ -242,7 +234,7 @@ export function useConnectorFocus(
     };
     const leave = (event: KeyboardEvent): void => {
       const { target } = event;
-      if (target instanceof Element && !inOverlay(target, root))
+      if (target instanceof Element && target.closest(OVERLAY) === null)
         awaited = false;
     };
     const changes = new MutationObserver(recover);

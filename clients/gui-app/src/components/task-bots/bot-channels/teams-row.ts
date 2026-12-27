@@ -531,15 +531,3 @@ function noAppRow(
 function requestText(request: TeamsRequest, bot: TeamsRowInput["bot"]): string {
   return teamsRequestText(request, { bot, approved: false, cannotAdd: null });
 }
-
-/** What a person loses by it, naming the teams the bot is in. */
-export function teamsRemovalLine(
-  app: ConnectedTeamsApp,
-  appStays: boolean,
-): string | null {
-  const names = teamNames(
-    app.teams.flatMap(({ state, name }) => (state === "failed" ? [] : [name])),
-  );
-  if (names === "") return appStays ? COPY.removeAppStays : null;
-  return appStays ? COPY.removeStops(names) : COPY.removeAll(names);
-}

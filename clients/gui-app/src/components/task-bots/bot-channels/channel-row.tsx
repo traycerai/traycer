@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from "react";
+import { useChannelDestination } from "./channel-destination";
+import { useRef, useId, type ReactNode } from "react";
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { BotChannelProvider } from "@traycer/protocol/environment/connector-bot-settings";
@@ -78,8 +79,14 @@ export function ChannelRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { menu, provider } = props;
+  const row = useRef<HTMLDivElement>(null);
+  useChannelDestination(provider, null, row, undefined);
   return (
-    <div className="relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 p-3 pointer-coarse:min-h-11">
+    <div
+      ref={row}
+      tabIndex={-1}
+      className="relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 p-3 pointer-coarse:min-h-11"
+    >
       {menu === null ? (
         <ChannelTitle provider={provider} />
       ) : (

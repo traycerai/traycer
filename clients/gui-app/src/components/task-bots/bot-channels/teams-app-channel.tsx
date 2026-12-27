@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import { Button } from "@/components/ui/button";
-import { ChannelRemovalDialog } from "./channel-removal-dialog";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -15,7 +15,7 @@ import {
   type ServiceRowStatus,
 } from "./service-row";
 import { TeamsPanel } from "./teams-panel";
-import { type ConnectedTeamsApp, type TeamsRow } from "./teams-row";
+import { teamNames, type ConnectedTeamsApp, type TeamsRow } from "./teams-row";
 import { TEAMS_ROW_COPY as COPY } from "./teams-row-copy";
 import {
   standingParts,
@@ -233,9 +233,7 @@ function TeamsMenu(
 ): ReactNode {
   const { teams, app, disabled, openUrl } = props;
   const openLink = useOpenLink();
-  const [removing, setRemoving] = useState<{
-    opener: HTMLElement | null;
-  } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const { copy } = useClipboardCopy({
     resetMs: 0,
     onSuccess: null,
@@ -294,8 +292,9 @@ function TeamsMenu(
       label: COPY.remove,
       external: false,
       destructive: true,
+      asksRemoval: true,
       disabled,
-      onSelect: (opener) => setRemoving({ opener }),
+      onSelect: () => setRemoving(true),
     },
   ];
   return (
@@ -306,21 +305,32 @@ function TeamsMenu(
         actions={actions}
         setButton={undefined}
       />
-      {removing ? (
-        <ChannelRemovalDialog
-          failureOnRow
-          action={{
-            provider: "teams",
-            app,
-            appStays: teams.appStays,
-            send: (write) => teams.run({ kind: "write", write }),
-          }}
-          busy={false}
-          blocked={disabled}
-          opener={removing.opener}
-          close={() => setRemoving(null)}
-        />
-      ) : null}
+      <ConfirmDestructiveDialog
+        open={removing}
+        onOpenChange={setRemoving}
+        title={COPY.removeTitle(app.name)}
+        description={removeLine(app, teams.appStays)}
+        cascadeSummary={null}
+        blockedReason={null}
+        actionLabel="Remove"
+        isPending={false}
+        onConfirm={() => {
+          setRemoving(false);
+          void teams.run({
+            kind: "write",
+            write: { op: "disconnect", installKey: app.installKey },
+          });
+        }}
+      />
     </>
   );
+}
+
+/** What a person loses by it, naming the teams the bot is in. */
+function removeLine(app: ConnectedTeamsApp, appStays: boolean): string | null {
+  const names = teamNames(
+    app.teams.flatMap(({ state, name }) => (state === "failed" ? [] : [name])),
+  );
+  if (names === "") return appStays ? COPY.removeAppStays : null;
+  return appStays ? COPY.removeStops(names) : COPY.removeAll(names);
 }

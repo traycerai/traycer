@@ -14,7 +14,7 @@ import { ConnectorBotList, ConnectorBotsButton } from "../connector-bots";
 import type { ConnectorUse } from "../connector-list-model";
 
 const hooks = vi.hoisted(() => ({
-  telegramRemove: vi.fn(),
+  removeFrom: vi.fn(),
   webhookRemove: vi.fn(),
   linksEdit: vi.fn(),
   webhooks: [
@@ -29,16 +29,6 @@ const hooks = vi.hoisted(() => ({
       address: "https://example.test/hooks/builds",
     },
   ],
-}));
-
-vi.mock("@/hooks/bot-connectors/use-bot-telegram", () => ({
-  useBotTelegram: () => ({
-    standing: { kind: "connected", username: "triage_bot", groups: [] },
-    canEdit: true,
-    removing: false,
-    reading: false,
-    remove: hooks.telegramRemove,
-  }),
 }));
 
 vi.mock("@/hooks/bot-connectors/use-bot-webhooks", () => ({
@@ -69,6 +59,7 @@ vi.mock("../use-usage-bot-links", () => ({
     editing: false,
     opened: null,
     edit: hooks.linksEdit,
+    removeFrom: hooks.removeFrom,
     openChat: vi.fn(),
     openDelivery: vi.fn(),
     draft: vi.fn(),
@@ -129,7 +120,7 @@ function ExpandedConnector(props: {
 
 afterEach(() => {
   cleanup();
-  hooks.telegramRemove.mockReset();
+  hooks.removeFrom.mockReset();
   hooks.webhookRemove.mockReset();
   hooks.linksEdit.mockReset();
   hooks.webhooks = [
@@ -147,7 +138,7 @@ afterEach(() => {
 });
 
 describe("removing a bot service from its expanded connector row", () => {
-  it("asks before removing Telegram from the bot, then removes only after confirmation", async () => {
+  it("opens Channels from the Telegram button on an older server", async () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -164,12 +155,11 @@ describe("removing a bot service from its expanded connector row", () => {
       }),
     );
 
-    const dialog = await screen.findByRole("dialog", {
-      name: "Remove Telegram from Build bot?",
-    });
-    expect(hooks.telegramRemove).not.toHaveBeenCalled();
-    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
-    expect(hooks.telegramRemove).toHaveBeenCalledTimes(1);
+    expect(hooks.removeFrom).toHaveBeenCalledWith(
+      BOT,
+      { provider: "telegram", installKey: null },
+      screen.getByRole("button", { name: "Remove from Telegram" }),
+    );
   });
 
   it("asks before removing the selected webhook from the bot, then removes that binding on confirmation", async () => {

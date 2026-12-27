@@ -154,7 +154,7 @@ function CancelMaking(props: { readonly jiraApp: BotJiraApp }): ReactNode {
   );
 }
 
-export function RemoveJiraAppDialog(props: {
+function RemoveJiraAppDialog(props: {
   readonly jiraApp: BotJiraApp;
   readonly app: ConnectedJiraApp;
   readonly opener: HTMLElement | null;

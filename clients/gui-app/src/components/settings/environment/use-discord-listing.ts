@@ -328,7 +328,6 @@ export function useDiscordListing(
     busy: connect.busy || disconnecting.isPending || own.busy,
     addBot,
     allowAgain,
-    removeBot: connect.remove,
     cancelWait: (wait) => void connect.remove(wait, wait.id),
     leaving,
     disconnect: async ({ install }) => {

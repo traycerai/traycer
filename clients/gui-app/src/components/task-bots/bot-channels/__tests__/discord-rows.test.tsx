@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   act,
   fireEvent,
@@ -1259,6 +1260,23 @@ describe("a bot's row for a server", () => {
         addOf({ waitingId: ROW_ID }),
       ]),
     );
+  });
+
+  it("opens the question from Connectors for just the chosen Discord server", async () => {
+    await removeFromConnectors("discord", installOf("2").installKey);
+    const { server } = discordWith(
+      [
+        discordServer("1", "Alpha", [botThere({})]),
+        discordServer("2", "Beta", [botThere({ id: OTHER_ROW_ID })]),
+      ],
+      [],
+    );
+    mount(server, EDITABLE);
+    const question = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from Discord?",
+    });
+    expect(question.textContent).toContain("in Beta");
+    expect(opsOf(server, "discord.remove")).toEqual([]);
   });
 
   it("asks before removing, and has no controls while the removal runs", async () => {

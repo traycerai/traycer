@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -7,7 +7,7 @@ import {
   ReturnCodeEntry,
 } from "@/components/settings/environment/connector-attempt";
 import { Button } from "@/components/ui/button";
-import { ChannelRemovalDialog } from "./channel-removal-dialog";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import type { ChannelRowMenu } from "./channel-row";
@@ -19,7 +19,7 @@ import {
   ServiceRowButton,
   type ServiceRowAction,
 } from "./service-row";
-import { type SlackRowState } from "./slack-row-model";
+import { slackRemovalLine, type SlackRowState } from "./slack-row-model";
 import { useCodeEntry, type SlackRow } from "./use-slack-row";
 
 interface SlackRowProps {
@@ -197,9 +197,8 @@ function SlackRowEnd({
   readonly rename: readonly ServiceRowAction[];
 }): ReactNode {
   const phone = useBotEditorSheet();
-  const [asking, setAsking] = useState<{ opener: HTMLElement | null } | null>(
-    null,
-  );
+  const [asking, setAsking] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
   const clipboard = useClipboardCopy({
     resetMs: 2_000,
     onSuccess: null,
@@ -223,8 +222,9 @@ function SlackRowEnd({
             label: "Remove from Slack",
             external: false,
             destructive: true,
+            asksRemoval: true,
             disabled: disabled || slack.statusUnread,
-            onSelect: (opener) => setAsking({ opener }),
+            onSelect: () => setAsking(true),
           },
         ]
       : [
@@ -239,7 +239,7 @@ function SlackRowEnd({
         ];
   if (state.menu === null && state.leave === null) return null;
   return (
-    <div className="-mr-1.5 -ml-1 flex items-center">
+    <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
       {state.menu === null ? null : (
         <ServiceRowActions
           provider="slack"
@@ -260,21 +260,21 @@ function SlackRowEnd({
           <X aria-hidden />
         </Button>
       )}
-      {state.menu === "in_slack" && !slack.statusUnread && asking ? (
-        <ChannelRemovalDialog
-          failureOnRow
-          action={{
-            provider: "slack",
-            handle,
-            service: slack.service,
-            remove: slack.remove,
-          }}
-          busy={slack.busy}
-          blocked={slack.statusUnread}
-          opener={asking.opener}
-          close={() => setAsking(null)}
-        />
-      ) : null}
+      <ConfirmDestructiveDialog
+        open={state.menu === "in_slack" && !slack.statusUnread && asking}
+        onOpenChange={setAsking}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          end.current?.querySelector("button")?.focus();
+        }}
+        title={`Remove ${handle} from Slack?`}
+        description={slackRemovalLine(slack.service)}
+        cascadeSummary={null}
+        blockedReason={null}
+        actionLabel="Remove"
+        isPending={slack.busy}
+        onConfirm={() => void slack.remove().then(() => setAsking(false))}
+      />
     </div>
   );
 }

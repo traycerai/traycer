@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import {
   act,
@@ -69,6 +70,14 @@ const DISCONNECT = {
   op: "jira-app.disconnect",
   write: { ...BOT, installKey: JIRA_APP_KEY },
 } as const;
+
+it("opens the Jira question from Connectors", async () => {
+  await removeFromConnectors("jira", null);
+  const server = serverFor(worldAt("connected"));
+  mount(server, EDITABLE);
+  await screen.findByRole("dialog", { name: /^Remove .* from Jira/u });
+  expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
+});
 
 type Answer = NonNullable<Parameters<typeof createServer>[0]["jiraApp"]>;
 

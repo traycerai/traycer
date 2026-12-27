@@ -1,10 +1,11 @@
+import { useChannelDestination } from "./channel-destination";
 import { servicePauseAction } from "./service-pause-action";
 import {
   createContext,
   Fragment,
   use,
   useId,
-  useMemo,
+  useCallback,
   useRef,
   useState,
   type ComponentProps,
@@ -40,7 +41,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
-import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
@@ -362,6 +362,8 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
+  /** This action only asks a question. Never run a write on opening. */
+  readonly asksRemoval?: boolean;
   readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
@@ -374,8 +376,7 @@ export interface ServiceRowAction {
 }
 
 interface ServiceRowActionsProps {
-  /** Reads needed only by the actions, once someone opens this menu. */
-  readonly onOpen?: () => void;
+  readonly installKey?: string | null;
   /** In Settings the menu belongs to a named bot under a service. */
   readonly botTitle?: string;
   readonly provider: ChannelService;
@@ -435,18 +436,28 @@ export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
   );
 }
 
-function ActionsMenu({
-  setButton,
-  ...props
-}: ServiceRowActionsProps): ReactNode {
+function useActionButton({ setButton, ...props }: ServiceRowActionsProps) {
   const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  const button = useCallback(
+    (node: HTMLButtonElement | null) => {
+      opener.current = node;
+      setButton?.(node);
+    },
+    [setButton],
+  );
+  useChannelDestination(
+    props.provider,
+    props.installKey ?? null,
+    opener,
+    props.actions.find((item) => item.asksRemoval && !item.disabled)?.onSelect,
+  );
+  return { opener, button };
+}
+
+function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+  const { opener, button } = useActionButton(props);
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) props.onOpen?.();
-      }}
-    >
+    <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           ref={button}
@@ -482,13 +493,9 @@ function ActionsMenu({
   );
 }
 
-function ActionsSheet({
-  setButton,
-  ...props
-}: ServiceRowActionsProps): ReactNode {
+function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
   const [open, setOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  const { opener, button } = useActionButton(props);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
@@ -501,10 +508,7 @@ function ActionsSheet({
         aria-label={`More for ${props.botTitle ?? name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        onClick={() => {
-          props.onOpen?.();
-          setOpen(true);
-        }}
+        onClick={() => setOpen(true)}
       >
         <MoreHorizontal aria-hidden />
       </Button>

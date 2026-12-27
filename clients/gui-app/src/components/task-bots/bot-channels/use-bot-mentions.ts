@@ -1,4 +1,3 @@
-import type { ConnectorMentionUpdate } from "@traycer/protocol/environment/connector-mentions";
 import {
   queryOptions,
   useQuery,
@@ -399,81 +398,6 @@ export function currentMentionRows(
     : [];
 }
 
-interface MentionWriter {
-  readonly client: QueryClient;
-  readonly viewer: BotConnectorViewer;
-  readonly bot: ConnectorBotKey;
-  readonly ready: () => boolean;
-}
-
-/** Save the same choices from Channels and a connector's Remove action.
- * Recheck the exact installations and the right to edit at the write. */
-async function saveMentionChoices(
-  { client, viewer, bot, ready }: MentionWriter,
-  sendable: readonly {
-    readonly change: MentionDraft;
-    readonly write: ConnectorMentionUpdate;
-  }[],
-): Promise<boolean> {
-  const saved = await Promise.all(
-    sendable.map(async ({ change, write }) => {
-      if (
-        !ready() ||
-        !currentMentionRows(client, viewer, bot).some(
-          (row) => row.identity === change.identity,
-        )
-      )
-        return false;
-      if (
-        write.provider === "linear" &&
-        change.state !== "removed" &&
-        linearStatusUnread(client, viewer, bot)
-      )
-        return false;
-      try {
-        await sendBotConnectorRead(viewer, {
-          op: "mentions.update",
-          write,
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    }),
-  );
-  await Promise.all([
-    refreshBotConnectorReads(client, {
-      queryKey: botConnectorQueryKeys.mentions(viewer, bot),
-    }),
-    refreshBotConnectorReads(client, {
-      queryKey: botConnectorQueryKeys.bindings(viewer, bot),
-    }),
-  ]);
-  return saved.every(Boolean);
-}
-
-export function removeMentionService(
-  writer: MentionWriter,
-  service: MentionService,
-): Promise<boolean> {
-  const { bot } = writer;
-  const installKey = firstInstall(service);
-  if (!service.answers || !installKey) return Promise.resolve(false);
-  const change: MentionDraft = {
-    identity: service.identity,
-    installKey,
-    state: "removed",
-    scopes: [],
-  };
-  const write = mentionWrite(bot, service.provider, change);
-  if (!write) return Promise.resolve(false);
-  return saveMentionChoices(writer, [{ change, write }]);
-}
-
-function firstInstall(service: MentionService): string | undefined {
-  return service.installs.map((item) => item.installKey).sort()[0];
-}
-
 function linearStatusUnread(
   client: QueryClient,
   viewer: BotConnectorViewer,
@@ -623,7 +547,9 @@ export function useBotMentions(
     const original = live.find((item) => item.identity === identity)?.choice;
     // All and Remove replace the provider's whole choice. Their install
     // witnesses connectivity only and never selects a workspace name.
-    const installKey = firstInstall(service);
+    const installKey = service.installs
+      .map((item) => item.installKey)
+      .sort()[0];
     if (!original || !installKey || !mayEdit(identity)) return;
     const change = { identity, state, scopes, installKey };
     if (state === "removed") names.discardProvider(provider);
@@ -667,10 +593,32 @@ export function useBotMentions(
       phase: "mentions",
       field: "Channels",
       write: async () => {
-        const saved = await saveMentionChoices(
-          { client, viewer, bot, ready },
-          sendable,
+        const saved = await Promise.all(
+          sendable.map(async ({ change, write }) => {
+            if (!mayEdit(change.identity)) return false;
+            if (
+              write.provider === "linear" &&
+              change.state !== "removed" &&
+              linearStatusUnread(client, viewer, bot)
+            )
+              return false;
+            try {
+              await sendBotConnectorRead(viewer, {
+                op: "mentions.update",
+                write,
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          }),
         );
+        await Promise.all([
+          refreshMentions(),
+          refreshBotConnectorReads(client, {
+            queryKey: botConnectorQueryKeys.bindings(viewer, bot),
+          }),
+        ]);
         // Landed or not, each row now shows what is stored.
         update((current) => {
           const changes = new Map(current.changes);
@@ -678,7 +626,7 @@ export function useBotMentions(
             if (changes.get(provider) === change) changes.delete(provider);
           return { ...current, changes };
         });
-        return saved;
+        return saved.every(Boolean);
       },
     });
   return {

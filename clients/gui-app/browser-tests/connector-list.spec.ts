@@ -2501,7 +2501,7 @@ for (const after of ["waits", "scrolls"] as const) {
 }
 
 for (const width of [1280, 390]) {
-  test(`Discord pause and removal keep the bot controls usable at ${width}px`, async ({
+  test(`Discord pause and resume keep the bot controls usable at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 });
@@ -2534,13 +2534,7 @@ for (const width of [1280, 390]) {
     await resume.click();
     await expect(edit).toBeFocused();
     await menu.click();
-    await action("Remove from Discord").click();
-    const dialog = page.getByRole("dialog", {
-      name: "Remove Checkout Reviewer from Discord?",
-    });
-    await dialog.getByRole("button", { name: "Remove", exact: true }).click();
-    await expect(edit).toHaveCount(0);
-    await expect(row.locator("button:focus")).toHaveCount(1);
+    await expect(action("Remove from Discord")).toBeVisible();
   });
 }
 

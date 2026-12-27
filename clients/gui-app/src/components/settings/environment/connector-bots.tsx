@@ -626,17 +626,25 @@ function ChatBotActions(
         />
       ) : null}
       <EditBotButton buttonRef={edit} bot={bot} onChannels label="Edit" />
-      {pause === null ? (
-        props.legacy
-      ) : (
-        <ChatBotMenu
-          bot={bot}
-          provider={props.provider}
-          usedBy={props.usedBy}
-          pause={pause}
-        />
-      )}
+      <ChatActionsMenu {...props} />
     </>
+  );
+}
+
+function ChatActionsMenu(
+  props: ChatBotProps & { readonly pause: ServicePause | null },
+): ReactNode {
+  const { bot, provider, pause } = props;
+  if (pause === null) return props.legacy;
+  if (provider === "gitlab")
+    return <GitlabUsingBotMenu bot={bot} pause={pause} />;
+  return (
+    <ChatBotMenu
+      bot={bot}
+      provider={provider}
+      installKey={provider === "discord" ? props.usedBy.installKey : null}
+      pause={pause}
+    />
   );
 }
 
