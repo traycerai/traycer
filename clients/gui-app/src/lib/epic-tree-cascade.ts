@@ -253,7 +253,8 @@ export function selectNestedAgentsKnown(
  *
  * It reads the FULL tree, never the panel's filtered view: the delete acts on
  * the records, so an agent an archive or interface filter is hiding is still
- * promoted and still counted.
+ * promoted and still counted. The sentence stays true - the row is kept and
+ * moved to the top level, and the filter is what hides it.
  */
 export function describeTreeDeleteDisclosure(
   input: TreeDeleteDisclosureInput,
@@ -373,7 +374,7 @@ function describeNestedRows(
   // what it describes is a row being KEPT.
   if (!input.nestedAgentsKnown) {
     return {
-      sentence: `Any agents nested under ${nestedUnder} will be kept.`,
+      sentence: `Any agents nested under ${nestedUnder} will be kept and moved to the top level.`,
       cascadeSummary: null,
     };
   }
@@ -381,13 +382,13 @@ function describeNestedRows(
   if (promoted === 0) return NOTHING_NESTED;
   if (input.kind === "thread") {
     return {
-      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept.`,
+      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept and moved to the top level.`,
       cascadeSummary: null,
     };
   }
   const agents = promoted === 1 ? "agent" : "agents";
   return {
-    sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept.`,
+    sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept and moved to the top level.`,
     cascadeSummary: null,
   };
 }

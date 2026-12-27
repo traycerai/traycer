@@ -1094,7 +1094,7 @@ describe("delete disclosure", () => {
 
     expect(
       within(dialog).getByText(
-        `${UNDONE} Any agents nested under it will be kept.`,
+        `${UNDONE} Any agents nested under it will be kept and moved to the top level.`,
       ),
     ).toBeTruthy();
   });
@@ -1118,7 +1118,7 @@ describe("delete disclosure", () => {
 
     expect(
       within(dialog).getByText(
-        `${UNDONE} 1 agent nested under it will be kept.`,
+        `${UNDONE} 1 agent nested under it will be kept and moved to the top level.`,
       ),
     ).toBeTruthy();
   });

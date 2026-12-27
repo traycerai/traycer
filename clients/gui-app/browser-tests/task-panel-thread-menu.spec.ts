@@ -152,7 +152,7 @@ test.describe("desktop, 1280 wide", () => {
       .toBe(true);
 
     await expect(dialog).toContainText(
-      "This action cannot be undone. 1 worker will be kept.",
+      "This action cannot be undone. 1 worker will be kept and moved to the top level.",
     );
     await expect(
       dialog.getByRole("button", { name: "Delete thread" }),
