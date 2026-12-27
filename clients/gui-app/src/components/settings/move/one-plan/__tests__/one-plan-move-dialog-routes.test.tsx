@@ -614,28 +614,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             enabled: false,
           },
         ],
-        skills: [
-          {
-            scope: "environment",
-            skillKey: "git-review",
-            name: "git-review",
-            enabledByHarness: { claude: true },
-          },
-          {
-            scope: "machine_only",
-            harnessId: "claude",
-            name: "local-skill",
-            enabled: true,
-            origin: "folder",
-          },
-          {
-            scope: "machine_only",
-            harnessId: "codex",
-            name: "local-skill",
-            enabled: true,
-            origin: "folder",
-          },
-        ],
         modelProviders: [
           {
             harnessId: "opencode",
@@ -672,8 +650,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     const body = await screen.findByTestId("one-plan-move-review-body");
     expect(screen.getByText(`Move ${TEST_HOST_NAME} to Personal`)).toBeTruthy();
-    expect(screen.getByText(/4 items stay host-only/)).toBeTruthy();
-    expect(screen.getByText("Stays on this host only · 4 items")).toBeTruthy();
+    expect(screen.getByText(/3 items stay host-only/)).toBeTruthy();
+    expect(screen.getByText("Stays on this host only · 3 items")).toBeTruthy();
     expect(
       screen.getByText(
         "These stay local to this host and aren't shared with Personal.",
@@ -699,7 +677,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     const staySection = screen.getByTestId("one-plan-move-section-stay");
     const moveSection = screen.getByTestId("one-plan-move-section-move");
     expect(within(moveSection).getByText("1 connector")).toBeTruthy();
-    expect(within(moveSection).getByText("1 skill")).toBeTruthy();
     expect(within(moveSection).getByText("1 provider variable")).toBeTruthy();
     expect(within(moveSection).getByText("1 model provider")).toBeTruthy();
     expect(within(staySection).getByText("1 model provider")).toBeTruthy();
@@ -708,14 +685,12 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(
       within(staySection).queryByText(/Claude Code|Codex ·|Show all/),
     ).toBeNull();
-    expect(within(staySection).getByText("1 skill")).toBeTruthy();
     const stayListItems = within(staySection)
       .getAllByRole("listitem")
       .map((item) => item.textContent);
     expect(stayListItems).toEqual([
       "local-mcpOff in Codex",
       "disabled-mcpOff",
-      "local-skill",
       "local-llm",
     ]);
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
@@ -849,21 +824,17 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         },
         variables: { API_BASE: "https://api.example" },
         shell: { path: "/bin/zsh", args: [] },
-        mcpServers: ["codex", "claude"].map((harnessId) => ({
-          scope: "machine_only" as const,
-          harnessId,
-          name: "docs",
-          transport: "stdio" as const,
-          command: "docs",
-          enabled: true,
-        })),
-        skills: ["codex", "claude"].map((harnessId) => ({
-          scope: "machine_only" as const,
-          harnessId,
-          name: "review",
-          origin: "folder" as const,
-          enabled: harnessId === "claude",
-        })),
+        mcpServers: ["codex", "claude"].flatMap((harnessId) =>
+          ["docs", "review"].map((name) => ({
+            scope: "machine_only" as const,
+            harnessId,
+            name,
+            transport: "stdio" as const,
+            command: name,
+            enabled: name === "docs" || harnessId === "claude",
+          })),
+        ),
+        skills: [],
         modelProviders: [],
       },
     });
@@ -898,9 +869,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       within(keepSection).getByText("Claude Code CLI · Managed · 1.5.0"),
     ).toBeTruthy();
     expect(within(keepSection).getByText("Shell · /bin/zsh")).toBeTruthy();
-    expect(within(keepSection).getByText("1 connector")).toBeTruthy();
+    expect(within(keepSection).getByText("2 connectors")).toBeTruthy();
     expect(within(keepSection).getByText("docs")).toBeTruthy();
-    expect(within(keepSection).getByText("1 skill")).toBeTruthy();
     const keepListItems = within(keepSection)
       .getAllByRole("listitem")
       .map((item) => item.textContent);

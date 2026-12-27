@@ -15,12 +15,12 @@ import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
- * `?skills=1` shows a host with a long name and 30 skills, each held by five
+ * `?connectors=1` shows a host with a long name and 30 connectors, each held by five
  * providers: 150 rows of the plan.
  */
 const HOST_NAME =
   "build-remote-vm.asia-south2-b.c.vivid-spot-418405.internal (staging)";
-const SKILL_NAMES = [
+const CONNECTOR_NAMES = [
   "animate",
   "animation-vocabulary",
   "apple-design",
@@ -52,7 +52,7 @@ const SKILL_NAMES = [
   "query-planner",
   "write-changelog",
 ];
-const SKILL_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
+const CONNECTOR_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
 
 function planRow(
   row: Pick<MoveRow, "category" | "label" | "harnessId"> & {
@@ -73,7 +73,7 @@ function planRow(
   };
 }
 
-function manySkillsReview(): MoveReview {
+function manyConnectorsReview(): MoveReview {
   const stay = (
     settingKind: MoveRowSettingKind,
     label: string,
@@ -123,15 +123,16 @@ function manySkillsReview(): MoveReview {
         ...["openai", "opencode-go", "openrouter"].map((name) =>
           stay("machine_model_provider", name, "opencode"),
         ),
-        stay("machine_connector", "node_repl", "codex"),
-        ...SKILL_HOLDERS.flatMap((holder) =>
-          SKILL_NAMES.map((name) => stay("machine_skill", name, holder)),
+        ...CONNECTOR_HOLDERS.flatMap((holder) =>
+          CONNECTOR_NAMES.map((name) =>
+            stay("machine_connector", name, holder),
+          ),
         ),
       ],
       summary: {
         replacedCount: 1,
         gainCount: 3,
-        stayCount: 154,
+        stayCount: 153,
         moveCount: 0,
         keepCount: 0,
         departCount: 0,
@@ -172,8 +173,8 @@ const longReview: MoveReview = {
   confirmLabel: "Move to Personal",
 };
 
-const review = new URLSearchParams(window.location.search).has("skills")
-  ? manySkillsReview()
+const review = new URLSearchParams(window.location.search).has("connectors")
+  ? manyConnectorsReview()
   : longReview;
 
 const root = document.querySelector("#root");

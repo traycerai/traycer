@@ -7,14 +7,14 @@ import { harnessLabel } from "@/components/settings/panels/fallback/fallback-har
 
 /**
  * The review as the move dialog draws it, built only from the rows authn
- * returned, in the prototype's section order. A skill or connector that several
+ * returned, in the prototype's section order. A connector that several
  * providers hold a copy of is one entry, so the counts here can be lower than
  * the plan's rows.
  */
 
 export interface MoveReviewName {
   readonly name: string;
-  /** Where a host's own skill or connector is switched off, or that it is the host's own. */
+  /** Where a host's own connector is switched off, or that it is the host's own. */
   readonly detail: string | null;
 }
 
@@ -137,7 +137,7 @@ const CONNECTORS: CountedKind = {
   many: "connectors",
 };
 const SKILLS: CountedKind = {
-  kinds: ["skill", "machine_skill"],
+  kinds: ["skill"],
   one: "skill",
   many: "skills",
 };
@@ -152,7 +152,6 @@ const MOVES_ORDER: readonly ListEntry[] = [
   VARIABLES,
   SHELL,
   CONNECTORS,
-  SKILLS,
   PROVIDER_VARIABLES,
   MODEL_PROVIDERS,
 ];
@@ -185,12 +184,11 @@ function plainNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
   return rows.map((row) => ({ name: row.label, detail: null }));
 }
 
-/** The provider holding this row's copy of a host's own skill or connector. */
+/** The provider holding this row's copy of a host's own connector. */
 function copyHolder(row: MoveRow): string | null {
   const copied =
     (row.category === "stay" || row.category === "keep") &&
-    (row.settingKind === "machine_skill" ||
-      row.settingKind === "machine_connector");
+    row.settingKind === "machine_connector";
   return copied ? row.harnessId : null;
 }
 
@@ -272,9 +270,16 @@ function shownCount(groups: readonly MoveReviewGroup[]): number {
   );
 }
 
+/** The moves the review lists; a store of another version may name others. */
+function listedMoves(plan: OnePlanMovePlan): readonly MoveRow[] {
+  return rowsIn(plan, "move").filter((row) =>
+    MOVES_ORDER.some((entry) => entry.kinds.includes(row.settingKind)),
+  );
+}
+
 /** How many moves the review promised, as its subtitle counts them. */
 export function plannedMoveCount(plan: OnePlanMovePlan): number {
-  return rowsIn(plan, "move").length;
+  return listedMoves(plan).length;
 }
 
 function rowsIn(
@@ -307,6 +312,17 @@ interface MoveReviewBase {
   readonly confirmLabel: string;
 }
 
+function gainSection(
+  from: string,
+  gains: readonly MoveRow[],
+): MoveReviewSection {
+  return {
+    kind: "gain",
+    title: `From ${from} · ${String(gains.length)}`,
+    names: plainNames(gains),
+  };
+}
+
 function buildLocalMoveReview(
   plan: OnePlanMovePlan,
   hostName: string,
@@ -322,6 +338,8 @@ function buildLocalMoveReview(
         ? clearedWhenOnline(hostName)
         : null,
     });
+    const gains = rowsIn(plan, "gain");
+    if (gains.length > 0) sections.push(gainSection("Personal", gains));
     return { ...base, subtitle: null, sections };
   }
   sections.push({
@@ -407,7 +425,7 @@ export function buildMoveReview(input: {
   const gains = rowsIn(plan, "gain");
   const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
   const stayCount = shownCount(stays);
-  const moves = rowsIn(plan, "move");
+  const moves = listedMoves(plan);
   const same = rowsIn(plan, "same").filter(
     (row) => !NOT_LISTED_AS_SAME.has(row.settingKind),
   );
@@ -425,12 +443,7 @@ export function buildMoveReview(input: {
         afterDetail: row.afterDetail,
       })),
     });
-  if (gains.length > 0)
-    sections.push({
-      kind: "gain",
-      title: `From ${dn} · ${String(gains.length)}`,
-      names: plainNames(gains),
-    });
+  if (gains.length > 0) sections.push(gainSection(dn, gains));
   if (stays.length > 0)
     sections.push({
       kind: "stay",

@@ -322,7 +322,7 @@ test.describe("desktop window", () => {
       );
     expect(rows).toBe(1);
     const names = await tabs.getByRole("tab").allTextContents();
-    expect(names).toHaveLength(8);
+    expect(names).toHaveLength(7);
     await modal.getByRole("tab", { name: "Env", exact: true }).click();
     await page.setViewportSize({ width: 884, height: 940 });
     await expect(section).toHaveText("Env");

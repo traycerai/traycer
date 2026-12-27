@@ -530,7 +530,7 @@ function GroupIcon(props: { readonly id: string }): ReactNode {
     return <SquareTerminal className={cls} aria-hidden="true" />;
   if (props.id === "connector" || props.id === "machine_connector")
     return <Plug className={cls} aria-hidden="true" />;
-  if (props.id === "skill" || props.id === "machine_skill")
+  if (props.id === "skill")
     return <Sparkles className={cls} aria-hidden="true" />;
   if (props.id === "provider_auto_judge" || props.id.includes("auto_judge"))
     return <KeyRound className={cls} aria-hidden="true" />;

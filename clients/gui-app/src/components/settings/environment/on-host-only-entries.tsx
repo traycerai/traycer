@@ -101,7 +101,6 @@ function OnHostOnlyCard(props: {
               </div>
             </div>
             <AddToConfigurationButton
-              entryKind="mcp"
               providerId={props.providerId}
               scope={entry.place.scope}
               workspaceRoot={entry.place.target?.path ?? null}

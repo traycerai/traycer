@@ -10,7 +10,6 @@ import type {
   ProviderMcpServer,
   ProviderMcpTool,
   ProviderPlugin,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 
 // Match the app's other Fuse indexes: a hit anywhere in the relevant text is
@@ -48,21 +47,6 @@ const MCP_TOOL_FUSE_OPTIONS: IFuseOptions<McpSearchableTool> = {
   keys: [
     { name: "name", weight: 2 },
     { name: "description", weight: 1 },
-  ],
-};
-
-/**
- * Skill rows render their frontmatter name, description and source badge.
- * `source:path` is the stable identity used to key a row, so its path is the
- * one non-rendered field included for users who know the on-disk location.
- */
-const SKILLS_FUSE_OPTIONS: IFuseOptions<ProviderSkill> = {
-  ...BASE_FUSE_OPTIONS,
-  keys: [
-    { name: "name", weight: 2 },
-    { name: "description", weight: 1 },
-    { name: "source", weight: 0.5 },
-    { name: "path", weight: 0.5 },
   ],
 };
 
@@ -133,17 +117,6 @@ export function filterProviderMcpTools<Tool extends McpSearchableTool>(
 ): readonly Tool[] {
   if (!isProviderListSearchActive(query)) return tools;
   return new Fuse([...tools], MCP_TOOL_FUSE_OPTIONS)
-    .search(query.trim())
-    .map((result) => result.item);
-}
-
-/** See {@link SKILLS_FUSE_OPTIONS} for the visible-row matching rule. */
-export function filterProviderSkills(
-  skills: readonly ProviderSkill[],
-  query: string,
-): readonly ProviderSkill[] {
-  if (!isProviderListSearchActive(query)) return skills;
-  return new Fuse([...skills], SKILLS_FUSE_OPTIONS)
     .search(query.trim())
     .map((result) => result.item);
 }

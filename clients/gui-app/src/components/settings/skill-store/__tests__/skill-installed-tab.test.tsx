@@ -235,6 +235,26 @@ describe("the Installed tab", () => {
     ]);
   });
 
+  it("groups by folder on a Windows computer too", async () => {
+    computer("studio", "Studio", {
+      providers: [on("codex", [])],
+      foldersOf: () => ({
+        codex: [
+          "C:\\Users\\ada\\.codex\\skills\\lint",
+          "C:\\Users\\ada\\.codex\\skills\\deploy",
+        ],
+      }),
+    });
+    const user = show();
+    await rows();
+    await groupBy(user, "Folder");
+    expect(await rows()).toEqual([
+      ["~\\.codex\\skills2"],
+      ["deploy", "Codex", "~\\.codex\\skills\\deploy"],
+      ["lint", "Codex", "~\\.codex\\skills\\lint"],
+    ]);
+  });
+
   it("filters by one provider at a time, in the app's order, which leaves its own heading and those it shares", async () => {
     laptop();
     const user = show();

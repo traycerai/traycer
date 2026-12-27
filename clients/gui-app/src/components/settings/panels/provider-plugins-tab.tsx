@@ -771,8 +771,8 @@ function PluginRow({
         )}
       </div>
       <div className="flex max-w-1/2 min-w-0 items-center gap-2">
-        {/* Badge rides the trailing edge, matching the skills tab: names vary
-            in length, so status anchored here reads as a column. */}
+        {/* Badge rides the trailing edge: names vary in length, so status
+            anchored here reads as a column. */}
         {sourceBadge !== null ? (
           <TruncatedTextWithTooltip
             text={sourceBadge}
