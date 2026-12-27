@@ -352,6 +352,10 @@ import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
 import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
+import {
+  OTHER_TAB_WAITING,
+  type ShowTabBlocked,
+} from "@/components/chat/composer/use-draft-handover";
 import type {
   ChatComposerSideChatInput,
   ChatComposerSubmitInput,
@@ -581,9 +585,11 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useChatServing } from "@/lib/chats/chat-serving-witness";
+import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
 import {
   CHAT_ACCESS_LOST,
   CHAT_CLOSED,
+  createReconnectSubmitCheck,
   type ParkedEvictedSend,
   pendingRowsWithParked,
   useEvictedChatSend,
@@ -7844,6 +7850,19 @@ function useChatTileSessionViewModel(
     };
   }, [node.id]);
 
+  // A standalone published copy has no local queue but can still wake its sandbox.
+  const tileMaySubmit = props.evictedSend?.maySubmit;
+  const maySubmit = useMemo(
+    () =>
+      tileMaySubmit ??
+      createReconnectSubmitCheck(
+        createReconnectOwner(),
+        currentEpicId,
+        node.id,
+      ),
+    [currentEpicId, tileMaySubmit, node.id],
+  );
+
   const dispatchUserSend = useCallback(
     (
       input: ChatComposerSubmitInput,
@@ -7851,11 +7870,7 @@ function useChatTileSessionViewModel(
     ): boolean => {
       if (!canAct) return false;
       if (profile === null) return false;
-      if (
-        parked === null &&
-        props.evictedSend?.maySubmit(input, profile.userId) === false
-      )
-        return false;
+      if (parked === null && !maySubmit(input, profile.userId)) return false;
       const content = sendableOrTold(input.content, input.files);
       if (content === null) return false;
       const sender: UserMessageSender = {
@@ -7911,6 +7926,7 @@ function useChatTileSessionViewModel(
       canAct,
       chatActions,
       handle.store,
+      maySubmit,
       node.id,
       node.name,
       profile,
@@ -8178,24 +8194,70 @@ function useChatTileSessionViewModel(
   });
   const { onStartSandbox } = props;
   const sandboxSleeps = props.restingSandbox?.kind === "resting";
+  const evictedSend = props.evictedSend ?? null;
+  const tabBlockedRef = useRef<ShowTabBlocked | null>(null);
+  const reportTabBlocked = useCallback<ShowTabBlocked>((subscribe) => {
+    // A full interview can replace the box while a plan is still actionable.
+    if (tabBlockedRef.current === null) toast(OTHER_TAB_WAITING);
+    else tabBlockedRef.current(subscribe);
+  }, []);
+  const maySendToSandbox = useCallback(
+    (onTabBlocked: ShowTabBlocked | undefined) =>
+      profile !== null &&
+      maySubmit(
+        { onTabBlocked: onTabBlocked ?? reportTabBlocked },
+        profile.userId,
+      ),
+    [maySubmit, profile, reportTabBlocked],
+  );
+  // An upload, a queue edit or a side question can ask only for a wake.
+  const startFromComposer = useMemo<
+    ChatSandboxStart["start"] | undefined
+  >(() => {
+    if (!sandboxSleeps || onStartSandbox === undefined) return onStartSandbox;
+    return (cause) => {
+      if (cause === "use" || maySendToSandbox(undefined)) onStartSandbox(cause);
+    };
+  }, [maySendToSandbox, onStartSandbox, sandboxSleeps]);
   const startAsleepSandbox = useMemo(
     () =>
-      sandboxSleeps && onStartSandbox !== undefined
-        ? () => onStartSandbox("send")
+      sandboxSleeps && startFromComposer !== undefined
+        ? () => startFromComposer("send")
         : null,
-    [onStartSandbox, sandboxSleeps],
+    [startFromComposer, sandboxSleeps],
   );
-  // What a staged folder change would stop, only the running sandbox can say:
-  // the press starts it, and the next one asks.
+  const firstWaiting = evictedSend?.parked[0];
+  const reconnectingQueue = firstWaiting?.session !== undefined;
   const submitHeldMessage = useCallback(
-    (submit: ChatComposerSubmitInput): boolean => {
-      if (judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true) {
-        startAsleepSandbox?.();
+    (
+      submit: ChatComposerSubmitInput,
+      source: "composer" | "action" | "deferred-action",
+    ): boolean => {
+      // A sibling can claim the chat while a next step's file is being saved.
+      if (!maySendToSandbox(submit.onTabBlocked)) return false;
+      if (
+        source === "composer" &&
+        (reconnectingQueue || evictedSend?.awaitingAck === true)
+      )
         return false;
-      }
-      return submitBoundSandboxMessage(submit);
+      // Only the running sandbox can say what a folder change would stop.
+      const rebind =
+        judgeGatedSend(STAGED_SEND_FOLDERS)?.commitsRebind === true;
+      if (rebind && sandboxSleeps) onStartSandbox?.("send");
+      const held = !rebind && submitBoundSandboxMessage(submit);
+      if (!held && source === "deferred-action")
+        toast("Message not sent. Try again.");
+      return held;
     },
-    [judgeGatedSend, startAsleepSandbox, submitBoundSandboxMessage],
+    [
+      evictedSend?.awaitingAck,
+      judgeGatedSend,
+      maySendToSandbox,
+      onStartSandbox,
+      reconnectingQueue,
+      sandboxSleeps,
+      submitBoundSandboxMessage,
+    ],
   );
   // The ordinary road for a message on this session: the parked message of an
   // evicted chat takes it too, once the session is the host's.
@@ -8268,9 +8330,6 @@ function useChatTileSessionViewModel(
       activeHostId,
     ],
   );
-  const evictedSend = props.evictedSend ?? null;
-  const firstWaiting = evictedSend?.parked[0];
-  const reconnectingQueue = firstWaiting?.session !== undefined;
   const handBackParked = evictedSend?.handBackParked ?? null;
   const dropArmedEvictedSend = useCallback((): void => {
     const armed = pendingSubmitRef.current;
@@ -8564,7 +8623,8 @@ function useChatTileSessionViewModel(
           },
         }).accepted;
       }
-      if (props.restingSandbox !== undefined) return submitHeldMessage(input);
+      if (props.restingSandbox !== undefined)
+        return submitHeldMessage(input, "composer");
       return submitOrdinaryMessage(input, liveState, profile.userId);
     },
     [
@@ -8821,7 +8881,8 @@ function useChatTileSessionViewModel(
         restartConfirmed: false,
       };
       const { file } = step;
-      if (sendsHeld && file === undefined) return submitHeldMessage(submit);
+      if (sendsHeld && file === undefined)
+        return submitHeldMessage(submit, "action");
       // An armed send is not yet a send: the dialog's confirm dispatches it.
       const send = (files: SuppliedFiles): boolean | Promise<boolean> =>
         submitThroughRebindGate({
@@ -8835,9 +8896,7 @@ function useChatTileSessionViewModel(
       // The press has long returned when these end, so a refusal is told here.
       const hold = (press: WritePress): boolean => {
         if (writePressEnded(press)) return false;
-        const held = submitHeldMessage(submit);
-        if (!held) toast("Message not sent. Try again.");
-        return held;
+        return submitHeldMessage(submit, "deferred-action");
       };
       const supplyAndSend = async (press: WritePress): Promise<boolean> => {
         const outcome = await supplyChatFiles(content, press);
@@ -8916,7 +8975,7 @@ function useChatTileSessionViewModel(
       restore: { content, browserAnnotations: [] },
       restartConfirmed: false,
     };
-    if (sendsHeld) return submitHeldMessage(submit);
+    if (sendsHeld) return submitHeldMessage(submit, "action");
     const outcome = submitThroughRebindGate({
       submit,
       dispatch: (message) => dispatchUserSend(message, null),
@@ -9275,7 +9334,7 @@ function useChatTileSessionViewModel(
       onRetryAccess: retryAccessFromUser,
       restingSandbox: props.restingSandbox,
       sandboxSendRefusal: sandboxSend.refusal,
-      onStartSandbox: props.onStartSandbox,
+      onStartSandbox: startFromComposer,
       parksEvictedSend:
         !sendingPausedForAccess && (captureConnection || evictedSend?.parks),
     }),
@@ -9293,7 +9352,7 @@ function useChatTileSessionViewModel(
       retryAccessFromUser,
       props.restingSandbox,
       sandboxSend.refusal,
-      props.onStartSandbox,
+      startFromComposer,
       sendingPausedForAccess,
       captureConnection,
       evictedSend?.parks,
@@ -9666,6 +9725,7 @@ function useChatTileSessionViewModel(
       runWorkingDirectory: composerRunWorkingDirectory,
       fallbackToGlobalMentionRoots: !isFolderlessWorkspace,
       currentEpicId,
+      tabBlockedRef,
       onSubmitMessage: submitMessage,
       supplyFiles: supplyComposerFiles,
       onSideChat: assistantTask ? null : startSideChatFromComposer,

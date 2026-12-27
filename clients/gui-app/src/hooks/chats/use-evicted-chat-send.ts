@@ -8,7 +8,10 @@ import {
   readUnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
-import { createReconnectOwner } from "./reconnect-send-owner";
+import {
+  createReconnectOwner,
+  type ReconnectOwner,
+} from "./reconnect-send-owner";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -121,7 +124,7 @@ export interface EvictedChatSend {
   ) => boolean | Promise<boolean>;
   readonly awaitingAck: boolean;
   readonly maySubmit: (
-    message: ChatComposerSubmitInput,
+    message: Pick<ChatComposerSubmitInput, "onTabBlocked">,
     userId: string,
   ) => boolean;
   readonly returnWaiting: (reason: string) => void;
@@ -249,6 +252,23 @@ export const CHAT_ACCESS_LOST =
   "This message wasn't sent: you no longer have access to this chat.";
 const SIGNED_OUT = "This message wasn't sent: you're signed out.";
 
+export function createReconnectSubmitCheck(
+  owner: ReconnectOwner,
+  epicId: string,
+  chatId: string,
+): EvictedChatSend["maySubmit"] {
+  return (message, userId) => {
+    const key = { userId, epicId, chatId };
+    if (!owner.blocked(key)) return true;
+    message.onTabBlocked?.((clear) =>
+      owner.subscribe(() => {
+        if (!owner.blocked(key)) clear();
+      }),
+    );
+    return false;
+  };
+}
+
 /**
  * A chat tile's road for a message to a chat its host dropped the records of
  * (cold eviction). The pool serving the transcript takes no message, so the
@@ -287,17 +307,8 @@ export function useEvictedChatSend(input: {
     chatId,
   });
   const [owner] = useState(createReconnectOwner);
-  const maySubmit = useCallback(
-    (message: ChatComposerSubmitInput, userId: string): boolean => {
-      const key = { userId, epicId, chatId };
-      if (!owner.blocked(key)) return true;
-      message.onTabBlocked?.((clear) =>
-        owner.subscribe(() => {
-          if (!owner.blocked(key)) clear();
-        }),
-      );
-      return false;
-    },
+  const maySubmit = useMemo(
+    () => createReconnectSubmitCheck(owner, epicId, chatId),
     [chatId, epicId, owner],
   );
   const [awaitingAck, setAwaitingAck] = useState(false);

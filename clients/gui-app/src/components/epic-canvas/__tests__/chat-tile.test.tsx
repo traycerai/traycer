@@ -241,6 +241,7 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
+  answerPutBlob: null as Promise<{ ok: true }> | null,
   /** How the host answers `drafts.findFiles`; `null` answers none missing. */
   answerFindFiles: null as
     | (() => Promise<{
@@ -647,7 +648,7 @@ function requestWithOptionsFromHost(
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
-  return Promise.resolve({ ok: true });
+  return workspaceRpcTestState.answerPutBlob ?? Promise.resolve({ ok: true });
 }
 
 const MOCK_HOST_CLIENT = {
@@ -1935,6 +1936,8 @@ import {
   group as canvasGroup,
   pane as canvasPane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { pendingFileAttachmentIds } from "@/lib/composer/file-attachments";
+import { readFileAttachmentUploadStatus } from "@/lib/composer/file-attachment-upload";
 import { messageFiles, readDeviceFile } from "@/lib/composer/message-files";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
@@ -1943,7 +1946,7 @@ import {
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
 import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   isRemoteHostDirectoryEntry,
@@ -12269,6 +12272,24 @@ describe("<ChatTile />", () => {
     },
   );
 
+  const otherTabWaiting =
+    "Your messages in another tab are still waiting to send.";
+
+  async function claimWaitingMessageInAnotherTab(): Promise<() => void> {
+    const sibling = createReconnectOwner();
+    onTestFinished(() => sibling.release());
+    expect(sibling.claim({ userId: "owner-1", ...CHAT_ADDRESS })).toBe(true);
+    await expect(sibling.ready()).resolves.toBe(true);
+    return sibling.release;
+  }
+
+  function expectNoticeUntilRelease(release: () => void): void {
+    const notice = screen.getByText(otherTabWaiting);
+    expect(notice.closest("[data-chat-composer]")).not.toBeNull();
+    act(release);
+    expect(screen.queryByText(otherTabWaiting)).toBeNull();
+  }
+
   describe("over a sleeping sandbox the chat's creator sends from", () => {
     const CHAT_SENDS = () =>
       Object.values(usePendingSandboxSendStore.getState().sends);
@@ -12565,6 +12586,29 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent).toHaveLength(0);
     });
 
+    it("checks another tab's waiting messages after a sleeping sandbox file is ready", async () => {
+      installFreshIndexedDb();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+      vi.mocked(startSandboxWake).mockClear();
+      const before = toastTexts().length;
+
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+      const release = await claimWaitingMessageInAnotherTab();
+
+      await act(async () => {
+        await expect(setupAsk.answer).resolves.toBe(false);
+      });
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
+      expect(toastTexts().slice(before)).toEqual([]);
+      expectNoticeUntilRelease(release);
+    });
+
     it("says so when it does not hold a setup card's ask, as the chat holds a message already", async () => {
       installFreshIndexedDb();
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
@@ -12607,6 +12651,37 @@ describe("<ChatTile />", () => {
 
       await expect(setupAsk.answer).resolves.toBe(false);
       expect(CHAT_SENDS()).toHaveLength(0);
+    });
+
+    it("keeps a new draft behind this tab's own waiting message when its sandbox sleeps", async () => {
+      const { authority, content } = await parkOnComputer(null, true);
+      pasteComputerDraft("later draft");
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+          state: "suspended",
+        }),
+      ];
+      await content("Cloud copy", false);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      vi.mocked(startSandboxWake).mockClear();
+
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+
+      expect(await screen.findByText("Not sent. Try again.")).toBeTruthy();
+      expect(screen.queryByText(otherTabWaiting)).toBeNull();
+      expect(chatDraftPlainText()).toBe("later draft");
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
     });
 
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
@@ -12689,8 +12764,17 @@ describe("<ChatTile />", () => {
         vi.mocked(startSandboxWake).mockResolvedValueOnce(null);
         const send = await screen.findByRole("button", { name: "Send" });
         await waitFor(() => expect(send).toHaveProperty("disabled", false));
-        fireEvent.click(send);
+        const release = await claimWaitingMessageInAnotherTab();
+        const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
+        fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+          key: "Enter",
+        });
+        await screen.findByText(otherTabWaiting);
+        expect(startSandboxWake).not.toHaveBeenCalled();
+        expect(readComposerDraftSnapshot(CHAT_ADDRESS).content).toEqual(draft);
+        expectNoticeUntilRelease(release);
 
+        fireEvent.click(send);
         await waitFor(() =>
           expect(
             vi
@@ -27702,6 +27786,15 @@ describe("<ChatTile />", () => {
         expect(boxText()).toBe(chat.text);
         expect(toastTexts().slice(toasts)).toEqual([]);
         expect(sendIsOff()).toBe(false);
+        const release = await claimWaitingMessageInAnotherTab();
+        vi.mocked(startSandboxWake).mockClear();
+        fireEvent.click(sendButton());
+        expect(startSandboxWake).not.toHaveBeenCalled();
+        expect(chat.edits()).toEqual([]);
+        expect(box()).toBe(editor);
+        expect(boxText()).toBe(chat.text);
+        expectNoticeUntilRelease(release);
+
         fireEvent.click(sendButton());
         await advanceLegendListTime(0);
         expect(
@@ -27969,6 +28062,36 @@ describe("<ChatTile />", () => {
         expect(line.closest("[data-mobile-shell-touch-scope]")).not.toBeNull();
       });
 
+      it("uses a toast for a refused Implement only when a full interview replaces the box", async () => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          messageText: "Cloud copy",
+          additionalMessages: [
+            openMessageSchema.parse(planAssistantMessage()),
+            streamingInterviewAssistantMessage(),
+          ],
+        });
+        const activeTurn = runningActiveTurn();
+        await chat.emit(POOL_HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            access: { role: "viewer", ownerUserId: "env_team", canAct: false },
+            activeTurn,
+            runStatus: runStatusForActiveTurn(activeTurn),
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          },
+        });
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        await claimWaitingMessageInAnotherTab();
+        const before = toastTexts().length;
+        fireEvent.click(screen.getByRole("button", { name: "Implement" }));
+        expect(toastTexts().slice(before)).toEqual([otherTabWaiting]);
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+
       it("keeps the box when a simple question comes to stand above it", async () => {
         const chat = await mountAwakeChat();
         const editor = box();
@@ -28136,16 +28259,49 @@ describe("<ChatTile />", () => {
       it("keeps a file that is uploading from the host's copy to the cloud's", async () => {
         attachesFilesOver(null);
         const chat = await mountAwakeChat();
+        pasteIntoBox("read this");
+        // A local copy would settle the file as soon as the sandbox sleeps.
+        const write = vi
+          .spyOn(IDBObjectStore.prototype, "put")
+          .mockImplementation(() => {
+            throw new DOMException("no room", "QuotaExceededError");
+          });
+        onTestFinished(() => write.mockRestore());
+        const put = Promise.withResolvers<{ ok: true }>();
+        workspaceRpcTestState.answerPutBlob = put.promise;
+        onTestFinished(() => {
+          workspaceRpcTestState.answerPutBlob = null;
+          put.resolve({ ok: true });
+        });
         attachToBox([
-          new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+          new File(["%PDF pending over sleep"], "report.pdf", {
+            type: "application/pdf",
+          }),
         ]);
         const file = await screen.findByLabelText("Attached file report.pdf");
+        const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
+        const [id] = pendingFileAttachmentIds(draft);
+        await waitFor(() =>
+          expect(workspaceRpcTestState.methods).toContain("drafts.putBlob"),
+        );
 
         await sandboxGoesToSleep(chat);
         await chat.cloudCopy();
 
         expect(screen.getByText("Cloud copy")).toBeTruthy();
+        const release = await claimWaitingMessageInAnotherTab();
+        expect(readFileAttachmentUploadStatus(id)).toBe("uploading");
+        vi.mocked(startSandboxWake).mockClear();
+        fireEvent.click(sendButton());
+        expect(startSandboxWake).not.toHaveBeenCalled();
         expect(screen.getByLabelText("Attached file report.pdf")).toBe(file);
+        expect(readComposerDraftSnapshot(CHAT_ADDRESS).content).toEqual(draft);
+        expect(readFileAttachmentUploadStatus(id)).toBe("uploading");
+        expectNoticeUntilRelease(release);
+        put.resolve({ ok: true });
+        await waitFor(() =>
+          expect(readFileAttachmentUploadStatus(id)).toBe("stored"),
+        );
       });
 
       /** What the viewer's list of environments says, and its read. */
@@ -28586,22 +28742,76 @@ describe("<ChatTile />", () => {
           expect(drawn()).toBe(1);
         });
 
-        it.each([
+        it("keeps the sleeping sandbox draft on Enter while another tile owns a reconnect send and still allows Resume", async () => {
+          const chat = await mountOwnSandboxChat(
+            boxRow({ state: "suspended" }),
+          );
+          await chat.cloudCopy();
+          await claimWaitingMessageInAnotherTab();
+          const draft = chatDraftPlainText();
+          expect(draft).not.toBe("");
+          vi.mocked(startSandboxWake).mockClear();
+
+          fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
+
+          expect(await screen.findByText(otherTabWaiting)).toBeTruthy();
+          expect(chatDraftPlainText()).toBe(draft);
+          expect(boxText()).toContain(draft);
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+          expect(startSandboxWake).not.toHaveBeenCalled();
+          expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+
+          fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+          await waitFor(() =>
+            expect(chat.runSandboxVerb).toHaveBeenCalledOnce(),
+          );
+          expect(chat.runSandboxVerb.mock.calls[0]).toContain("resume");
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+
+        const offers = [
           {
             way: "a next step",
             message: nextStepsAssistantMessage,
+            stageFolder: false,
             button: () =>
               getButtonContainingText("/implementation-validation all"),
           },
           {
             way: "Implement on a plan",
             message: planAssistantMessage,
+            stageFolder: true,
             button: () =>
               screen.getByRole<HTMLButtonElement>("button", {
                 name: "Implement",
               }),
           },
-        ])(
+        ];
+
+        it.each(offers)(
+          "refuses $way on the suspended copy before a sibling's waiting message",
+          async ({ message, button, stageFolder }) => {
+            setCourierDetailedView(CHAT_ARTIFACT.id, true);
+            const chat = await mountOwnSandboxChat(
+              boxRow({ state: "suspended" }),
+            );
+            await chat.cloudCopyWith([openMessageSchema.parse(message())]);
+            if (stageFolder) stageChatWorktreeDraft("/wt/a");
+            const release = await claimWaitingMessageInAnotherTab();
+            vi.mocked(startSandboxWake).mockClear();
+            const before = toastTexts().length;
+
+            fireEvent.click(button());
+
+            expect(toastTexts().slice(before)).toEqual([]);
+            expectNoticeUntilRelease(release);
+            expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+            expect(startSandboxWake).not.toHaveBeenCalled();
+            expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+          },
+        );
+
+        it.each(offers)(
           "gives the sandbox's reason for $way over the cloud's copy while the sandbox resumes",
           async ({ message, button }) => {
             setCourierDetailedView(CHAT_ARTIFACT.id, true);

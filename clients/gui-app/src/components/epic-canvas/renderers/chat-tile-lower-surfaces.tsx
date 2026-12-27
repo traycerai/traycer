@@ -508,6 +508,7 @@ export interface ChatLowerComposerState {
   readonly runWorkingDirectory: string | null;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
+  readonly tabBlockedRef?: ChatComposerProps["tabBlockedRef"];
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
@@ -2765,6 +2766,7 @@ function LiveChatComposer(props: {
       sendDisabledHint={sendState.sendDisabledHint}
       sendDisabledNotice={sendState.sendDisabledNotice}
       sandboxSendRefusal={model.access.sandboxSendRefusal}
+      tabBlockedRef={model.composer.tabBlockedRef}
       onStartSandbox={model.access.onStartSandbox}
       awaitsAccess={accessWait}
       mentionRoots={model.composer.mentionRoots}
