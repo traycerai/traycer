@@ -30,6 +30,7 @@ import {
   isInterviewBlockSettled,
   type InterviewSettlement,
 } from "@traycer/protocol/host/agent/gui/interview-settlement";
+import { codexTraycerCommand } from "@traycer/protocol/host/agent/gui/codex-traycer-command";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { openContentBlockSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
@@ -532,6 +533,7 @@ function toolInputDisplay(
 
 // A Codex command approval is named, in its input and its description alike,
 // by the shell Codex runs it under; the card shows the command its model typed.
+// A command run with a Traycer tool is shown as that command too.
 export function approvalDisplay(
   toolName: string,
   description: string,
@@ -541,6 +543,15 @@ export function approvalDisplay(
   inputSummary: string | null;
   inputDetail: ToolInputDetail | null;
 } {
+  const traycer = codexTraycerCommand(toolName, description, input);
+  if (traycer !== null) {
+    const { command, detail, namesHost } = traycer;
+    return {
+      description: command,
+      inputSummary: deriveToolInputSummary(traycer.toolName, { command }),
+      inputDetail: namesHost ? detail : { kind: "command", command },
+    };
+  }
   const typed = typedCommand(toolName, input);
   if (typed === null || typeof input !== "object" || input === null) {
     return { description, ...toolInputDisplay(toolName, input) };

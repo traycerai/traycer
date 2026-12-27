@@ -222,6 +222,22 @@ describe("JUDGE_FIX_IN_SETTINGS_LABEL", () => {
 });
 
 describe("judgeUnavailableHumanLine", () => {
+  it.each([
+    [
+      "auto: blocked under the team's policy",
+      "Blocked under the team's policy, so it's asking you instead.",
+    ],
+    [
+      "auto: allowed under the team's policy",
+      "Allowed under the team's policy.",
+    ],
+  ])("says a team's policy decided: %s", (reason, sentence) => {
+    expect(judgeUnavailableHumanLine(reason)).toEqual({
+      sentence,
+      fixInJudgeSettings: false,
+    });
+  });
+
   it("returns the couldn't-run sentence with its cause and the settings link for a did-not-run string", () => {
     expect(
       judgeUnavailableHumanLine(

@@ -65,6 +65,7 @@ import type {
   ChatApprovalReason,
   ChatApprovalState,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { codexTraycerCommand } from "@traycer/protocol/host/agent/gui/codex-traycer-command";
 import {
   deriveToolInputDetail,
   type ToolInputDetail,
@@ -323,10 +324,15 @@ function ApprovalRow(props: ApprovalRowProps) {
   // The derived summary is the action a rule draft narrows to; what the card
   // SHOWS is a display choice made below it (`approvalCardText` drops the cut
   // summary when the headline is the whole command), so the two are kept apart.
-  const derivedSummary = deriveToolInputSummary(
+  const traycer = codexTraycerCommand(
     approval.toolName,
+    approval.description,
     approval.input,
   );
+  const derivedSummary =
+    traycer === null
+      ? deriveToolInputSummary(approval.toolName, approval.input)
+      : deriveToolInputSummary(traycer.toolName, { command: traycer.command });
   const input = deriveToolInputDetail(approval.toolName, approval.input);
   const post = askedPost(approval.toolName, approval.description);
   const connector = connectorApproval(approval);
@@ -348,6 +354,18 @@ function ApprovalRow(props: ApprovalRowProps) {
       <BrowserApprovalBody browser={browser} detail={input} />
     );
   function regularCall() {
+    if (traycer !== null) {
+      return (
+        <ApprovalCallDetails
+          toolName={traycer.toolName}
+          text={{
+            inputSummary: traycer.command,
+            headline: null,
+            inputDetail: traycer.detail,
+          }}
+        />
+      );
+    }
     return post === null ? (
       <ApprovalCallDetails
         toolName={approval.toolName}

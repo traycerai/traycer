@@ -303,9 +303,15 @@ export function deriveToolInputDetail(
     if (grep !== null) return { kind: "command", command: grep };
   }
 
+  return deriveToolInputFields(record);
+}
+
+/** Every displayable field of a call's input, or null when there is none. */
+export function deriveToolInputFields(
+  record: Record<string, unknown>,
+): ToolInputDetail | null {
   const entries = humanizeFields(record);
-  if (entries.length === 0) return null;
-  return { kind: "fields", entries };
+  return entries.length === 0 ? null : { kind: "fields", entries };
 }
 
 /**
