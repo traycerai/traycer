@@ -1,3 +1,10 @@
+import { v4 as uuidv4 } from "uuid";
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { useChatById, useMaybeOpenEpicId } from "@/lib/epic-selectors";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { displayTitle } from "@/lib/display-title";
 import { useActivityReplies } from "./use-activity-replies";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
@@ -39,6 +46,40 @@ const NO_BACKGROUND_TOOLS: ReadonlySet<string> = new Set();
 
 type HoldRows = (ordinals: readonly number[]) => () => void;
 
+function WorkerAnswer({ chatId }: { readonly chatId: string }): ReactNode {
+  useHoldChat(chatId);
+  const chat = useChatById(chatId);
+  const epicId = useMaybeOpenEpicId();
+  const titleKind = useChatTitleKind(chatId);
+  const { openTile } = useEpicTileNavigation();
+  const hostId = chat?.hostId;
+  if (!epicId || !hostId || chat.chatKind !== "agent" || chat.pendingMove)
+    return <span className="text-ui-xs text-muted-foreground">Answered</span>;
+  const name = displayTitle(chat.title, titleKind);
+  return (
+    <div className="text-ui-xs text-muted-foreground">
+      Answered by{" "}
+      <button
+        type="button"
+        className="max-w-full rounded-sm text-left font-medium wrap-anywhere text-foreground underline-offset-2 outline-none hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-foreground/70"
+        onClick={() =>
+          openTile(
+            tileIntent(
+              { id: chatId, instanceId: uuidv4(), type: "chat", hostId, name },
+              { epicId },
+              "explicit",
+              "direct_ui",
+            ),
+            "user",
+          )
+        }
+      >
+        {name}
+      </button>
+    </div>
+  );
+}
+
 function ConversationRow(props: {
   readonly group: Conversation;
   readonly heading: boolean;
@@ -65,7 +106,7 @@ function ConversationRow(props: {
         toggle={props.toggle}
       />
       {expanded
-        ? group.parts.map(({ row }) =>
+        ? group.parts.map(({ row, arrival }) =>
             row.kind === "hydrated" ? (
               <OutsideConversationMessage
                 key={row.key}
@@ -79,6 +120,9 @@ function ConversationRow(props: {
                   backgroundToolBlockIds={NO_BACKGROUND_TOOLS}
                   nextStepActions={null}
                 />
+                {arrival?.workerAnswer ? (
+                  <WorkerAnswer chatId={arrival.workerAnswer.chatId} />
+                ) : null}
               </OutsideConversationMessage>
             ) : (
               <ChatTranscriptPlaceholderRow

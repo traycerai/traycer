@@ -13,6 +13,7 @@ import {
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+  CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
@@ -1986,13 +1987,26 @@ export function rowSkeletonEntriesForLine(
   entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
 ): readonly RowSkeletonEntry[] {
-  const projected =
+  const projected: readonly RowSkeletonEntry[] =
     chatSubscribeSupportsOutsideActivity(negotiated) ||
     !entries.some((entry) => "outside" in entry)
       ? entries
       : entries.map(({ outside: _outside, ...entry }) => entry);
+  const entriesForPeer =
+    supportsWorkerAnswer(negotiated) ||
+    !projected.some(
+      (entry) =>
+        entry.outside?.kind === "arrival" && entry.outside.workerAnswer,
+    )
+      ? projected
+      : projected.map((entry) => {
+          if (entry.outside?.kind !== "arrival" || !entry.outside.workerAnswer)
+            return entry;
+          const { workerAnswer: _answer, ...outside } = entry.outside;
+          return { ...entry, outside };
+        });
   const withoutFocused = rowSkeletonEntriesWithoutFocused(
-    projected,
+    entriesForPeer,
     negotiated,
   );
   if (chatSubscribeSupportsPersonReaction(negotiated)) return withoutFocused;
@@ -2638,7 +2652,26 @@ function withoutOutside(value: unknown): unknown {
   return entry;
 }
 
-function projectIndexEntries(value: unknown): unknown {
+function supportsWorkerAnswer(version: SchemaVersion | null): boolean {
+  return (
+    version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR
+  );
+}
+
+function withoutWorkerAnswer(entry: unknown): unknown {
+  if (
+    !isRecord(entry) ||
+    !isRecord(entry.outside) ||
+    !("workerAnswer" in entry.outside)
+  )
+    return entry;
+  return { ...entry, outside: withoutKeys(entry.outside, ["workerAnswer"]) };
+}
+
+function projectIndexEntries(
+  value: unknown,
+  project: (entry: unknown) => unknown,
+): unknown {
   if (!isRecord(value)) return value;
   let projected = value;
   for (const key of ["entries", "updated"]) {
@@ -2646,8 +2679,8 @@ function projectIndexEntries(value: unknown): unknown {
     if (!Array.isArray(items)) continue;
     const updates = key === "updated" || value.type === "updated";
     const entries = items.map((item: unknown) => {
-      if (!updates || !isRecord(item)) return withoutOutside(item);
-      const entry = withoutOutside(item.entry);
+      if (!updates || !isRecord(item)) return project(item);
+      const entry = project(item.entry);
       return entry === item.entry ? item : { ...item, entry };
     });
     if (entries.some((entry, index) => entry !== items[index]))
@@ -2658,19 +2691,48 @@ function projectIndexEntries(value: unknown): unknown {
 
 function projectOutsideIndex(
   frame: ProjectedChatSubscribeServerFrame,
+  project: (entry: unknown) => unknown,
 ): ProjectedChatSubscribeServerFrame {
   if (frame.kind === "skeletonChunk") {
-    const chunk = projectIndexEntries(frame.chunk);
+    const chunk = projectIndexEntries(frame.chunk, project);
     return chunk === frame.chunk ? frame : { ...frame, chunk };
   }
   if (frame.kind === "indexChanged" && Array.isArray(frame.changes)) {
     const original: unknown[] = frame.changes;
-    const changes = original.map(projectIndexEntries);
+    const changes = original.map((change) =>
+      projectIndexEntries(change, project),
+    );
     return changes.every((item, index) => item === original[index])
       ? frame
       : { ...frame, changes };
   }
   if (frame.kind === "snapshot" && isRecord(frame.snapshot)) {
+    if (project === withoutWorkerAnswer) {
+      const { indexSuffix, compactIndexSuffix } = frame.snapshot;
+      const suffix = projectIndexEntries(indexSuffix, project);
+      let compact = compactIndexSuffix;
+      if (
+        isRecord(compactIndexSuffix) &&
+        Array.isArray(compactIndexSuffix.rows)
+      ) {
+        const original: unknown[] = compactIndexSuffix.rows;
+        const rows = original.map(project);
+        if (rows.some((row, i) => row !== original[i]))
+          compact = { ...compactIndexSuffix, rows };
+      }
+      if (suffix === indexSuffix && compact === compactIndexSuffix)
+        return frame;
+      return {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          ...(suffix !== indexSuffix && { indexSuffix: suffix }),
+          ...(compact !== compactIndexSuffix && {
+            compactIndexSuffix: compact,
+          }),
+        },
+      };
+    }
     const { openingRows, compactIndexSuffix, ...withoutRows } = frame.snapshot;
     const suffix = withoutRows.indexSuffix;
     // A long 1.76 primer is optional. Earlier readers get the same rows
@@ -2683,7 +2745,7 @@ function projectOutsideIndex(
       const { indexSuffix: _indexSuffix, ...snapshot } = withoutRows;
       return { ...frame, snapshot };
     }
-    const indexSuffix = projectIndexEntries(suffix);
+    const indexSuffix = projectIndexEntries(suffix, project);
     if (indexSuffix !== suffix)
       return { ...frame, snapshot: { ...withoutRows, indexSuffix } };
     if (openingRows !== undefined || compactIndexSuffix !== undefined)
@@ -2707,7 +2769,21 @@ function projectFocusedIndexFrame(
     frame = { ...frame, snapshot };
   }
   if (!chatSubscribeSupportsOutsideActivity(negotiated))
-    frame = projectOutsideIndex(frame);
+    frame = projectOutsideIndex(frame, withoutOutside);
+  else if (!supportsWorkerAnswer(negotiated))
+    frame = projectOutsideIndex(frame, withoutWorkerAnswer);
+  if (!supportsWorkerAnswer(negotiated))
+    frame = projectTranscriptRows(frame, (row) => {
+      if (
+        !isRecord(row) ||
+        row.role !== "user" ||
+        !isRecord(row.message) ||
+        row.message.kind !== "external" ||
+        !("workerAnswer" in row.message)
+      )
+        return row;
+      return { ...row, message: withoutKeys(row.message, ["workerAnswer"]) };
+    });
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
     frame.kind === "snapshot" &&
@@ -2892,8 +2968,17 @@ function projectTranscriptRows(
   const original = frame.snapshot;
   const chat = projectContainer(original.chat);
   const tail = projectContainer(original.tail);
-  if (chat === original.chat && tail === original.tail) return frame;
-  const snapshot = { ...original };
+  const windows: unknown[] | null = Array.isArray(original.openingRows)
+    ? original.openingRows
+    : null;
+  const opened = windows?.map(projectContainer);
+  const changed = windows && opened?.some((item, i) => item !== windows[i]);
+  if (chat === original.chat && tail === original.tail && !changed)
+    return frame;
+  const snapshot: Record<string, unknown> = {
+    ...original,
+    ...(changed && { openingRows: opened }),
+  };
   if (chat !== original.chat) snapshot.chat = chat;
   if (tail !== original.tail) snapshot.tail = tail;
   return { ...frame, snapshot };

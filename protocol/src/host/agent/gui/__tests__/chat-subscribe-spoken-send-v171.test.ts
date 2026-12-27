@@ -11,6 +11,7 @@ import {
   chatSubscribeV174,
   chatSubscribeV175,
   chatSubscribeV176,
+  chatSubscribeV177,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatClientFrameForVersion,
@@ -43,6 +44,11 @@ const MARKED_LINES = [
   { name: "1.74", version: V174, contract: chatSubscribeV174 },
   { name: "1.75", version: V175, contract: chatSubscribeV175 },
   { name: "1.76", version: V176, contract: chatSubscribeV176 },
+  {
+    name: "1.77",
+    version: chatSubscribeV177.schemaVersion,
+    contract: chatSubscribeV177,
+  },
 ];
 
 const envelope = {

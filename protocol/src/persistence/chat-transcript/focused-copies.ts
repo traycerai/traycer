@@ -2158,6 +2158,9 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
             ? undefined
             : webhookRequestCopy(payload.webhook),
         writer: undefined,
+        workerAnswer: payload.workerAnswer
+          ? { ...payload.workerAnswer }
+          : undefined,
         deliveryId: payload.deliveryId,
         place:
           payload.place === undefined
@@ -2234,6 +2237,7 @@ function neutralPayload(
         textAuthor: undefined,
         webhook: undefined,
         writer: undefined,
+        workerAnswer: undefined,
         deliveryId: undefined,
         place: undefined,
         note: undefined,
