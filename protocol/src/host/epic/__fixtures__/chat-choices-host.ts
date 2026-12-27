@@ -11,13 +11,29 @@ const contract = hostRpcRegistry["epic.chatChoices"][1].versions[0].contract;
 type Request = ChatChoicesRequest;
 type ChoiceResponse = Extract<ChatChoicesResponse, { kind: "choices" }>;
 type Place = ChatRolePlace;
+type Connections = Extract<ChatChoice, { status: "refused" }>["connections"];
 
-type Press = { readonly content: string; readonly results: readonly ChatChoiceResult[] };
+type Press = {
+  readonly content: string;
+  readonly results: readonly ChatChoiceResult[];
+};
+type TaskUndo = {
+  chatId: string;
+  undoId: string;
+  until: number;
+  order: number;
+};
 type Task = {
-  life: string; number: number; open: boolean; expired: boolean;
+  life: string;
+  number: number;
+  open: boolean;
+  expired: boolean;
   readonly choices: Map<string, ChatChoice>;
   readonly presses: Map<string, Press>;
   readonly places: Map<string, Place>;
+  readonly making: Set<string>;
+  readonly undo: TaskUndo[];
+  nextUndo: number;
 };
 
 /** Small stateful host for protocol and client tests. */
@@ -37,6 +53,9 @@ export class ChatChoicesHostDouble {
       choices: new Map(),
       presses: new Map(),
       places: new Map(),
+      making: new Set(),
+      undo: [],
+      nextUndo: 1,
     };
   }
 
@@ -44,23 +63,43 @@ export class ChatChoicesHostDouble {
     this.task.open = false;
   }
 
-  refuseChoice(chatId: string, reason: string): void {
+  refuseChoice(chatId: string, reason: string, connections: Connections): void {
     const task = this.task;
     const choice = task.choices.get(chatId);
-    if (choice?.status !== "waiting") return;
+    if (task.open || choice?.status !== "waiting") return;
     task.number += 1;
     task.choices.set(chatId, {
       ...choice,
       status: "refused",
       reason,
-      connections: [],
+      connections,
     });
+  }
+
+  takeUpChoice(chatId: string): void {
+    if (
+      !this.task.open &&
+      this.task.choices.get(chatId)?.status === "waiting"
+    ) {
+      this.task.making.add(chatId);
+    }
+  }
+
+  isChoiceBeingMade(chatId: string): boolean {
+    return this.task.making.has(chatId);
   }
 
   moveChatByHand(chatId: string, place: Place): void {
     const task = this.task;
+    if (task.open) return;
     task.places.set(chatId, place);
     task.choices.delete(chatId);
+    task.making.delete(chatId);
+    task.undo.splice(
+      0,
+      task.undo.length,
+      ...task.undo.filter((entry) => entry.chatId !== chatId),
+    );
     task.number += 1;
   }
 
@@ -90,17 +129,25 @@ export class ChatChoicesHostDouble {
     return this.task.places.get(chatId);
   }
 
-  async request(input: unknown): Promise<ChoiceResponse | { kind: "none"; reason: string }> {
+  async request(
+    input: unknown,
+  ): Promise<ChoiceResponse | { kind: "none"; reason: string }> {
     const request: Request = contract.requestSchema.parse(input);
     if (!this.hasAccess) return this.responseNone("no-access");
     const task = this.task;
+    if (request.kind === "read" && task.expired)
+      return this.responseNone("expired");
     if (request.kind !== "read" && request.life !== task.life) {
-      return this.responseFor(task, request, request.chats.map(({ chatId }) => ({
-        chatId,
-        status: "refused",
-        reason: "not-allowed",
-        connections: [],
-      })));
+      return this.responseFor(
+        task,
+        request,
+        request.chats.map(({ chatId }) => ({
+          chatId,
+          status: "refused",
+          reason: "not-allowed",
+          connections: [],
+        })),
+      );
     }
     if (request.kind === "read") return this.responseFor(task, request, []);
     const content = JSON.stringify(request);
@@ -113,7 +160,8 @@ export class ChatChoicesHostDouble {
     }
     const previous = task.presses.get(request.requestId);
     if (previous !== undefined) {
-      if (previous.content !== content) throw new Error("requestId content changed");
+      if (previous.content !== content)
+        throw new Error("requestId content changed");
       return this.responseFor(task, request, previous.results);
     }
 
@@ -134,10 +182,17 @@ export class ChatChoicesHostDouble {
     }
     const current = task.choices.get(chat.chatId);
     if ((current?.number ?? 0) !== chat.seen) {
-      return { chatId: chat.chatId, status: "refused", reason: "changed-since-asked", connections: [] };
+      return {
+        chatId: chat.chatId,
+        status: "refused",
+        reason: "changed-since-asked",
+        connections: [],
+      };
     }
     if (request.kind === "takeBack") {
-      if (current?.status !== "waiting") return { chatId: chat.chatId, status: "too-late" };
+      if (current?.status !== "waiting" || task.making.has(chat.chatId)) {
+        return { chatId: chat.chatId, status: "too-late" };
+      }
       task.number += 1;
       task.choices.set(chat.chatId, {
         chatId: chat.chatId,
@@ -163,11 +218,21 @@ export class ChatChoicesHostDouble {
   finishChoice(chatId: string, status: "changed" | "already-there"): void {
     const task = this.task;
     const choice = task.choices.get(chatId);
-    if (choice?.status !== "waiting") return;
+    if (task.open || choice?.status !== "waiting") return;
     task.number += 1;
-    task.choices.set(chatId, { ...choice, number: task.number, status });
-    this.savedChoicesMade.push({ chatId, place: choice.place });
+    task.choices.set(chatId, { ...choice, status });
     task.places.set(chatId, choice.place);
+    task.making.delete(chatId);
+    if (status === "changed") {
+      this.savedChoicesMade.push({ chatId, place: choice.place });
+      task.undo.push({
+        chatId,
+        undoId: `undo-${task.nextUndo}`,
+        until: 10,
+        order: task.nextUndo,
+      });
+      task.nextUndo += 1;
+    }
   }
 
   private responseFor(
@@ -183,7 +248,11 @@ export class ChatChoicesHostDouble {
       places: task.expired ? [] : ["bot", "agent", "thread"],
       results,
       choices: task.expired ? [] : [...task.choices.values()],
-      undo: [],
+      undo: task.expired
+        ? []
+        : [...task.undo]
+            .sort((left, right) => right.order - left.order)
+            .map(({ order: _order, ...entry }) => entry),
     });
     if (answer.kind !== "choices") throw new Error("expected choices answer");
     return answer;

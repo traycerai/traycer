@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import { chatRolePlaceSchema } from "@traycer/protocol/host/epic/chat-role-change";
 
 const contract = hostRpcRegistry["epic.chatChoices"][1].versions[0].contract;
 const requestId = "123e4567-e89b-42d3-a456-426614174000";
-const threadPlace = chatRolePlaceSchema.parse({
-  kind: "thread",
+const threadPlace = {
+  kind: "thread" as const,
   botChatId: "bot-1",
   parentChatId: "bot-1",
-});
+};
 const save = {
   kind: "save" as const,
   epicId: "epic-1",
@@ -60,6 +59,15 @@ describe("epic.chatChoices@1.0 registered contract", () => {
         contract.requestSchema.parse(JSON.parse(JSON.stringify(request))),
       ).toEqual(request);
     }
+  });
+
+  it("requires a parent bot for a thread place", () => {
+    expect(
+      contract.requestSchema.safeParse({
+        ...save,
+        place: { kind: "thread", botChatId: "bot-1" },
+      }).success,
+    ).toBe(false);
   });
 
   it("round trips every result and choice status and preserves unknown text", () => {
@@ -121,6 +129,26 @@ describe("epic.chatChoices@1.0 registered contract", () => {
     ).toEqual(answer);
     const emptyAnswer = { kind: "none", reason: "future reason text" };
     expect(contract.responseSchema.parse(emptyAnswer)).toEqual(emptyAnswer);
+  });
+
+  it("round trips a refusal and its Slack connection in results and choices", () => {
+    const connections = [{ provider: "slack", kind: "channel" }];
+    const reason = "connected";
+    const answer = response({
+      results: [{ chatId: "chat-1", status: "refused", reason, connections }],
+      choices: [
+        {
+          chatId: "chat-1",
+          number: 1,
+          status: "refused",
+          place: threadPlace,
+          threadsTold: true,
+          reason,
+          connections,
+        },
+      ],
+    });
+    expect(contract.responseSchema.parse(answer)).toEqual(answer);
   });
 
   it.each([

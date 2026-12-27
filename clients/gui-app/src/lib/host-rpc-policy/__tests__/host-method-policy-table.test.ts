@@ -305,14 +305,39 @@ describe("host method poll policy table", () => {
     ).toBe("fifo");
   });
 
-  it.each([
-    ["read", "latest"],
-    ["save", "fifo"],
-    ["takeBack", "fifo"],
-  ] as const)("schedules chat choice %s as %s", (kind, expected) => {
-    expect(HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode({ kind })).toBe(
-      expected,
-    );
+  it("schedules chat choice reads as latest and writes as fifo", () => {
+    const requests: Array<{
+      request: RequestOfMethod<HostRpcRegistry, "epic.chatChoices">;
+      mode: "latest" | "fifo";
+    }> = [
+      { request: { kind: "read", epicId: "epic-1" }, mode: "latest" },
+      {
+        request: {
+          kind: "save",
+          epicId: "epic-1",
+          life: "life-1",
+          requestId: "123e4567-e89b-42d3-a456-426614174000",
+          place: { kind: "bot" },
+          chats: [{ chatId: "chat-1", seen: 0, threadsTold: true }],
+        },
+        mode: "fifo",
+      },
+      {
+        request: {
+          kind: "takeBack",
+          epicId: "epic-1",
+          life: "life-1",
+          requestId: "123e4567-e89b-42d3-a456-426614174001",
+          chats: [{ chatId: "chat-1", seen: 1 }],
+        },
+        mode: "fifo",
+      },
+    ];
+    for (const { request, mode } of requests) {
+      expect(HOST_METHOD_POLL_TABLE["epic.chatChoices"].mode(request)).toBe(
+        mode,
+      );
+    }
   });
 
   // fifo here is not the usual "it is a write, so serialize it". The
