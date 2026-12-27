@@ -9,7 +9,7 @@ import {
   DEFAULT_EPIC_NODE_NAMES,
   type CreatableArtifactKind,
 } from "@/lib/artifacts/node-display";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 
 export interface SwitcherCreateArtifact {
   readonly create: (type: CreatableArtifactKind) => void;
@@ -50,9 +50,14 @@ export function useSwitcherCreateArtifact(
               epicHandle,
               nodeId: result.artifactId,
               fallbackHostId: activeHostId,
-              openNode: (nodeRef) => {
+              openNode: (node, chatOwnerUserId) => {
                 openTile(
-                  tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
+                  chatTileIntent(
+                    { node, chatOwnerUserId },
+                    { tabId },
+                    "explicit",
+                    "direct_ui",
+                  ),
                   "user",
                 );
               },

@@ -231,6 +231,7 @@ import {
   withoutTerminalPendingCreate,
 } from "@/lib/terminals/pending-create-identity";
 import type { CopyReplacement } from "@/lib/canvas/tile-open/chat-open-gate";
+import { isMadeByGate } from "@/stores/epics/canvas/copy-replacement-check";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 export { parseEpicNodeRef as parseArtifactRef } from "@/stores/epics/canvas/tile-schema/artifact-tile";
 
@@ -986,9 +987,8 @@ export interface EpicCanvasStore {
   ) => void;
   /**
    * {@link replaceTileInTab} for a published copy's tab, which gives way to
-   * the live chat only with the chat open gate's leave. No-op when the copy is
-   * not a tab of that pane: the canvas renders a copy over a live ref without
-   * the copy ever being in the store.
+   * the live chat only with the chat open gate's leave. No-op without the
+   * gate's mark, and when the tab no longer holds the copy the gate saw.
    */
   replacePublishedChatTileInTab: (
     tabId: string,
@@ -3899,7 +3899,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         replacePublishedChatTileInTab: (tabId, paneId, replacement) => {
-          const { copyInstanceId: instanceId, chat: node } = replacement;
+          const { copy, chat: node } = replacement;
+          const { instanceId } = copy;
+          const held =
+            get().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+          if (held !== copy || !isMadeByGate(replacement)) return;
           swapTile({ tabId, paneId, instanceId, node });
         },
 

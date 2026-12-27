@@ -1,6 +1,7 @@
 /**
  * A teammate's bot opened from its row over the real tile builders, panes and
- * canvas, in a build where Traycer cloud serves chats.
+ * canvas, in a build where Traycer cloud serves chats unless a case says
+ * otherwise.
  */
 import {
   coolAllEpics,
@@ -30,6 +31,21 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+
+const build = vi.hoisted(() => ({ pool: true }));
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => TEST_HOST_ID,
@@ -102,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  build.pool = true;
 });
 
 describe("useOpenCloudTaskChat", () => {
@@ -252,5 +269,30 @@ describe("useOpenCloudTaskChat", () => {
     expect(
       tilesOf(tabId).filter((tile) => tile?.type === "published-chat"),
     ).toMatchObject([{ ownerUserId: "teammate" }]);
+  });
+
+  it("brings the copy forward for a row that asks for one, beside the bot's open live tab", () => {
+    // With no pool a computer out of reach serves no live chat, so the row
+    // asks for the copy.
+    build.pool = false;
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    const live: EpicCanvasTileRef = {
+      id: "their-bot",
+      instanceId: "live",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+      ownerUserId: "teammate",
+    };
+    store.openBotsPaneTileInTab(tabId, live);
+    store.openBotsPaneTileInTab(tabId, SAVED_COPY);
+    store.openBotsPaneTileInTab(tabId, CHAT_A);
+
+    pressRow(PUBLISHED_BOT);
+
+    expect(selectedInstanceIds(tabId)).toEqual([SAVED_COPY.instanceId]);
+    expect(tilesOf(tabId)).toHaveLength(3);
+    expect(tilesOf(tabId)).toContainEqual(live);
   });
 });

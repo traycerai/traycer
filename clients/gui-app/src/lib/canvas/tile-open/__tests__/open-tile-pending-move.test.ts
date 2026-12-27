@@ -5,7 +5,7 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { tileIntent } from "../intent";
+import { chatTileIntent } from "../intent";
 import { MANUAL_TILE_OPEN, openTileWithNavigation } from "../open-tile";
 
 const EPIC_ID = "epic-pending-move-open-gate";
@@ -63,8 +63,8 @@ describe("openTileWithNavigation while a chat is pending conversion", () => {
     const before = useEpicCanvasStore.getState().openTabOrder;
 
     const target = openTileWithNavigation(
-      tileIntent(
-        chatNode(CHAT_ID),
+      chatTileIntent(
+        { node: chatNode(CHAT_ID), chatOwnerUserId: "user-test" },
         { epicId: EPIC_ID },
         "explicit",
         "direct_ui",
@@ -96,8 +96,8 @@ describe("openTileWithNavigation while a chat is pending conversion", () => {
     const before = useEpicCanvasStore.getState().openTabOrder;
 
     const target = openTileWithNavigation(
-      tileIntent(
-        chatNode(convertedId),
+      chatTileIntent(
+        { node: chatNode(convertedId), chatOwnerUserId: "user-test" },
         { epicId: EPIC_ID },
         "explicit",
         "direct_ui",

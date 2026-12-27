@@ -96,7 +96,7 @@ import {
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
@@ -796,14 +796,17 @@ describe("useNotificationActivation", () => {
     const navigateNested: NavigateNestedFocus = (_epicId, _tabId, prepare) =>
       prepare();
     const freshOpen = openTileWithNavigation(
-      tileIntent(
-        makeOpenableNodeRef({
-          id: chatId,
-          instanceId: "fresh-notification-route-chat",
-          type: "chat",
-          name: "Moving chat",
-          hostId: "stub-host",
-        }),
+      chatTileIntent(
+        {
+          node: makeOpenableNodeRef({
+            id: chatId,
+            instanceId: "fresh-notification-route-chat",
+            type: "chat",
+            name: "Moving chat",
+            hostId: "stub-host",
+          }),
+          chatOwnerUserId: "user-test",
+        },
         { epicId },
         "explicit",
         "direct_ui",

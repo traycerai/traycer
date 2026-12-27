@@ -408,10 +408,14 @@ describe("what a row says", () => {
       await user.click(within(panel).getByRole("button", { name }));
 
       expect(useBotSettingsDialogStore.getState().target).toBeNull();
-      expect(open).toHaveBeenCalledExactlyOnceWith(
+      expect(open).toHaveBeenCalledOnce();
+      expect(vi.mocked(open).mock.calls[0]).toMatchObject([
         BOT.taskId,
-        expect.objectContaining({ chatId: "gone-chat", name: "Issue triage" }),
-      );
+        {
+          node: { chatId: "gone-chat", name: "Issue triage" },
+          chatOwnerUserId: BOT.botOwnerKey,
+        },
+      ]);
     },
   );
 

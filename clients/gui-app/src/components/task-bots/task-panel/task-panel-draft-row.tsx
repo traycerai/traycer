@@ -58,8 +58,10 @@ export function DraftBotRow(props: {
                 "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
               )}
               onClick={() => {
-                if (!openInMobileTile(props.epicId, tile, mobileTarget))
-                  openInBotsPaneOnLeft(props.epicId, tile);
+                if (
+                  !openInMobileTile(props.epicId, { node: tile }, mobileTarget)
+                )
+                  openInBotsPaneOnLeft(props.epicId, { node: tile });
               }}
             >
               {tile.name}

@@ -11,7 +11,7 @@ import {
   commitWithoutNavigation,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { goBack } from "@/lib/commands/actions/history-navigation";
 import {
@@ -133,7 +133,12 @@ function placeUnderEntry(tabId: string, instanceId: string): void {
   if (entry === null) throw new Error("no expectation is held");
   const { placement } = openTileReportingPlacement(
     {
-      ...tileIntent(chatTile(instanceId), { tabId }, "explicit", "direct_ui"),
+      ...chatTileIntent(
+        { node: chatTile(instanceId), chatOwnerUserId: EXPECTED.ownerUserId },
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
       dedupe: false,
       addressAuthority: chatPlacementAuthority({
         address: ADDRESS,

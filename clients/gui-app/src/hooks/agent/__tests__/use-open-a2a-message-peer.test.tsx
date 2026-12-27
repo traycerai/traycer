@@ -1,6 +1,11 @@
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 
@@ -31,7 +36,8 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useMaybeOpenEpicId: () => "epic-current",
 }));
 
@@ -104,6 +110,32 @@ describe("useOpenA2AMessagePeer", () => {
           hostId: "host-2",
         },
       },
+    });
+  });
+
+  it("names the owner on the peer's row, in this task and in another open one", () => {
+    onTestFinished(coolAllEpics);
+    for (const [epicId, userId] of [
+      ["epic-current", "owner-a"],
+      ["epic-2", "owner-b"],
+    ]) {
+      warmEpicAtHost(
+        epicId,
+        [chatProjection("agent-1", { userId, hostId: "host-1" })],
+        "host-1",
+      );
+    }
+    const { result } = renderHook(() => useOpenA2AMessagePeer());
+
+    result.current(peer({}), "Agent One");
+    result.current(peer({ epicId: "epic-2" }), "Agent One");
+
+    expect(mocks.openTile).toHaveBeenCalledWith(
+      expect.objectContaining({ chatOwnerUserId: "owner-a" }),
+      "user",
+    );
+    expect(mocks.activateTabIntent.mock.calls[0][1]).toMatchObject({
+      preparation: { chatOwnerUserId: "owner-b" },
     });
   });
 });

@@ -1,9 +1,9 @@
 import { useCallback } from "react";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { TileRefButChat } from "@/stores/epics/canvas/types";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
-export type SwitcherActivate = (buildRef: () => EpicCanvasTileRef) => void;
+export type SwitcherActivate = (buildRef: () => TileRefButChat) => void;
 
 /**
  * Shared row-tap handler for the switcher's flat lists.

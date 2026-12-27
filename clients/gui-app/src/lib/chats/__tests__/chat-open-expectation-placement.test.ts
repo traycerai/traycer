@@ -13,7 +13,7 @@ import {
   commitWithoutNavigation,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   __resetChatOpenExpectationsForTests,
   chatPlacementAuthority,
@@ -266,8 +266,8 @@ describe("a copy placed to join the entry's connection", () => {
 
     const { placement } = openTileReportingPlacement(
       {
-        ...tileIntent(
-          chatTile("inst-copy", null),
+        ...chatTileIntent(
+          { node: chatTile("inst-copy", null), chatOwnerUserId: OWNER_B },
           { tabId: OTHER_TAB },
           "explicit",
           "direct_ui",
@@ -337,8 +337,8 @@ describe("a hidden preserved tab holding a foreign-tagged tile at the address", 
     if (install.kind !== "filed") throw new Error("the filing was refused");
     const { placement } = openTileReportingPlacement(
       {
-        ...tileIntent(
-          chatTile(B, null),
+        ...chatTileIntent(
+          { node: chatTile(B, null), chatOwnerUserId: EXPECTED.ownerUserId },
           { tabId: TAB },
           "explicit",
           "direct_ui",

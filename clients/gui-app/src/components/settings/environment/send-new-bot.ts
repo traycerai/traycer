@@ -55,7 +55,7 @@ export async function sendNewBotInTask(
     openEpicTabIntent({ epicId: taskId, focus: undefined }),
     undefined,
   );
-  openInBotsPane(taskId, tab);
+  openInBotsPane(taskId, { node: tab });
   return true;
 }
 

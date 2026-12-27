@@ -8,7 +8,7 @@
  * There is no single-workspace shortcut: `Artifacts` is a first-class
  * source, so auto-skipping to a lone workspace would hide it. A code result
  * opens as a `WorkspaceFileRef`; an artifact result resolves through the task
- * index or live projection and opens as an `EpicArtifactRef`.
+ * index or live projection and opens as an `ArtifactTileRef`.
  *
  * The pane opener leaves the result step unranked so host Fuse ranking,
  * typo-tolerant matches, and search-state notices are preserved. The
@@ -66,7 +66,7 @@ import type {
   CommandItem,
   CommandSubpage,
 } from "@/lib/commands/types";
-import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
+import type { ArtifactTileRef } from "@/stores/epics/canvas/types";
 import {
   buildRankedPathItems,
   buildPathTreeItems,
@@ -411,7 +411,7 @@ function artifactLeaves(args: ArtifactLeavesArgs): ReadonlyArray<CommandItem> {
               )
                 return;
             }
-            const ref: EpicArtifactRef = {
+            const ref: ArtifactTileRef = {
               id: entry.id,
               instanceId: uuidv4(),
               type: entry.kind,

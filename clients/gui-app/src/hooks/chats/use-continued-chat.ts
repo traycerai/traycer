@@ -3,10 +3,11 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
-  chatTileToOpen,
+  continuedChatTileToOpen,
   putChatInItsCopysTab,
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
+import { chatTabStanding } from "@/lib/chats/known-chat-tile-owner";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -76,18 +77,23 @@ export function useContinuedChatFirstId(
 }
 
 /**
- * Puts a chat tab opened under a chat's second id onto the chat itself, or
- * onto its copy beside another owner's tab. A published copy's tab gives way
- * only to its own owner's chat; `copyOwnerUserId` is `null` for a live tab.
+ * Puts a chat tab opened under a chat's second id onto the chat itself, or,
+ * beside another owner's tab, onto its copy: the chat is live under its first
+ * id and published under the second. A tab known to be of another owner than
+ * the task's chat of that first id stays as it is.
  */
 export function useReopenContinuedChatTab(tab: {
+  /** The second id, and the computer and owner the tab names for the chat. */
   readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string | undefined;
+  readonly isCopy: boolean;
   readonly viewTabId: string;
   readonly paneId: string;
   readonly instanceId: string;
-  readonly copyOwnerUserId: string | null;
 }): void {
-  const { chatId, viewTabId, paneId, instanceId, copyOwnerUserId } = tab;
+  const { chatId, hostId, ownerUserId, isCopy } = tab;
+  const { viewTabId, paneId, instanceId } = tab;
   const handle = useMaybeOpenEpicHandle();
   const { firstId } = useContinuedChatFirstId(handle, chatId);
   useEffect(() => {
@@ -95,6 +101,12 @@ export function useReopenContinuedChatTab(tab: {
     const chats = handle.store.getState().chats.byId;
     if (!Object.hasOwn(chats, firstId)) return;
     const chat = chats[firstId];
+    const source = { epicId: handle.epicId, chatId, hostId, instanceId };
+    const isOfThisChat = isCopy
+      ? ownerUserId === chat.userId
+      : chatTabStanding({ ...source, ownerUserId }, chat.userId ?? "") !==
+        "other";
+    if (!isOfThisChat) return;
     const tile = makeChatOpenTileRef({
       taskId: handle.epicId,
       chatId: firstId,
@@ -105,25 +117,36 @@ export function useReopenContinuedChatTab(tab: {
       ownerRefusesStore: false,
       sessionHostId: handle.hostId,
     });
-    if (copyOwnerUserId === null) {
-      useEpicCanvasStore.getState().replaceTileInTab(
-        viewTabId,
-        paneId,
-        instanceId,
-        chatTileToOpen({
-          tabId: viewTabId,
-          node: tile,
-          ownerUserId: chat.userId,
-          fresh: false,
-        }),
-      );
-    } else if (chat.userId === copyOwnerUserId) {
+    if (isCopy) {
       putChatInItsCopysTab({
         tabId: viewTabId,
         paneId,
-        copy: { instanceId, ownerUserId: copyOwnerUserId },
+        copyInstanceId: instanceId,
         chat: tile,
       });
+      return;
     }
-  }, [handle, firstId, viewTabId, paneId, instanceId, copyOwnerUserId]);
+    useEpicCanvasStore.getState().replaceTileInTab(
+      viewTabId,
+      paneId,
+      instanceId,
+      continuedChatTileToOpen({
+        tabId: viewTabId,
+        node: tile,
+        ownerUserId: chat.userId,
+        fresh: false,
+        publishedChatId: chatId,
+      }),
+    );
+  }, [
+    handle,
+    firstId,
+    chatId,
+    hostId,
+    ownerUserId,
+    isCopy,
+    viewTabId,
+    paneId,
+    instanceId,
+  ]);
 }

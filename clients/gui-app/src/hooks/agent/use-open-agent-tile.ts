@@ -6,6 +6,7 @@ import {
   modifiersFromMouseEvent,
   type ExplicitTilePlacement,
 } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 
 /** Opens an agent's chat as a tile. */
 export type OpenAgentTile = (
@@ -15,10 +16,13 @@ export type OpenAgentTile = (
 ) => void;
 
 /**
- * Opens an agent's tile in the view tab `viewTabId`, focused where it is
+ * Opens an agent's tile in the view tab `viewTabId` of `epicId`, focused where it is
  * already open; `placement` `null` leaves where to the placement setting.
  */
-export function useOpenAgentTile(viewTabId: string): OpenAgentTile {
+export function useOpenAgentTile(
+  epicId: string,
+  viewTabId: string,
+): OpenAgentTile {
   const { openTile } = useEpicTileNavigation();
   return useCallback(
     (agent, event, placement) => {
@@ -31,6 +35,7 @@ export function useOpenAgentTile(viewTabId: string): OpenAgentTile {
             name: agent.title,
             hostId: agent.hostId,
           },
+          chatOwnerUserId: listedChatOwner(epicId, agent),
           target: { tabId: viewTabId },
           gesture: "explicit",
           modifiers: modifiersFromMouseEvent(event),
@@ -41,6 +46,6 @@ export function useOpenAgentTile(viewTabId: string): OpenAgentTile {
         "user",
       );
     },
-    [viewTabId, openTile],
+    [epicId, viewTabId, openTile],
   );
 }

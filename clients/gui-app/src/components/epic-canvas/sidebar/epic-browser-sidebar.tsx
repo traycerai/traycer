@@ -28,7 +28,7 @@ import {
   usePanelHeaderSearchQuery,
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent, tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -129,8 +129,8 @@ function BrowsersPanelList(props: LeftPanelSlotProps) {
         hostId,
       });
       openTile(
-        tileIntent(
-          chatTile,
+        chatTileIntent(
+          { node: chatTile, chatOwnerUserId: chat.userId },
           { tabId: props.tabId },
           // No double-click gesture exists on these rows, so `single` would
           // leave nothing that pins the tile: the next preview would evict it.

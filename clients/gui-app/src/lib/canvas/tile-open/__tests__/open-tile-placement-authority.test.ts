@@ -41,7 +41,7 @@ import { wasTileOpenRequested } from "../tile-open-provenance";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tileIntent, type TileOpenIntent } from "../intent";
+import { type TileOpenIntent, chatTileIntent } from "../intent";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -132,8 +132,11 @@ function openByReference(
   instanceId: string,
 ): TileOpenIntent {
   return {
-    ...tileIntent(
-      chatTile(instanceId, null),
+    ...chatTileIntent(
+      {
+        node: chatTile(instanceId, null),
+        chatOwnerUserId: EXPECTED.ownerUserId,
+      },
       { tabId: TAB },
       "explicit",
       "direct_ui",
@@ -538,8 +541,11 @@ describe("an explicit split that cannot nest deeper", () => {
 
     const { placement } = openTileReportingPlacement(
       {
-        ...tileIntent(
-          chatTileOf(CREATED, null, "chat-other"),
+        ...chatTileIntent(
+          {
+            node: chatTileOf(CREATED, null, "chat-other"),
+            chatOwnerUserId: null,
+          },
           { tabId: TAB },
           "explicit",
           "direct_ui",

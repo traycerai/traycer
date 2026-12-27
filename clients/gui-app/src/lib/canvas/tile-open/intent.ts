@@ -10,7 +10,10 @@ import type { AnalyticsSource } from "@/lib/analytics";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
 import type { TileKindId } from "@/stores/epics/canvas/tile-kinds";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasTileRef,
+  TileRefButChat,
+} from "@/stores/epics/canvas/types";
 
 /**
  * What the user did. `explicit` covers every deliberate open that is not a
@@ -76,8 +79,24 @@ export type TileOpenTarget =
   | { readonly tabId: string }
   | { readonly epicId: string };
 
-export interface TileOpenIntent {
-  readonly node: EpicCanvasTileRef;
+/**
+ * The tile an open asks for and, where it may be a chat, whose chat that is:
+ * the owner of the row, record or message it opens from, `null` where the
+ * opener knows none. People's chats can share an address, and a tile names no
+ * owner for a chat with nothing in Traycer cloud. Only the chat open gate reads
+ * it; it is never written on the tile.
+ */
+export type RequestedTile =
+  | { readonly node: TileRefButChat; readonly chatOwnerUserId?: undefined }
+  | {
+      readonly node: EpicCanvasTileRef;
+      readonly chatOwnerUserId: string | null;
+    };
+
+export type TileOpenIntent = RequestedTile & TileOpenManner;
+
+/** How and where an open places its tile. */
+interface TileOpenManner {
   readonly target: TileOpenTarget;
   readonly gesture: TileOpenGesture;
   /** `null` for triggers with no event behind them (host, keyboard, DnD). */
@@ -116,13 +135,34 @@ export interface TileOpenIntent {
  * writes the object literal instead.
  */
 export function tileIntent(
-  node: EpicCanvasTileRef,
+  node: TileRefButChat,
   target: TileOpenTarget,
   gesture: TileOpenGesture,
   source: AnalyticsSource,
 ): TileOpenIntent {
   return {
     node,
+    target,
+    gesture,
+    modifiers: null,
+    placement: null,
+    dedupe: true,
+    source,
+  };
+}
+
+/** {@link tileIntent} for a tile that may be a chat of `chatOwnerUserId`. */
+export function chatTileIntent(
+  requested: {
+    readonly node: EpicCanvasTileRef;
+    readonly chatOwnerUserId: string | null;
+  },
+  target: TileOpenTarget,
+  gesture: TileOpenGesture,
+  source: AnalyticsSource,
+): TileOpenIntent {
+  return {
+    ...requested,
     target,
     gesture,
     modifiers: null,

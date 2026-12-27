@@ -474,7 +474,10 @@ describe("a teammate's bot in the Bots list", () => {
     expect(opened.inBotsPane).toEqual([
       {
         epicId: EPIC_ID,
-        ref: { kind: "published-copy", chatId: "their-bot" },
+        ref: {
+          node: { kind: "published-copy", chatId: "their-bot" },
+          chatOwnerUserId: "dana-user",
+        },
       },
     ]);
     expect(opened.inSidePane).toEqual([]);
@@ -490,7 +493,12 @@ describe("a teammate's bot in the Bots list", () => {
 
     fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
 
-    expect(opened.inBotsPane).toEqual([{ epicId: EPIC_ID, ref: poolRef }]);
+    expect(opened.inBotsPane).toEqual([
+      {
+        epicId: EPIC_ID,
+        ref: { node: poolRef, chatOwnerUserId: "dana-user" },
+      },
+    ]);
     expect(opened.cloudRefFor).toEqual([]);
   });
 
@@ -563,7 +571,10 @@ describe("a teammate's bot in the Bots list", () => {
     expect(opened.inSidePane).toEqual([
       {
         epicId: EPIC_ID,
-        ref: { kind: "published-copy", chatId: "their-thread" },
+        ref: {
+          node: { kind: "published-copy", chatId: "their-thread" },
+          chatOwnerUserId: "dana-user",
+        },
       },
     ]);
     expect(opened.inBotsPane).toEqual([]);
@@ -1121,7 +1132,10 @@ describe("external thread titles and links", () => {
       }),
     );
     expect(opened.inBotsPaneOnLeft.map(({ ref }) => ref)).toMatchObject([
-      { id: "other-host-parent", hostId: "host-b" },
+      {
+        node: { id: "other-host-parent", hostId: "host-b" },
+        chatOwnerUserId: ME,
+      },
     ]);
     opened.inBotsPaneOnLeft.length = 0;
 
@@ -1142,9 +1156,8 @@ describe("external thread titles and links", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
     expect(opened.inBotsPaneOnLeft[0].ref).toMatchObject({
-      id: "legacy-parent",
-      type: "chat",
-      hostId: handle.hostId,
+      node: { id: "legacy-parent", type: "chat", hostId: handle.hostId },
+      chatOwnerUserId: null,
     });
   });
 

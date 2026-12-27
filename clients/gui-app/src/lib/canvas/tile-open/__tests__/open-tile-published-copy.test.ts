@@ -11,7 +11,7 @@ import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
-import { tileIntent } from "../intent";
+import { chatTileIntent } from "../intent";
 import { MANUAL_TILE_OPEN, openTileWithNavigation } from "../open-tile";
 
 const EPIC_ID = "epic-open-copy";
@@ -60,7 +60,12 @@ function tabKinds(tabId: string): ReadonlyArray<string> {
 
 function openTheirChat(): void {
   openTileWithNavigation(
-    tileIntent(THEIR_CHAT, { epicId: EPIC_ID }, "explicit", "direct_ui"),
+    chatTileIntent(
+      { node: THEIR_CHAT, chatOwnerUserId: OWNER_ID },
+      { epicId: EPIC_ID },
+      "explicit",
+      "direct_ui",
+    ),
     (_epicId, _tabId, prepare) => prepare(),
     { ...MANUAL_TILE_OPEN, provenance: "user" },
   );
@@ -135,7 +140,12 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
 
     openTileWithNavigation(
       {
-        ...tileIntent(THEIR_CHAT, { epicId: EPIC_ID }, "explicit", "direct_ui"),
+        ...chatTileIntent(
+          { node: THEIR_CHAT, chatOwnerUserId: OWNER_ID },
+          { epicId: EPIC_ID },
+          "explicit",
+          "direct_ui",
+        ),
         addressOwnerUserId: OWNER_ID,
       },
       (_epicId, _tabId, prepare) => prepare(),

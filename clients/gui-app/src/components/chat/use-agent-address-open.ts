@@ -300,6 +300,7 @@ export function useAgentAddressOpen(args: {
           name: label,
           hostId: agent.ownerHostId,
         },
+        chatOwnerUserId: agent.identity.ownerUserId,
         target: { epicId: agent.identity.taskId },
         // A chip is a button: there is no double-click on it to promote a
         // preview, so `single` would leave the tile evictable by the next one.

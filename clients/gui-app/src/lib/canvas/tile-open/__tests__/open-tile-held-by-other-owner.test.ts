@@ -17,7 +17,7 @@ import {
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
-import { tileIntent, type TileOpenIntent } from "../intent";
+import { type TileOpenIntent, chatTileIntent } from "../intent";
 import { wasTileOpenRequested } from "../tile-open-provenance";
 import {
   MANUAL_TILE_OPEN,
@@ -63,8 +63,8 @@ function holdChatTile(owner: string | null): void {
 
 /** An open by address that verified `owner`, as a chip or a route opens it. */
 function openByAddress(owner: string | null): TileOpenIntent {
-  const intent = tileIntent(
-    chatNode("inst-new"),
+  const intent = chatTileIntent(
+    { node: chatNode("inst-new"), chatOwnerUserId: owner },
     { epicId: EPIC_ID },
     "explicit",
     "direct_ui",

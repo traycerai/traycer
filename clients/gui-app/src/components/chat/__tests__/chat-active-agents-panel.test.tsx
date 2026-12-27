@@ -224,6 +224,7 @@ describe("ActiveAgentsPanel", () => {
       ),
     ).toEqual([
       {
+        chatOwnerUserId: null,
         target: { tabId: "tab-1" },
         gesture: "explicit",
         modifiers: { shift: false, alt: false, middle: false },
@@ -239,6 +240,7 @@ describe("ActiveAgentsPanel", () => {
         },
       },
       {
+        chatOwnerUserId: null,
         target: { tabId: "tab-1" },
         gesture: "explicit",
         modifiers: { shift: false, alt: false, middle: false },

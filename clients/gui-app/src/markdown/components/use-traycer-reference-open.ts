@@ -3,6 +3,7 @@ import { useCallback, type MouseEvent } from "react";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   epicNodeRefForIndexArtifact,
   epicNodeRefForNodeId,
@@ -148,6 +149,7 @@ export function useTraycerReferenceOpenHandler(input: {
           openTile(
             {
               node: target.ref,
+              chatOwnerUserId: listedChatOwner(target.epicId, target.ref),
               target: { epicId: target.epicId },
               gesture: "single",
               modifiers: modifiersFromMouseEvent(event),

@@ -4,6 +4,7 @@ import {
 } from "@/lib/chats/known-chat-tile-owner";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
+import { checkCopyReplacementsWith } from "@/stores/epics/canvas/copy-replacement-check";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
@@ -17,15 +18,20 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 const FROM_GATE: unique symbol = Symbol("from the chat open gate");
 
 /**
- * The gate's leave to put `chat` in the tab of its owner's published copy. The
- * canvas store takes nothing else for that, and only this module can make one:
- * the mark is not exported.
+ * The gate's leave to put `chat` in the tab of its owner's published copy, as
+ * the canvas held that copy when it was asked. The canvas store takes nothing
+ * else for that, and only this module can make one: the mark is not exported,
+ * and the store has it checked here at the write.
  */
 export interface CopyReplacement {
   readonly [FROM_GATE]: true;
-  readonly copyInstanceId: string;
+  readonly copy: PublishedChatTileRef;
   readonly chat: EpicCanvasTileRef;
 }
+
+checkCopyReplacementsWith((replacement) =>
+  Object.hasOwn(replacement, FROM_GATE),
+);
 
 /** A chat's address: people's chats can share an id on one computer. */
 interface ChatAddress {
@@ -55,6 +61,10 @@ interface ChatOpening {
  * - Else `node` as it is, and also where the owner or the task's session is
  *   not known.
  *
+ * A `node` that is a published copy stays that copy, whatever is open: its
+ * opener could not reach the chat's computer, and the copy is the tab that can
+ * be read. A live tab comes first only for an opener that asks for one.
+ *
  * Whose a tab is: {@link chatTabStanding}. One that names one owner and shows
  * another's chat is another owner's to both, and each gets the copy.
  *
@@ -64,6 +74,24 @@ interface ChatOpening {
  * Asking again with the answer gives the same answer.
  */
 export function chatTileToOpen(opening: ChatOpening): EpicCanvasTileRef {
+  return tileToOpen(opening, opening.node.id);
+}
+
+/**
+ * {@link chatTileToOpen} for a chat that carried on under another id in
+ * Traycer cloud. Its live tabs are at `node`'s address, and its copy is the one
+ * published under `publishedChatId`.
+ */
+export function continuedChatTileToOpen(
+  opening: ChatOpening & { readonly publishedChatId: string },
+): EpicCanvasTileRef {
+  return tileToOpen(opening, opening.publishedChatId);
+}
+
+function tileToOpen(
+  opening: ChatOpening,
+  publishedChatId: string,
+): EpicCanvasTileRef {
   const { tabId, node, fresh } = opening;
   if (tabId === null || node.type !== "chat") return node;
   const { tabsById } = useEpicCanvasStore.getState();
@@ -79,14 +107,18 @@ export function chatTileToOpen(opening: ChatOpening): EpicCanvasTileRef {
   const own = fresh ? null : ownTabAt(tabId, node, ownerUserId);
   if (own !== null) return own;
   if (!otherOwnersTabAt(tabId, node, ownerUserId)) return node;
-  const chat = { chatId: node.id, hostId: node.hostId, userId: ownerUserId };
+  const chat = {
+    chatId: publishedChatId,
+    hostId: node.hostId,
+    userId: ownerUserId,
+  };
   const openCopy = fresh
     ? undefined
     : tilesOf(tabId).find((tile) => isPublishedCopyOf(tile, chat));
   if (openCopy !== undefined) return openCopy;
   return makePublishedChatTileRef({
     taskId,
-    chatId: node.id,
+    chatId: publishedChatId,
     ownerUserId,
     ownerHostId: node.hostId,
     name: node.name,
@@ -113,22 +145,26 @@ export function otherOwnerHoldsAddress(
 }
 
 /**
- * Puts `chat` where its published copy `copy` stands. The copy stays while
- * another owner's tab holds the chat's address: the canvas would close it for
- * that tab. The copy names the chat's owner, whom `chat` itself may not name.
+ * Puts `chat` where its published copy stands, in the tab `copyInstanceId`. The
+ * copy stays while another owner's tab holds the chat's address: the canvas
+ * would close it for that tab. The copy names the chat's owner, whom `chat`
+ * itself may not name.
  */
 export function putChatInItsCopysTab(input: {
   readonly tabId: string;
   readonly paneId: string;
-  readonly copy: Pick<PublishedChatTileRef, "instanceId" | "ownerUserId">;
+  readonly copyInstanceId: string;
   readonly chat: EpicCanvasTileRef;
 }): void {
-  const { tabId, paneId, copy, chat } = input;
+  const { tabId, paneId, copyInstanceId, chat } = input;
+  const store = useEpicCanvasStore.getState();
+  const copy = store.canvasByTabId[tabId]?.tilesByInstanceId[copyInstanceId];
+  if (copy === undefined || !isPublishedChatTileRef(copy)) return;
   if (chat.type === "chat" && otherOwnersTabAt(tabId, chat, copy.ownerUserId))
     return;
-  useEpicCanvasStore.getState().replacePublishedChatTileInTab(tabId, paneId, {
+  store.replacePublishedChatTileInTab(tabId, paneId, {
     [FROM_GATE]: true,
-    copyInstanceId: copy.instanceId,
+    copy,
     chat,
   });
 }

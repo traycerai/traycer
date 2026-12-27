@@ -16,6 +16,7 @@ import type {
   EpicNodeRef,
   GitDiffTileRef,
   SnapshotDiffTileRef,
+  ArtifactTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
   SplitDirection,
@@ -28,14 +29,14 @@ import { paneTabRefs } from "@/stores/epics/canvas/actions";
 
 export const TEST_HOST_ID = "test-host";
 
-export const SPEC_A: EpicNodeRef = {
+export const SPEC_A: ArtifactTileRef = {
   id: "art-a",
   instanceId: "inst-a",
   type: "spec",
   name: "Spec A",
   hostId: TEST_HOST_ID,
 };
-export const SPEC_B: EpicNodeRef = {
+export const SPEC_B: ArtifactTileRef = {
   id: "art-b",
   instanceId: "inst-b",
   type: "spec",

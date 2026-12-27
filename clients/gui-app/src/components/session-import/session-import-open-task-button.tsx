@@ -2,6 +2,7 @@ import { ArrowRight, ExternalLink, MessageSquare } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import type { SessionImportCandidateState } from "@traycer/protocol/host/session-import/candidate";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useStreamHostId } from "@/lib/host/stream-runtime-context";
@@ -93,6 +94,10 @@ export function SessionImportOpenTaskButton(props: {
                   name: variables.title,
                   hostId: variables.hostId,
                 },
+                chatOwnerUserId: listedChatOwner(variables.epicId, {
+                  id: variables.chatId,
+                  hostId: variables.hostId,
+                }),
               },
               includeNestedFocus: true,
             }),

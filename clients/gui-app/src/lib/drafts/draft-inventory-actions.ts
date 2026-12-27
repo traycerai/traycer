@@ -17,6 +17,7 @@ import {
   draftMirrorWriteSignal,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { v4 as uuidv4 } from "uuid";
 import type { UseNavigateResult } from "@tanstack/react-router";
@@ -236,6 +237,10 @@ export function openChatDraftRow(
           name: row.chatTitle ?? "Agent",
           hostId: row.ownerHostId,
         },
+        chatOwnerUserId: listedChatOwner(row.epicId, {
+          id: row.chatId,
+          hostId: row.ownerHostId,
+        }),
       },
       includeNestedFocus: true,
     }),

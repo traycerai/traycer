@@ -26,14 +26,24 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasTileRef,
+  TileRefButChat,
+} from "@/stores/epics/canvas/types";
 
-export interface OpenTileIntoTargetGroupArgs {
+/** The tile to open, and for one that may be a chat, whose (`RequestedTile`). */
+export type TargetGroupTile =
+  | { readonly ref: TileRefButChat; readonly chatOwnerUserId?: undefined }
+  | {
+      readonly ref: EpicCanvasTileRef;
+      readonly chatOwnerUserId: string | null;
+    };
+
+export type OpenTileIntoTargetGroupArgs = TargetGroupTile & {
   /** Active header (epic-view) tab that owns the canvas. */
   readonly tabId: string | null;
   /** Bound canvas tile group id (the opener target). */
   readonly groupId: string | null;
-  readonly ref: EpicCanvasTileRef;
   /**
    * `false` mints a fresh, non-deduped instance - right when two views of the
    * same content are useful (a diff open twice). `true` for a SINGLETON tile
@@ -49,7 +59,7 @@ export interface OpenTileIntoTargetGroupArgs {
    * bare test double) - the raw canvas mutation still runs.
    */
   readonly navigateNestedFocus: NavigateNestedFocus | undefined;
-}
+};
 
 export function openTileIntoTargetGroup(
   args: OpenTileIntoTargetGroupArgs,
@@ -58,6 +68,7 @@ export function openTileIntoTargetGroup(
   openTileWithNavigation(
     {
       node: args.ref,
+      chatOwnerUserId: args.chatOwnerUserId ?? null,
       target: { tabId: args.tabId },
       // The opener's own pane IS the placement.
       gesture: "explicit",

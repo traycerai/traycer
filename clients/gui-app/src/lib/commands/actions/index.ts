@@ -35,4 +35,5 @@ export {
 export {
   openTileIntoTargetGroup,
   type OpenTileIntoTargetGroupArgs,
+  type TargetGroupTile,
 } from "./open-into-target";

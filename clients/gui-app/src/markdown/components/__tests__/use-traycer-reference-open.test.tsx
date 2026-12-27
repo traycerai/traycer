@@ -118,6 +118,7 @@ describe("useTraycerReferenceOpenHandler", () => {
     expect(testState.openTile).toHaveBeenCalledWith(
       {
         node: testRefState.testRef,
+        chatOwnerUserId: null,
         target: { epicId: "epic-1" },
         gesture: "single",
         modifiers: { shift: false, alt: false, middle: false },

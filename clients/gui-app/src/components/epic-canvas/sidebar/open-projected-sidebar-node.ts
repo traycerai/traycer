@@ -33,8 +33,12 @@ export interface ProjectedSidebarNodeOpenArgs {
   readonly nodeId: string;
   readonly fallbackHostId: string;
   /** Opens the resolved node - the caller builds the whole `openTile` intent
-   * (gesture, placement, target tab) and closes over it. */
-  readonly openNode: (node: EpicNodeRef) => void;
+   * (gesture, placement, target tab) and closes over it. `chatOwnerUserId`
+   * is the owner of a chat, `null` for an artifact. */
+  readonly openNode: (
+    node: EpicNodeRef,
+    chatOwnerUserId: string | null,
+  ) => void;
   /** Runs with the resolved node ref right before the tile opens. */
   readonly onBeforeOpen: ((node: EpicNodeRef) => void) | null;
   readonly onOpened: () => void;
@@ -112,12 +116,12 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
       args.nodeId,
       args.fallbackHostId,
     );
-  const open = (node: ProjectedSidebarNode) => {
+  const open = ({ chatOwnerUserId, ...node }: ProjectedSidebarNode) => {
     const nodeRef = makeOpenableNodeRef({ ...node, instanceId: uuidv4() });
     if (args.onBeforeOpen !== null) {
       args.onBeforeOpen(nodeRef);
     }
-    args.openNode(nodeRef);
+    args.openNode(nodeRef, chatOwnerUserId);
     opened = true;
     args.onOpened();
   };
@@ -175,6 +179,7 @@ interface ProjectedSidebarNode {
   readonly type: OpenableEpicNodeKind;
   readonly name: string;
   readonly hostId: string;
+  readonly chatOwnerUserId: string | null;
 }
 
 type ProjectedSidebarNodeResolution =
@@ -199,6 +204,7 @@ function resolveProjectedSidebarNode(
         // "Untitled agent".
         name: displayTitle(chat.title, chatTitleKindIn(state, nodeId)),
         hostId: chat.hostId ?? fallbackHostId,
+        chatOwnerUserId: chat.userId,
       },
     };
   }
@@ -222,6 +228,7 @@ function resolveProjectedSidebarNode(
       type: artifact.kind,
       name: displayTitle(artifact.title, artifact.kind),
       hostId: fallbackHostId,
+      chatOwnerUserId: null,
     },
   };
 }

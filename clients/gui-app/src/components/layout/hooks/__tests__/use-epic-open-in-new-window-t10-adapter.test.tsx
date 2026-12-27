@@ -69,7 +69,7 @@ import {
   projectCanvasByTabIdForDesktop,
   projectTabsForDesktop,
 } from "@/stores/epics/canvas/canvas-desktop-projection";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   MANUAL_TILE_OPEN,
@@ -320,14 +320,17 @@ function placeAdmittedMember(tab: TabRef, epicId: string): AdmittedMember {
   if (install.kind !== "filed") throw new Error("the filing was refused");
   const { placement } = openTileReportingPlacement(
     {
-      ...tileIntent(
-        makeOpenableNodeRef({
-          id: address.chatId,
-          instanceId: "inst-member",
-          type: "chat",
-          name: "Member",
-          hostId: address.hostId,
-        }),
+      ...chatTileIntent(
+        {
+          node: makeOpenableNodeRef({
+            id: address.chatId,
+            instanceId: "inst-member",
+            type: "chat",
+            name: "Member",
+            hostId: address.hostId,
+          }),
+          chatOwnerUserId: expected.ownerUserId,
+        },
         { tabId: tab.id },
         "explicit",
         "direct_ui",

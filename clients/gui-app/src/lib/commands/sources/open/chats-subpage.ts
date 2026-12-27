@@ -58,7 +58,6 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
-import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
 import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
@@ -76,7 +75,7 @@ import {
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
 import {
   openerActionLeaf,
-  openerExistingLeaf,
+  openerExistingChatLeaf,
 } from "@/lib/commands/sources/open/open-leaf";
 import {
   useActiveEpicHandle,
@@ -364,8 +363,7 @@ function classifyLocalChats(
       hostId: chat.hostId,
       userId: chat.userId,
     });
-    const baseItem = openerExistingLeaf(
-      "chats",
+    const baseItem = openerExistingChatLeaf(
       ctx,
       {
         id: chat.id,
@@ -376,6 +374,7 @@ function classifyLocalChats(
         hostId: chat.hostId ?? defaultHostId,
         ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
       },
+      chat.userId,
       hostBadge,
     );
     classified.push({
@@ -466,26 +465,22 @@ function classifyCloudChats(
           groupId: ctx.targetGroupId,
           // Decided when the leaf RUNS, not when the list was built: the
           // owner can come or go while the palette is open.
-          ref: chatTileToOpen({
-            tabId: ctx.activeTabId,
-            node:
-              poolChatOpenerRef({
-                chat,
-                name: refName,
-                directory,
-                readingHostId: defaultHostId,
-              }) ??
-              makeCloudChatOpenTileRef({
-                chat,
-                name: refName,
-                opensLive: cloudChatOpensLive(
-                  readHostDirectoryEntry(chat.ownerHostId),
-                ),
-                sessionHostId: defaultHostId,
-              }),
-            ownerUserId: chat.identity.ownerUserId,
-            fresh: true,
-          }),
+          ref:
+            poolChatOpenerRef({
+              chat,
+              name: refName,
+              directory,
+              readingHostId: defaultHostId,
+            }) ??
+            makeCloudChatOpenTileRef({
+              chat,
+              name: refName,
+              opensLive: cloudChatOpensLive(
+                readHostDirectoryEntry(chat.ownerHostId),
+              ),
+              sessionHostId: defaultHostId,
+            }),
+          chatOwnerUserId: chat.identity.ownerUserId,
           dedupe: false,
           navigateNestedFocus: ctx.router.navigateNestedFocus,
         }),

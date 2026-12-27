@@ -1,12 +1,21 @@
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   chatProjection,
   coolAllEpics,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
+import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
@@ -48,12 +57,15 @@ const COPY = makePublishedChatTileRef({
   hostId: HOST_ID,
 });
 /** A live tab of the same chat under its second id. */
-const LIVE_UNDER_SECOND: EpicCanvasTileRef = {
+const UNNAMED_UNDER_SECOND: EpicCanvasTileRef = {
   id: SECOND,
   instanceId: "inst-second",
   type: "chat",
   name: "Carried on",
   hostId: HOST_ID,
+};
+const LIVE_UNDER_SECOND: EpicCanvasTileRef = {
+  ...UNNAMED_UNDER_SECOND,
   ownerUserId: OWNER,
 };
 const THEIR_TAB: EpicCanvasTileRef = {
@@ -130,15 +142,19 @@ function reopen(tabId: string, tile: EpicCanvasTileRef): void {
   const handle = getOpenEpicRegistry().peek(TASK_ID);
   if (handle === null) throw new Error("expected the task's session");
   const paneId = paneHolding(tabId, tile.instanceId).id;
+  if (tile.type !== "chat" && tile.type !== "published-chat") {
+    throw new Error("only a chat's tab reopens a chat");
+  }
   renderHook(
     () =>
       useReopenContinuedChatTab({
         chatId: SECOND,
+        hostId: HOST_ID,
+        ownerUserId: tile.ownerUserId,
+        isCopy: tile.type === "published-chat",
         viewTabId: tabId,
         paneId,
         instanceId: tile.instanceId,
-        copyOwnerUserId:
-          tile.type === "published-chat" ? tile.ownerUserId : null,
       }),
     {
       wrapper: (props: { readonly children: ReactNode }) => (
@@ -198,7 +214,7 @@ describe("a published copy's tab under a chat's second id", () => {
 });
 
 describe("a live tab under a chat's second id, beside another owner's tab", () => {
-  it("becomes the chat's copy, and leaves the other tab as it is", () => {
+  it("becomes the copy published under that id, and leaves the other tab as it is", () => {
     const tabId = openTask(OWNER);
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(tabId, LIVE_UNDER_SECOND);
@@ -214,7 +230,7 @@ describe("a live tab under a chat's second id, beside another owner's tab", () =
     const front = canvasOf(tabId).tilesByInstanceId[pane?.activeTabId ?? ""];
     expect(front).toMatchObject({
       type: "published-chat",
-      chatId: FIRST,
+      chatId: SECOND,
       ownerUserId: OWNER,
     });
     expect(pane?.tabInstanceIds).toHaveLength(1);
@@ -222,5 +238,63 @@ describe("a live tab under a chat's second id, beside another owner's tab", () =
       theirs,
     );
     expect(tilesOf(tabId)).toHaveLength(2);
+  });
+
+  it("brings forward the copy already open under that id, and opens no second one", () => {
+    const tabId = openTask(OWNER);
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(tabId, COPY);
+    store.openTileInTab(tabId, FRONT_TAB);
+    store.openSidePaneTileInTab(tabId, THEIR_TAB);
+    // The tab the person is on.
+    store.openSidePaneTileInTab(tabId, LIVE_UNDER_SECOND);
+
+    reopen(tabId, LIVE_UNDER_SECOND);
+
+    expect(paneHolding(tabId, COPY.instanceId).activeTabId).toBe(
+      COPY.instanceId,
+    );
+    expect(
+      tilesOf(tabId)
+        .map((tile) => tile.instanceId)
+        .sort(),
+    ).toEqual(
+      [COPY, FRONT_TAB, THEIR_TAB].map((tile) => tile.instanceId).sort(),
+    );
+  });
+});
+
+describe("a live tab under a chat's second id, of another owner than the task's chat", () => {
+  it.each([
+    { beside: "beside that owner's tab", theirs: [THEIR_TAB] },
+    { beside: "with no other tab at the address", theirs: [] },
+  ])("stays as it is where it names its owner, $beside", ({ theirs }) => {
+    const tabId = openTask(OTHER_OWNER);
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(tabId, LIVE_UNDER_SECOND);
+    for (const tile of theirs) store.openSidePaneTileInTab(tabId, tile);
+    const before = layoutOf(tabId);
+    const tiles = canvasOf(tabId).tilesByInstanceId;
+
+    reopen(tabId, LIVE_UNDER_SECOND);
+
+    expect(layoutOf(tabId)).toEqual(before);
+    expect(canvasOf(tabId).tilesByInstanceId).toEqual(tiles);
+  });
+
+  it("stays as it is where it names nobody and shows its owner's chat", () => {
+    const tabId = openTask(OTHER_OWNER);
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(tabId, UNNAMED_UNDER_SECOND);
+    store.openSidePaneTileInTab(tabId, THEIR_TAB);
+    const shown = showChatTabAs(TASK_ID, UNNAMED_UNDER_SECOND, OWNER);
+    onTestFinished(() => shown.unmount());
+    const before = layoutOf(tabId);
+    const tiles = canvasOf(tabId).tilesByInstanceId;
+
+    reopen(tabId, UNNAMED_UNDER_SECOND);
+
+    expect(layoutOf(tabId)).toEqual(before);
+    expect(canvasOf(tabId).tilesByInstanceId).toEqual(tiles);
   });
 });

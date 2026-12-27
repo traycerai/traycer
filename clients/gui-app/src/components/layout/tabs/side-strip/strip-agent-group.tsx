@@ -10,7 +10,7 @@ import { selectHostActiveSurfaceRefs } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   type RegisteredEpicLiveAgent,
   useRegisteredEpicLiveAgents,
@@ -218,13 +218,14 @@ function OpenAgentRow(props: {
   const [live, opened] = useRegisteredEpicLiveAgents(refs);
   // The row opens its waiting worker, under that worker's own name and host.
   const opensOwn = agent.openId === agent.id;
+  const chatOwnerUserId = opened?.userId ?? null;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
   const openRef = useChatRowOpenRef({
     epicId,
     nodeId: agent.openId,
     nodeName: (opensOwn ? agent.title : opened?.title) ?? "",
     ownerHostId: opened?.hostId ?? null,
-    ownerUserId: opened?.userId ?? null,
+    ownerUserId: chatOwnerUserId,
     sessionHostId,
   });
   const { openTile } = useEpicTileNavigation();
@@ -271,7 +272,15 @@ function OpenAgentRow(props: {
         }
         const node = openRef();
         if (active) {
-          openTile(tileIntent(node, { tabId }, "single", "direct_ui"), "user");
+          openTile(
+            chatTileIntent(
+              { node, chatOwnerUserId },
+              { tabId },
+              "single",
+              "direct_ui",
+            ),
+            "user",
+          );
         } else {
           // Tile placement alone does not activate another task's header tab.
           activateTabIntent(
@@ -281,7 +290,12 @@ function OpenAgentRow(props: {
               tabId,
               name: undefined,
               focus: NO_FOCUS,
-              preparation: { kind: "open-tile", node, gesture: "single" },
+              preparation: {
+                kind: "open-tile",
+                node,
+                chatOwnerUserId,
+                gesture: "single",
+              },
               includeNestedFocus: true,
             }),
             undefined,

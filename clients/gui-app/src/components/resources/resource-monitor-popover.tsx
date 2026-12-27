@@ -202,7 +202,8 @@ import type {
   EpicNodeRef,
   EpicViewTab,
 } from "@/stores/epics/canvas/types";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   formatMemoryBytesOrUnavailable,
   resourceMemoryBytes,
@@ -4716,6 +4717,10 @@ function openResourceOwner(args: {
       preparation: {
         kind: "open-tile",
         node: closedTile.node,
+        chatOwnerUserId: listedChatOwner(
+          snapshot.owner.epicId,
+          closedTile.node,
+        ),
         gesture: "explicit",
       },
       navigate: args.navigate,
@@ -4787,6 +4792,7 @@ function openResourceOwner(args: {
         name: displayTitle(record.name, args.row.titleKind),
         hostId: record.hostId,
       },
+      chatOwnerUserId: listedChatOwner(snapshot.owner.epicId, record),
       gesture: "explicit",
     },
     navigate: args.navigate,
@@ -4860,7 +4866,15 @@ function prepareResourceTarget(
     // `commitWithoutNavigation`: the caller already wrapped this in its own
     // `navigateNested`, so the open must not issue a second route write.
     return openTileWithNavigation(
-      tileIntent(preparation.node, { tabId }, preparation.gesture, "direct_ui"),
+      chatTileIntent(
+        {
+          node: preparation.node,
+          chatOwnerUserId: preparation.chatOwnerUserId ?? null,
+        },
+        { tabId },
+        preparation.gesture,
+        "direct_ui",
+      ),
       commitWithoutNavigation,
       // A person picked this row out of the resource popover. The navigator
       // above claims nothing either way, so this says who asked in case the

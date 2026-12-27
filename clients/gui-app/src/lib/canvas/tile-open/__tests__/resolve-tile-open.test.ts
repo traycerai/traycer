@@ -106,12 +106,15 @@ const PREVIEWING_SPEC_A_CANVAS = canvasOf({
   tiles: [SPEC_A],
 });
 
-const BASE_INTENT: TileOpenIntent = tileIntent(
-  SPEC_A,
-  { tabId: TAB_ID },
-  "explicit",
-  "direct_ui",
-);
+/** An intent that names a chat owner, so a case may put any tile in it. */
+type StatedIntent = TileOpenIntent & {
+  readonly chatOwnerUserId: string | null;
+};
+
+const BASE_INTENT: StatedIntent = {
+  ...tileIntent(SPEC_A, { tabId: TAB_ID }, "explicit", "direct_ui"),
+  chatOwnerUserId: null,
+};
 
 const NO_MODS = { shift: false, alt: false, middle: false } as const;
 
@@ -354,6 +357,7 @@ describe("an open by address", () => {
     const intent: TileOpenIntent = {
       ...BASE_INTENT,
       node: { ...CHAT_A, instanceId: "inst-new" },
+      chatOwnerUserId: owner,
     };
     return owner === null ? intent : { ...intent, addressOwnerUserId: owner };
   }
@@ -932,7 +936,7 @@ describe("beside placement", () => {
 
   function besideIntent(
     paneId: string,
-    overrides: Partial<TileOpenIntent>,
+    overrides: Partial<StatedIntent>,
   ): TileOpenIntent {
     return {
       ...BASE_INTENT,
@@ -1180,7 +1184,7 @@ describe("mobile second tile", () => {
 
   function intentFor(
     node: EpicCanvasTileRef,
-    overrides: Partial<TileOpenIntent>,
+    overrides: Partial<StatedIntent>,
   ): TileOpenIntent {
     return { ...BASE_INTENT, node, ...overrides };
   }

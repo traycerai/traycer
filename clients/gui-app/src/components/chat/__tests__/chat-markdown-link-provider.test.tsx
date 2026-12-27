@@ -889,13 +889,16 @@ describe("ChatMarkdownLinkProvider file link drags", () => {
     // The task already holds the document the resolve names.
     mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(
       (args) => {
-        args.openNode({
-          id: args.nodeId,
-          instanceId: "some-spec-instance",
-          type: "spec",
-          name: "Some spec",
-          hostId: args.fallbackHostId,
-        });
+        args.openNode(
+          {
+            id: args.nodeId,
+            instanceId: "some-spec-instance",
+            type: "spec",
+            name: "Some spec",
+            hostId: args.fallbackHostId,
+          },
+          null,
+        );
         return () => undefined;
       },
     );

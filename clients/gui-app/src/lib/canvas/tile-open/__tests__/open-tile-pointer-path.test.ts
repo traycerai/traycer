@@ -1,6 +1,6 @@
 /**
  * The open a person's click makes, end to end through the real seam: a palette
- * opener leaf (`openerExistingLeaf`), `openTileWithNavigation`, the real
+ * opener leaf (`openerExistingChatLeaf`), `openTileWithNavigation`, the real
  * planner and the real canvas store with a real pane. Nothing is mocked.
  *
  * The seam mints the id of a tile it opens into a pane and marks THAT id as
@@ -8,11 +8,11 @@
  * never start the sandbox wake or the agent the open asked for.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { openerExistingLeaf } from "@/lib/commands/sources/open/open-leaf";
+import { openerExistingChatLeaf } from "@/lib/commands/sources/open/open-leaf";
 import type { CommandContext } from "@/lib/commands/types";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { wasTileOpenRequested } from "../tile-open-provenance";
 
 const ROUTER: KeybindingRouter = {
@@ -32,7 +32,7 @@ const ROUTER: KeybindingRouter = {
 };
 
 /** The row's ref: its instance id is a placeholder that outlives every open of the row. */
-const ROW_REF: EpicNodeRef = {
+const ROW_REF: EpicArtifactRef = {
   id: "chat-seam",
   instanceId: "row-placeholder",
   type: "chat",
@@ -80,7 +80,7 @@ function rowTilesOn(tabId: string): ReadonlyArray<string> {
 }
 
 function clickRow(task: Task): void {
-  const leaf = openerExistingLeaf("chats", task.ctx, ROW_REF, null);
+  const leaf = openerExistingChatLeaf(task.ctx, ROW_REF, null, null);
   void leaf.run(task.ctx);
 }
 

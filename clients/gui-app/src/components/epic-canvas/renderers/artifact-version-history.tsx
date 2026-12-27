@@ -65,7 +65,8 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useArtifactVersionHistoryAvailability } from "@/hooks/epic/use-artifact-version-history-available";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
   epicNodeRefForNodeId,
@@ -635,7 +636,15 @@ function ArtifactVersionHistoryPanel(props: {
     // A `single` gesture is what the resolver reads as a PREVIEW open, which
     // is what the provenance link always was: a peek at the originating chat.
     tileNavigation.openTile(
-      tileIntent(ref, { tabId: viewTabId }, "single", "direct_ui"),
+      chatTileIntent(
+        {
+          node: ref,
+          chatOwnerUserId: listedChatOwner(props.openEpicHandle.epicId, ref),
+        },
+        { tabId: viewTabId },
+        "single",
+        "direct_ui",
+      ),
       "user",
     );
   };

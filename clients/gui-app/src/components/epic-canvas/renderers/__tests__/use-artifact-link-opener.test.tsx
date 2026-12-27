@@ -625,13 +625,16 @@ describe("useArtifactLinkOpener", () => {
     expect(mocks.runPolicy).not.toHaveBeenCalled();
     const waitArgs =
       mocks.openProjectedSidebarNodeInTabWhenAvailable.mock.calls[0][0];
-    waitArgs.openNode({
-      id: "artifact-sub",
-      instanceId: "instance-sub",
-      type: "ticket",
-      name: "Sub ticket",
-      hostId: "tab-host",
-    });
+    waitArgs.openNode(
+      {
+        id: "artifact-sub",
+        instanceId: "instance-sub",
+        type: "ticket",
+        name: "Sub ticket",
+        hostId: "tab-host",
+      },
+      null,
+    );
     // A tab of its own: a preview would take the linking artifact's place.
     expect(mocks.openTile).toHaveBeenCalledWith(
       expect.objectContaining({

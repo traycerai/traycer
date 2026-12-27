@@ -775,10 +775,12 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   const setAside = usePublishedChatSetAside(props.node);
   useReopenContinuedChatTab({
     chatId: props.node.chatId,
+    hostId: props.node.ownerHostId,
+    ownerUserId: props.node.ownerUserId,
+    isCopy: true,
     viewTabId: props.viewTabId,
     paneId: props.tileId,
     instanceId: props.node.instanceId,
-    copyOwnerUserId: props.node.ownerUserId,
   });
   const [retryId, setRetryId] = useState<string>();
   if (setAside) {

@@ -188,6 +188,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
       if (handle === null) return false;
       const state = handle.store.getState();
       let node;
+      let chatOwnerUserId: string | null = null;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];
         if (
@@ -214,6 +215,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
           ownerUserId: chat.userId,
           sessionHostId: handle.hostId,
         });
+        chatOwnerUserId = chat.userId;
         if (!assistantTask && isTaskBotOrThread(state, id))
           revealListedChat(tabId, id);
       }
@@ -222,6 +224,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
       openTileWithNavigation(
         {
           node,
+          chatOwnerUserId,
           target: { tabId },
           gesture: "single",
           modifiers: null,

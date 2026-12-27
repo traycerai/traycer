@@ -46,9 +46,10 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
-  tileIntent,
+  chatTileIntent,
   type TileOpenGesture,
 } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   epicNodeRefForIndexArtifact,
   epicNodeRefForNodeId,
@@ -421,7 +422,15 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           return;
         }
         setStaleArtifactId(null);
-        openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
+        openTile(
+          chatTileIntent(
+            { node: ref, chatOwnerUserId: listedChatOwner(epicId, ref) },
+            { tabId },
+            gesture,
+            "direct_ui",
+          ),
+          "user",
+        );
         // As a row's tap: the surface gets out of the way, the hit already in
         // front included.
         surface?.onRowActivated();
@@ -457,6 +466,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     },
     [
       handle,
+      epicId,
       activeHostId,
       indexSession,
       requestPin,

@@ -112,9 +112,8 @@ export function openBotChat(input: {
     titleOwner,
   );
   if (bot === null || bot.id !== botChatId) return;
-  openInBotsPaneOnLeft(
-    taskId,
-    taskChatTileRef({
+  openInBotsPaneOnLeft(taskId, {
+    node: taskChatTileRef({
       taskId,
       chatId: bot.id,
       name: displayTitle(bot.title, "bot"),
@@ -122,5 +121,6 @@ export function openBotChat(input: {
       ownerUserId: bot.userId,
       sessionHostId: handle.hostId,
     }),
-  );
+    chatOwnerUserId: bot.userId,
+  });
 }

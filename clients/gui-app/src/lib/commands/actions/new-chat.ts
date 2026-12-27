@@ -380,6 +380,7 @@ function openProjectedChat(
   const opened = openTileWithNavigation(
     {
       node,
+      chatOwnerUserId: chat.userId,
       target: { tabId: intent.tabId },
       gesture: "explicit",
       modifiers: null,

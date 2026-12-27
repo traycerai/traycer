@@ -1,0 +1,117 @@
+/**
+ * The canvas store puts a live chat in its published copy's tab only for a
+ * replacement the chat open gate made, of the very copy the gate saw.
+ */
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { putChatInItsCopysTab, type CopyReplacement } from "../chat-open-gate";
+
+const TASK_ID = "task-copy-replacement";
+
+const COPY = makePublishedChatTileRef({
+  taskId: TASK_ID,
+  chatId: "chat-shared",
+  ownerUserId: "owner-a",
+  ownerHostId: "chat-host",
+  name: "Published",
+  hostId: "session-host",
+});
+const LIVE: EpicCanvasTileRef = {
+  id: "chat-shared",
+  instanceId: "inst-live",
+  type: "chat",
+  name: "Live",
+  hostId: "chat-host",
+  ownerUserId: "owner-a",
+};
+
+beforeEach(() => {
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+afterEach(() => {
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+function tilesOf(tabId: string) {
+  return useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+}
+
+/** A task tab holding the copy, and the replacement the gate makes for it. */
+function replacementOfOpenCopy(): {
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly replacement: CopyReplacement;
+} {
+  const store = useEpicCanvasStore.getState();
+  const tabId = store.openEpicTab(TASK_ID, "Task");
+  store.openTileInTab(tabId, COPY);
+  const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+  if (root === null || root === undefined) throw new Error("expected a pane");
+  const paneId = collectPanes(root)[0].id;
+  const made: CopyReplacement[] = [];
+  const replace = store.replacePublishedChatTileInTab;
+  useEpicCanvasStore.setState({
+    replacePublishedChatTileInTab: (_tabId, _paneId, replacement) => {
+      made.push(replacement);
+    },
+  });
+  putChatInItsCopysTab({
+    tabId,
+    paneId,
+    copyInstanceId: COPY.instanceId,
+    chat: LIVE,
+  });
+  useEpicCanvasStore.setState({ replacePublishedChatTileInTab: replace });
+  const [replacement] = made;
+  return { tabId, paneId, replacement };
+}
+
+function replace(
+  target: { readonly tabId: string; readonly paneId: string },
+  replacement: CopyReplacement,
+): void {
+  useEpicCanvasStore
+    .getState()
+    .replacePublishedChatTileInTab(target.tabId, target.paneId, replacement);
+}
+
+describe("replacing a published copy's tab with its live chat", () => {
+  it("puts the chat in the copy's place for the gate's replacement", () => {
+    const target = replacementOfOpenCopy();
+
+    replace(target, target.replacement);
+
+    expect(Object.values(tilesOf(target.tabId) ?? {})).toEqual([LIVE]);
+  });
+
+  it("changes nothing for the same replacement without the gate's mark", () => {
+    const target = replacementOfOpenCopy();
+    const before = tilesOf(target.tabId);
+    // A structured clone drops symbol keys, the mark among them.
+    const unmarked = {
+      ...structuredClone(target.replacement),
+      copy: target.replacement.copy,
+    };
+
+    replace(target, unmarked);
+
+    expect(tilesOf(target.tabId)).toBe(before);
+  });
+
+  it("changes nothing where the tab's tile changed since the gate saw it", () => {
+    const target = replacementOfOpenCopy();
+    useEpicCanvasStore
+      .getState()
+      .renameArtifactInTab(target.tabId, COPY.id, "Renamed", COPY.hostId);
+    const before = tilesOf(target.tabId);
+    expect(before?.[COPY.instanceId]?.name).toBe("Renamed");
+
+    replace(target, target.replacement);
+
+    expect(tilesOf(target.tabId)).toBe(before);
+  });
+});

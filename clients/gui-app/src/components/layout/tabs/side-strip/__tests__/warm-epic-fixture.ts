@@ -4,7 +4,10 @@
  * in the real registry, its chats as the projection the strip names agents from.
  */
 import { act } from "@testing-library/react";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
   openStoreForTestAtHost,
@@ -117,6 +120,39 @@ export function titleWarmEpic(epicId: string, title: string): void {
   act(() => {
     handle.store.setState((state) => ({ epic: { ...state.epic, title } }));
   });
+}
+
+/** Has the task's records name `owners` for the chat at an address. */
+export function holdChatRecordRefs(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+  owners: ReadonlyArray<string>,
+): void {
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null) throw new Error(`${epicId} is not open`);
+  handle.store.setState((state) => ({
+    chatRecordRefs: {
+      ...state.chatRecordRefs,
+      byKey: Object.fromEntries(
+        owners.map((ownerUserId) => [
+          ownerUserId,
+          {
+            chatId,
+            hostId,
+            ownerUserId,
+            ownerEpoch: 0,
+            title: "Shared chat",
+            publicId: null,
+            pendingMove: false,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: null,
+          },
+        ]),
+      ),
+    },
+  }));
 }
 
 /** Drops every session `warmEpic` registered. */

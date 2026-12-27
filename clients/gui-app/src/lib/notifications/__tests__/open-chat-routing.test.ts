@@ -27,7 +27,7 @@ import type {
   NotificationPayload,
   TerminalNotificationPayload,
 } from "@/lib/notifications/payload";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { opensPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { queryClient } from "@/lib/query-client";
@@ -1846,14 +1846,17 @@ describe("a team's review decision for a terminal agent", () => {
         null,
       );
       const intent = (hostId: string) =>
-        tileIntent(
-          makeOpenableNodeRef({
-            id: "chat-1",
-            instanceId: `inst-${hostId}`,
-            type: "chat",
-            name: "Chat",
-            hostId,
-          }),
+        chatTileIntent(
+          {
+            node: makeOpenableNodeRef({
+              id: "chat-1",
+              instanceId: `inst-${hostId}`,
+              type: "chat",
+              name: "Chat",
+              hostId,
+            }),
+            chatOwnerUserId: "user-test",
+          },
           { epicId: "epic-1" },
           "host",
           "direct_ui",

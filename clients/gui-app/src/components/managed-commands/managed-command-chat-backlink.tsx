@@ -53,6 +53,7 @@ export function ManagedCommandChatBacklink(
           name: label,
           hostId: chat.hostId ?? props.fallbackHostId,
         }),
+        chatOwnerUserId: chat.userId,
         target: { tabId },
         gesture: "explicit",
         modifiers: modifiersFromMouseEvent(event),

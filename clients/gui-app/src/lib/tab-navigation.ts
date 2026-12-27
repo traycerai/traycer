@@ -67,7 +67,7 @@ import {
 import type { TabRef } from "@/stores/tabs/types";
 import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   parseSystemTabOverlayView,
@@ -1468,8 +1468,11 @@ export class TabNavigationController {
       // route write of its own.
       return openTileWithNavigation(
         {
-          ...tileIntent(
-            preparation.node,
+          ...chatTileIntent(
+            {
+              node: preparation.node,
+              chatOwnerUserId: preparation.chatOwnerUserId ?? null,
+            },
             { tabId },
             preparation.gesture,
             "direct_ui",

@@ -33,6 +33,7 @@ export function CloudChatOpenButton(props: {
       onClick={(event) =>
         openTile(
           {
+            chatOwnerUserId: chat.identity.ownerUserId,
             node:
               poolChatOpenerRef({
                 chat,

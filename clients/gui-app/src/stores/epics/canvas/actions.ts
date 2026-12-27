@@ -1090,6 +1090,10 @@ function legacyPaneRole(
  * already showing that chat, live or as its published copy, is the one kept,
  * and every other tile keeps its pane and order to the right. A fixed pane
  * already there keeps its chat while `isBot` holds for it.
+ *
+ * The one write that puts a chat in a published copy's tab without asking the
+ * chat open gate: the pane changes to a different chat, the person's own bot
+ * in their assistant task, and does not turn a copy into the chat it copies.
  */
 export function withFixedChatPane(
   state: EpicCanvasState,

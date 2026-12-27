@@ -2,6 +2,7 @@ import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote
 import {
   chatProjection,
   coolAllEpics,
+  holdChatRecordRefs,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { commitWithoutNavigation } from "@/lib/canvas/tile-open/open-tile";
@@ -2348,16 +2349,25 @@ describe("Workers opener sub-page", () => {
       itemId: "open:chats:c:colon",
       chatId: "c:colon",
       hostId: "default-host",
+      recordOwners: [],
+    },
+    {
+      row: "a twice-recorded bot's",
+      itemId: "open:chats:c:colon",
+      chatId: "c:colon",
+      hostId: "default-host",
+      recordOwners: ["user-test", "someone-else"],
     },
     {
       row: "a cloud bot's",
       itemId: "open:chats:cloud:user-test:older-remote",
       chatId: "older-remote",
       hostId: "chat-host",
+      recordOwners: [],
     },
   ])(
     "opens $row row as its copy beside another owner's tab, and live without one",
-    ({ itemId, chatId, hostId }) => {
+    ({ itemId, chatId, hostId, recordOwners }) => {
       onTestFinished(() => {
         coolAllEpics();
         useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -2372,6 +2382,21 @@ describe("Workers opener sub-page", () => {
         ],
         "session-host",
       );
+      holdChatRecordRefs("epic-1", chatId, hostId, recordOwners);
+      // The row names the owner the session lists for the chat.
+      activeEpicProjectionMock.current = {
+        ...FAKE_PROJECTION,
+        chats: {
+          ...FAKE_PROJECTION.chats,
+          byId: {
+            ...FAKE_PROJECTION.chats.byId,
+            "c:colon": {
+              ...FAKE_PROJECTION.chats.byId["c:colon"],
+              userId: "user-test",
+            },
+          },
+        },
+      };
       directoryRowsMock.current = {
         "chat-host": {
           hostId: "chat-host",
@@ -2427,6 +2452,9 @@ describe("Workers opener sub-page", () => {
         return {
           front: canvas?.tilesByInstanceId[after.activeTabId ?? ""],
           theirs: canvas?.tilesByInstanceId[theirs.instanceId],
+          liveAtAddress: Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+            (tile) => tile?.type === "chat" && tile.id === chatId,
+          ),
         };
       };
 
@@ -2440,6 +2468,7 @@ describe("Workers opener sub-page", () => {
         hostId: "session-host",
       });
       expect(beside.theirs).toEqual(theirs);
+      expect(beside.liveAtAddress).toEqual([theirs]);
       expect(press(null).front).toMatchObject({
         type: "chat",
         id: chatId,

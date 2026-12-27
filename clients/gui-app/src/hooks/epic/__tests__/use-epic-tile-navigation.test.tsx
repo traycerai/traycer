@@ -40,9 +40,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 
 const EPIC_ID = "epic-open-tile";
 
-function intentFor(
-  overrides: Partial<TileOpenIntent> & Pick<TileOpenIntent, "target">,
-): TileOpenIntent {
+function intentFor(overrides: Pick<TileOpenIntent, "target">): TileOpenIntent {
   return {
     node: SPEC_A,
     gesture: "single",

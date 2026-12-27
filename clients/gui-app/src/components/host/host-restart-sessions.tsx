@@ -142,7 +142,7 @@ function RunningTerminal(props: {
         candidate.id === props.handle.sessionId &&
         candidate.hostId === props.hostId,
     );
-  if (tile === undefined) return null;
+  if (tile?.type !== "terminal") return null;
   return (
     <li>
       <Button

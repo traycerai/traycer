@@ -74,9 +74,10 @@ export function useOpenCloudTaskChat(
         tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
         replaceCopiesOfListedChat(tabId, opened, ownerUserId);
       }
-      if (openInMobileTile(epicId, opened, mobileTarget)) return;
-      if (pane === "bots") openInBotsPane(epicId, opened);
-      else openInSidePane(epicId, opened);
+      const tile = { node: opened, chatOwnerUserId: ownerUserId };
+      if (openInMobileTile(epicId, tile, mobileTarget)) return;
+      if (pane === "bots") openInBotsPane(epicId, tile);
+      else openInSidePane(epicId, tile);
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );

@@ -45,7 +45,7 @@ describe("openInBotsPane (Add a bot)", () => {
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
     useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD);
 
-    openInBotsPane(TASK_ID, NEW_BOT);
+    openInBotsPane(TASK_ID, { node: NEW_BOT, chatOwnerUserId: null });
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined) throw new Error("expected the task's canvas");
@@ -80,12 +80,12 @@ describe("opening a teammate's chat whose published copy is still open", () => {
   ] as const)("keeps one tab for $open", ({ role, press }) => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(TASK_ID, "Task");
-    press(TASK_ID, SAVED_COPY);
+    press(TASK_ID, { node: SAVED_COPY });
     const before = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (before === undefined) throw new Error("expected the task's canvas");
     expect(paneLayout(before)).toEqual([{ role, tabs: [SAVED_COPY.id] }]);
 
-    press(TASK_ID, TEAMMATE_CHAT);
+    press(TASK_ID, { node: TEAMMATE_CHAT, chatOwnerUserId: "teammate" });
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined) throw new Error("expected the task's canvas");
@@ -115,11 +115,14 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
     warmEpic(TASK_ID, []);
     onTestFinished(coolAllEpics);
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
-    openInSidePane(TASK_ID, THREAD);
-    openTheirs(TASK_ID, THEIRS);
+    openInSidePane(TASK_ID, { node: THREAD, chatOwnerUserId: null });
+    openTheirs(TASK_ID, { node: THEIRS, chatOwnerUserId: "someone-else" });
 
     expect(taskChatOpensPublishedCopy(MINE)).toBe(true);
-    openInSidePane(TASK_ID, taskChatTileRef(MINE));
+    openInSidePane(TASK_ID, {
+      node: taskChatTileRef(MINE),
+      chatOwnerUserId: MINE.ownerUserId,
+    });
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined || canvas.activePaneId === null)
@@ -173,7 +176,10 @@ describe("a saved copy of a chat beside the owner's own live tab", () => {
     expect(tiles()).toEqual([SAVED.instanceId, OWN.instanceId, "inst-front"]);
 
     expect(taskChatOpensPublishedCopy(MINE)).toBe(false);
-    openInSidePane(TASK_ID, taskChatTileRef(MINE));
+    openInSidePane(TASK_ID, {
+      node: taskChatTileRef(MINE),
+      chatOwnerUserId: MINE.ownerUserId,
+    });
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined || canvas.activePaneId === null)

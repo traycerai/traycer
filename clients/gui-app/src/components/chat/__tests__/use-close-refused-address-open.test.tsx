@@ -22,7 +22,7 @@ import {
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
 import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -153,7 +153,12 @@ function openOwnedChatTile(
     (node, authority) =>
       openTileReportingPlacement(
         {
-          ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
+          ...chatTileIntent(
+            { node, chatOwnerUserId: EXPECTED.ownerUserId },
+            { tabId },
+            "explicit",
+            "direct_ui",
+          ),
           addressAuthority: authority,
         },
         commitWithoutNavigation,
@@ -209,7 +214,12 @@ function openChatTileExpecting(
     (node, authority) =>
       openTileReportingPlacement(
         {
-          ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
+          ...chatTileIntent(
+            { node, chatOwnerUserId: expected.ownerUserId },
+            { tabId },
+            "explicit",
+            "direct_ui",
+          ),
           addressAuthority: authority,
         },
         commitWithoutNavigation,

@@ -1115,7 +1115,8 @@ function ProjectedSwitcherArtifactRow(
   const activate = useSwitcherActivate(tabId, onClose);
   const onSelect = useCallback(() => {
     const type = record.type;
-    if (!isOpenableEpicNodeKind(type)) return;
+    // The list holds no chats.
+    if (type === "chat" || !isOpenableEpicNodeKind(type)) return;
     activate(() =>
       makeOpenableNodeRef({
         id: record.id,

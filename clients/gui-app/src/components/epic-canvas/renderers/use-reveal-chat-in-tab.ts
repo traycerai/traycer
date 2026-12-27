@@ -5,7 +5,7 @@ import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -40,13 +40,16 @@ export function useRevealChatInTab(args: {
       const hostId = chat.hostId ?? tabHostId;
       if (hostId === null) return;
       openTile(
-        tileIntent(
+        chatTileIntent(
           {
-            id: chat.id,
-            instanceId: uuidv4(),
-            type: "chat",
-            name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
-            hostId,
+            node: {
+              id: chat.id,
+              instanceId: uuidv4(),
+              type: "chat",
+              name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
+              hostId,
+            },
+            chatOwnerUserId: chat.userId,
           },
           { tabId: viewTabId },
           "explicit",

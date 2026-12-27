@@ -60,7 +60,7 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { mountLiveSurface } from "@/lib/chats/__tests__/mounted-surface-fixtures";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
   commitWithoutNavigation,
@@ -1628,14 +1628,17 @@ describe("a bare agent public id in a message", () => {
       if (install.kind !== "filed") throw new Error("nothing was filed");
       openTileReportingPlacement(
         {
-          ...tileIntent(
-            makeOpenableNodeRef({
-              id: STORAGE_CHAT_ID,
-              instanceId: "inst-open",
-              type: "chat",
-              name: "Fix the build",
-              hostId: HOST_ID,
-            }),
+          ...chatTileIntent(
+            {
+              node: makeOpenableNodeRef({
+                id: STORAGE_CHAT_ID,
+                instanceId: "inst-open",
+                type: "chat",
+                name: "Fix the build",
+                hostId: HOST_ID,
+              }),
+              chatOwnerUserId: OWNER_KEY,
+            },
             { tabId: "tab-open" },
             "explicit",
             "direct_ui",

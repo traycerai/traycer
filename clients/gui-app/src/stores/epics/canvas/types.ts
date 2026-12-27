@@ -335,13 +335,13 @@ export function legacyEpicTerminalEvidence(
       };
 }
 
-export function makeOpenableNodeRef(args: {
+export function makeOpenableNodeRef<K extends OpenableEpicNodeKind>(args: {
   readonly id: string;
   readonly instanceId: string;
-  readonly type: OpenableEpicNodeKind;
+  readonly type: K;
   readonly name: string;
   readonly hostId: string;
-}): EpicArtifactRef {
+}): EpicArtifactRef & { readonly type: K } {
   return {
     id: args.id,
     instanceId: args.instanceId,
@@ -859,6 +859,16 @@ export type EpicCanvasTileRef =
   | PrDiffTileRef
   | SimulatorTileRef
   | BlankTileRef;
+
+/** A task record's tile, never a chat's. */
+export type ArtifactTileRef = EpicArtifactRef & {
+  readonly type: Exclude<RecordBackedEpicNodeKind, "chat">;
+};
+
+/** A tile that is certainly not a chat's live tab. */
+export type TileRefButChat =
+  | Exclude<EpicCanvasTileRef, EpicArtifactRef>
+  | ArtifactTileRef;
 
 export function isSimulatorTileRef(
   value: EpicCanvasTileRef,

@@ -18,6 +18,7 @@ import {
 } from "@/lib/bots-in-tasks/open-task-pane";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   getEpicSessionHandleHostId,
@@ -89,8 +90,9 @@ export function openBotTab(
     ownerUserId: bot.userId,
     sessionHostId,
   });
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInBotsPane(taskId, node);
+  const tile = { node, chatOwnerUserId: bot.userId };
+  if (openInMobileTile(taskId, tile, mobileTarget)) return;
+  openInBotsPane(taskId, tile);
 }
 
 /** A chat's drag (`chatRow`), as its payload names the chat. */
@@ -305,16 +307,15 @@ export function openTaskArtifact(
   sessionHostId: string,
 ): void {
   if (!isOpenableEpicNodeKind(artifact.kind)) return;
-  openInSidePane(
-    epicId,
-    makeOpenableNodeRef({
+  openInSidePane(epicId, {
+    node: makeOpenableNodeRef({
       id: artifact.id,
       instanceId: uuidv4(),
       type: artifact.kind,
       name: displayTitle(artifact.title, artifact.kind),
       hostId: sessionHostId,
     }),
-  );
+  });
 }
 
 /**
@@ -329,18 +330,15 @@ export function openAgentChat(
   chat: TaskChatRow,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
-  openChatTile(
+  const node = taskChatTileRef({
     taskId,
-    taskChatTileRef({
-      taskId,
-      chatId: chat.id,
-      name: displayTitle(chat.title, "agent"),
-      ownerHostId: chat.hostId,
-      ownerUserId: chat.userId,
-      sessionHostId,
-    }),
-    mobileTarget,
-  );
+    chatId: chat.id,
+    name: displayTitle(chat.title, "agent"),
+    ownerHostId: chat.hostId,
+    ownerUserId: chat.userId,
+    sessionHostId,
+  });
+  openChatTile(taskId, { node, chatOwnerUserId: chat.userId }, mobileTarget);
 }
 
 /**
@@ -378,7 +376,7 @@ export function openTaskChat(
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
   });
-  openChatTile(taskId, node, mobileTarget);
+  openChatTile(taskId, { node, chatOwnerUserId: chat.userId }, mobileTarget);
   return true;
 }
 
@@ -408,15 +406,19 @@ export function openListedTaskChat(
     ownerUserId: chat.ownerUserId,
     sessionHostId: handle.hostId,
   });
-  openChatTile(taskId, node, mobileTarget);
+  openChatTile(
+    taskId,
+    { node, chatOwnerUserId: chat.ownerUserId },
+    mobileTarget,
+  );
   return true;
 }
 
 function openChatTile(
   taskId: string,
-  node: EpicCanvasTileRef,
+  tile: RequestedTile,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInSidePane(taskId, node);
+  if (openInMobileTile(taskId, tile, mobileTarget)) return;
+  openInSidePane(taskId, tile);
 }

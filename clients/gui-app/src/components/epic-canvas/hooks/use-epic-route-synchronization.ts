@@ -224,7 +224,11 @@ import {
 } from "@/lib/nested-focus-navigation-intent";
 import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pane-activation";
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
-import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  chatTileIntent,
+  type TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   classifiableChat,
   isSettledBot,
@@ -1248,7 +1252,7 @@ export function useEpicRouteSynchronization(
       }
       return;
     }
-    const intent = routeOpenIntent(target, tabId, agentAnswer);
+    const intent = routeOpenIntent(epicId, target, tabId, agentAnswer);
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
     const decision = {
@@ -3224,11 +3228,20 @@ function showRoutedComment(args: {
 
 /** The route's open, carrying the owner an agent answer verified. */
 function routeOpenIntent(
+  epicId: string,
   target: EpicCanvasTileRef,
   tabId: string,
   answer: AgentFocusOpen | null,
 ): TileOpenIntent {
-  const intent = tileIntent(target, { tabId }, "single", "deep_link");
+  const intent = chatTileIntent(
+    {
+      node: target,
+      chatOwnerUserId: answer?.ownerUserId ?? listedChatOwner(epicId, target),
+    },
+    { tabId },
+    "single",
+    "deep_link",
+  );
   return answer === null
     ? intent
     : { ...intent, addressOwnerUserId: answer.ownerUserId };

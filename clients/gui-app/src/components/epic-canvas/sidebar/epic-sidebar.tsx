@@ -311,7 +311,7 @@ import {
   useColumnOverlayPlacement,
   useHeaderMenuPlacement,
 } from "@/components/layout/column-edge-context";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
 const COMMENTS_PANEL_SKELETON = <CommentsPanelSkeleton />;
 const FILE_TREE_PANEL_SKELETON = <FileTreePanelSkeleton />;
@@ -2337,10 +2337,10 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         epicHandle,
         nodeId,
         fallbackHostId: activeHostId,
-        openNode: (nodeRef) => {
+        openNode: (node, chatOwnerUserId) => {
           openTile(
-            tileIntent(
-              nodeRef,
+            chatTileIntent(
+              { node, chatOwnerUserId },
               { tabId: props.tabId },
               "explicit",
               "direct_ui",

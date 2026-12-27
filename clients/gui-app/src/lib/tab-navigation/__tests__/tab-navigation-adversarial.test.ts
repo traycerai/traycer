@@ -2240,6 +2240,7 @@ describe("adversarial navigation: Resource Monitor nested + Phase completion", (
             name: "Resource chat",
             hostId: "host-resource",
           },
+          chatOwnerUserId: null,
           gesture: "explicit",
         },
         includeNestedFocus: true,

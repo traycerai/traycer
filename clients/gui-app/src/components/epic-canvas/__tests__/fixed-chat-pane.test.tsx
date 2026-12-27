@@ -34,7 +34,10 @@ import { TaskAttentionScope } from "@/components/task-bots/task-panel/task-atten
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { openInBotsPaneOnLeft } from "@/lib/bots-in-tasks/open-task-pane";
-import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  type TileOpenIntent,
+  chatTileIntent,
+} from "@/lib/canvas/tile-open/intent";
 import {
   dispatchAction,
   type KeybindingRouter,
@@ -398,7 +401,15 @@ async function openFromChat(intent: TileOpenIntent): Promise<void> {
 }
 
 function artifactIntent(node: EpicCanvasTileRef): TileOpenIntent {
-  return tileIntent(node, { tabId: TAB_ID }, "explicit", "direct_ui");
+  return chatTileIntent(
+    {
+      node,
+      chatOwnerUserId: node.type === "chat" ? (node.ownerUserId ?? null) : null,
+    },
+    { tabId: TAB_ID },
+    "explicit",
+    "direct_ui",
+  );
 }
 
 function dispatch(action: Parameters<typeof dispatchAction>[0]): void {
@@ -664,7 +675,13 @@ describe("the assistant task's fixed chat pane", () => {
     [
       "a bot opened in the bots pane",
       SIDE.id,
-      () => act(() => openInBotsPaneOnLeft(ASSISTANT_ID, SIDE)),
+      () =>
+        act(() =>
+          openInBotsPaneOnLeft(ASSISTANT_ID, {
+            node: SIDE,
+            chatOwnerUserId: USER_ID,
+          }),
+        ),
     ],
   ])("puts %s beside her chat", async (_name, landed, open) => {
     openAssistant();

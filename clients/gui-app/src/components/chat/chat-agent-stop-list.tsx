@@ -219,7 +219,7 @@ export function AgentStopList(props: {
   readonly self: AgentRow;
   readonly descendants: ReadonlyArray<AgentRow>;
 }) {
-  const openAgentTile = useOpenAgentTile(props.viewTabId);
+  const openAgentTile = useOpenAgentTile(props.epicId, props.viewTabId);
   const openAgent = useCallback(
     (agent: AgentRow, event: MouseEvent<HTMLButtonElement>) => {
       openAgentTile(agent, event, null);

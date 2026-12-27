@@ -179,6 +179,7 @@ const openTile = vi.fn<ChatLinkPolicyDeps["openTile"]>();
 function chatLinkIntent(node: unknown): unknown {
   return {
     node,
+    chatOwnerUserId: null,
     target: { tabId: TAB_ID },
     gesture: "single",
     modifiers: null,
@@ -1428,7 +1429,7 @@ describe("peekChatLinkTile", () => {
     });
     mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementation(
       (args) => {
-        args.openNode(DOCUMENT_TILE);
+        args.openNode(DOCUMENT_TILE, null);
         return () => undefined;
       },
     );

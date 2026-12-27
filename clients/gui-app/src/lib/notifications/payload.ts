@@ -22,6 +22,7 @@ import {
   preservedTileAwaitsChat,
   preservedTileRecordIsLive,
 } from "@/lib/commands/actions/history-navigation";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
@@ -1570,6 +1571,10 @@ function routeChatOnTargetHost(
           name:
             bystander?.name ??
             displayTitle("", chatTitleKindForTask(payload.epicId, chatId)),
+          hostId: targetHostId,
+        }),
+        chatOwnerUserId: listedChatOwner(payload.epicId, {
+          id: chatId,
           hostId: targetHostId,
         }),
         gesture: "explicit",

@@ -665,6 +665,7 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           name: "Prefix Receiver",
           hostId: "host-1",
         }) as EpicCanvasTileRef,
+        chatOwnerUserId: null,
         target: { epicId: "epic-1" },
         gesture: "explicit",
         modifiers: null,

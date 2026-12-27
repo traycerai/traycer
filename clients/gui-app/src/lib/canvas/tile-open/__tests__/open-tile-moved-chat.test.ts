@@ -15,7 +15,7 @@ import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
-import { tileIntent } from "../intent";
+import { chatTileIntent } from "../intent";
 import { MANUAL_TILE_OPEN, openTileWithNavigation } from "../open-tile";
 
 const EPIC_ID = "epic-open-moved";
@@ -49,8 +49,8 @@ afterEach(() => {
 
 function openBotOnNewHost(): void {
   openTileWithNavigation(
-    tileIntent(
-      chatOn("host-new", "instance-new"),
+    chatTileIntent(
+      { node: chatOn("host-new", "instance-new"), chatOwnerUserId: VIEWER_ID },
       { epicId: EPIC_ID },
       "explicit",
       "direct_ui",

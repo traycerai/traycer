@@ -81,7 +81,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   MANUAL_TILE_OPEN,
@@ -351,18 +351,21 @@ function openFiledChatTile(args: {
   }
   const { placement } = openTileReportingPlacement(
     {
-      ...tileIntent(
+      ...chatTileIntent(
         {
-          ...makeOpenableNodeRef({
-            id: address.chatId,
-            instanceId,
-            type: "chat",
-            name: "Fix the build",
-            hostId,
-          }),
-          ...(args.ownerTag === undefined
-            ? {}
-            : { ownerUserId: args.ownerTag }),
+          node: {
+            ...makeOpenableNodeRef({
+              id: address.chatId,
+              instanceId,
+              type: "chat",
+              name: "Fix the build",
+              hostId,
+            }),
+            ...(args.ownerTag === undefined
+              ? {}
+              : { ownerUserId: args.ownerTag }),
+          },
+          chatOwnerUserId: expected.ownerUserId,
         },
         { tabId },
         "explicit",

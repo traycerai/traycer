@@ -26,7 +26,10 @@ import {
 import { useBrowserListTabClose } from "@/components/epic-canvas/sidebar/use-browser-list-tab-close";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useEpicChatRecords } from "@/lib/epic-selectors";
+import {
+  useEpicChatRecords,
+  type EpicChatProjection,
+} from "@/lib/epic-selectors";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { useIsActiveTile } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -123,7 +126,7 @@ function SwitcherBrowserRow(props: {
   readonly isDuplicateTitle: boolean;
   readonly chatById: ReadonlyMap<
     string,
-    { readonly id: string; readonly title: string }
+    Pick<EpicChatProjection, "id" | "title" | "userId">
   >;
   readonly epicId: string;
   readonly tabId: string;
@@ -237,7 +240,7 @@ function SwitcherBrowserRowActions(props: {
   readonly isDuplicateTitle: boolean;
   readonly chatById: ReadonlyMap<
     string,
-    { readonly id: string; readonly title: string }
+    Pick<EpicChatProjection, "id" | "title" | "userId">
   >;
   readonly epicId: string;
   readonly tabId: string;
@@ -302,7 +305,7 @@ function SwitcherBrowserDriverButton(props: {
   readonly row: BrowserSidebarTabRow;
   readonly chatById: ReadonlyMap<
     string,
-    { readonly id: string; readonly title: string }
+    Pick<EpicChatProjection, "id" | "title" | "userId">
   >;
   readonly tabId: string;
   readonly onClose: () => void;
@@ -327,6 +330,7 @@ function SwitcherBrowserDriverButton(props: {
             name: chat.title,
             hostId: row.session.hostId,
           }),
+          chatOwnerUserId: chat.userId,
           target: { tabId },
           gesture: "explicit",
           modifiers: modifiersFromMouseEvent(event),

@@ -709,10 +709,9 @@ describe("NewBotWindow: sending into a task", () => {
       epicId: "task-release",
       focus: undefined,
     });
-    expect(fakes.world.openInBotsPane).toHaveBeenCalledWith(
-      "task-release",
-      botTab("bot-draft"),
-    );
+    expect(fakes.world.openInBotsPane).toHaveBeenCalledWith("task-release", {
+      node: botTab("bot-draft"),
+    });
     expect(onClose).toHaveBeenCalledOnce();
   });
 

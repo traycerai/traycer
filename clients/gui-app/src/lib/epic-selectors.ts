@@ -103,6 +103,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isOpenableEpicNodeKind,
+  type ArtifactTileRef,
   type EpicNodeRef,
 } from "@/stores/epics/canvas/types";
 import type {
@@ -1384,7 +1385,7 @@ export function epicNodeRefForNodeId(
 export function epicNodeRefForIndexArtifact(
   artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">,
   hostId: string,
-): EpicNodeRef {
+): ArtifactTileRef {
   return {
     id: artifact.id,
     instanceId: uuidv4(),

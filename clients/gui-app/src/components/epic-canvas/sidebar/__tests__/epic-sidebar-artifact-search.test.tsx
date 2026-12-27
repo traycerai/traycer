@@ -198,6 +198,7 @@ function openTileIntent(
 ) {
   return {
     node,
+    chatOwnerUserId: null,
     target: { tabId },
     gesture,
     modifiers: null,

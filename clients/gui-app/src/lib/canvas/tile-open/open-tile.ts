@@ -240,7 +240,12 @@ function tileToPlace(
   // another owner's.
   const placed =
     intent.addressOwnerUserId === undefined
-      ? chatTileToOpen({ tabId, node, ownerUserId: null, fresh })
+      ? chatTileToOpen({
+          tabId,
+          node,
+          ownerUserId: intent.chatOwnerUserId ?? null,
+          fresh,
+        })
       : node;
   if (!fresh) settleChatTabs(tabId, placed);
   return placed;
@@ -266,7 +271,11 @@ function openTileThrough(
   if (tabId === null) return null;
   const store = useEpicCanvasStore.getState();
   const epicId = store.tabsById[tabId]?.epicId ?? null;
-  const intent = { ...asked, node: tileToPlace(epicId, tabId, asked) };
+  const intent = {
+    ...asked,
+    node: tileToPlace(epicId, tabId, asked),
+    chatOwnerUserId: asked.chatOwnerUserId ?? null,
+  };
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
   // a tile, and the fact being recorded is that something asked for this tile

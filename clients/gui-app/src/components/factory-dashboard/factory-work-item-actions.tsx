@@ -21,7 +21,7 @@ import {
 } from "@/components/factory-dashboard/use-open-dashboard-chat";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { workRefView } from "@/lib/factory-dashboard/factory-work-refs";
 import { fetchResolveArtifactByPath } from "@/lib/host/resolve-artifact-by-path";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -191,9 +191,14 @@ function useOpenArtifact(): (path: string) => void {
             epicHandle,
             nodeId: found.artifactId,
             fallbackHostId: hostId,
-            openNode: (node) => {
+            openNode: (node, chatOwnerUserId) => {
               openTile(
-                tileIntent(node, { tabId: viewTabId }, "explicit", "direct_ui"),
+                chatTileIntent(
+                  { node, chatOwnerUserId },
+                  { tabId: viewTabId },
+                  "explicit",
+                  "direct_ui",
+                ),
                 "user",
               );
             },

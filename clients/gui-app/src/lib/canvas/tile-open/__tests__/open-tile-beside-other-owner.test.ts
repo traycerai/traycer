@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   chatProjection,
   coolAllEpics,
+  holdChatRecordRefs,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -21,13 +22,12 @@ import {
   installChatOpenExpectation,
   placeChatOpenTile,
 } from "@/lib/chats/chat-open-expectations";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import { tileIntent, type TileOpenIntent } from "../intent";
+import { type TileOpenIntent, chatTileIntent } from "../intent";
 import { expectChatTabStanding, showChatTabAs } from "./chat-tab-shown-as";
 import {
   MANUAL_TILE_OPEN,
@@ -83,35 +83,6 @@ function holdRecord(): void {
   );
 }
 
-function session() {
-  const handle = getOpenEpicRegistry().peek(TASK_ID);
-  if (handle === null) throw new Error(`${TASK_ID} is not open`);
-  return handle;
-}
-
-/** A record reference of the chat that names `ownerUserId`. */
-function holdRecordRef(ownerUserId: string): void {
-  session().store.setState((state) => ({
-    chatRecordRefs: {
-      ...state.chatRecordRefs,
-      byKey: {
-        [ownerUserId]: {
-          chatId: CHAT_ID,
-          hostId: CHAT_HOST_ID,
-          ownerUserId,
-          ownerEpoch: 0,
-          title: "Shared chat",
-          publicId: null,
-          pendingMove: false,
-          listedHarnessId: null,
-          runSettingsSummary: null,
-          deltaSeq: null,
-        },
-      },
-    },
-  }));
-}
-
 function openTaskTab(): string {
   return useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
 }
@@ -148,7 +119,14 @@ function openAsked(
   change: (intent: TileOpenIntent) => TileOpenIntent,
 ): void {
   openTileWithNavigation(
-    change(tileIntent(LIVE, { tabId }, "explicit", "direct_ui")),
+    change(
+      chatTileIntent(
+        { node: LIVE, chatOwnerUserId: OWNER_ID },
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
+    ),
     commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user" },
   );
@@ -158,6 +136,11 @@ const ORDINARY = (intent: TileOpenIntent): TileOpenIntent => intent;
 const UNDEDUPED = (intent: TileOpenIntent): TileOpenIntent => ({
   ...intent,
   dedupe: false,
+});
+/** An opener that knows no owner, which leaves the gate the records. */
+const UNSTATED = (intent: TileOpenIntent): TileOpenIntent => ({
+  ...intent,
+  chatOwnerUserId: null,
 });
 const MIDDLE_CLICK = (intent: TileOpenIntent): TileOpenIntent => ({
   ...intent,
@@ -220,13 +203,15 @@ const WAYS: ReadonlyArray<Way> = [
     way: "an open in the side pane",
     inFront: true,
     hold: inSidePane,
-    press: () => openInSidePane(TASK_ID, LIVE),
+    press: () =>
+      openInSidePane(TASK_ID, { node: LIVE, chatOwnerUserId: OWNER_ID }),
   },
   {
     way: "an open in the bots pane",
     inFront: true,
     hold: inBotsPane,
-    press: () => openInBotsPane(TASK_ID, LIVE),
+    press: () =>
+      openInBotsPane(TASK_ID, { node: LIVE, chatOwnerUserId: OWNER_ID }),
   },
   {
     way: "a thread just created",
@@ -358,27 +343,72 @@ describe("an open with the chat's owner's tab or copy already open", () => {
 });
 
 describe("what the task's records say of the chat's owner", () => {
-  it("is a limit: with two owners recorded at the address, the other owner's tab comes to the front", () => {
+  it("is a limit for an open that states no owner: with two recorded at the address, the other owner's tab comes to the front", () => {
     holdRecord();
-    holdRecordRef(OTHER_OWNER_ID);
+    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OTHER_OWNER_ID]);
     const tabId = openTaskTab();
     inActivePane(tabId, THEIR_TAB);
     inActivePane(tabId, FRONT_TAB);
 
-    openAsked(tabId, ORDINARY);
+    openAsked(tabId, UNSTATED);
 
     expect(frontTile(tabId)).toEqual(THEIR_TAB);
     expect(tilesOf(tabId)).toHaveLength(2);
   });
 
-  it("is read from a record reference alone: the copy opens", () => {
-    warmEpicAtHost(TASK_ID, [], SESSION_HOST_ID);
-    holdRecordRef(OWNER_ID);
+  it("gives way to the owner an open states, with two recorded at the address", () => {
+    holdRecord();
+    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OTHER_OWNER_ID]);
     const tabId = openTaskTab();
     inActivePane(tabId, THEIR_TAB);
     inActivePane(tabId, FRONT_TAB);
 
     openAsked(tabId, ORDINARY);
+
+    expect(frontTile(tabId)).toMatchObject(COPY);
+    expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toEqual(
+      THEIR_TAB,
+    );
+  });
+
+  it("does not write the stated owner on the live tile it opens", () => {
+    holdRecord();
+    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OTHER_OWNER_ID]);
+    const tabId = openTaskTab();
+    inActivePane(tabId, FRONT_TAB);
+
+    openAsked(tabId, ORDINARY);
+
+    const opened = frontTile(tabId);
+    expect(opened).toMatchObject({ type: "chat", id: CHAT_ID });
+    expect(opened?.type === "chat" && "ownerUserId" in opened).toBe(false);
+  });
+
+  it("gives way to the owner an open states, where it records one other", () => {
+    holdRecord();
+    const tabId = openTaskTab();
+    inActivePane(tabId, OWN_TAB);
+    inActivePane(tabId, FRONT_TAB);
+
+    openAsked(tabId, (intent) => ({
+      ...intent,
+      chatOwnerUserId: OTHER_OWNER_ID,
+    }));
+
+    expect(frontTile(tabId)).toMatchObject({
+      ...COPY,
+      ownerUserId: OTHER_OWNER_ID,
+    });
+  });
+
+  it("is read from a record reference alone: the copy opens", () => {
+    warmEpicAtHost(TASK_ID, [], SESSION_HOST_ID);
+    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OWNER_ID]);
+    const tabId = openTaskTab();
+    inActivePane(tabId, THEIR_TAB);
+    inActivePane(tabId, FRONT_TAB);
+
+    openAsked(tabId, UNSTATED);
 
     expect(frontTile(tabId)).toMatchObject(COPY);
   });
@@ -484,6 +514,7 @@ describe("an open beside a tab whose owner is not only what it names", () => {
       openAsked(tabId, (intent) => ({
         ...intent,
         node: { ...LIVE, ownerUserId },
+        chatOwnerUserId: ownerUserId,
       }));
       expect(frontTile(tabId)).toMatchObject({ ...COPY, ownerUserId });
     }
@@ -501,6 +532,7 @@ describe("an open beside a tab whose owner is not only what it names", () => {
     openAsked(tabId, (intent) => ({
       ...intent,
       node: { ...LIVE, ownerUserId: OWNER_ID },
+      chatOwnerUserId: OWNER_ID,
     }));
 
     expect(frontTile(tabId)?.instanceId).toBe(UNNAMED_TAB.instanceId);

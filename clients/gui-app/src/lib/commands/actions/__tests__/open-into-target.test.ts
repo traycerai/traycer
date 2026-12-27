@@ -5,9 +5,9 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import type { ArtifactTileRef } from "@/stores/epics/canvas/types";
 
-const REF: EpicNodeRef = {
+const REF: ArtifactTileRef = {
   id: "art-a",
   instanceId: "inst-a",
   type: "spec",

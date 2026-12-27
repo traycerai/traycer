@@ -10,8 +10,10 @@
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { TileOpenGesture } from "@/lib/canvas/tile-open/intent";
+import type {
+  RequestedTile,
+  TileOpenGesture,
+} from "@/lib/canvas/tile-open/intent";
 
 export interface EpicRouteFocus {
   readonly focusedAt: number | undefined;
@@ -27,9 +29,8 @@ export interface EpicRouteFocus {
 }
 
 export type EpicPostResolvePreparation =
-  | {
+  | (RequestedTile & {
       readonly kind: "open-tile";
-      readonly node: EpicCanvasTileRef;
       /**
        * The gesture the open is resolved with. `single` lands a preview tab
        * (italic, evicted by the next preview, promoted by a double-click /
@@ -40,7 +41,7 @@ export type EpicPostResolvePreparation =
       readonly gesture: TileOpenGesture;
       /** `TileOpenIntent.landsOnCanvas`. */
       readonly landsOnCanvas?: boolean;
-    }
+    })
   | {
       readonly kind: "activate-tile";
       readonly paneId: string;

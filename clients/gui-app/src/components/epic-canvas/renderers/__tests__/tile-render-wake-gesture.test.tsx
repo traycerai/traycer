@@ -165,6 +165,7 @@ describe("the wake of a tile a layout restored", () => {
         tabId,
         groupId: paneId,
         ref: { ...restored, instanceId: "inst-minted-wake" },
+        chatOwnerUserId: null,
         dedupe: true,
         navigateNestedFocus: undefined,
       });

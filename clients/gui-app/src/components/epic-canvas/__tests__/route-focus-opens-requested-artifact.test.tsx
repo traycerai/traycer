@@ -51,7 +51,7 @@ import {
   MANUAL_TILE_OPEN,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import {
   type NotificationPayload,
@@ -951,14 +951,17 @@ describe("route focus opens the requested artifact", () => {
     function middleClickChat(authority: ChatPlacementAuthority) {
       return openTileReportingPlacement(
         {
-          ...tileIntent(
-            makeOpenableNodeRef({
-              id: BACKGROUND_CHAT_ID,
-              instanceId: "inst-background-chat",
-              type: "chat",
-              name: "Background chat",
-              hostId: HOST_ID,
-            }),
+          ...chatTileIntent(
+            {
+              node: makeOpenableNodeRef({
+                id: BACKGROUND_CHAT_ID,
+                instanceId: "inst-background-chat",
+                type: "chat",
+                name: "Background chat",
+                hostId: HOST_ID,
+              }),
+              chatOwnerUserId: null,
+            },
             { tabId: TAB_ID },
             "explicit",
             "direct_ui",

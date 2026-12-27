@@ -5,13 +5,19 @@
  * open through the canonical `openTileIntoTargetGroup` delegate so a fresh
  * instance lands in the bound target group (dedup intentionally bypassed).
  */
-import { openTileIntoTargetGroup } from "@/lib/commands/actions";
+import {
+  openTileIntoTargetGroup,
+  type TargetGroupTile,
+} from "@/lib/commands/actions";
 import type {
   CommandContext,
   CommandItem,
   CommandSubpage,
 } from "@/lib/commands/types";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type {
+  EpicArtifactRef,
+  TileRefButChat,
+} from "@/stores/epics/canvas/types";
 
 /**
  * Cap on rows handed to the renderer for a large two-step list (Files / Diff).
@@ -98,22 +104,41 @@ export function openerSubpageLeaf(args: OpenerSubpageLeafArgs): CommandItem {
 export function openerExistingLeaf(
   categoryId: string,
   ctx: CommandContext,
-  ref: EpicCanvasTileRef,
+  ref: TileRefButChat,
   hostBadge: string | null,
 ): CommandItem {
-  const name = ref.name;
+  return existingTileLeaf(categoryId, ctx, { ref }, hostBadge);
+}
+
+/** {@link openerExistingLeaf} for a chat, of the owner its row names. */
+export function openerExistingChatLeaf(
+  ctx: CommandContext,
+  ref: EpicArtifactRef,
+  chatOwnerUserId: string | null,
+  hostBadge: string | null,
+): CommandItem {
+  return existingTileLeaf("chats", ctx, { ref, chatOwnerUserId }, hostBadge);
+}
+
+function existingTileLeaf(
+  categoryId: string,
+  ctx: CommandContext,
+  tile: TargetGroupTile,
+  hostBadge: string | null,
+): CommandItem {
+  const { id, name } = tile.ref;
   const leaf = openerActionLeaf({
     // Row id is keyed on the stable content id (unique among a category's
     // existing items); the ref's instanceId is a placeholder re-minted by
     // openTileInPane on open.
-    id: `open:${categoryId}:${ref.id}`,
+    id: `open:${categoryId}:${id}`,
     label: name,
     keywords: [name],
     run: () =>
       openTileIntoTargetGroup({
         tabId: ctx.activeTabId,
         groupId: ctx.targetGroupId,
-        ref,
+        ...tile,
         dedupe: false,
         navigateNestedFocus: ctx.router.navigateNestedFocus,
       }),

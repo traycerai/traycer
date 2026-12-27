@@ -23,7 +23,11 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  chatTileIntent,
+  type TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { useHostDirectory } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
@@ -97,8 +101,9 @@ function openAgentIntent(
   epicId: string,
   agent: CommGraphAgentNode,
 ): TileOpenIntent {
-  return tileIntent(
-    openableRefForAgent(agent),
+  const node = openableRefForAgent(agent);
+  return chatTileIntent(
+    { node, chatOwnerUserId: listedChatOwner(epicId, node) },
     { epicId },
     "explicit",
     "direct_ui",

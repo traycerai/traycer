@@ -31,7 +31,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
-  EpicArtifactRef,
+  ArtifactTileRef,
   EpicCanvasState,
   EpicNodeRef,
   TilePane,
@@ -155,7 +155,7 @@ const TAB_A = "tab-sbs-a";
 const TAB_B = "tab-sbs-b";
 const HOST_ID = "host-local";
 
-function specRef(id: string, name: string): EpicArtifactRef {
+function specRef(id: string, name: string): ArtifactTileRef {
   return {
     id,
     instanceId: `${id}-inst`,
@@ -515,7 +515,7 @@ describe("Side-by-side task mode", () => {
     ).toHaveLength(1);
 
     // 2. openInSidePane does not create a new split pane when none exists yet.
-    openInSidePane(EPIC_A, specRef("spec-e", "Spec Epsilon"));
+    openInSidePane(EPIC_A, { node: specRef("spec-e", "Spec Epsilon") });
     expect(
       collectPanes(
         useEpicCanvasStore.getState().canvasByTabId[TAB_A]?.root ?? null,

@@ -488,6 +488,8 @@ function openHandoffTile(
   input.openTile(
     {
       node,
+      // A handoff is of a chat this person created.
+      chatOwnerUserId: input.scope.userId,
       target: { tabId: input.tabId },
       gesture: "explicit",
       modifiers: null,

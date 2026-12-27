@@ -29,6 +29,8 @@ export function ForkedChatLinkSegment(props: ForkedChatLinkSegmentProps) {
           name: sourceChatTitle,
           hostId: sourceHostId,
         },
+        // A fork can keep its source's id, so a row of that id may be the fork.
+        chatOwnerUserId: null,
         target: { tabId: viewTabId },
         gesture: "explicit",
         modifiers: modifiersFromMouseEvent(event),

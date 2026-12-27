@@ -2,9 +2,12 @@ import { useMemo, type ReactNode } from "react";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
 import { displayTitle } from "@/lib/display-title";
-import { useMaybeEpicTreeNodeTitle } from "@/lib/epic-selectors";
+import {
+  useEpicNodeOwnerUserId,
+  useMaybeEpicTreeNodeTitle,
+} from "@/lib/epic-selectors";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 
@@ -68,6 +71,7 @@ function SandboxWorkerLink(props: {
   const { epicId, workerId } = props;
   const name = displayTitle(useMaybeEpicTreeNodeTitle(workerId) ?? "", "chat");
   const openRef = useEpicAgentOpenRef({ epicId, nodeId: workerId, name });
+  const chatOwnerUserId = useEpicNodeOwnerUserId(workerId);
   const { openTile } = useEpicTileNavigation();
   return (
     <button
@@ -76,7 +80,12 @@ function SandboxWorkerLink(props: {
       className="relative z-20 min-w-0 truncate rounded-sm text-left text-foreground/85 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
       onClick={() =>
         openTile(
-          tileIntent(openRef(), { epicId }, "explicit", "direct_ui"),
+          chatTileIntent(
+            { node: openRef(), chatOwnerUserId },
+            { epicId },
+            "explicit",
+            "direct_ui",
+          ),
           "user",
         )
       }

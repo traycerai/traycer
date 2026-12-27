@@ -57,9 +57,11 @@ import type {
 function chatLinkOpenIntent(
   tabId: string,
   node: EpicCanvasTileRef,
+  chatOwnerUserId: string | null,
 ): TileOpenIntent {
   return {
     node,
+    chatOwnerUserId,
     target: { tabId },
     gesture: "single",
     modifiers: null,
@@ -391,8 +393,11 @@ export function openResolvedArtifact(
         epicHandle: deps.epicHandle,
         nodeId: artifact.artifactId,
         fallbackHostId: resolveHostId,
-        openNode: (node) => {
-          deps.openTile(chatLinkOpenIntent(deps.tabId, node), "user");
+        openNode: (node, chatOwnerUserId) => {
+          deps.openTile(
+            chatLinkOpenIntent(deps.tabId, node, chatOwnerUserId),
+            "user",
+          );
         },
         onBeforeOpen: null,
         onOpened: () => {
@@ -505,13 +510,17 @@ export function openIndexedLinkArtifact(
 ): void {
   const { artifactId, artifactKind, title } = artifact;
   deps.openTile(
-    chatLinkOpenIntent(deps.tabId, {
-      id: artifactId,
-      instanceId: uuidv4(),
-      type: artifactKind,
-      name: displayTitle(title, artifactKind),
-      hostId,
-    }),
+    chatLinkOpenIntent(
+      deps.tabId,
+      {
+        id: artifactId,
+        instanceId: uuidv4(),
+        type: artifactKind,
+        name: displayTitle(title, artifactKind),
+        hostId,
+      },
+      null,
+    ),
     "user",
   );
 }
@@ -707,7 +716,7 @@ function openWorkspaceFileRef(
   if (link.line !== null && !deps.peek) {
     setWorkspaceFileRevealTarget(deps.tabId, ref.id, link.line, link.col);
   }
-  deps.openTile(chatLinkOpenIntent(deps.tabId, ref), "user");
+  deps.openTile(chatLinkOpenIntent(deps.tabId, ref, null), "user");
 }
 
 /** The click's supersession token, checked when the existence probe settles. */

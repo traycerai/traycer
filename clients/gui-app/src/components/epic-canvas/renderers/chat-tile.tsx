@@ -1051,10 +1051,13 @@ function copyOwnerKnown(owner: TileChatOwner): boolean {
 export function ChatTile(props: ChatTileProps) {
   useReopenContinuedChatTab({
     chatId: props.node.id,
+    hostId: props.node.hostId,
+    ownerUserId:
+      props.node.type === "chat" ? props.node.ownerUserId : undefined,
+    isCopy: false,
     viewTabId: props.viewTabId,
     paneId: props.tileId,
     instanceId: props.node.instanceId,
-    copyOwnerUserId: null,
   });
   return (
     <ChatTileForChat

@@ -2743,6 +2743,7 @@ describe("ResourceMonitorPopover", () => {
             hostId: "host-1",
             cwd: "/work/background",
           },
+          chatOwnerUserId: null,
           // A tile the human kept once already: reopening it is a return.
           gesture: "explicit",
         },

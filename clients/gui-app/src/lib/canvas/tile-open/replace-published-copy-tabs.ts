@@ -76,7 +76,7 @@ function replaceCopiesOf(
       putChatInItsCopysTab({
         tabId,
         paneId: pane.id,
-        copy: tile,
+        copyInstanceId: instanceId,
         chat: { ...node, instanceId: uuidv4() },
       });
     }

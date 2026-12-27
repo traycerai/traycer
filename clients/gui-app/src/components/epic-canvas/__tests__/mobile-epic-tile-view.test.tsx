@@ -44,7 +44,11 @@ import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  type TileOpenIntent,
+  chatTileIntent,
+  tileIntent,
+} from "@/lib/canvas/tile-open/intent";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
 import {
@@ -76,7 +80,9 @@ import type { ReactNode } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   EpicCanvasState,
+  ArtifactTileRef,
   EpicCanvasTileRef,
+  TileRefButChat,
   TileGroup,
   TileLayoutNode,
   TilePane,
@@ -421,7 +427,7 @@ function terminal(n: number): EpicCanvasTileRef {
   };
 }
 
-function spec(n: number): EpicCanvasTileRef {
+function spec(n: number): ArtifactTileRef {
   return {
     id: `spec-${n}`,
     instanceId: `inst-${n}`,
@@ -789,7 +795,7 @@ describe("<MobileEpicTileView />", () => {
       pendingOpen.value = { intent: null };
     });
 
-    function open(fromTestId: string, node: EpicCanvasTileRef): void {
+    function open(fromTestId: string, node: TileRefButChat): void {
       pendingOpen.value = {
         intent: tileIntent(node, { tabId: VIEW_TAB_ID }, "single", "direct_ui"),
       };
@@ -1201,7 +1207,7 @@ describe("<MobileEpicTileView />", () => {
       },
     );
 
-    function pick(node: EpicCanvasTileRef, from: HTMLElement): void {
+    function pick(node: TileRefButChat, from: HTMLElement): void {
       pendingOpen.value = {
         intent: tileIntent(
           node,
@@ -1402,7 +1408,7 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     };
   }
 
-  function html(n: number): EpicCanvasTileRef {
+  function html(n: number): ArtifactTileRef {
     return {
       id: "html-1",
       instanceId: "html-inst-1",
@@ -1469,7 +1475,16 @@ describe("<MobileEpicTileView /> with two tiles and chats painted by the stable 
     gesture: "single" | "explicit",
   ): void {
     pendingOpen.value = {
-      intent: tileIntent(node, { tabId: VIEW_TAB_ID }, gesture, "direct_ui"),
+      intent: chatTileIntent(
+        {
+          node,
+          chatOwnerUserId:
+            node.type === "chat" ? (node.ownerUserId ?? null) : null,
+        },
+        { tabId: VIEW_TAB_ID },
+        gesture,
+        "direct_ui",
+      ),
     };
     fireEvent.click(screen.getByTestId(testId));
   }

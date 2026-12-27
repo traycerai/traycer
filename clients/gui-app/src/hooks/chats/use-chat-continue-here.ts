@@ -13,6 +13,7 @@ import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   beginChatLiveMove,
@@ -325,6 +326,10 @@ export function useChatMove(args: {
         ) {
           return;
         }
+        // The row may still name the computer the chat moved from.
+        const chatOwnerUserId =
+          listedChatOwner(epicId, { id: chatId, hostId: ownerHostId }) ??
+          listedChatOwner(epicId, { id: chatId, hostId: sourceHostId });
         openTile(
           {
             node: {
@@ -334,6 +339,7 @@ export function useChatMove(args: {
               name,
               hostId: ownerHostId,
             },
+            chatOwnerUserId,
             target: { epicId },
             gesture: "explicit",
             modifiers: null,

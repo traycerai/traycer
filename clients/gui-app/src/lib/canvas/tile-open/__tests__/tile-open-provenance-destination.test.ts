@@ -9,7 +9,11 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
-import { tileIntent, type TileOpenIntent, type TileOpenPlan } from "../intent";
+import {
+  type TileOpenIntent,
+  type TileOpenPlan,
+  chatTileIntent,
+} from "../intent";
 
 const RESOLVED_PLAN: { value: TileOpenPlan } = {
   value: { kind: "noop" },
@@ -48,13 +52,16 @@ import { wasTileOpenRequested } from "../tile-open-provenance";
 const EXISTING_INSTANCE = "inst-already-mounted";
 
 function intentForFreshInstance(instanceId: string): TileOpenIntent {
-  return tileIntent(
+  return chatTileIntent(
     {
-      id: "chat-1",
-      instanceId,
-      type: "chat",
-      name: "Chat",
-      hostId: "host-1",
+      node: {
+        id: "chat-1",
+        instanceId,
+        type: "chat",
+        name: "Chat",
+        hostId: "host-1",
+      },
+      chatOwnerUserId: null,
     },
     { tabId: "tab-1" },
     "single",

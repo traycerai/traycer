@@ -11,6 +11,7 @@ import {
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
+import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   chatOpensPublishedCopy,
@@ -72,8 +73,9 @@ export function openThread(
     ownerUserId: chat === undefined ? null : chat.userId,
     sessionHostId: handle.hostId,
   });
-  if (openInMobileTile(taskId, node, mobileTarget)) return;
-  openInSidePane(taskId, node);
+  const tile = { node, chatOwnerUserId: chat?.userId ?? null };
+  if (openInMobileTile(taskId, tile, mobileTarget)) return;
+  openInSidePane(taskId, tile);
 }
 
 /** How long a created thread is waited on to reach the task's rows. */
@@ -90,13 +92,13 @@ const CREATED_THREAD_WAIT_MS = 30_000;
  */
 export function openCreatedThread(created: TaskChatOpen): void {
   const open = (): void => {
-    openInSidePane(
-      created.taskId,
-      taskChatTileRef({
+    openInSidePane(created.taskId, {
+      node: taskChatTileRef({
         ...created,
         name: created.name.length === 0 ? NEW_THREAD_TITLE : created.name,
       }),
-    );
+      chatOwnerUserId: created.ownerUserId,
+    });
   };
   const registry = getOpenEpicRegistry();
   const projected = (): boolean | null => {
@@ -263,13 +265,13 @@ function knownOwnersAgree(left: string | null, right: string | null): boolean {
 }
 
 /**
- * Opens `node` in the phone's tile `mobileTarget` names, and says whether it
+ * Opens `tile` in the phone's tile `mobileTarget` names, and says whether it
  * did: only where two tiles fit, for a tile of `taskId` on screen. Otherwise
- * it opens nothing, and the caller opens `node` in its own pane.
+ * it opens nothing, and the caller opens `tile` in its own pane.
  */
 export function openInMobileTile(
   taskId: string,
-  node: EpicCanvasTileRef,
+  tile: RequestedTile,
   mobileTarget: MobileTileOpenTarget | null,
 ): boolean {
   const tabs = useEpicCanvasStore.getState();
@@ -283,7 +285,7 @@ export function openInMobileTile(
   }
   openTileWithNavigation(
     {
-      node,
+      ...tile,
       target: { tabId: mobileTarget.tabId },
       gesture: "explicit",
       modifiers: null,
@@ -298,14 +300,11 @@ export function openInMobileTile(
 }
 
 /** The open gate's tile for a pane's own open, which reuses an open tab. */
-function tileToPlace(
-  tabId: string,
-  node: EpicCanvasTileRef,
-): EpicCanvasTileRef {
+function tileToPlace(tabId: string, tile: RequestedTile): EpicCanvasTileRef {
   const placed = chatTileToOpen({
     tabId,
-    node,
-    ownerUserId: null,
+    node: tile.node,
+    ownerUserId: tile.chatOwnerUserId ?? null,
     fresh: false,
   });
   settleChatTabs(tabId, placed);
@@ -313,7 +312,7 @@ function tileToPlace(
 }
 
 /**
- * Open `node` as a tab in the task's side pane, creating that pane when
+ * Open `tile` as a tab in the task's side pane, creating that pane when
  * the task has none. An id already open anywhere is focused where it is.
  *
  * No-op when the task has no open header tab. Does not activate a different
@@ -321,7 +320,7 @@ function tileToPlace(
  * without one the canvas still updates and the route catches up from it
  * only while the URL has no nested focus of its own.
  */
-export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
+export function openInSidePane(taskId: string, tile: RequestedTile): void {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
@@ -335,7 +334,7 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
   ) {
     openTileWithNavigation(
       {
-        node,
+        ...tile,
         target: { tabId },
         gesture: "explicit",
         modifiers: null,
@@ -349,7 +348,7 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
     return;
   }
   const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(tabId, tileToPlace(tabId, node));
+    store.prepareOpenSidePaneTileFocusTarget(tabId, tileToPlace(tabId, tile));
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -359,7 +358,7 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
 }
 
 /**
- * Open `node` as a tab in the task's bots pane, creating that pane on the
+ * Open `tile` as a tab in the task's bots pane, creating that pane on the
  * left when the task has none. An id already open anywhere is focused where
  * it is.
  *
@@ -368,7 +367,7 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
  */
 export function openInBotsPaneOnLeft(
   taskId: string,
-  node: EpicCanvasTileRef,
+  tile: RequestedTile,
 ): void {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
@@ -380,7 +379,7 @@ export function openInBotsPaneOnLeft(
   ) {
     openTileWithNavigation(
       {
-        node,
+        ...tile,
         target: { tabId },
         gesture: "explicit",
         modifiers: null,
@@ -394,7 +393,7 @@ export function openInBotsPaneOnLeft(
     return;
   }
   const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(tabId, tileToPlace(tabId, node));
+    store.prepareOpenBotsPaneTileFocusTarget(tabId, tileToPlace(tabId, tile));
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -404,12 +403,12 @@ export function openInBotsPaneOnLeft(
 }
 
 /**
- * Open `node` as a tab in the task's bots pane, creating that pane on the
+ * Open `tile` as a tab in the task's bots pane, creating that pane on the
  * left when the task has none. An id already open anywhere is focused where
  * it is. Mints the task's view tab when it has none, and shows it when it is
  * closed.
  */
-export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
+export function openInBotsPane(taskId: string, tile: RequestedTile): void {
   const tabId = useEpicCanvasStore
     .getState()
     .resolveTargetTabForEpic(taskId, undefined);
@@ -417,12 +416,12 @@ export function openInBotsPane(taskId: string, node: EpicCanvasTileRef): void {
   const botsPane =
     canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
   if (botsPane === null) {
-    openInBotsPaneOnLeft(taskId, node);
+    openInBotsPaneOnLeft(taskId, tile);
     return;
   }
   openTileWithNavigation(
     {
-      node,
+      ...tile,
       target: { tabId },
       gesture: "explicit",
       modifiers: null,

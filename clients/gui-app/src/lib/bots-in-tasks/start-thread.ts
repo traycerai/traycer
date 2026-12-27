@@ -166,8 +166,8 @@ function openDraft(
     );
   };
   const open = (ref: ChatDraftTileRef): void => {
-    if (thread) openInSidePane(epicId, ref);
-    else openInBotsPaneOnLeft(epicId, ref);
+    if (thread) openInSidePane(epicId, { node: ref });
+    else openInBotsPaneOnLeft(epicId, { node: ref });
   };
   const createAndOpen = () =>
     createChatDraft(
@@ -656,9 +656,8 @@ export function openAskedThread(input: {
   const handle = getOpenEpicRegistry().peek(input.taskId);
   if (handle === null) return;
   useEpicCanvasStore.getState().markArtifactPendingCreate(input.chatId);
-  openInSidePane(
-    input.taskId,
-    taskChatTileRef({
+  openInSidePane(input.taskId, {
+    node: taskChatTileRef({
       taskId: input.taskId,
       chatId: input.chatId,
       name: input.name.length === 0 ? NEW_THREAD_TITLE : input.name,
@@ -666,7 +665,8 @@ export function openAskedThread(input: {
       ownerUserId: input.ownerUserId,
       sessionHostId: handle.hostId,
     }),
-  );
+    chatOwnerUserId: input.ownerUserId,
+  });
 }
 
 /**

@@ -50,6 +50,7 @@ import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-open
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
 import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
@@ -581,6 +582,7 @@ function placeResolvedCanvasTile(
   resolved: {
     readonly epicId: string;
     readonly tile: EpicCanvasTileRef;
+    readonly chatOwnerUserId: string | null;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
     /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
@@ -588,7 +590,8 @@ function placeResolvedCanvasTile(
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
+  const { epicId, tile, chatOwnerUserId, target, preview, adoptHtmlVersion } =
+    resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -656,6 +659,7 @@ function placeResolvedCanvasTile(
     openTileWithNavigation(
       {
         node: tile,
+        chatOwnerUserId,
         target: { tabId: viewTabId },
         gesture: "explicit",
         modifiers: null,
@@ -733,18 +737,22 @@ export function commitResolvedCanvasDrop(
   const dropped = droppedTileRef(drop.source);
   if (dropped !== null) {
     const { source } = drop;
+    const chatOwnerUserId =
+      source.kind === SIDEBAR_NODE_DND_TYPE
+        ? source.ownerUserId
+        : listedChatOwner(source.epicId, dropped);
     // Before a tab that is already open is looked for, to be moved.
     const tile = chatTileToOpen({
       tabId: source.viewTabId,
       node: dropped,
-      ownerUserId:
-        source.kind === SIDEBAR_NODE_DND_TYPE ? source.ownerUserId : null,
+      ownerUserId: chatOwnerUserId,
       fresh: false,
     });
     const placed = placeResolvedCanvasTile(
       {
         epicId: drop.source.epicId,
         tile,
+        chatOwnerUserId,
         target: drop.target,
         preview: drop.preview,
         adoptHtmlVersion:

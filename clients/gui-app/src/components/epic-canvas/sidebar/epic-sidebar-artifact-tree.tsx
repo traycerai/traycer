@@ -30,9 +30,10 @@ import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
+  chatTileIntent,
   modifiersFromMouseEvent,
-  tileIntent,
 } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { cn } from "@/lib/utils";
 import { formatCount } from "@/lib/format-count";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -1176,9 +1177,14 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
           epicHandle,
           nodeId: projectedNodeId,
           fallbackHostId: activeHostId,
-          openNode: (nodeRef) => {
+          openNode: (node, chatOwnerUserId) => {
             openTile(
-              tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
+              chatTileIntent(
+                { node, chatOwnerUserId },
+                { tabId },
+                "explicit",
+                "direct_ui",
+              ),
               "user",
             );
           },
@@ -1234,6 +1240,10 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
             name: nodeName,
             hostId: activeHostId,
           },
+          chatOwnerUserId: listedChatOwner(epicId, {
+            id: nodeId,
+            hostId: activeHostId,
+          }),
           target: { tabId },
           gesture,
           modifiers: modifiersFromMouseEvent(event),
@@ -1249,6 +1259,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     },
     [
       activeHostId,
+      epicId,
       isRenaming,
       nodeId,
       nodeName,

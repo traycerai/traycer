@@ -113,6 +113,7 @@ function useDirectAgentOpen(
       const { placement } = openTileReportingPlacement(
         {
           node,
+          chatOwnerUserId: null,
           target: { epicId },
           gesture: "explicit",
           modifiers: modifiersFromMouseEvent(event),

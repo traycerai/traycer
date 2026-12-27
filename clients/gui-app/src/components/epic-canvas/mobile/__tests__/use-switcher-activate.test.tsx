@@ -4,7 +4,7 @@ import { useSwitcherActivate } from "@/components/epic-canvas/mobile/use-switche
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeSelectActiveEpicArtifactId } from "@/stores/epics/canvas/canvas-selectors";
 import type {
-  EpicArtifactRef,
+  ArtifactTileRef,
   EpicCanvasState,
   TilePane,
 } from "@/stores/epics/canvas/types";
@@ -24,7 +24,7 @@ const EPIC_ID = "epic-1";
 const HOST_A = "host-A";
 const HOST_B = "host-B";
 
-function spec(n: number, instanceId: string): EpicArtifactRef {
+function spec(n: number, instanceId: string): ArtifactTileRef {
   return {
     id: `spec-${n}`,
     instanceId,
@@ -32,10 +32,6 @@ function spec(n: number, instanceId: string): EpicArtifactRef {
     name: `Spec ${n}`,
     hostId: HOST_A,
   };
-}
-
-function chat(id: string, instanceId: string, hostId: string): EpicArtifactRef {
-  return { id, instanceId, type: "chat", name: id, hostId };
 }
 
 /**
@@ -190,23 +186,22 @@ describe("useSwitcherActivate", () => {
     seed({
       root,
       activePaneId: "pane-A",
-      tilesByInstanceId: { "inst-a": chat("chat-1", "inst-a", HOST_A) },
+      tilesByInstanceId: { "inst-a": spec(1, "inst-a") },
       sizesByGroupId: {},
     });
     const { result } = renderActivate(vi.fn());
 
     act(() => {
-      result.current(() => chat("chat-1", "inst-b", HOST_B));
+      result.current(() => ({ ...spec(1, "inst-b"), hostId: HOST_B }));
     });
 
-    // A cross-host clone carries the source's chat id verbatim, so matching on
-    // the id alone would hand back the other machine's tile.
-    expect(paneContentIds()).toEqual(["chat-1", "chat-1"]);
+    // Two computers can carry the same content id, so matching on the id alone would hand back the other machine's tile.
+    expect(paneContentIds()).toEqual(["spec-1", "spec-1"]);
     const opened =
       useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
         pane().tabInstanceIds[1]
       ];
-    if (opened?.type !== "chat") throw new Error("expected a chat tile");
+    if (opened?.type !== "spec") throw new Error("expected a spec tile");
     expect(opened.hostId).toBe(HOST_B);
   });
 });

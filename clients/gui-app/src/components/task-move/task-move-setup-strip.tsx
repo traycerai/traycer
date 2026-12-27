@@ -582,6 +582,7 @@ function openBotTile(input: {
   input.openTile(
     {
       node,
+      chatOwnerUserId: resolved.ownerUserId,
       target: { epicId: input.epicId },
       gesture: "explicit",
       modifiers: null,

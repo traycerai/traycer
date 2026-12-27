@@ -3,7 +3,8 @@ import { useCallback } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -27,8 +28,17 @@ export function useOpenA2AMessagePeer(): (
         name,
         hostId: peer.hostId,
       };
+      const chatOwnerUserId = listedChatOwner(peer.epicId, node);
       if (peer.epicId === epicId) {
-        openTile(tileIntent(node, { epicId }, "explicit", "direct_ui"), "user");
+        openTile(
+          chatTileIntent(
+            { node, chatOwnerUserId },
+            { epicId },
+            "explicit",
+            "direct_ui",
+          ),
+          "user",
+        );
         return;
       }
       // Tile placement alone does not activate another task's header tab.
@@ -45,7 +55,12 @@ export function useOpenA2AMessagePeer(): (
             focusThreadId: undefined,
             migrationSource: undefined,
           },
-          preparation: { kind: "open-tile", node, gesture: "explicit" },
+          preparation: {
+            kind: "open-tile",
+            node,
+            chatOwnerUserId,
+            gesture: "explicit",
+          },
           includeNestedFocus: true,
         }),
         undefined,
