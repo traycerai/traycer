@@ -26,7 +26,12 @@ import {
   NO_EVENTS,
   type OutsideTurnEvents,
 } from "./outside-events";
-import { activityId, conversationId } from "./outside-fold-open";
+import {
+  activityId,
+  conversationId,
+  activityPartKey,
+  activityTargetKey,
+} from "./outside-fold-open";
 import {
   activityLine,
   conversationDemand,
@@ -188,9 +193,8 @@ interface Walk {
 
 // A single indexed row can become several list rows. A post keeps the
 // same identity across that split and across Focused and Detailed.
-function postKey(row: ActivitySource, blockId: string): string {
-  const source = row.kind === "hydrated" ? row.model.id : row.entry?.rowId;
-  return JSON.stringify([source ?? row.key, blockId]);
+function sourceId(row: ActivitySource): string {
+  return row.kind === "hydrated" ? row.model.id : (row.entry?.rowId ?? row.key);
 }
 
 function addPart(walk: Walk, part: OutsidePart): void {
@@ -199,7 +203,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
     if (walk.current) {
       const previous = walk.current.parts[walk.current.parts.length - 1];
       walk.after = previous.post
-        ? postKey(previous.row, previous.post.blockId)
+        ? activityTargetKey(sourceId(previous.row), previous.post.blockId)
         : previous.row.key;
     }
     walk.current = {
@@ -263,7 +267,10 @@ function cold(
     };
   const actions = fact.posts.map((post, index) => ({
     ...part,
-    row: index === 0 ? row : { ...row, key: postKey(row, post.blockId) },
+    row:
+      index === 0
+        ? row
+        : { ...row, key: activityTargetKey(sourceId(row), post.blockId) },
     at: post.at,
     post,
     answers: post.answers,
@@ -552,6 +559,7 @@ function linkPart(
     if (part.send) closedOver.set(part.send.blockId, target.line);
   }
   if (!targets.has(row.key)) targets.set(row.key, target);
+  targets.set(activityTargetKey(sourceId(row), activityPartKey(part)), target);
   if (part.post) targets.set(part.post.blockId, target);
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {

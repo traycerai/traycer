@@ -1,3 +1,4 @@
+import { activityTargetKey } from "../outside-fold-open";
 import { describe, expect, it } from "vitest";
 import {
   buildRowSkeleton,
@@ -9,6 +10,7 @@ import {
   drawRun,
   drawWorker,
   outsideRow,
+  ownerRow,
   posted,
   priya,
   turn,
@@ -147,4 +149,25 @@ describe("outside posts across local midnight", () => {
       }
     },
   );
+});
+
+it("locates a reused post id in its own turn", () => {
+  const source = drawWorker(
+    [
+      turn("first", midnight, [posted("dup", midnight, null)]),
+      ownerRow("between", midnight + 1),
+      turn("next", midnight + 2, [posted("dup", midnight + 2, null)]),
+    ],
+    [],
+  );
+  const result = folded(source.listed, source.rendered, [], new Set());
+  const ids = [...result.lines.keys()];
+  expect(ids).toHaveLength(2);
+  expect(
+    ["first", "next"].map(
+      (turnId) =>
+        result.targets.get(activityTargetKey("assistant:" + turnId, "dup"))
+          ?.line,
+    ),
+  ).toEqual(ids);
 });
