@@ -658,6 +658,15 @@ async function serve(
           transfer: reply.transfer,
         };
       }
+      case "artifact-membership/refresh": {
+        const reply = await handlers["artifact-membership/refresh"](
+          call.request,
+        );
+        return {
+          result: { outcome: "ok", value: reply.value },
+          transfer: reply.transfer,
+        };
+      }
       case "command/enqueue": {
         const reply = await handlers["command/enqueue"](call.request);
         return {

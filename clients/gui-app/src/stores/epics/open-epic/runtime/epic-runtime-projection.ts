@@ -602,6 +602,8 @@ export interface ArtifactRecordMode {
 export interface EpicRuntimeProjection
   extends EpicRecordsProjection, EpicRoomsProjection, EpicControlProjection {
   readonly artifactRecordMode: ArtifactRecordMode | null;
+  /** A resume acknowledges the old cursor before replay sends its last delta. */
+  readonly artifactMembershipNeedsSnapshot: boolean;
   /** Lead snapshot publication only. Removed before applying the store patch. */
   readonly snapshotAppliedAt?: number;
   /** Viewer generation whose full chat-record answer reached this worker. */

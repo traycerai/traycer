@@ -213,6 +213,7 @@ export function epicRuntimeCorePortSourceOf(
     discardUnsyncedEdits: () => runtime.discardUnsyncedEdits(),
     requestFreshSnapshot: (hostChanged) =>
       runtime.requestFreshSnapshot(hostChanged),
+    refreshArtifactMembership: () => runtime.refreshArtifactMembership(),
     retryMigration: () => runtime.retryMigration(),
     retryChatMigration: () => runtime.retryChatMigration(),
     retryWriteCommand: (commandId) => runtime.retryWriteCommand(commandId),

@@ -227,6 +227,7 @@ export interface EpicRuntimeCorePortSource {
   reprojectForViewerChange(): void;
   discardUnsyncedEdits(): void;
   requestFreshSnapshot(hostChanged: boolean): void;
+  refreshArtifactMembership(): Promise<boolean>;
   retryMigration(): void;
   retryChatMigration(): void;
   retryWriteCommand(commandId: string): void;
@@ -855,6 +856,7 @@ export function buildEpicRuntimeCorePorts(
   }
 
   return {
+    refreshArtifactMembership: () => source.refreshArtifactMembership(),
     bodies: {
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),

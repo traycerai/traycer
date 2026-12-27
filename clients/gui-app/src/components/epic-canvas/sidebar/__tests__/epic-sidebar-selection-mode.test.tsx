@@ -1,3 +1,12 @@
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { createStore } from "zustand";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import {
@@ -2095,6 +2104,164 @@ describe("epic sidebar selection mode", () => {
     });
     expect(toastError).toHaveBeenCalledTimes(1);
     toastError.mockRestore();
+  });
+
+  it.each([
+    "before resume",
+    "after resume",
+    "during refresh",
+    "without a list",
+  ] as const)("finishes a bulk delete on records refusal %s", async (order) => {
+    const rows = [
+      treeNode("spec-one", null, "One", "spec"),
+      treeNode("spec-two", null, "Two", "spec"),
+    ];
+    testState.tree = {
+      rootIds: rows.map(({ id }) => id),
+      childrenByParent: {},
+      nodeById: Object.fromEntries(rows.map((row) => [row.id, row])),
+    };
+    testState.records = rows.map(recordFromNode);
+    testState.installedArm = "lanes";
+    testState.artifactRecordMode = WHOLE_LIST_MODE;
+    testState.artifactRecordDisplayMode = WHOLE_LIST_MODE;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const prior = Promise.withResolvers<{ hostId: string }>();
+    const send = vi.fn(() => prior.promise);
+    const handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: send,
+    });
+    try {
+      await handle.flush();
+      if (order !== "without a list")
+        lanes.serve(
+          laneTask({
+            artifactRecords: rows.map(({ id, title }) =>
+              laneArtifactRecord({
+                id,
+                title,
+                kind: "spec",
+                parentId: null,
+                revision: 1,
+              }),
+            ),
+          }),
+        );
+      await handle.flush();
+      const retained = lanes.stateCallbacks();
+      if (order === "before resume" || order === "after resume") {
+        const id = await handle.store.getState().enqueueWriteCommand({
+          kind: "update-epic-title",
+          title: "In flight",
+          updatedAt: 5,
+        });
+        expect(id).not.toBeNull();
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      }
+      const resume = () => {
+        retained.onConnectionStatus("reconnecting", null, null, "held");
+        retained.onNegotiatedMajor?.(1);
+        retained.onConnectionStatus("open", null, null, "held");
+        retained.onResumed({
+          kind: "resumed",
+          hasBinaryPayload: false,
+          authorityEpoch: "epoch-1",
+          position: 0,
+          reconciledWithCloud: true,
+        });
+      };
+      if (order === "during refresh") {
+        resume();
+        await handle.flush();
+      }
+
+      testState.realOpenEpicHandle = handle;
+      const actual = await vi.importActual<
+        typeof import("@/hooks/epic/use-epic-node-mutations")
+      >("@/hooks/epic/use-epic-node-mutations");
+      const { result } = renderHook(
+        () => actual.useEpicDeleteArtifactInBatch(),
+        {
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+              <EpicSessionContext.Provider value={handle}>
+                {children}
+              </EpicSessionContext.Provider>
+            </QueryClientProvider>
+          ),
+        },
+      );
+      testState.deleteArtifactMutation = result.current;
+      const toastError = vi.spyOn(toast, "error");
+      render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+      fireEvent.click(
+        screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+      );
+      fireEvent.click(screen.getByTestId("confirm-action"));
+      if (order !== "without a list") {
+        await waitFor(() =>
+          expect(
+            handle.store
+              .getState()
+              .writeCommands.filter(
+                ({ intent }) => intent.kind === "delete-artifact",
+              ),
+          ).toHaveLength(2),
+        );
+      }
+
+      if (order === "before resume") {
+        retained.onConnectionStatus("reconnecting", null, null, "held");
+      } else if (order === "after resume") {
+        resume();
+      }
+      await handle.flush();
+      const fresh = lanes.stateCallbacks();
+      if (order === "during refresh") expect(fresh).not.toBe(retained);
+      await act(async () => {
+        fresh.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: STATE_STREAM_VERSION_UNAVAILABLE,
+              reason: "Unavailable",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        await handle.flush();
+      });
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't delete any of the 2 selected artifacts.",
+          expect.anything(),
+        ),
+      );
+      expect(screen.getByText("2 selected")).toBeTruthy();
+      prior.resolve({ hostId: "computer" });
+      await handle.flush();
+      expect(send).toHaveBeenCalledTimes(
+        order === "before resume" || order === "after resume" ? 1 : 0,
+      );
+    } finally {
+      handle.dispose();
+    }
   });
 
   it("counts one applied, one refused, and one expired delete as distinct batch results", async () => {

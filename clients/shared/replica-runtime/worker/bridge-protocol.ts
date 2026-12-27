@@ -240,8 +240,10 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
  * field may show with no peer's edit, for main to judge the write on. Its
  * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
+ *
+ * Version 41 adds the artifact membership refresh call and its projection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 40;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1205,6 +1207,12 @@ export interface RuntimeWorkerCallMap {
     request: Record<string, never>;
     response: { readonly creations: readonly unknown[] };
   };
+  /** The whole list is ready only after the replacement snapshot is applied. */
+  "artifact-membership/refresh": {
+    request: Record<string, never>;
+    response: { readonly applied: boolean };
+  };
+
   /**
    * Enqueue one epic write command on the runtime's queue.
    *
@@ -2150,6 +2158,7 @@ const RUNTIME_WORKER_CALL_COVERAGE: {
   "body/pause-sending": true,
   "body/update": true,
   "mutation/apply": true,
+  "artifact-membership/refresh": true,
   "command/enqueue": true,
   "command/adopt-replacement": true,
   "chat-creations/read": true,
@@ -2225,6 +2234,10 @@ const CALL_BUILDERS: {
   "body/pause-sending": (request) => ({ kind: "body/pause-sending", request }),
   "body/update": (request) => ({ kind: "body/update", request }),
   "mutation/apply": (request) => ({ kind: "mutation/apply", request }),
+  "artifact-membership/refresh": (request) => ({
+    kind: "artifact-membership/refresh",
+    request,
+  }),
   "command/enqueue": (request) => ({ kind: "command/enqueue", request }),
   "command/adopt-replacement": (request) => ({
     kind: "command/adopt-replacement",
@@ -2418,6 +2431,10 @@ export const CALL_RESPONSE_PARSERS: {
       ? { accepted: value.accepted }
       : null;
   },
+  "artifact-membership/refresh": (value) =>
+    isRecord(value) && typeof value.applied === "boolean"
+      ? { applied: value.applied }
+      : null,
   "command/enqueue": (value) => {
     if (!isRecord(value)) return null;
     if (value.outcome === "refused") return { outcome: "refused" };
