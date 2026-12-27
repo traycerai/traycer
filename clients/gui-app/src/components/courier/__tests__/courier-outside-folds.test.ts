@@ -800,6 +800,42 @@ describe("outside activity intervals", () => {
     },
   );
 
+  it.each(["same", "different"])(
+    "keeps a named GitLab project with a blank name in a %s thread",
+    (thread) => {
+      const comment = (
+        id: string,
+        project: string,
+        name: string,
+        key: string,
+      ) => {
+        const input = providerMessage(
+          priya(id, DAY_ONE),
+          "gitlab",
+          project,
+          name,
+        );
+        return outsideRow({
+          ...input,
+          place: { ...input.place, kind: "project", thread: key },
+        });
+      };
+      const checkout = comment("first", "42", "checkout", "a");
+      const blank = comment("blank", "42", "", thread === "same" ? "a" : "b");
+      const billing = comment("second", "43", "billing", "c");
+      const deploy = comment("third", "44", "deploy", "d");
+      for (const [first, last] of [
+        [checkout, blank],
+        [blank, checkout],
+      ]) {
+        expect(lineAt(draw([first, billing, deploy, last]), 0).name).toBe(
+          "3 repositories",
+        );
+        expect(lineAt(draw([first, last]), 0).name).toBe("checkout");
+      }
+    },
+  );
+
   it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {
       const id = `conversation-${String(index + 1)}`;

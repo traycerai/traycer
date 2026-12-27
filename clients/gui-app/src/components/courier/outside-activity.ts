@@ -34,7 +34,6 @@ export interface Conversation {
   readonly id: string;
   readonly place: string;
   readonly name: string;
-  readonly unnamedPlace?: true;
   readonly provider: string;
   readonly parts: OutsidePart[];
   at: number;
@@ -106,8 +105,10 @@ function placeNoun(provider: string): string {
   }
 }
 
+type LinePlace = Pick<Conversation, "provider" | "name">;
+
 function lineName(
-  places: ReadonlyMap<string, Conversation>,
+  places: ReadonlyMap<string, LinePlace>,
   providers: readonly string[],
   posted: number,
   complete: boolean,
@@ -123,11 +124,12 @@ function lineName(
   }
   if (places.size > 1) {
     let known = 0;
-    for (const place of places.values()) if (!place.unnamedPlace) known++;
+    for (const place of places.values()) if (place.name) known++;
     return known > 1
       ? `${formatCount(known)} ${placeNoun(first.provider)}`
       : connectorProviderLabel(first.provider);
   }
+  if (!first.name) return connectorProviderLabel(first.provider);
   if (!complete || posted === 0) return first.name;
   return posted === 1
     ? `Sent to ${first.name}`
@@ -185,8 +187,6 @@ function conversationFor(
     parts: [],
     at: part.at,
     count: 0,
-    // The tab still needs a heading when the event supplied no place.
-    ...(!source?.name.trim() && { unnamedPlace: true }),
     answered: 0,
     resolved: 0,
     unanswered: 0,
@@ -288,9 +288,22 @@ function countIncidentStates(
   }
 }
 
+function recordPlace(
+  places: Map<string, LinePlace>,
+  group: Conversation,
+  source: OutsideArrival | OutsidePost,
+): void {
+  // A name can arrive on any thread, even after the tab heading was set.
+  if (places.get(group.place)?.name) return;
+  let name = source.name.trim();
+  if (name && source.provider === "slack" && source.placeId.startsWith("D"))
+    name = group.name;
+  places.set(group.place, { provider: group.provider, name });
+}
+
 function collect(parts: readonly OutsidePart[], index: Delivery) {
   const groups = new Map<string, Conversation>();
-  const places = new Map<string, Conversation>();
+  const places = new Map<string, LinePlace>();
   const kinds = new Set<OutsideArrival["category"]>();
   const incidents = new Map<string, Incident>();
   const counted = new Set<string>();
@@ -301,8 +314,9 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     const group = conversationFor(part, index, groups);
     recordPart(group, part, index);
     const { arrival, post } = part;
-    if (!arrival && !post) continue;
-    if (group.provider) places.set(group.place, group);
+    const source = arrival ?? post;
+    if (!source) continue;
+    recordPlace(places, group, source);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
     if (!arrival || counted.has(arrival.messageId)) continue;
