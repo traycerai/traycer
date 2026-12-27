@@ -21,7 +21,7 @@ import type {
 import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
 import { conversationId } from "./outside-fold-open";
 import { useCourierSkin } from "./courier-skin-context";
-import type { ActivityLine } from "./outside-activity";
+import type { ActivityLine, Conversation } from "./outside-activity";
 import { ActivityTabContext } from "./outside-activity-context";
 
 interface VisibleActivity {
@@ -99,13 +99,43 @@ export function useOpenActivityTab(): (
   line: ActivityLine,
   filter: OutsideActivityFilter,
 ) => void {
+  const open = useOpenActivityTarget();
+  return (line, filter) => open(line, filter, null);
+}
+
+export function useOpenPlaceActivityTab(): (
+  line: ActivityLine,
+  group: Conversation,
+) => void {
+  const open = useOpenActivityTarget();
+  return (line, group) => open(line, "all", group);
+}
+
+function openInCopy(
+  line: ActivityLine,
+  filter: OutsideActivityFilter,
+  place: Conversation | null,
+  setOpen: (id: string, open: boolean) => void,
+): void {
+  for (const group of line.conversations) {
+    if (place && place.place !== group.place) continue;
+    if (filter === "all" || group[filter] > 0)
+      setOpen(conversationId(line.id, group.id), true);
+  }
+}
+
+function useOpenActivityTarget(): (
+  line: ActivityLine,
+  filter: OutsideActivityFilter,
+  place: Conversation | null,
+) => void {
   const source = use(ActivityTabContext);
   const groups = use(ActivityGroupOpenStoreContext);
   const tabId = useEpicViewTabId();
   const courier = useCourierSkin();
   const ownerUserId = use(ChatOwnerContext);
   const { openTileReportingPlacement } = useEpicTileNavigation();
-  return (line, filter) => {
+  return (line, filter, place) => {
     // A copy can only show the conversations it holds.
     const canvas =
       tabId === null
@@ -118,10 +148,7 @@ export function useOpenActivityTab(): (
       !canvas ||
       canvas.tilesByInstanceId[source.instanceId]?.type === "published-chat"
     ) {
-      for (const group of line.conversations) {
-        if (filter === "all" || group[filter] > 0)
-          groups?.getState().setOpen(conversationId(line.id, group.id), true);
-      }
+      if (groups) openInCopy(line, filter, place, groups.getState().setOpen);
       return;
     }
     const { epicId, chatId, hostId, instanceId } = source;
@@ -129,10 +156,11 @@ export function useOpenActivityTab(): (
       epicId,
       chatId,
       hostId,
-      ownerUserId,
+      ownerUserId: ownerUserId ?? undefined,
       courier,
       lineId: line.id,
-      name: line.name,
+      name: place?.name ?? line.name,
+      place: place?.place ?? null,
       filter,
     });
     const { placement } = openTileReportingPlacement(
