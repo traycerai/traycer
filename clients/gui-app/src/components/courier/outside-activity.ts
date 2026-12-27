@@ -24,6 +24,8 @@ export interface OutsidePart {
   readonly at: number;
   readonly arrival: OutsideArrival | null;
   readonly post: OutsidePost | null;
+  /** The index represents folded work beside a post by the post alone. */
+  readonly placementPost?: OutsidePost;
   readonly answers: string | undefined;
   readonly send: BotSend | null;
   /** A failed send can answer a writer on the other side of a line boundary. */
@@ -147,17 +149,20 @@ function noun(
   return `${formatCount(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
 }
 
-function partSource(part: OutsidePart, index: Delivery) {
+function partSource(
+  part: OutsidePart,
+  index: Delivery,
+  post: OutsidePost | null,
+) {
+  const answers = post ? post.answers : part.answers;
   const target =
-    part.answers === undefined
-      ? undefined
-      : index.arrivals.get(part.answers)?.arrival;
+    answers === undefined ? undefined : index.arrivals.get(answers)?.arrival;
   const samePlace =
     target &&
-    part.post &&
-    part.post.provider === target.provider &&
-    part.post.placeId === target.placeId;
-  return part.arrival ?? (samePlace ? target : part.post) ?? target;
+    post &&
+    post.provider === target.provider &&
+    post.placeId === target.placeId;
+  return part.arrival ?? (samePlace ? target : post) ?? target;
 }
 
 interface ReplyPosition {
@@ -170,13 +175,14 @@ function replyPosition(
   index: Delivery,
   questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
 ) {
-  if (part.post?.status !== "posted" || part.answers === undefined) return;
-  const source = partSource(part, index);
+  const post = part.post ?? part.placementPost;
+  if (post?.status !== "posted" || post.answers === undefined) return;
+  const source = partSource(part, index, post);
   return source && "messageId" in source ? questions.get(source) : undefined;
 }
 
 // Cut intervals first so a moved answer cannot change the next line's anchor.
-// Keep the original lines until both the question and its answer can be shown.
+// Indexed and loaded rows must give the same answer the same position.
 export function groupPostedAnswers(
   order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
   index: Delivery,
@@ -188,11 +194,7 @@ export function groupPostedAnswers(
     if ("kind" in item) continue;
     for (const part of item.parts) {
       const { arrival } = part;
-      if (
-        arrival &&
-        part.row.kind === "hydrated" &&
-        index.posted.has(arrival.messageId)
-      )
+      if (arrival && index.posted.has(arrival.messageId))
         questions.set(arrival, { line: item.parts, last: part });
       const earlier = replyPosition(part, index, questions);
       if (!earlier) continue;
@@ -201,7 +203,6 @@ export function groupPostedAnswers(
         earlier.last = part;
         continue;
       }
-      if (part.row.kind !== "hydrated") continue;
       const replies = moves.get(earlier.last);
       if (replies) replies.push(part);
       else moves.set(earlier.last, [earlier.last, part]);
@@ -220,7 +221,7 @@ function conversationFor(
   index: Delivery,
   groups: Map<string, Conversation>,
 ): Conversation {
-  const source = partSource(part, index);
+  const source = partSource(part, index, part.post);
   const provider = source?.provider ?? "";
   const place = JSON.stringify([provider, source?.placeId]);
   const id = JSON.stringify([

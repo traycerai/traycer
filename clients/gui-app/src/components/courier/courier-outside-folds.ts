@@ -405,15 +405,20 @@ function segmentAction(
   row: Loaded,
   part: SegmentPart,
   originalKey: string,
+  fact: OutsideRow | undefined,
 ): Action {
   const { kind, segment, answers, at, post } = part;
   if (kind !== "fold") return { kind, row };
   const sent = courierReplyTime(segment, row.model);
+  // Only the posts of a work row appear in the index. Keep its other folded
+  // pieces with the first post so loading them cannot create a new line.
+  const placementPost = fact?.kind === "work" ? fact.posts?.[0] : undefined;
   return {
     row,
     at,
     answers,
     post,
+    ...(!post && placementPost ? { placementPost } : {}),
     arrival: null,
     send:
       sent === null
@@ -526,7 +531,7 @@ function assistant(
   for (const [i, part] of parts.entries()) {
     const item = piece(row, [part.segment], i);
     pieces.push(item);
-    actions.push(segmentAction(item, part, row.key));
+    actions.push(segmentAction(item, part, row.key, fact));
   }
   if (model.stopped && (!row.part || row.part.index === row.part.count - 1)) {
     const stop = {
