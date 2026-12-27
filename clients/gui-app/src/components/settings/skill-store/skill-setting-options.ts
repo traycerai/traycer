@@ -42,33 +42,42 @@ export function setModeQuestion(
 ): SetModeQuestion | null {
   const named = (those: readonly SkillWithCopy[]) =>
     formatNaturalList(those.map(({ inUse }) => inUse.name));
-  if (setting === "auto_update") {
-    const edited = skills.filter(
-      (skill) => replacedOnAutoUpdate(skill) !== null,
-    );
-    return edited.length === 0
-      ? null
-      : replaceEditsQuestion(
-          edited.map(({ inUse }) => inUse.name),
-          edited.every(({ owner }) => owner.kind === "user"),
-        );
-  }
+  const edited =
+    setting === "auto_update"
+      ? skills.filter((skill) => replacedOnAutoUpdate(skill) !== null)
+      : [];
   const moved = skills.filter(
-    ({ mode, waiting }) =>
-      (mode === "self_evolving") !== (setting === "self_evolving") &&
-      waiting.some((change) => sourceUpdateName(change) === null),
+    (skill) =>
+      !edited.includes(skill) &&
+      (skill.mode === "self_evolving") !== (setting === "self_evolving") &&
+      skill.waiting.some((change) => sourceUpdateName(change) === null),
   );
-  if (moved.length === 0) return null;
-  return setting === "self_evolving"
-    ? {
-        title: "Use the waiting changes?",
-        description: `A change waits on ${named(moved)}. On Self-evolving, agents use it at once, with no review.`,
-        action: skillModeLabel(setting),
-      }
+  if (setting === "self_evolving")
+    return moved.length === 0
+      ? null
+      : {
+          title: "Use the waiting changes?",
+          description: `A change waits on ${named(moved)}. On Self-evolving, agents use it at once, with no review.`,
+          action: skillModeLabel(setting),
+        };
+  const stops =
+    moved.length === 0
+      ? null
+      : {
+          title: "Stop using the latest changes?",
+          description: `Agents use a change to ${named(moved)} that nobody has approved yet. On ${skillModeLabel(setting)}, it stops and waits.`,
+          action: skillModeLabel(setting),
+        };
+  if (edited.length === 0) return stops;
+  const replaces = replaceEditsQuestion(
+    edited.map(({ inUse }) => inUse.name),
+    edited.every(({ owner }) => owner.kind === "user"),
+  );
+  return stops === null
+    ? replaces
     : {
-        title: "Stop using the latest changes?",
-        description: `Agents use a change to ${named(moved)} that nobody has approved yet. On ${skillModeLabel(setting)}, it stops and waits.`,
-        action: skillModeLabel(setting),
+        ...replaces,
+        description: `${replaces.description} ${stops.description}`,
       };
 }
 

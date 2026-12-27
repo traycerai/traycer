@@ -23,7 +23,12 @@ export interface SentEach<Item> {
   readonly firstError: Error | null;
 }
 
-/** Sends a write for each item, so one that is refused leaves the others made. All carry `press`, which makes them one entry in History. */
+/**
+ * Sends a write for each item, so one that is refused leaves the others made.
+ * All carry `press`, which makes them one entry in History. When the press ends
+ * (a sign-out, say), no more are sent, and it throws once those on their way
+ * are back.
+ */
 export async function sendEachSkillWrite<Item>(
   write: WritePress,
   items: readonly Item[],
@@ -34,7 +39,9 @@ export async function sendEachSkillWrite<Item>(
   let stale = 0;
   let failed = 0;
   let firstError: Error | null = null;
+  const ended: Error[] = [];
   await mapWithConcurrency(items, WRITTEN_AT_ONCE, async (item) => {
+    if (ended.length > 0) return;
     try {
       const sent = await sendOnPress(write, "skills.write", null, () =>
         send(item, press),
@@ -46,14 +53,19 @@ export async function sendEachSkillWrite<Item>(
       if (
         error instanceof SupersededAuthEraError ||
         error instanceof SettingsSaveSignInEndedError
-      )
-        throw error;
-      if (writePressEnded(write))
-        throw pressEndedError(write, "skills.write", null, error);
+      ) {
+        ended.push(error);
+        return;
+      }
+      if (writePressEnded(write)) {
+        ended.push(pressEndedError(write, "skills.write", null, error));
+        return;
+      }
       failed += 1;
       if (firstError === null)
         firstError = error instanceof Error ? error : new Error(String(error));
     }
   });
+  if (ended.length > 0) throw ended[0];
   return { done, stale, failed, firstError };
 }

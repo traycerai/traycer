@@ -70,7 +70,7 @@ export function SkillReviewCard(props: {
         <PopoverContent
           align="start"
           aria-label="Skills to review"
-          className="max-h-80 w-[min(90vw,22rem)] overflow-y-auto"
+          className="max-h-[min(20rem,var(--radix-popover-content-available-height))] w-[min(90vw,22rem)]"
         >
           <PopoverTitle className="ms-2">Skills to review</PopoverTitle>
           <SkillTicks

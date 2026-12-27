@@ -269,7 +269,7 @@ function SetModeMenu(props: {
             />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-max min-w-56">
+        <DropdownMenuContent align="end" className="w-max">
           {settings.map(({ setting, count }) => (
             <DropdownMenuItem
               key={setting}
