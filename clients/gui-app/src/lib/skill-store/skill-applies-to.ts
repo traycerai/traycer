@@ -288,15 +288,16 @@ export function appliesToWire(appliesTo: AppliesTo): AppliesToWire {
     : appliesTo;
 }
 
-/** `places` of a person's create, where the environment is named by its id. */
+/** A place of a person's create, where the environment is named by its id. */
+export type CreatedPlace =
+  | { readonly kind: "environment"; readonly environmentId: string }
+  | { readonly kind: "all_users" }
+  | TaskOrBotWire;
+
 export function createPlaces(
   appliesTo: AppliesTo,
   environmentId: string,
-): readonly (
-  | { readonly kind: "environment"; readonly environmentId: string }
-  | { readonly kind: "all_users" }
-  | TaskOrBotWire
-)[] {
+): readonly CreatedPlace[] {
   switch (appliesTo.kind) {
     case "environment":
       return [{ kind: "environment", environmentId }];
