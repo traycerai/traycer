@@ -590,6 +590,40 @@ describe("committing a task chat row onto the canvas", () => {
     ]);
   });
 
+  it("closes the chat's open copy when its open live tab is dropped", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    const live: EpicCanvasTileRef = {
+      id: CHAT_ID,
+      instanceId: "live-tab",
+      type: "chat",
+      name: CHAT.title,
+      hostId: HOST_ID,
+      ownerUserId: OWNER_ID,
+    };
+    canvasStore.openTileInTab(tabId, tile("anchor"));
+    canvasStore.openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: CHAT_ID,
+        ownerUserId: OWNER_ID,
+        ownerHostId: HOST_ID,
+        name: CHAT.title,
+        hostId: openTaskSession().hostId,
+      }),
+    );
+    canvasStore.openTileInTab(tabId, live);
+
+    expect(placeChat(tabId, paneAt(tabId, 0).id, 3, "right")).toBe(true);
+
+    expect(
+      collectPanes(canvasFor(tabId).root).map((pane) =>
+        pane.tabInstanceIds.map((id) => tileForInstance(tabId, id)),
+      ),
+    ).toEqual([[tile("anchor")], [live]]);
+  });
+
   it.each([
     { names: "its owner", ownerUserId: OWNER_ID, beside: true },
     { names: "no owner", ownerUserId: null, beside: true },

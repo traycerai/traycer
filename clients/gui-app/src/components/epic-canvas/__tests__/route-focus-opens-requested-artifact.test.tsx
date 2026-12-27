@@ -2600,6 +2600,25 @@ describe("a link to a chat whose address another person's tab holds", () => {
     ])(
       "opens the record's chat with its owner's tab of this computer $held",
       async ({ tabs }) => {
+        // The task's records hold the owner's chat of the id on both computers,
+        // so nothing but the link's open takes this computer's tab to the other.
+        Object.assign(openEpicHandleState, {
+          chatRecordRefs: {
+            byKey: Object.fromEntries(
+              [HOST_ID, OTHER_HOST_ID].map((hostId) => [
+                hostId,
+                {
+                  chatId: CHAT_ID,
+                  ownerUserId: "owner-a",
+                  hostId,
+                  ownerEpoch: 0,
+                  pendingMove: false,
+                },
+              ]),
+            ),
+          },
+        });
+
         openLink("owner-a", tabs);
 
         await waitFor(() => {

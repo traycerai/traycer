@@ -320,6 +320,28 @@ describe("an open with the chat's owner's tab or copy already open", () => {
     },
   );
 
+  it("keeps the owner's open copy with both owners' tabs open", () => {
+    holdRecord();
+    const tabId = openTaskTab();
+    const copy = makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: CHAT_ID,
+      ownerUserId: OWNER_ID,
+      ownerHostId: CHAT_HOST_ID,
+      name: "Shared chat",
+      hostId: SESSION_HOST_ID,
+    });
+    inActivePane(tabId, OWN_TAB);
+    inActivePane(tabId, THEIR_TAB);
+    inActivePane(tabId, copy);
+    const before = canvasOf(tabId).tilesByInstanceId;
+
+    openAsked(tabId, ORDINARY);
+
+    expect(canvasOf(tabId).tilesByInstanceId).toEqual(before);
+    expect(frontTile(tabId)).toMatchObject({ instanceId: OWN_TAB.instanceId });
+  });
+
   it.each([
     { asked: "an ordinary open", change: ORDINARY, tiles: 2 },
     { asked: "an open that does not dedupe", change: UNDEDUPED, tiles: 3 },
