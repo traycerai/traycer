@@ -89,6 +89,7 @@ import {
   omitsReactionPlaceholder,
   transcriptListRows,
   transcriptRowsForView,
+  activityOrdinalRange,
   visibleOrdinalRange,
   type HeldRowStart,
   type TranscriptListRow,
@@ -106,6 +107,7 @@ import {
   MAX_HISTORY_READ_ROWS,
   focusedIndexLeavesOut,
   planTranscriptHydration,
+  sameOrdinalDemand,
   skeletonOrdinalByRowId,
   transcriptTailEnd,
   unhydratedRowCount,
@@ -354,9 +356,7 @@ import {
   holdsTranscriptEnd,
   joinFailuresAcrossRows,
 } from "@/components/courier/courier-failures";
-import {
-  newestIncidentNews,
-} from "@/components/courier/courier-incidents";
+import { newestIncidentNews } from "@/components/courier/courier-incidents";
 import {
   IncidentNewsContext,
   sameIncidentNews,
@@ -704,9 +704,7 @@ function sameOrdinalRange(
   if (left === right) return true;
   if (left === null || right === null) return false;
   return (
-    left.fromOrdinal === right.fromOrdinal &&
-    left.toOrdinal === right.toOrdinal &&
-    left.readAheadFrom === right.readAheadFrom
+    sameOrdinalDemand(left, right) && left.readAheadFrom === right.readAheadFrom
   );
 }
 
@@ -4032,6 +4030,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     skeleton: transcriptWindow?.skeleton,
     openStore: activityGroupOpenStore,
   });
+  const outsideIndex =
+    projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
+  useEffect(() => {
+    if (!outsideIndex || !holdTranscriptOrdinal) return;
+    const release = outsideIndex.flatMap((entry, i) =>
+      entry?.outside?.kind === "mixed" ? [holdTranscriptOrdinal(i)] : [],
+    );
+    return () => {
+      for (const drop of release) drop();
+    };
+  }, [outsideIndex, holdTranscriptOrdinal]);
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
@@ -6048,7 +6057,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
-    activityTargetsRef.current=activityTargets;
+    activityTargetsRef.current = activityTargets;
     closedOutsideRowsRef.current = closedOutsideRows;
     exchangePeersRef.current = exchangePeers;
     lineEndsRef.current = lineEnds;
@@ -6077,11 +6086,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const openOutsideFoldOver = useCallback(
     (rowKey: string): boolean => {
-      const target=activityTargetsRef.current.get(rowKey);
-      if (!target || !closedOutsideRowsRef.current.has(target.key)) return false;
-      const state=activityGroupOpenStore.getState();
-      state.setOpen(target.line,true);
-      state.setOpen(target.conversation,true);
+      const target = activityTargetsRef.current.get(rowKey);
+      if (!target || !closedOutsideRowsRef.current.has(target.key))
+        return false;
+      const state = activityGroupOpenStore.getState();
+      state.setOpen(target.line, true);
+      state.setOpen(target.conversation, true);
       return true;
     },
     [activityGroupOpenStore],
@@ -9824,6 +9834,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (canFill && !visible) return null;
       if (
         !range ||
+        range.runs !== undefined ||
         !canFill ||
         scrollMode !== "following-end" ||
         !isAtEndRef.current ||
@@ -9862,6 +9873,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fillRef.current = fill;
   }, [fill]);
 
+  const visibleDemand =
+    activityTargets.size > 0 ? activityOrdinalRange : visibleOrdinalRange;
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
       const picture = heldScreenRef.current;
@@ -9879,7 +9892,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       rememberScreenRef.current();
       const currentRows = listRowsRef.current;
-      const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
+      const baseRange = visibleDemand(currentRows, fromIndex, toIndex);
       const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: baseRange,
         nextDrawnOrdinal: nextDrawnOrdinal(
@@ -9913,11 +9926,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange,setMovedReader],
+    [checkRowSlice, onVisibleOrdinalRangeChange, setMovedReader, visibleDemand],
   );
 
   const usedDrawnScreen = useRef(false);
-  const mayExtendRange = dependentOmittedRowIds.size > 0 || lineEnds.size > 0;
+  const mayExtendRange =
+    activityTargets.size > 0 ||
+    dependentOmittedRowIds.size > 0 ||
+    lineEnds.size > 0;
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
   // `joinFailuresAcrossRows` /
@@ -9955,11 +9971,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       fallback: last.boundaryKeys,
     });
     if (bounds === null) return;
-    const baseRange = visibleOrdinalRange(
-      listRows,
-      bounds.fromIndex,
-      bounds.toIndex,
-    );
+    const baseRange = visibleDemand(listRows, bounds.fromIndex, bounds.toIndex);
     const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
       range: baseRange,
       nextDrawnOrdinal: nextDrawnOrdinal(
@@ -10007,6 +10019,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
     mayExtendRange,
+    visibleDemand,
     canFill,
     fill,
     chatRows,
@@ -10550,32 +10563,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   className="contents"
                   inert={subagentDrillIn.openId !== null}
                 >
-                  <ActivityTabContext value={{epicId,chatId:taskId,instanceId,hostId}}>
-                  {courierSkin ? (
-                    <CourierThreadProvider
-                      rowStartRef={rowStartRef}
-                      closedOver={closedOutsideRows}
-                      rows={chatRows}
-                      chatId={taskId}
-                      onUnreadLineChange={setUnreadReport}
-                    >
-                      <CourierTouchLayer holdView={holdCourierView}>
-                        {transcript}
-                      </CourierTouchLayer>
-                    </CourierThreadProvider>
-                  ) : (
-                    <DetailedUnreadRowContext
-                      value={unreadLine?.rowKey ?? null}
-                    >
-                      <DetailedUnreadReport
+                  <ActivityTabContext
+                    value={{ epicId, chatId: taskId, instanceId, hostId }}
+                  >
+                    {courierSkin ? (
+                      <CourierThreadProvider
+                        rowStartRef={rowStartRef}
                         closedOver={closedOutsideRows}
                         rows={chatRows}
-                        project={projectForBotView}
+                        chatId={taskId}
                         onUnreadLineChange={setUnreadReport}
-                      />
-                      {transcript}
-                    </DetailedUnreadRowContext>
-                  )}
+                      >
+                        <CourierTouchLayer holdView={holdCourierView}>
+                          {transcript}
+                        </CourierTouchLayer>
+                      </CourierThreadProvider>
+                    ) : (
+                      <DetailedUnreadRowContext
+                        value={unreadLine?.rowKey ?? null}
+                      >
+                        <DetailedUnreadReport
+                          closedOver={closedOutsideRows}
+                          rows={chatRows}
+                          project={projectForBotView}
+                          onUnreadLineChange={setUnreadReport}
+                        />
+                        {transcript}
+                      </DetailedUnreadRowContext>
+                    )}
                   </ActivityTabContext>
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.

@@ -226,6 +226,7 @@ import {
   indexedInterviewRows,
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
+  sameOrdinalDemand,
   provenRangePart,
   replacementOrdinal,
   rangeCoveredByPrefix,
@@ -10182,6 +10183,7 @@ function buildChatSessionStore(
       if (
         suppressViewportReadAhead ||
         visible === null ||
+        visible.runs !== undefined ||
         planned === null ||
         required.includes(planned.fromOrdinal) ||
         (visible.readAheadFrom === undefined &&
@@ -10251,6 +10253,8 @@ function buildChatSessionStore(
       const visible = visibleTranscriptRange;
       if (visible === null && heldReadOrdinals.length === 0)
         return planTranscriptHydration(transcript, null, []);
+      if (visible?.runs)
+        return planTranscriptHydration(transcript, visible, heldReadOrdinals);
       const shows = (ordinal: number): boolean =>
         heldReadOrdinals.includes(ordinal) ||
         (visible !== null &&
@@ -10742,6 +10746,7 @@ function buildChatSessionStore(
       if (
         missing !== null ||
         visible === null ||
+        visible.runs !== undefined ||
         range.fromOrdinal < visible.fromOrdinal ||
         range.toOrdinal >= visible.toOrdinal
       )
@@ -11423,7 +11428,9 @@ function buildChatSessionStore(
     };
 
     const owesPageAhead = (transcript: TranscriptWindow): boolean =>
-      pageAheadOwed && transcript.focused !== null;
+      pageAheadOwed &&
+      transcript.focused !== null &&
+      !visibleTranscriptRange?.runs;
 
     // A jump, Find or a question can come to need a row already on its way.
     const readerNeedsRowOf = (range: OrdinalRange): boolean =>
@@ -11474,6 +11481,7 @@ function buildChatSessionStore(
       if (
         rows === 0 ||
         visibleTranscriptRange === null ||
+        visibleTranscriptRange.runs !== undefined ||
         viewportSettleTimer !== null ||
         !transcript.skeletonComplete ||
         hasLiveHydrationRequests(performance.now())
@@ -12872,8 +12880,7 @@ function buildChatSessionStore(
         (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
           visibleTranscriptRange !== null &&
-          range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
-          range.toOrdinal === visibleTranscriptRange.toOrdinal);
+          sameOrdinalDemand(range, visibleTranscriptRange));
       if (unchanged) {
         // A tab can change visibility without moving. Change only the hint,
         // preserving any suppression after a stale or truncated answer.

@@ -353,6 +353,9 @@ function firstScreenOf(
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
+  if (lastGap >= 0 && last - ordinals[0] + 1 > ordinals.length) {
+    return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
+  }
   return {
     ...unknown,
     loaded: chatLoaded && lastGap < 0,
