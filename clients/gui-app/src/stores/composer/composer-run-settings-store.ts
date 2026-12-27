@@ -133,13 +133,22 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       legacyGlobalLastRunSettings: null,
       legacyEpicRunSettingsByEpicId: {},
       landingRunSettingsByDraftId: {},
-      setLandingDraftRunSelection: (draftId, selection) => {
+      setLandingDraftRunSelection: (
+        draftId,
+        { onlyIfMissing, ...selection },
+      ) => {
+        if (
+          onlyIfMissing &&
+          selectLandingDraftRunSelection(get(), draftId) !== null
+        )
+          return;
         withPreferenceOperation(
           {
             kind: "run-draft",
             draftKey: draftId,
             settings: selection.settings,
             followsDefault: selection.followsDefault,
+            ...(onlyIfMissing ? { onlyIfMissing } : {}),
           },
           () =>
             set((state) => {

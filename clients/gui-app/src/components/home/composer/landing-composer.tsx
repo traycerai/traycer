@@ -143,7 +143,6 @@ import { useRecordSandboxSetupTask } from "@/hooks/sandbox-setup/use-record-sand
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import {
   selectHostRunSettings,
-  selectLandingDraftRunSelection,
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
@@ -554,14 +553,14 @@ function useRememberDraftSettings(input: {
       const row = store.drafts.find((draft) => draft.id === id);
       if (!row || row.closed || (row.runSettingsKey ?? row.id) !== pending.key)
         return;
-      if (
-        selectLandingDraftRunSelection(
-          useComposerRunSettingsStore.getState(),
-          pending.key,
-        ) !== null
-      )
-        return;
-      store.setDraftRunSelection(row.id, buildChatRunSettings(toolbar), true);
+      if (!landingRunOwnerIsCurrent(accountId)) return;
+      useComposerRunSettingsStore
+        .getState()
+        .setLandingDraftRunSelection(pending.key, {
+          settings: buildChatRunSettings(toolbar),
+          followsDefault: true,
+          onlyIfMissing: true,
+        });
     },
     [ready, settled, installed, hostId, accountId, toolbarStore],
   );

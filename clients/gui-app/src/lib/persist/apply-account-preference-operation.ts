@@ -42,7 +42,7 @@ import { jsonValuesEqual } from "@/lib/json-values-equal";
 
 type RunOperation = Extract<
   AccountPreferenceOperation,
-  { kind: "run-global" | "run-epic" | "run-clear" }
+  { kind: "run-global" | "run-epic" | "run-clear" | "run-draft" }
 >;
 type HarnessOperation = Extract<
   AccountPreferenceOperation,
@@ -162,6 +162,22 @@ function applyRunOperation(
   state: PreferenceFieldRecord,
   operation: RunOperation,
 ): PreferenceFieldRecord {
+  if (operation.kind === "run-draft") {
+    // An edit held through a failed read must defer to the recovered pick.
+    const picks = objectField(state.landingRunSettingsByDraftId);
+    if (operation.onlyIfMissing && Object.hasOwn(picks, operation.draftKey))
+      return state;
+    return {
+      ...state,
+      landingRunSettingsByDraftId: {
+        ...picks,
+        [operation.draftKey]: {
+          settings: { ...operation.settings },
+          followsDefault: operation.followsDefault,
+        },
+      },
+    };
+  }
   if (operation.kind === "run-clear") return clearRunEpics(state, operation);
   const { hostId } = operation;
   const settings = { ...operation.settings, ultracode: false };
@@ -441,16 +457,6 @@ function applyRecordOperation(
     case "pin-prune":
       return applySurfacePinOperation(state, operation);
     case "run-draft":
-      return {
-        ...state,
-        landingRunSettingsByDraftId: {
-          ...objectField(state.landingRunSettingsByDraftId),
-          [operation.draftKey]: {
-            settings: { ...operation.settings },
-            followsDefault: operation.followsDefault,
-          },
-        },
-      };
     case "run-global":
     case "run-epic":
     case "run-clear":
