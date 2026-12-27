@@ -38,6 +38,7 @@ import {
   connectorsNamed,
   isTile,
   standingOf,
+  waitForConnectorList,
 } from "./connector-list-test-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import {
@@ -228,7 +229,7 @@ export async function mountPage(
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await screen.findByRole("region", { name: "Connectors" });
+  await waitForConnectorList();
   if (!client.holds) await settled(harness);
   return client;
 }
