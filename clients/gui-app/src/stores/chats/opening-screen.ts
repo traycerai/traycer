@@ -24,6 +24,7 @@ import {
   type HydratedSpan,
   EAGER_TAIL_ROW_COUNT,
   focusedIndexLeavesOut,
+  indexedActivity,
   skeletonOrdinalByRowId,
   type ExchangePeerIds,
   type TranscriptIndex,
@@ -172,11 +173,10 @@ export function openingScreenOrdinals(
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
-    const outside = entry?.outside?.kind;
     if (
-      index === "focused" &&
+      (index === "focused" || window.outsideView === "worker") &&
       ordinal !== row.needed &&
-      (outside === "arrival" || outside === "work")
+      indexedActivity(entry)
     )
       return;
     // A full index can stand in for Focused during a switch. Its loaded

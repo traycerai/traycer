@@ -61,6 +61,7 @@ import {
   type PoolChatStreamHandshake,
 } from "@/lib/chats/pool-chat-copy-fallback";
 import { profileBindingsEqual } from "@traycer/protocol/host/provider-profile-inheritance";
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
   sendPlacement,
@@ -10253,7 +10254,7 @@ function buildChatSessionStore(
       const visible = visibleTranscriptRange;
       if (visible === null && heldReadOrdinals.length === 0)
         return planTranscriptHydration(transcript, null, []);
-      if (visible?.runs)
+      if (visible?.runs || transcript.outsideView !== undefined)
         return planTranscriptHydration(transcript, visible, heldReadOrdinals);
       const shows = (ordinal: number): boolean =>
         heldReadOrdinals.includes(ordinal) ||
@@ -13716,15 +13717,33 @@ function buildChatSessionStore(
       !windowedLine ||
       !matchesChat(options, frame.epicId, frame.chatId);
 
+    const outsideViewOf = (
+      frame: Pick<
+        ChatWindowedSnapshotFrame["snapshot"],
+        "focusedIndex" | "chatRole" | "chatKind"
+      >,
+    ): TranscriptWindow["outsideView"] => {
+      const minor = streamClient?.heldRecordsLine() ?? 0;
+      if (minor < CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR) return undefined;
+      if (frame.chatRole?.kind === "agent" || frame.chatKind === "agent")
+        return "worker";
+      return frame.focusedIndex || options.transcriptViews?.opensIn === "focused"
+        ? "focused"
+        : undefined;
+    };
+
     /**
      * The read out for the rows of `openingTranscript`. One at a time: what
      * else is on screen is asked for once it is answered.
      */
     let openingRead: string | null = null;
 
-    /** It takes the rows sent until the first snapshot, which clears it. */
+    // A deferred first snapshot keeps the painted opening on screen, but
+    // subsequent chunks and range replies already belong to the live window.
     const openingAhead = (): ChatOpeningTranscript | null =>
-      disposed ? null : get().openingTranscript;
+      disposed || deferredWindowedSnapshot !== null
+        ? null
+        : get().openingTranscript;
 
     const readOpeningRows = (): void => {
       const opening = openingAhead();
@@ -16157,7 +16176,7 @@ function buildChatSessionStore(
         // asking for ranges accumulates every completed turn's tail without
         // the budget ever running.
         const windowBeforeSnapshot = heldWindowIn(focusedIndex);
-        const seated = seatWindowedSnapshot(
+        const snapshotWindow = seatWindowedSnapshot(
           windowBeforeSnapshot,
           frame.snapshot,
           // The STORE's active turn, not the frame's: the held-copy
@@ -16171,7 +16190,12 @@ function buildChatSessionStore(
         // stale-epoch snapshot with a concrete revision, a same-epoch
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
-        const snapshotAccepted = seated !== windowBeforeSnapshot;
+        const snapshotAccepted = snapshotWindow !== windowBeforeSnapshot;
+        const outsideView = outsideViewOf(frame.snapshot);
+        const seated =
+          snapshotAccepted && snapshotWindow.outsideView !== outsideView
+            ? { ...snapshotWindow, outsideView }
+            : snapshotWindow;
         if (snapshotAccepted) advancePoolWindow(windowBeforeSnapshot, seated);
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
@@ -16685,11 +16709,18 @@ function buildChatSessionStore(
             return;
           }
           openingRead = null;
+          const opening = openingTranscriptOf(frame, {
+            personWrite: personWriteOf(frame),
+            ...accessPublicationFromSnapshot(frame),
+          });
           set({
-            openingTranscript: openingTranscriptOf(frame, {
-              personWrite: personWriteOf(frame),
-              ...accessPublicationFromSnapshot(frame),
-            }),
+            openingTranscript: {
+              ...opening,
+              transcriptWindow: {
+                ...opening.transcriptWindow,
+                outsideView: outsideViewOf(frame),
+              },
+            },
             openingTaskChats: { rows: frame.taskChats, word: "open" },
             openingTakenBack: null,
             ...nextSnapshotHistory(frame),
