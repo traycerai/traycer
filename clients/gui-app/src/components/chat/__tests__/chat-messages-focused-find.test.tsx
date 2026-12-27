@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { posted } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import type { ChatFindAdapter } from "@/components/chat/chat-find";
 import {
   questionInput,
@@ -18,6 +20,7 @@ import {
   proseRow,
   rowOf,
   scene,
+  sceneIdentity,
   sendTool,
   settle,
   subagentWithSend,
@@ -33,7 +36,9 @@ beforeEach(installOldHistoryEnvironment);
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   cleanUpOldHistoryEnvironment();
+  evictActivityGroupOpenStores([sceneIdentity(null).tileInstanceId]);
 });
 
 let requestId = 0;
@@ -256,6 +261,56 @@ describe("find in a bot's focused view", () => {
       expect(unit?.querySelector("[data-state='closed']") ?? null).toBeNull();
       expect(unit?.closest("[data-open='false'], [data-find-skip]")).toBeNull();
     });
+  });
+
+  it("opens only the second post across an approval behind old history", async () => {
+    function post(id: string, thread: string) {
+      const stamp = posted(id, 200, null).connectorPost;
+      if (!stamp) throw new Error("Expected a post");
+      return {
+        ...sendTool(id, ""),
+        toolName: "traycer_post",
+        agentMessageSend: null,
+        connectorPost: { ...stamp, thread },
+      };
+    }
+    const old: ChatMessage = {
+      ...bubbleRow(1, "", 200, false),
+      segments: [
+        post("apricot", "thread-a"),
+        {
+          id: "approval",
+          kind: "approval",
+          toolName: "bash",
+          description: "Run the tests",
+          inputSummary: "bun test",
+          inputDetail: null,
+          decision: null,
+        },
+        post("nectarine", "thread-b"),
+      ],
+    };
+    const { adapter } = mountWithFind(
+      scene(
+        FOLDED,
+        TRANSCRIPT.map((row) => (row.id === old.id ? old : row)),
+      ),
+    );
+    await settle();
+    expect(rowOf(old.id)).toBeNull();
+
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    await search(adapter(), "nectarine");
+
+    expect(adapter().getSnapshot()).toMatchObject({ current: 1, total: 1 });
+    const unit = activeUnit(adapter());
+    expect(unit?.textContent).toContain("nectarine");
+    expect(scroll.mock.instances).toContain(unit);
+    expect(
+      screen.getAllByTestId("outside-fold").map((line) =>
+        line.querySelector("button")?.getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["false", "true"]);
   });
 
   it("leaves the fold closed once the reader closes it again", async () => {
