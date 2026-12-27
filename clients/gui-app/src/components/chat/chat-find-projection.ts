@@ -79,6 +79,7 @@ import {
   rowPaintsNothing,
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -200,8 +201,7 @@ export interface ChatFindUnit {
    *
    * A long assistant turn is drawn as several list items, so the row find has
    * to scroll to for a match is the part holding the match, not the turn's
-   * first row. Absent for every unit whose row key IS its message id, which is
-   * every unit of every unsplit row.
+   * first row. An activity line can also split a part around a card.
    */
   readonly rowKey?: string;
 }
@@ -227,6 +227,7 @@ interface ChatFindRendering extends Omit<
   ChatFindUnitReading,
   "tileInstanceId"
 > {
+  readonly pieces?: FoldedOutsideRows["pieces"] | undefined;
   readonly outsideBotName?: string;
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
@@ -286,7 +287,7 @@ export function buildChatFindRows(
     // is a mark under the message it names) has no text to paint a hit on.
     const units = rowPaintsNothing(message)
       ? NO_UNITS
-      : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
+      : originalUnits(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
       recordIds: [
@@ -500,6 +501,47 @@ export function chatFindA2ASendBodyUnitId(segmentId: string): string {
 
 export function chatFindA2AReceivedBodyUnitId(messageId: string): string {
   return `a2a-received:${messageId}:body`;
+}
+
+/**
+ * Read each split part as the timeline draws it, even when the line hides it.
+ * In particular a post on either side of an approval has its own row and
+ * activity group. The line and its previews are never additional matches.
+ */
+function originalUnits(
+  message: ChatMessageModel,
+  promoted: ReadonlySet<string>,
+  reading: ChatFindReading,
+): ReadonlyArray<ChatFindUnit> {
+  const pieces = reading.pieces;
+  if (!pieces?.size || message.role !== "assistant")
+    return chatFindUnitsForMessage(message, promoted, reading);
+  const cuts = reading.splitLongTurns
+    ? assistantTurnPartCuts(message.segments)
+    : NO_PART_CUTS;
+  const keys = [
+    message.id,
+    ...cuts.map((_, i) => assistantTurnPartKey(message.id, cuts, i + 1)),
+  ];
+  if (!keys.some((key) => pieces.has(key)))
+    return chatFindUnitsForMessage(message, promoted, reading);
+
+  const intact = keys.every((key) => pieces.has(key))
+    ? null
+    : Map.groupBy(
+        chatFindUnitsForMessage(message, promoted, reading),
+        (unit) => unit.rowKey ?? message.id,
+      );
+  return keys.flatMap((key) => {
+    const split = pieces.get(key);
+    if (!split) return intact?.get(key) ?? NO_UNITS;
+    return split.flatMap((row) =>
+      chatFindUnitsForMessage(row.model, promoted, reading).map((unit) => ({
+        ...unit,
+        rowKey: row.key,
+      })),
+    );
+  });
 }
 
 function chatFindUnitsForMessage(
