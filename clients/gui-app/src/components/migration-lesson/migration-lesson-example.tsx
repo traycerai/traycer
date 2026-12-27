@@ -28,8 +28,8 @@ const LEARN_MORE_URL = "https://docs.traycer.ai/panels/agents";
  */
 export function MigrationLessonExample(props: {
   readonly open: boolean;
-  /** What is saved now, `null` while the computer does not say. */
-  readonly savedTick: MigrationLessonTick | null;
+  /** What is saved now. */
+  readonly savedTick: MigrationLessonTick;
   readonly onClose: () => void;
 }): ReactNode {
   return (
@@ -71,11 +71,13 @@ function ExampleList(): ReactNode {
 }
 
 function BottomLine(props: {
-  readonly savedTick: MigrationLessonTick | null;
+  readonly savedTick: MigrationLessonTick;
   readonly onClose: () => void;
 }): ReactNode {
   const { savedTick, onClose } = props;
-  const [hide, setHide] = useState(savedTick !== "off");
+  // `null` until the person changes the box. Till then it shows what is saved.
+  const [changedTo, setChangedTo] = useState<boolean | null>(null);
+  const hide = changedTo ?? savedTick !== "off";
   const save = useSaveMigrationLessonTick();
   const openLink = useOpenLink();
   const boxId = useId();
@@ -98,8 +100,9 @@ function BottomLine(props: {
           <Checkbox
             id={boxId}
             checked={hide}
+            disabled={save.isPending}
             onCheckedChange={(checked) => {
-              setHide(checked === true);
+              setChangedTo(checked === true);
             }}
           />
           Don't show for migrated tasks

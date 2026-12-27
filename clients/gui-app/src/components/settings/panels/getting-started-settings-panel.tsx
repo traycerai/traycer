@@ -15,9 +15,10 @@ export function GettingStartedSettingsPanel() {
     useGettingStartedChecklist();
   const { savedTick, entryHash } = useEpicMigrationLessonSettings();
   // The computer and the person the open example was opened for. With another
-  // one it closes, and does not come back with the first.
+  // one, or without the card, it closes and does not come back by itself.
   const [exampleFor, setExampleFor] = useState<string | null>(null);
-  if (exampleFor !== null && exampleFor !== entryHash) setExampleFor(null);
+  if (exampleFor !== null && (exampleFor !== entryHash || savedTick === null))
+    setExampleFor(null);
   return (
     <SettingsPanelShell
       title={GETTING_STARTED.page.label}
@@ -45,14 +46,16 @@ export function GettingStartedSettingsPanel() {
           )}
         </GettingStartedCards>
       )}
-      <MigrationLessonExample
-        key={entryHash}
-        open={exampleFor !== null}
-        savedTick={savedTick}
-        onClose={() => {
-          setExampleFor(null);
-        }}
-      />
+      {savedTick === null ? null : (
+        <MigrationLessonExample
+          key={entryHash}
+          open={exampleFor !== null}
+          savedTick={savedTick}
+          onClose={() => {
+            setExampleFor(null);
+          }}
+        />
+      )}
     </SettingsPanelShell>
   );
 }

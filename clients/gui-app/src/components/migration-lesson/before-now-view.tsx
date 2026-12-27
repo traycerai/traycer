@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
@@ -28,8 +28,12 @@ const LOWER_ROW = "min-h-7";
 
 /**
  * A task's chats as they stood before on the left, and as bots with their
- * threads and workers on the right. It draws the pairs it is given and asks
- * no host. It fills the height its flex column leaves.
+ * threads and workers on the right. It draws the pairs it is given. Only a face
+ * with an icon of a sheet reads something: `BotMascot` loads that sheet.
+ *
+ * It fills the height its flex column leaves. With little of it, the whole view
+ * scrolls and the list keeps a readable part, so nothing runs over what stands
+ * below.
  */
 export function BeforeNowView(props: {
   readonly pairs: readonly BeforeNowPair[];
@@ -41,9 +45,14 @@ export function BeforeNowView(props: {
   const list = listActions(props.pairs, props.state, props.onStateChange);
   const chatCount = props.pairs.reduce((n, pair) => n + pair.before.length, 0);
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col">
+    <div className="@container flex min-h-40 flex-1 flex-col overflow-y-auto overscroll-contain">
+      <p role="status" className="sr-only">
+        {props.state.lit === null
+          ? null
+          : changeOf(props.pairs, props.state.lit.chatId)}
+      </p>
       <ThreeWords />
-      <div className="relative flex min-h-0 flex-1 flex-col border-t border-border/60">
+      <div className="relative flex min-h-56 flex-1 flex-col border-t border-border/60">
         <div
           aria-hidden
           className="absolute inset-y-0 left-0 w-1/2 border-r border-border/60 bg-foreground/3"
@@ -56,7 +65,7 @@ export function BeforeNowView(props: {
             </div>
           </Heading>
         </div>
-        <div className="relative min-h-40 flex-1 overflow-y-auto overscroll-contain">
+        <div className="relative min-h-0 flex-1 overflow-y-auto">
           {props.pairs.map((pair) => (
             // Half of the window, not of the list: a scrollbar takes its width
             // from the right half alone, so the middle line stays straight.
@@ -118,6 +127,28 @@ function listActions(
   };
 }
 
+/** What a chat is now, in words: a row says it only with its mark and place. */
+function roleNow(chat: BeforeNowChat, top: BeforeNowChat): string {
+  if (chat.id === top.id) return `a ${chat.kind}`;
+  return chat.kind === "thread"
+    ? `a thread of ${top.name}`
+    : `a worker for ${top.name}`;
+}
+
+/** The sentence spoken for a pressed chat: its other row is lit unspoken. */
+function changeOf(
+  pairs: readonly BeforeNowPair[],
+  chatId: string,
+): string | null {
+  for (const { top, threads, workers } of pairs.flatMap((pair) => pair.now)) {
+    const chat = [top, ...[...threads, ...workers].map((row) => row.chat)].find(
+      ({ id }) => id === chatId,
+    );
+    if (chat !== undefined) return `${chat.name} is now ${roleNow(chat, top)}.`;
+  }
+  return null;
+}
+
 function scrollIntoSight(row: HTMLButtonElement | null): void {
   row?.scrollIntoView({ block: "nearest" });
 }
@@ -126,18 +157,22 @@ function ChatRow(props: {
   readonly chat: BeforeNowChat;
   readonly side: BeforeNowSide;
   readonly list: List;
+  /** Spoken after the name. */
+  readonly description: string | null;
   readonly className: string;
   readonly paddingLeft: string;
   /** The mark in front of the name, and the lines that lead to it. */
   readonly children: ReactNode;
 }): ReactNode {
   const { chat, side, list } = props;
+  const descriptionId = useId();
   const lit = list.lit?.chatId === chat.id;
   return (
     <button
       ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
       type="button"
       aria-pressed={lit}
+      aria-describedby={props.description === null ? undefined : descriptionId}
       onClick={() => {
         list.press(chat.id, side);
       }}
@@ -150,6 +185,11 @@ function ChatRow(props: {
     >
       {props.children}
       <TruncatedTextWithTooltip text={chat.name} className="truncate" />
+      {props.description === null ? null : (
+        <span id={descriptionId} hidden>
+          {props.description}
+        </span>
+      )}
     </button>
   );
 }
@@ -174,6 +214,7 @@ function OldRow(props: {
       chat={chat}
       side="before"
       list={props.list}
+      description={null}
       className={cn("text-foreground/75", depth === 0 ? TOP_ROW : LOWER_ROW)}
       paddingLeft={start}
     >
@@ -228,12 +269,16 @@ function GroupRows(props: {
   const { list } = props;
   const { top, threads, workers } = props.group;
   const open = list.open.has(top.id);
+  const workerCount = workers.filter(
+    ({ chat }) => chat.kind === "worker",
+  ).length;
   return (
     <>
       <ChatRow
         chat={top}
         side="now"
         list={list}
+        description={roleNow(top, top)}
         className={cn(TOP_ROW, "font-medium")}
         paddingLeft="0.5rem"
       >
@@ -245,6 +290,7 @@ function GroupRows(props: {
           chat={chat}
           side="now"
           list={list}
+          description={roleNow(chat, top)}
           className={LOWER_ROW}
           paddingLeft={threadStart(depth)}
         >
@@ -274,7 +320,7 @@ function GroupRows(props: {
             )}
           />
           <WorkerMark className="size-3.5" />
-          <span className="truncate">{countOf(workers.length, "worker")}</span>
+          <span className="truncate">{countOf(workerCount, "worker")}</span>
         </button>
       ) : null}
       {open
@@ -284,6 +330,7 @@ function GroupRows(props: {
               chat={chat}
               side="now"
               list={list}
+              description={roleNow(chat, top)}
               className={cn(LOWER_ROW, "text-foreground/75")}
               paddingLeft={rowStart(3.75, 1.375, depth)}
             >

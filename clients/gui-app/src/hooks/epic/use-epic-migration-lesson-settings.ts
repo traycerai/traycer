@@ -1,8 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  MigrationLessonSettingsRequest,
-  MigrationLessonSettingsResponse,
-} from "@traycer/protocol/host/epic/migration-lesson";
+import type { MigrationLessonSettingsRequest } from "@traycer/protocol/host/epic/migration-lesson";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useHostMutation,
@@ -34,21 +31,28 @@ export function useEpicMigrationLessonSettings(): {
   const supported =
     useHostMethodSupport(useRequesterHostId(client), METHOD) === true;
   const viewerUserId = useCloudChatViewerId();
-  const { data, entryHash } = useHostQuery<HostRpcRegistry, typeof METHOD>({
+  const { isSuccess, data, entryHash } = useHostQuery<
+    HostRpcRegistry,
+    typeof METHOD
+  >({
     client,
     method: METHOD,
     params: READ,
     cacheKeyIdentity: [viewerUserId],
     options: { enabled: supported && viewerUserId.length > 0 },
   });
+  // After a failed read the answer from before it is still in `data`.
   const hasCard =
-    supported && data?.outcome === "answered" && data.hasMigratedTask;
+    supported &&
+    isSuccess &&
+    data.outcome === "answered" &&
+    data.hasMigratedTask;
   return { savedTick: hasCard ? data.hideForOtherTasks : null, entryHash };
 }
 
 /**
- * Saves the tick. The answer says what is saved now, so it replaces the read,
- * for the computer and the person it was pressed on.
+ * Saves the tick, and then reads again what is saved, for the computer and the
+ * person it was pressed on. The save is pending until that read is in.
  */
 export function useSaveMigrationLessonTick() {
   const client = useOptionalHostClient();
@@ -71,12 +75,8 @@ export function useSaveMigrationLessonTick() {
         mutationKey: epicMutationKeys.saveMigrationLessonTick(),
         onSuccess: async (answer) => {
           if (answer.outcome !== "answered") return;
-          // A read still under way would put the tick from before back.
-          await queryClient.cancelQueries({ queryKey });
-          queryClient.setQueryData<MigrationLessonSettingsResponse>(
-            queryKey,
-            answer,
-          );
+          // Not `answer` itself: a newer read can have come in since the press.
+          await queryClient.invalidateQueries({ queryKey });
         },
       },
     },

@@ -28,7 +28,10 @@ export interface NowGroup {
   /** A bot, or a chat whose upper chat cannot be shown. */
   readonly top: BeforeNowChat;
   readonly threads: readonly BeforeNowRow[];
-  /** At any depth, also those under a thread. */
+  /**
+   * At any depth, also those under a thread. A thread that stands under one of
+   * them is here too, at its place.
+   */
   readonly workers: readonly BeforeNowRow[];
 }
 
@@ -154,22 +157,24 @@ function addBefore(
 function nowGroup(top: BeforeNowChat, lower: Lower): NowGroup {
   const threads: BeforeNowRow[] = [];
   const workers: BeforeNowRow[] = [];
-  const addUnder = (
-    chat: BeforeNowChat,
-    threadDepth: number,
-    workerDepth: number,
-  ): void => {
+  const addUnderWorker = (chat: BeforeNowChat, depth: number): void => {
+    for (const next of lower.get(chat.id) ?? []) {
+      workers.push({ chat: next, depth });
+      addUnderWorker(next, depth + 1);
+    }
+  };
+  const addUnder = (chat: BeforeNowChat, depth: number): void => {
     for (const next of lower.get(chat.id) ?? []) {
       if (next.kind === "thread") {
-        threads.push({ chat: next, depth: threadDepth });
-        addUnder(next, threadDepth + 1, workerDepth);
+        threads.push({ chat: next, depth });
+        addUnder(next, depth + 1);
       } else {
-        workers.push({ chat: next, depth: workerDepth });
-        addUnder(next, threadDepth, workerDepth + 1);
+        workers.push({ chat: next, depth: 0 });
+        addUnderWorker(next, 1);
       }
     }
   };
-  addUnder(top, 0, 0);
+  addUnder(top, 0);
   return { top, threads, workers };
 }
 

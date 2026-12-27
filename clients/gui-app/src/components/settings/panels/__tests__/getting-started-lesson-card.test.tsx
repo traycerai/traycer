@@ -215,7 +215,8 @@ function renderPanel(peers: AccountWidePeers) {
 
 function mountScenario(
   answer:
-    MigrationLessonSettingsResponse | Promise<MigrationLessonSettingsResponse>,
+    | MigrationLessonSettingsResponse
+    | Promise<MigrationLessonSettingsResponse>,
   computerMethods: readonly string[] | null,
   computerServes: boolean,
 ) {
@@ -233,7 +234,8 @@ function mountScenario(
 
 function mount(
   answer:
-    MigrationLessonSettingsResponse | Promise<MigrationLessonSettingsResponse>,
+    | MigrationLessonSettingsResponse
+    | Promise<MigrationLessonSettingsResponse>,
 ) {
   return mountScenario(answer, METHODS, true);
 }
