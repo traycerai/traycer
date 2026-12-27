@@ -12,7 +12,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/store";
+import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 
 const TASK_ID = "epic-restart";
 
@@ -154,7 +154,7 @@ describe("useCloudChatList recovery", () => {
       await flushTimers(30_000);
     }
     expect(fixture.requests.value).toBe(2);
-    expect(rendered.result.current.data?.askedIn).toBe(
+    expect(rendered.result.current.data?.lastRead?.askedIn).toBe(
       newestIngestFenceIdentity(),
     );
     expect(rendered.result.current.data?.chats).toEqual([]);

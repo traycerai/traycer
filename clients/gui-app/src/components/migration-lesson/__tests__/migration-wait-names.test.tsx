@@ -37,6 +37,8 @@ import {
   confirmCloudChatDeletion,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
+import { reconcileCloudChatSummary } from "@/lib/chats/cloud-chat-visibility-cache";
+import { patchCachedCloudChatOwnerHost } from "@/lib/chats/chat-tab-ownership";
 
 const FIRST_EPOCH = "wait-names-epoch-1";
 const NEXT_EPOCH = "wait-names-epoch-2";
@@ -636,6 +638,108 @@ describe("migration wait names", () => {
     task.setCloudListAnswer(() => Promise.reject(rpcError("UNAUTHORIZED")));
     await task.queryClient.invalidateQueries();
     await waitFor(() => expect(sideRows("Before")).toHaveLength(0));
+  });
+
+  it.each(["late sharing reply", "chat move"] as const)(
+    "does not revive refused names after a %s update",
+    async (update) => {
+      const rows = ownNineForTask(TASK_ID);
+      const task = await openWait(rows);
+      await waitForCachedCloudRows(task, 9);
+      await waitForRows(9);
+      const chat = rows.at(0);
+      if (chat === undefined)
+        throw new Error("the expected test row is missing");
+      const queryKey = cloudChatListQueryKey({
+        hostId: HOST_ID,
+        viewerUserId: "lesson-viewer",
+        taskId: TASK_ID,
+      });
+      const observed = observeAddedName("Conversation 0");
+      observed.start();
+
+      task.setCloudListAnswer(() => Promise.reject(rpcError("FORBIDDEN")));
+      await task.queryClient.invalidateQueries({ queryKey });
+      await waitFor(() =>
+        expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      await waitForRows(0);
+
+      if (update === "late sharing reply") {
+        act(() => {
+          reconcileCloudChatSummary(task.queryClient, {
+            hostId: HOST_ID,
+            viewerUserId: "lesson-viewer",
+            taskId: TASK_ID,
+            chats: [{ ...chat, visibility: "private" }],
+          });
+        });
+      } else {
+        act(() => {
+          patchCachedCloudChatOwnerHost({
+            queryClient: task.queryClient,
+            epicId: TASK_ID,
+            chatId: chat.identity.chatId,
+            sourceHostId: chat.ownerHostId,
+            ownerHostId: "move-destination-host",
+          });
+        });
+      }
+
+      await waitForCachedCloudRows(task, 9);
+      expect(observed.stop()).toBe(false);
+      expect(sideRows("Before")).toHaveLength(0);
+
+      task.setCloudListAnswer(() => Promise.resolve(parsedCloudList(rows)));
+      await task.queryClient.invalidateQueries({ queryKey });
+      await waitForCachedCloudRows(task, 9);
+      await waitForRows(9);
+    },
+  );
+
+  it("does not show a chat only a late sharing reply knows", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openWait(rows);
+    await waitForCachedCloudRows(task, 9);
+    await waitForRows(9);
+    const lateChat = ownChat({
+      chatId: "late-shared-chat",
+      createdAt: 9,
+      parentChatId: null,
+      title: "Late shared chat",
+      taskId: TASK_ID,
+      ownerUserId: "lesson-viewer",
+      isOwnedByViewer: true,
+    });
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    const observed = observeAddedName("Late shared chat");
+    observed.start();
+
+    act(() => {
+      reconcileCloudChatSummary(task.queryClient, {
+        hostId: HOST_ID,
+        viewerUserId: "lesson-viewer",
+        taskId: TASK_ID,
+        chats: [lateChat],
+      });
+    });
+    await waitForCachedCloudRows(task, 10);
+    expect(sideRows("Before")).toHaveLength(9);
+    expect(observed.stop()).toBe(false);
+    expect(screen.queryByText("Late shared chat")).toBeNull();
+
+    const answeredRows = [...rows, lateChat];
+    task.setCloudListAnswer(() =>
+      Promise.resolve(parsedCloudList(answeredRows)),
+    );
+    await task.queryClient.invalidateQueries({ queryKey });
+    await waitForCachedCloudRows(task, 10);
+    await waitForRows(10);
+    expect(screen.getByText("Late shared chat")).not.toBeNull();
   });
 
   it("keeps migration progress when only archived chats are listed", async () => {
