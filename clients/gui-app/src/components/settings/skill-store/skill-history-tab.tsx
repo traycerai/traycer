@@ -98,9 +98,10 @@ export function SkillHistoryTab(props: {
 /** Why "Restore this version" is off on the skill; null while it is offered. */
 function restoreUnavailable(skill: ListedSkill): string | null {
   if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
-  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
+  // Before Frozen: another mode would not let a followed one be restored here.
   if (skill.source !== null && skillIsFollowed(skill))
     return restoreInRepository(skill.source);
+  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
