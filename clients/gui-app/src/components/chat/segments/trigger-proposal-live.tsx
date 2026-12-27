@@ -1,4 +1,7 @@
-import { setupApprovalLabel } from "./setup-approval-label";
+import {
+  setupApprovalFailure,
+  setupApprovalLabel,
+} from "./setup-approval-label";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -790,7 +793,7 @@ function EditableCard(props: EditableProps) {
       // It is there too when the answer was lost or someone else was first.
       if (answered || (await isAdded())) await always();
     } catch {
-      toast.error("Couldn’t save Always allow");
+      toast.error(setupApprovalFailure(proposal.catalogueId));
     }
   }
   function decline() {

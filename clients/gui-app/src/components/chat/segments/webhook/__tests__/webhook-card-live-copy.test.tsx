@@ -27,7 +27,8 @@ import {
 
 /** A webhook as the server lists it to a person who may not edit its bot. */
 const HIDDEN: ConnectorWebhook = { ...ALERTS, address: null, keyHint: null };
-const WEBHOOK_STANDING_LABEL = "Allow this bot to set up future webhooks";
+const WEBHOOK_STANDING_LABEL =
+  "Allow this bot to set up future webhooks with a key";
 
 /** Every call that went to the bot's computer. */
 function toComputer() {

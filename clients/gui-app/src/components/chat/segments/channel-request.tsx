@@ -1,4 +1,7 @@
-import { setupApprovalLabel } from "./setup-approval-label";
+import {
+  setupApprovalFailure,
+  setupApprovalLabel,
+} from "./setup-approval-label";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -222,7 +225,7 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
         () => {
-          toast.error("Couldn’t save Always allow");
+          toast.error(setupApprovalFailure("discord"));
         },
       );
     },

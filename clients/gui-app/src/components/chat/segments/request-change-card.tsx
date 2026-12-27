@@ -288,7 +288,7 @@ async function allowCustomerPost(
     toast.error(
       result === "unknown"
         ? "Always may not have been saved"
-        : "Couldn’t save Always allow",
+        : `Couldn’t save “${standing.label}”`,
       { description: "Check Edit bot → Triggers → Without asking." },
     );
   }

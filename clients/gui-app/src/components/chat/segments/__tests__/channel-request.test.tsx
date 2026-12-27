@@ -1216,7 +1216,9 @@ describe("a request to add the bot to a Discord server", () => {
 
     await screen.findByText("Added to Discord");
     await waitFor(() =>
-      expect(toastError.mock.calls).toEqual([["Couldn’t save Always allow"]]),
+      expect(toastError.mock.calls).toEqual([
+        [`Couldn’t save “${DISCORD_STANDING_LABEL}”`],
+      ]),
     );
     expect(adds(server)).toHaveLength(1);
   });
@@ -1410,4 +1412,4 @@ describe("a request for somebody the server lets change nothing", () => {
   });
 });
 const DISCORD_STANDING_LABEL =
-  "Allow this bot to set up Discord alerts and join servers";
+  "Allow this bot to join other Discord servers without asking";

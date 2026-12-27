@@ -34,7 +34,8 @@ import {
   findButton,
 } from "./webhook-card-live-test-support";
 
-const WEBHOOK_STANDING_LABEL = "Allow this bot to set up future webhooks";
+const WEBHOOK_STANDING_LABEL =
+  "Allow this bot to set up future webhooks with a key";
 
 /** The same add, under the id that replaces an ended one. */
 function secondOf<Create extends { readonly write: { bindingId: string } }>(

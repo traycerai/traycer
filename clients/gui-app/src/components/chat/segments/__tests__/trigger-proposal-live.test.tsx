@@ -239,7 +239,8 @@ const PROPOSAL: TriggerProposalStamp = {
   dismissed: false,
 };
 
-const SENTRY_STANDING_LABEL = "Allow this bot to set up future Sentry alerts";
+const SENTRY_STANDING_LABEL =
+  "Allow this bot to set up alerts for this Sentry organization";
 const GITLAB_STANDING_LABEL = "Allow this bot to set up future GitLab alerts";
 const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   kind: "issue.created",
@@ -1751,7 +1752,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     await waitFor(() =>
       expect(failed).toHaveBeenCalledExactlyOnceWith(
-        "Couldn’t save Always allow",
+        `Couldn’t save “${SENTRY_STANDING_LABEL}”`,
       ),
     );
     screen.getByText("Trigger added");
@@ -1778,7 +1779,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       toasted.mockRestore();
     });
 
-    const COULD_NOT_SAVE = ["Couldn’t save Always allow"];
+    const COULD_NOT_SAVE = [`Couldn’t save “${SENTRY_STANDING_LABEL}”`];
 
     /** Somebody else's Allow, landing after the card was drawn. */
     function addElsewhere(): void {

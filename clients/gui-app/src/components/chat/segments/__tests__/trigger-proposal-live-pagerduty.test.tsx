@@ -75,7 +75,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 const BLOCK_ID = "proposal-block-1";
 const WORDS = "All services · Incident triggered · High and low urgency";
 const PAGERDUTY_STANDING_LABEL =
-  "Allow this bot to set up future alerts for this PagerDuty account";
+  "Allow this bot to add and change alerts for this PagerDuty account";
 const HOST_SENTENCE =
   "I only answer while Old Mac is on. Incidents wait until it’s back.";
 
