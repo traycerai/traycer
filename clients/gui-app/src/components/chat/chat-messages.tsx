@@ -10417,8 +10417,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               if (
                 typeof row.checkVisibility === "function" &&
                 !row.checkVisibility({
-                  opacityProperty: true,
-                  visibilityProperty: true,
+                  checkOpacity: true,
+                  checkVisibilityCSS: true,
                 })
               ) {
                 hidden = true;
