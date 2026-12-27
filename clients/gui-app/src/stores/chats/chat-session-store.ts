@@ -72,6 +72,7 @@ import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
   sendPlacement,
   reconcileSendState,
+  isOwnNextTurnPrompt,
   queueWithDrainingPrompts,
   type PendingTurn,
 } from "@/stores/chats/chat-send-state";
@@ -1373,6 +1374,8 @@ export interface PendingChatAction {
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
+  /** The turn may already have taken this prompt before the cancel arrives. */
+  readonly cancelForStop?: true;
   /**
    * A send that has gone out before, by the reconnect's one resend or the
    * person's Retry. Losing it, or a refusal, leaves the message in the chat
@@ -4244,7 +4247,8 @@ function actionRejectionSurfaces(input: {
     frame.code === QUEUE_STEER_RESTART_UNCONFIRMED_CODE ||
     // An interrupt refused for want of a turn to end is no failure: the
     // request's card drops its button.
-    pending?.action === "requestInterruptNow"
+    pending?.action === "requestInterruptNow" ||
+    stopCancelLostRace(pending, frame.code)
   ) {
     return {
       failedSendRestoration: state.failedSendRestoration,
@@ -4290,6 +4294,16 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+function stopCancelLostRace(
+  pending: PendingChatAction | null,
+  code: string | null,
+): boolean {
+  return (
+    pending?.cancelForStop === true &&
+    (code === "QUEUE_ITEM_NOT_FOUND" || code === "QUEUE_ITEM_STEERING")
+  );
 }
 
 /**
@@ -6162,6 +6176,7 @@ function buildChatSessionStore(
     });
 
   const sendQueueCancelFrame = (input: {
+    readonly source: "stopButton" | "queue";
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
@@ -6204,6 +6219,7 @@ function buildChatSessionStore(
       frame,
       pending: {
         ...basicPending(clientActionId, "queueCancel"),
+        ...(input.source === "stopButton" ? { cancelForStop: true } : {}),
         queueItemId,
       },
       pendingUserMessage: null,
@@ -6579,7 +6595,7 @@ function buildChatSessionStore(
           ...(restoringOrigin === state.restoringWithdrawnOrigin
             ? {}
             : { restoringWithdrawnOrigin: restoringOrigin }),
-          ...reconcileSendState(state, next),
+          ...reconcileSendState(state, next, options.userId),
         };
       });
       flushHeldStop();
@@ -6614,7 +6630,10 @@ function buildChatSessionStore(
       state: ChatSessionState,
     ): void {
       const queued = state.queue.items.find(
-        (item) => item.kind === "prompt" && item.messageId === held.messageId,
+        (item) =>
+          item.kind === "prompt" &&
+          item.messageId === held.messageId &&
+          isOwnNextTurnPrompt(item, options.userId),
       );
       if (queued !== undefined && !isOptimisticQueuedItem(queued)) {
         const attempt = held.queueCancellation;
@@ -6638,6 +6657,7 @@ function buildChatSessionStore(
           },
         });
         const sent = sendQueueCancelFrame({
+          source: "stopButton",
           set,
           get,
           clientActionId,
@@ -14671,6 +14691,7 @@ function buildChatSessionStore(
       const pending = pendingActionForId(get().pendingActions, clientActionId);
       if (pending?.action === "requestInterruptNow") return true;
       if (lostRequestRace(pending, frame.code)) return true;
+      if (stopCancelLostRace(pending, frame.code)) return true;
       return pending?.action === "send" && isEvictedChatRefusal(frame.code);
     };
     const clearSuppressedNotices = (): void => {
@@ -20289,6 +20310,7 @@ function buildChatSessionStore(
       },
       queueCancel: (queueItemId) =>
         sendQueueCancelFrame({
+          source: "queue",
           set,
           get,
           clientActionId: uuidv4(),
