@@ -146,6 +146,43 @@ describe("the marks beside an opened skill's name", () => {
 });
 
 describe("the line under an opened skill's name when a change waits", () => {
+  it.each([
+    {
+      changed: "only who gets it",
+      changes: { text: false, places: true },
+      line: "Scribe wants to change who gets it.",
+    },
+    {
+      changed: "its text and who gets it",
+      changes: { text: true, places: true },
+      line: "Scribe wants to edit this.",
+    },
+  ])(
+    "says what is wanted where $changed changes",
+    async ({ changes, line }) => {
+      const shell = shellOf(
+        skill("notes", {
+          mode: "supervised",
+          waiting: [
+            waitingChange({
+              version: "w1",
+              name: "notes",
+              by: byAgent({}),
+              changes,
+            }),
+          ],
+        }),
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      await user.click(await findListRow("notes"));
+      const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+      expect(within(dialog).getByText(line)).toBeTruthy();
+    },
+  );
+
   function withWaitingChange(reviewer: boolean): SkillStoreShell {
     const shell = shellOf(
       skill("notes", {

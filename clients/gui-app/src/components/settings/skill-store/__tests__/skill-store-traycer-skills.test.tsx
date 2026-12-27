@@ -105,7 +105,7 @@ describe("Traycer's skills on the Skills page", () => {
     },
   );
 
-  it("open on their text, marked Built-in, with no description under the name and nothing to set but the switch", async () => {
+  it("open on their text, marked Built-in, with no description under the name, their mode said and nothing to set but the switch", async () => {
     mountSkillsPage(
       shellWithTraycers(traycerSkill({ name: "traycer-review" })),
       "team",
@@ -126,6 +126,9 @@ describe("Traycer's skills on the Skills page", () => {
       within(dialog).queryByRole("button", { name: whoGetsItButtonName() }),
     ).toBeNull();
     expect(within(dialog).queryByRole("tab", { name: "History" })).toBeNull();
+    expect(
+      await tooltipOf(within(dialog).getByText(skillModeLabel("auto_update"))),
+    ).toBe("Updates with the app.");
     expect(await tooltipOf(switchIn(dialog))).toBe("On. Agents use it.");
     const bin = binOf(dialog, "traycer-review");
     expect(await tooltipOf(bin)).toBe(
