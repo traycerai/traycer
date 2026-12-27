@@ -480,10 +480,17 @@ export type LandingSendsResponse =
    * A restore of the same claim was saved already; nothing was written.
    * `acknowledged` is false while the host has not been told it landed.
    */
-  | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | {
+      readonly kind: "draft-restore-claimed";
+      readonly acknowledged: boolean;
+      readonly restored?: { readonly draftId: string; readonly editId: string };
+    }
+  | { readonly kind: "claimed-draft-taken" }
+  | { readonly kind: "draft-take-waiting" }
   | {
       readonly kind: "claimed-draft";
       readonly acknowledged: boolean;
+      readonly restoredEditId: string;
       readonly draftId: string;
       readonly row: string;
     }

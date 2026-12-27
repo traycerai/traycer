@@ -1675,6 +1675,10 @@ export class LandingSendStore {
       return unchanged({
         kind: "draft-restore-claimed",
         acknowledged: saved.acknowledged,
+        ...(saved.claim.kind === "refused-send" &&
+          saved.claim.id.startsWith(UNSENT_EDIT_PREFIX) && {
+            restored: { draftId: saved.draftId, editId: saved.editId },
+          }),
       });
     const prepared = this.options.ledger.prepareDraftRestore?.(edit, expected);
     if (prepared == null) return refused;
@@ -1724,6 +1728,34 @@ export class LandingSendStore {
     });
   }
 
+  // Missing receipts can also mean eviction. Only the original open take
+  // under the same account and chat establishes that Edit did not win.
+  private originalTakeWaiting(claim: ChatDraftRestoreClaim): boolean {
+    if (
+      claim.kind !== "refused-send" ||
+      !claim.id.startsWith(UNSENT_EDIT_PREFIX)
+    )
+      return false;
+    const id = claim.id.slice(UNSENT_EDIT_PREFIX.length);
+    const send = this.chatSendsWithHeldChanges().find(
+      (item) =>
+        !item.queueEdit &&
+        item.messageId === id &&
+        sameChatDraftScope(item, claim),
+    );
+    if (!send || send.returned !== undefined) return false;
+    const takes = send.drafts.flatMap(({ take }) => (take ? [take] : []));
+    return (
+      takes.length > 0 &&
+      takes.every(
+        (take) =>
+          !this.readyState().retirements.entries.has(take.draftId) &&
+          !this.chatDraftTakeWasCleared(take) &&
+          !this.heldConfirmedChatDraftIds().has(take.draftId),
+      )
+    );
+  }
+
   // A lost reply can leave the window behind the slot. Never replay the
   // receipt's original content over edits made since, or over a new draft.
   private readClaimedDraft(claim: ChatDraftRestoreClaim): LandingSendsAnswer {
@@ -1739,6 +1771,8 @@ export class LandingSendStore {
     const saved = this.readyState().restoreReceipts.find((receipt) =>
       sameChatDraftRestoreClaim(receipt.claim, claim),
     );
+    if (!saved && this.originalTakeWaiting(claim))
+      return unchanged({ kind: "draft-take-waiting" });
     const address = {
       kind: "chat-composer" as const,
       key: stampDraftKey(claim.accountId, chatDraftKey(claim)),
@@ -1748,10 +1782,13 @@ export class LandingSendStore {
       saved.clearGeneration >= fence.cutoff &&
       sameDraftTakeAddress(saved.address, address)
     ) {
+      if (this.retiredState(saved.draftId) === "retired")
+        return unchanged({ kind: "claimed-draft-taken" });
       const row = ledger.composerSlotRow?.(address, saved.draftId);
       if (row)
         return unchanged({
           kind: "claimed-draft",
+          restoredEditId: saved.editId,
           draftId: saved.draftId,
           acknowledged: saved.acknowledged,
           row,

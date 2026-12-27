@@ -12,6 +12,7 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
   acknowledgeDesktopDraftRestore,
+  claimedDesktopDraftSettled,
   desktopLandingSends,
   returnDesktopDraftTake,
   trackDesktopChatDraftSend,
@@ -42,27 +43,58 @@ import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 
 // Keep main's recovery copy while the only other copy is a waiting row.
 // Only the original restore object can settle this transfer.
-const desktopTakes = new WeakMap<
-  ChatSendRestore,
-  {
-    readonly scope: ChatDraftSendScope;
-    readonly transferId: string;
-    saved?: {
-      readonly claim: ChatDraftRestoreClaim;
-      readonly extras: ClaimedDraftExtras | null;
-    };
-  }
->();
+interface DesktopTake {
+  readonly scope: ChatDraftSendScope;
+  readonly transferId: string;
+  pending?: PendingEdit;
+}
 
-export function reconnectEditSaved(restore: ChatSendRestore): boolean {
-  return desktopTakes.get(restore)?.saved !== undefined;
+interface PendingEdit {
+  readonly claim: ChatDraftRestoreClaim;
+  readonly extras: ClaimedDraftExtras | null;
+  saved: boolean;
+}
+
+const desktopTakes = new WeakMap<ChatSendRestore, DesktopTake>();
+
+export function reconnectEditBlocksSend(restore: ChatSendRestore): boolean {
+  return desktopTakes.get(restore)?.pending !== undefined;
+}
+
+// A delayed publication can be the first evidence in this window. A
+// subsequent Send may also have taken that exact draft in another window.
+export function watchPendingReconnectEdits(
+  parked: readonly ParkedEvictedSend[],
+  finish: (send: ParkedEvictedSend) => void,
+): (() => void) | undefined {
+  const blocked = parked.filter((send) =>
+    reconnectEditBlocksSend(send.input.restore),
+  );
+  if (blocked.length === 0) return;
+  const check = () => {
+    for (const send of blocked) {
+      const pending = desktopTakes.get(send.input.restore)?.pending;
+      if (!pending || !send.onOriginSignIn()) continue;
+      const { claim } = pending;
+      if (currentDraftOwner() !== claim.accountId) continue;
+      if (claimedDesktopDraftSettled(claim, readComposerDraftSnapshot(claim)))
+        finish(send);
+    }
+  };
+  const stopProjection = useComposerDraftProjection.subscribe(check);
+  const stopRetirement = useLandingDraftRetirements.subscribe(check);
+  check();
+  return () => {
+    stopProjection();
+    stopRetirement();
+  };
 }
 
 export function finishReconnectDraft(restore: ChatSendRestore): void {
   const take = desktopTakes.get(restore);
   if (take === undefined) return;
   desktopTakes.delete(restore);
-  if (take.saved) acknowledgeDesktopDraftRestore(take.saved.claim);
+  if (take.pending?.saved) acknowledgeDesktopDraftRestore(take.pending.claim);
   returnDesktopDraftTake(take.scope, take.transferId, { savedHandBack: true });
 }
 
@@ -175,8 +207,10 @@ function writeWaiting(
   const take = messages
     .map((message) => desktopTakes.get(message))
     .find((entry) => entry !== undefined);
-  if (take?.saved)
-    return projectClaimedComposerDraft(take.saved.claim, take.saved.extras);
+  if (take?.pending) {
+    const settled = resolvePendingEdit(take, take.pending, batch.source);
+    if (settled !== "waiting") return settled;
+  }
   const claim: ChatDraftRestoreClaim | null = take
     ? {
         ...take.scope,
@@ -206,18 +240,48 @@ function writeWaiting(
   let result = restoreComposerDraft(address, write, claim);
   if (result === "refused" && claim !== null)
     result = restoreComposerDraft(address, write, claim);
-  if (result === "refused") return false;
-  if (claim && take && result !== "restored") {
-    // Keep Edit and Remove on a failed read, but never dispatch a prompt
-    // already committed to the draft. A later Edit only reads the slot.
-    take.saved = { claim, extras: result === "unacknowledged" ? extras : null };
-    persistClaimedCanvas(claim, take.saved.extras);
-    const shown = projectClaimedComposerDraft(claim, take.saved.extras);
-    // A closing window only needs proof of custody. Finish every take in
-    // the batch now, even if this window never receives the saved row.
-    return shown || batch.source === "close";
-  } else if (claim) acknowledgeDesktopDraftRestore(claim);
-  return true;
+  if (!claim || !take) return result === "restored";
+  if (result === "restored") {
+    acknowledgeDesktopDraftRestore(claim);
+    return true;
+  }
+  // Even two unavailable answers can follow a durable write. Only main's
+  // proof of the original open take may leave this prompt dispatchable.
+  const pending = {
+    claim,
+    extras: result === "claimed" ? null : extras,
+    saved: result !== "refused",
+  };
+  take.pending = pending;
+  if (pending.saved) persistClaimedCanvas(claim, pending.extras);
+  return resolvePendingEdit(take, pending, batch.source) === true;
+}
+
+function resolvePendingEdit(
+  take: DesktopTake,
+  pending: PendingEdit,
+  source: DraftReturn["source"],
+): boolean | "waiting" {
+  const { claim, extras } = pending;
+  const result = projectClaimedComposerDraft(claim, extras);
+  if (!pending.saved && result === "waiting") {
+    delete take.pending;
+    return "waiting";
+  }
+  if (
+    !pending.saved &&
+    (result === "shown" || result === "saved" || result === "taken")
+  ) {
+    pending.saved = true;
+    if (result === "saved") persistClaimedCanvas(claim, extras);
+  }
+  // A closing window needs proof of custody, not a successful read. Finish
+  // every take in that batch before the window's subscriptions disappear.
+  return (
+    result === "shown" ||
+    result === "taken" ||
+    (pending.saved && source === "close")
+  );
 }
 
 /** Edit leaves the waiting row in place if its box cannot take it now. */
@@ -338,8 +402,24 @@ export function returnReconnectDrafts(
   // A saved Edit already has a durable recovery source. Exclude it so
   // the other waiting messages get their own handback on close.
   const returning = sends.filter((send) => {
-    if (reconnectEditSaved(send.input.restore))
-      finishReconnectDraft(send.input.restore);
+    const pending = desktopTakes.get(send.input.restore)?.pending;
+    // An ambiguous earlier Edit covered only this message. Never let its
+    // eventual receipt stand for a different batch on close.
+    if (pending && !pending.saved) {
+      returnToOwner(
+        {
+          source: "close",
+          owner: pending.claim.accountId,
+          address,
+          messages: [send.input.restore],
+          refusedHead: null,
+          uncertain: null,
+        },
+        [imageRootsHolder(send)],
+      );
+      return false;
+    }
+    if (pending) finishReconnectDraft(send.input.restore);
     else if (!hasSavedEdit(send.row.messageId)) return true;
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
