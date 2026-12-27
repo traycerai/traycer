@@ -171,7 +171,16 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   // The Skills store uses Frozen for a skill nothing changes.
   {
     file: "components/settings/skill-store/skill-dialog-words.ts",
-    texts: ["Unavailable while it is Frozen."],
+    texts: [
+      "Frozen. Change the mode to edit it.",
+      "Frozen. Change the mode to save it.",
+      "Frozen. Change the mode to restore it.",
+    ],
+  },
+  // Whose folders the Installed tab lists, inside a sentence.
+  {
+    file: "components/settings/skill-store/installed-tab.tsx",
+    texts: ["this computer"],
   },
   // The picker leads with the host name. On non-Macs this is a trailing status.
   {
