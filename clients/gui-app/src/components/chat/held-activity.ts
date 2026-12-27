@@ -67,7 +67,11 @@ export function drawActivity(
       if (!seen.has(head.key)) result.push(head);
       seen.add(head.key);
     } else if (row.kind === "placeholder" && !row.unavailable) {
-      result.push(saved.bodies.get(row.key) ?? row);
+      // Mixed rows still contribute to hydration demand. Until their bodies
+      // arrive they may be entirely folded, so reserve no new bubble.
+      const previous = saved.bodies.get(row.key);
+      if (previous) result.push(previous);
+      else if (row.entry?.outside?.kind !== "mixed") result.push(row);
     } else result.push(row);
   }
   return seen.size === saved.heads.size ? result : [];

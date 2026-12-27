@@ -511,3 +511,35 @@ it("preserves the exact list order of generated chats through invalidation", () 
     expect(visible(frame(prior.rows).rows)).toEqual(visible(prior.rows));
   }
 });
+
+it("reads a mixed gap without drawing a new row until its approval arrives", () => {
+  const saved = draw([outsideRow(priya("incoming", 1))], [], asListed);
+  const approval = draw([turn("followup", 2, [permission(3)])], [], asListed).rows[0];
+  const entry = skeletonEntry(approval.key);
+  const window = windowOf({
+    rowCount: 2,
+    spans: [],
+    skeleton: [],
+    carriedSkeleton: [
+      skeletonEntry("incoming"),
+      { ...entry, outside: { kind: "mixed", outsideOnly: true } },
+    ],
+    skeletonComplete: false,
+    invalidated: true,
+  });
+  const gap = transcriptListRows({
+    window, rendered: [], splitLongTurns: true, oldHistory: null,
+  })[1];
+  const { frame, owner } = replacing(saved.rows);
+  expect(visible(frame([...saved.rows, gap]).rows)).toEqual(visible(saved.rows));
+  const indexed = { ...window, skeleton: window.carriedSkeleton, skeletonComplete: true, invalidated: false };
+  const confirmed = transcriptListRows({
+    window: indexed, rendered: [], splitLongTurns: true, oldHistory: null,
+  })[1];
+  const held = heldPresentation({
+    owner, identity, window: indexed, height: 844, rows: [...saved.rows, confirmed], rendered: saved.rendered,
+  });
+  expect(held?.demand?.runs).toEqual([{ fromOrdinal: 1, toOrdinal: 2 }]);
+  expect(visible(held?.rows ?? [])).toEqual(visible(saved.rows));
+  expect(frame([...saved.rows, approval]).rows.at(-1)).toBe(approval);
+});
