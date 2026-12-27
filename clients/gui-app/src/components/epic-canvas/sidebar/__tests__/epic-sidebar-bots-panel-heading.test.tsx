@@ -43,7 +43,10 @@ import {
   unstackRailPanel,
 } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import type { OpeningTaskChats } from "@/stores/chats/opening-transcript";
 import {
   chatsAheadOf,
@@ -433,6 +436,42 @@ describe("the task column's Bots panel", () => {
     expect(headerTitleRow(section, "Bots")).toBe("Bots1");
   });
 
+  it.each([1, 3])(
+    "counts %i own bots live while team discovery starts over",
+    (size) => {
+      const bots = [
+        bot("one", "Writer"),
+        bot("two", "Reviewer"),
+        bot("three", "Publisher"),
+      ];
+      putBots(bots.slice(0, 2));
+      const section = renderColumnPanel("bots");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+      act(() => publishEnvironmentArmScope(null, "pending"));
+      putBots(bots.slice(0, size));
+      expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+        size,
+      );
+      expect(headerTitleRow(section, "Bots")).toBe(`Bots${size}`);
+    },
+  );
+
+  it("adds live own rows to the confirmed teammate count until the next answer", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    sources.cloud = "pending";
+    update();
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
+    putBots([bot("one", "Writer"), bot("two", "Reviewer")]);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots3");
+    sources.cloud = "ready";
+    teammateRows.value = [];
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+
   it("keeps a confirmed empty total only while the task is still empty", () => {
     putBots([]);
     const update = mountColumn("bots", false);
@@ -443,7 +482,7 @@ describe("the task column's Bots panel", () => {
     expect(headerTitleRow(section, "Bots")).toBe("Bots0");
     expect(section.querySelector("[data-slot=skeleton]")).toBeNull();
     putBots([bot("one", "Release helper")]);
-    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
     expect(within(section).queryByText("Loading bots…")).toBeNull();
   });
 
@@ -518,6 +557,62 @@ describe("the task column's Bots panel", () => {
         .compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  it("does not turn a missing teammate hit into a confirmed empty search", async () => {
+    const user = userEvent.setup();
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const panel = within(screen.getByTestId("epic-left-panel-section-bots"));
+    await user.type(
+      screen.getByPlaceholderText("Search bots and messages…"),
+      "Dana",
+    );
+    expect(
+      await panel.findByTestId("task-panel-bots-search-result"),
+    ).toBeTruthy();
+    sources.cloud = "pending";
+    update();
+    expect(panel.queryByTestId("task-panel-bots-search-result")).toBeNull();
+    expect(panel.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+    expect(panel.getByText("Loading")).toBeTruthy();
+    sources.cloud = "ready";
+    update();
+    expect(
+      await panel.findByTestId("task-panel-bots-search-result"),
+    ).toBeTruthy();
+  });
+
+  it.each(["query", "archive filter", "viewer"])(
+    "keeps no matches only until the %s changes during refresh",
+    async (change) => {
+      const user = userEvent.setup();
+      const update = mountColumn("bots", false);
+      const panel = within(screen.getByTestId("epic-left-panel-section-bots"));
+      const field = screen.getByPlaceholderText("Search bots and messages…");
+      await user.type(field, "zzz");
+      expect(
+        await panel.findByTestId("task-panel-bots-search-empty"),
+      ).toBeTruthy();
+      sources.cloud = "pending";
+      update();
+      expect(panel.getByTestId("task-panel-bots-search-empty")).toBeTruthy();
+      if (change === "query") await user.type(field, "x");
+      else if (change === "viewer")
+        act(() => {
+          useAuthStore.setState({
+            contextMetadata: { userId: "another", username: "another" },
+          });
+        });
+      else
+        act(() =>
+          useLeftPanelStore
+            .getState()
+            .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All),
+        );
+      expect(panel.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+      expect(panel.getByText("Loading")).toBeTruthy();
+    },
+  );
 
   it("draws no count and no add button while search results stand in for the list, and both return when the search is cleared", async () => {
     const user = userEvent.setup();

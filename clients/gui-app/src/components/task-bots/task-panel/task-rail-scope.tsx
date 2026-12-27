@@ -126,7 +126,8 @@ function TaskRailBotsScope(props: {
     first?.opening ? first.chat : undefined,
   );
   const drafts = useDraftTaskBots(epicId, tabId, drawn);
-  const rowCount = drawn.length + teammates.bots.length + drafts.length;
+  const ownCount = drawn.length + drafts.length;
+  const rowCount = ownCount + teammates.bots.length;
   const alone = useOwnBotsAreAll();
   const status = useBotListStatus({
     ahead,
@@ -134,7 +135,14 @@ function TaskRailBotsScope(props: {
     rowCount,
     teammates: teammates.status,
   });
-  const lastCount = useLastBotCount(ahead || alone ? null : status, rowCount);
+  const lastTeamCount = useLastTeammateCount(
+    ahead || alone ? null : status,
+    teammates.bots.length,
+  );
+  const lastCount =
+    lastTeamCount === null
+      ? null
+      : ownCount + Math.max(lastTeamCount, teammates.bots.length);
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -207,12 +215,12 @@ function useBotListStatus(input: {
 
 /**
  * Team discovery can start over when the pool binds again. Keep only the
- * confirmed number for this viewer and task. An early answer (null here)
+ * confirmed teammate count for this viewer and task. An early answer (null here)
  * belongs to its own proof and must disappear when that proof is withdrawn.
  */
-function useLastBotCount(
+function useLastTeammateCount(
   status: BotListStatus | null,
-  rowCount: number,
+  teamCount: number,
 ): number | null {
   const handle = useMaybeOpenEpicHandle();
   const viewer = useAuthStore((state) => state.contextMetadata?.userId);
@@ -237,11 +245,11 @@ function useLastBotCount(
     return null;
   }
   if (status === "complete") {
-    if (!same || last.count !== rowCount)
-      setLast({ handle, viewer, count: rowCount });
+    if (!same || last.count !== teamCount)
+      setLast({ handle, viewer, count: teamCount });
     return null;
   }
-  if (!same || (last.count === 0 && rowCount > 0)) {
+  if (!same) {
     if (last !== null) setLast(null);
     return null;
   }

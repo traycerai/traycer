@@ -446,13 +446,18 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   ]);
 
   const total = inBots.length + other.length;
-  const { complete, pending } = useBotSearchListState(total);
+  const waiting = messageSearchWaiting(messages);
+  const { complete, pending } = useBotSearchListState(
+    total,
+    waiting,
+    query,
+    showArchived,
+  );
   if (pending) return <PanelLoadingRows />;
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
   ].filter((group) => group.results.length > 0);
-  const waiting = messageSearchWaiting(messages);
   const failing = messages.kind === "loading" && messages.failing;
   const rows: PanelVirtualRow[] = [];
   const places = new Map<string, SearchRowPlace>();
@@ -814,12 +819,27 @@ function opensFromList(
 const NO_MATCHES = "No bots or threads match your search.";
 
 /** A search asks the task itself, even when we can already show early bots. */
-function useBotSearchListState(total: number) {
+function useBotSearchListState(
+  total: number,
+  waiting: boolean,
+  query: string,
+  showArchived: boolean,
+) {
   const ahead = use(BotsAheadContext) !== null;
   const status = use(BotListStatusContext);
-  const last = use(TaskRailBotsContext)?.lastCount;
+  // A remembered count belongs to this task and viewer, but cannot tell us
+  // whether a missing teammate row matched. Keep only a confirmed empty result.
+  const refreshing = typeof use(TaskRailBotsContext)?.lastCount === "number";
+  const [empty, setEmpty] = useState<{
+    query: string;
+    showArchived: boolean;
+  } | null>(null);
+  const same = empty?.query === query && empty.showArchived === showArchived;
   const complete =
-    !ahead && (status === "complete" || typeof last === "number");
+    !ahead && (status === "complete" || (refreshing && same && total === 0));
+  if (showNoMatches(total, waiting, complete)) {
+    if (!same) setEmpty({ query, showArchived });
+  } else if (empty !== null) setEmpty(null);
   const pending = total === 0 && !complete && status !== "failed";
   return { complete, pending };
 }
