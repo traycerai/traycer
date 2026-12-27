@@ -1,32 +1,44 @@
-import { useMemo, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { FilePenLine, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
-  PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  useRereadSkillStoreOnFocus,
+  useSkillListQuery,
+} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   skillReviewFromAttrs,
   type SkillReview,
 } from "@/lib/composer/skill-review";
+import { attachedSkills, counted } from "./attached-skills";
 import { skillReviewIn } from "./editor/extensions/skill-review-extension";
+import { SkillReviewList } from "./skill-review-list";
 
 /**
  * The skills attached to the message in `editor`, as one card over its text.
- * Pressed, it lists them, and each can be taken out or put back. Its ×, and
- * Delete or Backspace while it has the keyboard, take it off the message.
- * Nothing for a message without them.
+ * Pressed, their list folds out over the message box. Its ×, and Delete or
+ * Backspace while it has the keyboard, take it off the message. Nothing for a
+ * message without them.
  */
 export function SkillReviewCard(props: {
   readonly editor: Editor;
   readonly disabled: boolean;
 }): ReactNode {
-  const { editor, disabled } = props;
+  const { editor } = props;
   const attrs = useEditorState({
     editor,
     selector: ({ editor: current }) =>
@@ -34,9 +46,24 @@ export function SkillReviewCard(props: {
     equalityFn: Object.is,
   });
   const review = useMemo(() => skillReviewFromAttrs(attrs), [attrs]);
-  if (review === null) return null;
-  const included = review.skills.filter((skill) => skill.included);
-  const changes = included.reduce((sum, skill) => sum + skill.changes, 0);
+  return review === null ? null : <AttachedCard {...props} review={review} />;
+}
+
+function AttachedCard(props: {
+  readonly editor: Editor;
+  readonly disabled: boolean;
+  readonly review: SkillReview;
+}): ReactNode {
+  const { editor, disabled, review } = props;
+  const { environmentId } = review;
+  const list = useSkillListQuery(environmentId);
+  useRereadSkillStoreOnFocus(environmentId);
+  const card = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [place, setPlace] = useState<ListPlace | null>(null);
+  const skills = attachedSkills(review, list.data);
+  const selected = skills.filter((skill) => skill.selected);
+  const changes = selected.reduce((sum, skill) => sum + skill.changes, 0);
   const takeOff = (): void => {
     editor.chain().changeSkillReview(null).focus().run();
   };
@@ -47,9 +74,18 @@ export function SkillReviewCard(props: {
   };
   return (
     <div className="mb-2 flex w-fit max-w-full items-center gap-1 rounded-lg bg-foreground/5 p-1">
-      <Popover>
+      <Popover
+        open={open}
+        onOpenChange={(opens) => {
+          if (opens && card.current !== null)
+            setPlace(listPlaceFor(card.current));
+          setOpen(opens);
+        }}
+      >
+        <PopoverAnchor virtualRef={{ current: place?.anchor ?? null }} />
         <PopoverTrigger asChild>
           <button
+            ref={card}
             type="button"
             className="flex min-w-0 items-center gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             onKeyDown={takeOffByKey}
@@ -59,7 +95,7 @@ export function SkillReviewCard(props: {
             </span>
             <span className="flex min-w-0 flex-col pe-1">
               <span className="truncate text-ui-sm font-medium">
-                {counted(included.length, "skill")} to review
+                {counted(selected.length, "skill")} to review
               </span>
               <span className="truncate text-ui-xs text-muted-foreground">
                 {review.environmentName} · {counted(changes, "change")}
@@ -68,16 +104,28 @@ export function SkillReviewCard(props: {
           </button>
         </PopoverTrigger>
         <PopoverContent
+          layout="unfolded"
           align="start"
+          {...place?.content}
           aria-label="Skills to review"
-          className="max-h-[min(20rem,var(--radix-popover-content-available-height))] w-[min(90vw,22rem)]"
+          onCloseAutoFocus={() => {
+            // A press outside that gave the keyboard to nothing else.
+            if (document.activeElement?.contains(card.current) === true)
+              card.current?.focus();
+          }}
         >
-          <PopoverTitle className="ms-2">Skills to review</PopoverTitle>
-          <SkillTicks
-            review={review}
-            lastOne={included.length === 1}
+          <SkillReviewList
+            environmentId={environmentId}
+            skills={skills}
             disabled={disabled}
-            onChange={(next) => editor.commands.changeSkillReview(next)}
+            onSelect={(skillId, included) => {
+              editor.commands.changeSkillReview({
+                ...review,
+                skills: review.skills.map((skill) =>
+                  skill.skillId === skillId ? { ...skill, included } : skill,
+                ),
+              });
+            }}
           />
         </PopoverContent>
       </Popover>
@@ -96,45 +144,47 @@ export function SkillReviewCard(props: {
   );
 }
 
-function SkillTicks(props: {
-  readonly review: SkillReview;
-  /** Only one is left, which stays: the card's own × takes them all. */
-  readonly lastOne: boolean;
-  readonly disabled: boolean;
-  readonly onChange: (review: SkillReview) => void;
-}): ReactNode {
-  const { review, lastOne, onChange } = props;
-  return (
-    <ul className="flex flex-col gap-px">
-      {review.skills.map(({ skillId, name, what, included }) => (
-        <li key={skillId}>
-          <label className="flex min-h-9 min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1 text-ui-sm hover:bg-foreground/5">
-            <Checkbox
-              checked={included}
-              disabled={props.disabled || (lastOne && included)}
-              aria-label={name}
-              onCheckedChange={() =>
-                onChange({
-                  ...review,
-                  skills: review.skills.map((skill) =>
-                    skill.skillId === skillId
-                      ? { ...skill, included: !included }
-                      : skill,
-                  ),
-                })
-              }
-            />
-            <span className="max-w-3/4 shrink-0 truncate">{name}</span>
-            <span className="ms-auto min-w-0 truncate text-ui-xs text-muted-foreground first-letter:uppercase">
-              {what}
-            </span>
-          </label>
-        </li>
-      ))}
-    </ul>
-  );
+interface ListPlace {
+  readonly anchor: { readonly getBoundingClientRect: () => DOMRect };
+  readonly content: Pick<
+    ComponentProps<typeof PopoverContent>,
+    "side" | "sideOffset" | "avoidCollisions"
+  >;
 }
 
-function counted(count: number, one: "skill" | "change"): string {
-  return `${String(count)} ${count === 1 ? one : `${one}s`}`;
+/** With less room than this over the message box, the list opens under the card. */
+const ROOM_OVER_BOX_PX = 240;
+/** So far the list reaches over the box, whose round corners would show beside it. */
+const OVER_EDGE_PX = 8;
+
+/**
+ * Where the list of `card` opens, always as wide as the message box: over the
+ * box, so that the card and the text stay where they are, or under the card
+ * where the box leaves too little room above it, as the one opened to full
+ * height does.
+ */
+function listPlaceFor(card: HTMLElement): ListPlace {
+  const box = card.closest<HTMLElement>("[data-composer-shell]") ?? card;
+  if (box.getBoundingClientRect().top >= ROOM_OVER_BOX_PX)
+    return {
+      anchor: box,
+      content: {
+        side: "top",
+        sideOffset: -OVER_EDGE_PX,
+        avoidCollisions: false,
+      },
+    };
+  const underCard = {
+    // What moves or resizes the card moves the list.
+    contextElement: card,
+    getBoundingClientRect: () => {
+      const { x, width } = box.getBoundingClientRect();
+      const { y, height } = card.getBoundingClientRect();
+      return new DOMRect(x, y, width, height);
+    },
+  };
+  return {
+    anchor: underCard,
+    content: { side: "bottom", sideOffset: 8, avoidCollisions: true },
+  };
 }

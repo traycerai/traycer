@@ -250,7 +250,7 @@ function WaitingTable(props: {
     <ReviewWithAgent
       label={label}
       says={says}
-      environmentName={environment.name}
+      environment={environment}
       rows={reviewed}
       busy={busy}
     />
@@ -474,7 +474,7 @@ function useSettling(input: {
             if (
               agentReview.launch(
                 REVIEW_ATTACHED_PROMPT,
-                skillsToReview(environment.name, askedOf),
+                skillsToReview(environment, askedOf),
               )
             )
               setConfirmState(null);
@@ -498,11 +498,11 @@ function ReviewWithAgent(props: {
   readonly label: string;
   /** On hover, while it can be pressed; null for nothing. */
   readonly says: string | null;
-  readonly environmentName: string;
+  readonly environment: SkillsPickEnvironment;
   readonly rows: readonly WaitingRow[];
   readonly busy: boolean;
 }): ReactNode {
-  const { environmentName, rows, busy } = props;
+  const { environment, rows, busy } = props;
   const review = useSkillAgentReview();
   if (review.hidden) return null;
   const reason = busy || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
@@ -524,7 +524,7 @@ function ReviewWithAgent(props: {
           if (busy || !review.available) return;
           review.launch(
             REVIEW_ATTACHED_PROMPT,
-            skillsToReview(environmentName, rows),
+            skillsToReview(environment, rows),
           );
         }}
       >

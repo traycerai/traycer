@@ -8,12 +8,15 @@ const skillToReviewSchema = z.object({
   name: z.string(),
   /** What waits on it, as a request says it: "new skill", "2 changes". */
   what: z.string(),
+  /** The same as its row in Needs approval says it: "New skill", "2 changes". */
+  kind: z.string(),
   changes: z.number(),
   /** False once it is taken out. It stays in the list, to be put back. */
   included: z.boolean(),
 });
 
 const skillReviewSchema = z.object({
+  environmentId: z.string(),
   environmentName: z.string(),
   skills: z.array(skillToReviewSchema).readonly(),
 });

@@ -13,6 +13,7 @@ import {
   type SkillSetting,
   type WaitingChange,
 } from "./skill-store-answers";
+import type { SkillsPickEnvironment } from "./skills-pick";
 
 /**
  * Said when what the person was looking at changed under them: a write that
@@ -322,18 +323,20 @@ export const REVIEW_ATTACHED_PROMPT = `Go through these skill changes with me. $
 
 /** The waiting skills of `items`, as `Review with an agent` attaches them. */
 export function skillsToReview(
-  environmentName: string,
+  environment: Pick<SkillsPickEnvironment, "environmentId" | "name">,
   items: readonly {
     readonly skill: ListedSkill;
     readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   }[],
 ): SkillReview {
   return {
-    environmentName,
+    environmentId: environment.environmentId,
+    environmentName: environment.name,
     skills: items.map(({ skill, changes }) => ({
       skillId: skill.skillId,
       name: skillName(skill),
       what: waitingRowPromptKind(skill, changes),
+      kind: waitingAction(skill, changes),
       changes: changes.length,
       included: true,
     })),
