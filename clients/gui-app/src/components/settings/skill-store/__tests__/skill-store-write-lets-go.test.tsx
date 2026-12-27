@@ -115,14 +115,13 @@ function shellAppliedTo(places: readonly Place[]): SkillStoreShell {
 /** A wide choice of who gets a skill, or a task or bot to tick under the third. */
 type Pick = "environment" | "all_users" | { readonly box: string };
 
-/** Opens "Who gets it" where it says `reach`, picks `pick` and applies, answering the question a narrowing asks. */
+/** Opens "Who gets it" where it says `reach`, picks `pick` and applies. */
 async function applyTo(
   user: UserEvent,
   dialog: HTMLElement,
   change: {
     readonly reach: string;
     readonly pick: Pick;
-    readonly narrows: boolean;
   },
 ): Promise<void> {
   await user.click(appliesToButton(dialog, change.reach));
@@ -136,8 +135,6 @@ async function applyTo(
     );
   }
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
-  if (change.narrows)
-    await user.click(await screen.findByRole("button", { name: "Narrow" }));
 }
 
 describe("a mode change whose answer says what it left", () => {
@@ -265,7 +262,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     await applyTo(user, dialog, {
       reach: "All of Acme",
       pick: { box: "Release bot" },
-      narrows: true,
     });
     await findNotice("Applied");
     await rereadAsked(harness, ENVIRONMENT_ID);
@@ -274,7 +270,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     await applyTo(user, dialog, {
       reach: "Only Release bot",
       pick: "environment",
-      narrows: false,
     });
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     expect(shell.writes().map((write) => write.base)).toEqual(["v1", "v2"]);
@@ -313,7 +308,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     await applyTo(user, dialog, {
       reach: "All of Acme",
       pick: { box: "Release bot" },
-      narrows: true,
     });
     await findNotice("Applied");
     await rereadAsked(harness, ENVIRONMENT_ID);
@@ -330,7 +324,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     readonly before: Place;
     readonly reach: string;
     readonly pick: Pick;
-    readonly narrows: boolean;
     readonly reachAfter: string;
   }>([
     {
@@ -338,7 +331,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
       before: WHOLE_ENVIRONMENT,
       reach: "All of Acme",
       pick: "all_users",
-      narrows: false,
       reachAfter: "Acme and everyone's Personal",
     },
     {
@@ -346,7 +338,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
       before: { kind: "all_users" },
       reach: "Acme and everyone's Personal",
       pick: "environment",
-      narrows: true,
       reachAfter: "All of Acme",
     },
   ])("says the new places at once where $where", async (change) => {
@@ -391,7 +382,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     await applyTo(user, dialog, {
       reach: "All of Acme",
       pick: { box: "Release bot" },
-      narrows: true,
     });
     await findNotice("Applied");
     await rereadAsked(harness, PERSONAL_ENVIRONMENT_ID);
@@ -408,7 +398,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
     readonly before: Place;
     readonly reach: string;
     readonly pick: Pick;
-    readonly narrows: boolean;
     readonly answer: object;
     readonly notice: string;
     readonly after: Place;
@@ -419,7 +408,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
       before: RELEASE_BOT,
       reach: "Only Release bot",
       pick: "environment",
-      narrows: false,
       answer: { outcome: "live" },
       notice: "Applied",
       after: WHOLE_ENVIRONMENT,
@@ -430,7 +418,6 @@ describe("a change of who gets a skill whose answer says what it left", () => {
       before: RELEASE_BOT,
       reach: "Only Release bot",
       pick: "environment",
-      narrows: false,
       answer: { outcome: "waiting" },
       notice: "Sent for approval",
       after: RELEASE_BOT,

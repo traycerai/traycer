@@ -4,6 +4,11 @@ import { PICKER_NAME } from "./skill-store-test-support";
 
 export const encoder = new TextEncoder();
 
+/** What Add skill says of what was given when a skill cannot hold it. */
+export function tooLarge(name: string): string {
+  return `${name} is too large. A skill can have up to 12 MB.`;
+}
+
 /** What Add skill says of a name the environment has already, in one place. */
 export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 

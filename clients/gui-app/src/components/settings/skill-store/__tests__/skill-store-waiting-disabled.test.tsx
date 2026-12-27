@@ -302,26 +302,6 @@ describe("a change that starts waiting while the person is answering something",
     expect(shell.writes()).toEqual([]);
   });
 
-  it("closes the question Narrow notes? and sends nothing", async () => {
-    const user = userEvent.setup();
-    const { shell, harness, panel } = await openPanel(user);
-    await user.click(whoChoice(panel, "only"));
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    await screen.findByRole("dialog", { name: "Narrow notes?" });
-
-    await serverMovesOnTo(shell, harness, waitingNotes());
-
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("dialog", { name: "Narrow notes?" }),
-      ).toBeNull();
-    });
-    expect(shell.writes()).toEqual([]);
-  });
-
   it("closes the question Delete notes? and sends nothing", async () => {
     const shell = shellOf(notes("v2", {}));
     const { harness } = mountSkillsPage(shell, "team", "admin");
