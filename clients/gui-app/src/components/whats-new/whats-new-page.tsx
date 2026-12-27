@@ -62,6 +62,7 @@ import {
   activateTabIntent,
   openExactEpicTabIntent,
 } from "@/lib/tab-navigation";
+import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import "@/styles/pixel-font.css";
 import "./whats-new.css";
@@ -461,6 +462,11 @@ function Telling(props: {
   const screen = step === "end" && making ? "making" : step;
   if (screen === "lighting" || isSetupStep(screen)) return null;
   const setsUp = visit.stops.some(isSetupStep);
+  /** To the app itself, also when the tour was opened from Settings. */
+  const leaveForApp = (): void => {
+    leave();
+    closeSystemOverlay();
+  };
   return (
     <>
       <Copy
@@ -482,17 +488,17 @@ function Telling(props: {
             }}
             onMake={props.onMake}
             onChat={(chat) => {
-              leave();
+              leaveForApp();
               openChat(navigate, chat);
             }}
             onLeave={() => {
               // A bot the person made is kept for their next task.
               if (dressed.current) takeWhatsNewBot(userId);
-              leave();
+              leaveForApp();
             }}
             onStart={() => {
               takeWhatsNewBot(userId);
-              leave();
+              leaveForApp();
               startNewTask({ replace: false });
             }}
           />
