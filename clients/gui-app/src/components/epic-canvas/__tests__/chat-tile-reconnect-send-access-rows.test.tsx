@@ -1,5 +1,13 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   act,
   fireEvent,
@@ -29,7 +37,11 @@ import {
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 
 const NEWER_DRAFT = "also check the release notes";
 
@@ -154,4 +166,134 @@ describe("fresh access and chat state while sends wait for reconnect", () => {
     expect(screen.getByText(SECOND_TEXT)).not.toBeNull();
     expect(sendFramesOf(streams[0])).toEqual([]);
   });
+});
+
+it.each(["pending image", "journal full"] as const)(
+  "keeps the first row waiting in order when Edit fails with %s",
+  async (fault) => {
+    await parkTwoMessages();
+    if (fault === "pending image") {
+      act(() =>
+        useComposerDraftStore.getState().replaceDraft(
+          CHAT_ADDRESS,
+          {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  {
+                    type: "imageAttachment",
+                    attrs: {
+                      id: "paste",
+                      mimeType: "image/png",
+                      b64content: "iVBORw0KGgo=",
+                      hash: null,
+                      fileName: "new.png",
+                      size: 8,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+          null,
+        ),
+      );
+      expect(
+        containsPendingInlineImageNode(
+          readComposerDraftSnapshot(CHAT_ADDRESS).content,
+        ),
+      ).toBe(true);
+    }
+    const localWrite = localStorage.setItem.bind(localStorage);
+    const sessionWrite = sessionStorage.setItem.bind(sessionStorage);
+    let marker = false;
+    let refused = false;
+    const storage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, name, value) {
+        if (value.includes('"editing":true')) marker = true;
+        if (
+          fault === "journal full" &&
+          value.includes(":restore:") &&
+          value.includes('"changes"')
+        ) {
+          refused = true;
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        if (this === sessionStorage) sessionWrite(name, value);
+        else localWrite(name, value);
+      });
+    try {
+      await act(() =>
+        Promise.resolve(
+          fireEvent.click(
+            within(messageRowFor(FIRST_TEXT)).getByRole("button", {
+              name: "Edit",
+            }),
+          ),
+        ),
+      );
+      if (fault === "journal full")
+        expect({ marker, refused }).toEqual({ marker: true, refused: true });
+      expect(
+        within(messageRowFor(FIRST_TEXT)).getByText(
+          "Couldn’t open it to edit. Try again.",
+        ),
+      ).not.toBeNull();
+      expect(waitingRows()).toHaveLength(2);
+      expect(screen.queryByText("Send again")).toBeNull();
+    } finally {
+      storage.mockRestore();
+    }
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(1));
+    expect(textInContent(sendFramesOf(streams[0])[0].content)).toBe(FIRST_TEXT);
+  },
+);
+
+it("does not send a waiting message after its journal append commits but publication fails", async () => {
+  await parkTwoMessages();
+  const localWrite = localStorage.setItem.bind(localStorage);
+  const sessionWrite = sessionStorage.setItem.bind(sessionStorage);
+  let lost = false;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name, value) {
+      if (this === sessionStorage) sessionWrite(name, value);
+      else localWrite(name, value);
+      if (!lost && value.includes(":restore:") && value.includes('"changes"')) {
+        lost = true;
+        throw new Error("lost the append result");
+      }
+    });
+  try {
+    await act(() =>
+      Promise.resolve(
+        fireEvent.click(
+          within(messageRowFor(FIRST_TEXT)).getByRole("button", {
+            name: "Edit",
+          }),
+        ),
+      ),
+    );
+    expect(lost).toBe(true);
+    expect(waitingRows()).toHaveLength(1);
+  } finally {
+    storage.mockRestore();
+  }
+  openStream(
+    streams[0],
+    ADMITTED_SAVED_CREATOR_ACCESS,
+    undefined,
+    TEAM_ENVIRONMENT_OWNER_ID,
+  );
+  await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(1));
+  expect(textInContent(sendFramesOf(streams[0])[0].content)).toBe(SECOND_TEXT);
 });

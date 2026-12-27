@@ -1736,6 +1736,7 @@ interface BrowserDraftRestoreOptions {
   readonly current?: () => boolean;
   readonly ordinaryDeliveryCurrent?: () => boolean;
   readonly onRecovery?: () => void;
+  readonly onCommitted?: () => void;
 }
 
 function isBrowserDraftRestoreCurrent(
@@ -1858,6 +1859,8 @@ export async function restoreBrowserComposerDraft(
           current: active,
           retry,
           onRecovery,
+          onCommitted:
+            typeof current === "function" ? undefined : current.onCommitted,
         }),
       ),
     );

@@ -1,6 +1,5 @@
-import { toast } from "sonner";
 import { UNSENT_EDIT_PREFIX } from "@traycer-clients/shared/landing-send-operations";
-import { beginUnsentEdit } from "@/stores/chats/unsent-message-store";
+import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatDraftRestoreClaim,
@@ -186,7 +185,8 @@ function restoreWaiting(batch: DraftReturn): boolean {
 export function editReconnectDraft(
   address: ChatDraftAddress & { readonly hostId: string },
   send: ParkedEvictedSend,
-): boolean {
+  stillWaiting: () => boolean,
+): boolean | Promise<boolean> {
   const { row, session } = send;
   const { sender } = row;
   if (sender.type !== "user" || currentDraftOwner() !== sender.userId)
@@ -194,7 +194,7 @@ export function editReconnectDraft(
   if (session && !desktopLandingSends()) {
     // The browser has no main-process take. Move the waiting row into
     // durable Edit custody before releasing it from the reconnect queue.
-    const message = beginUnsentEdit({
+    const message = {
       ...address,
       userId: sender.userId,
       messageId: row.messageId,
@@ -209,24 +209,38 @@ export function editReconnectDraft(
       worktreeIntent: row.restoreWorktreeIntent,
       sentAt: row.timestamp,
       reason: null,
-    });
-    if (!message) return false;
-    void session
+    };
+    let committed = false;
+    return session
       .getState()
       .recoverUnsentMessage(row.messageId, {
         kind: "edit",
-        prepareRestore: () => async (claim, current) => {
-          const status = await restoreBrowserComposerDraft(
-            address,
-            (content) => waitingContent([send.input.restore], content, null),
-            claim,
-            { current, unsent: message },
-          );
-          return status !== "refused";
-        },
+        waiting: { message, current: stillWaiting },
+        prepareRestore: () =>
+          !stillWaiting()
+            ? null
+            : async (claim, current) => {
+                const status = await restoreBrowserComposerDraft(
+                  address,
+                  (content) =>
+                    waitingContent([send.input.restore], content, null),
+                  claim,
+                  {
+                    current: () => stillWaiting() && current(),
+                    unsent: message,
+                    onCommitted: () => {
+                      committed = true;
+                    },
+                  },
+                );
+                return committed || status !== "refused";
+              },
       })
-      .catch(() => toast("Couldn't change this message. Try again."));
-    return true;
+      .catch(() => false)
+      .then(
+        (ok) =>
+          ok || committed || readUnsentMessage(row.messageId)?.editing === true,
+      );
   }
   return restoreWaiting({
     owner: sender.userId,
@@ -278,7 +292,14 @@ export function returnReconnectDrafts(
   refused: ParkedEvictedSend | null,
   uncertain: ParkedEvictedSend | null,
 ): void {
-  const byOwner = Map.groupBy(sends, ({ row }) =>
+  // A pending browser Edit already has a durable recovery source. A
+  // second handback on close would prepend it twice after journal replay.
+  const returning = sends.filter((send) => {
+    if (!readUnsentMessage(send.row.messageId)?.editing) return true;
+    releaseComposerContentImageRoots(imageRootsHolder(send));
+    return false;
+  });
+  const byOwner = Map.groupBy(returning, ({ row }) =>
     row.sender.type === "user" ? row.sender.userId : null,
   );
   for (const [owner, rows] of byOwner) {

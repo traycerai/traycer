@@ -432,6 +432,7 @@ import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-cont
 import { createMessageRecovery } from "./unsent-message-recovery";
 import {
   beginUnsentEdit,
+  cancelWaitingEdit,
   unsentOfferCurrent,
   withdrawUnsentMessage,
   dropUnsentMessages,
@@ -2994,6 +2995,10 @@ export interface ChatSessionState {
         }
       | {
           readonly kind: "edit";
+          readonly waiting?: {
+            readonly message: UnsentMessage;
+            readonly current: () => boolean;
+          };
           readonly prepareRestore: (
             message: UnsentMessage,
           ) =>
@@ -8183,6 +8188,15 @@ function buildChatSessionStore(
         );
       let pending = pendingForId();
       let saved = readUnsentMessage(messageId);
+      const waiting = action.kind === "edit" ? action.waiting : undefined;
+      if (
+        waiting &&
+        (pending ||
+          saved ||
+          waiting.message.messageId !== messageId ||
+          desktopLandingSends())
+      )
+        return Promise.resolve(false);
       const local = pending && recoverableSend(pending, null);
       const offer = local
         ? {
@@ -8192,7 +8206,7 @@ function buildChatSessionStore(
             epicId: options.epicId,
             chatId: options.chatId,
           }
-        : saved;
+        : (saved ?? waiting?.message);
       if (
         !offer ||
         offer.userId !== options.userId ||
@@ -8255,9 +8269,15 @@ function buildChatSessionStore(
           if (!desktopLandingSends()) withdrawPending();
         }
         const result = restore(claim, current);
+        const complete = (ok: boolean) => {
+          if (ok) return finish(claim);
+          if (waiting?.current() && saved && current())
+            cancelWaitingEdit(saved);
+          return false;
+        };
         return typeof result === "boolean"
-          ? result && finish(claim)
-          : result.then((ok) => ok && finish(claim));
+          ? complete(result)
+          : result.then(complete);
       });
     };
 

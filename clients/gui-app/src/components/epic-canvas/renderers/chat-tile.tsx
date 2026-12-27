@@ -6718,12 +6718,24 @@ function useChatTileSessionViewModel(
   // A parked message reads as any send on its way. Handing it to the session
   // swaps this row for the store's own in one commit.
   const parkedEvictedSends = props.evictedSend?.parked;
-  const unsentMessages = useUnsentMessages({
+  const offers = useUnsentMessages({
     state,
     userId: profile?.userId ?? null,
     epicId: currentEpicId,
     chatId: node.id,
   });
+  const unsentMessages = useMemo(
+    () =>
+      parkedEvictedSends?.length
+        ? offers.filter(
+            (offer) =>
+              !parkedEvictedSends.some(
+                ({ row }) => row.messageId === offer.messageId,
+              ),
+          )
+        : offers,
+    [offers, parkedEvictedSends],
+  );
   const pendingUserMessages = useMemo(() => {
     const pending = pendingRowsWithParked(
       state.pendingUserMessages,
@@ -8222,7 +8234,9 @@ function useChatTileSessionViewModel(
       rows.set(send.row.messageId, {
         waiting: true,
         edit: () => withdraw(true),
-        remove: () => withdraw(false),
+        remove: () => {
+          void withdraw(false);
+        },
       });
     }
     return rows;

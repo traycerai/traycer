@@ -1874,7 +1874,9 @@ function EditReconnectingMessage({
         type="button"
         variant="muted"
         size="xs"
-        onClick={() => setEditFailed(!send.edit())}
+        onClick={() => {
+          void Promise.resolve(send.edit()).then((ok) => setEditFailed(!ok));
+        }}
       >
         Edit
       </Button>

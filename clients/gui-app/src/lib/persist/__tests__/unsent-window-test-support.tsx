@@ -154,6 +154,7 @@ export async function waitingEdit(
       editReconnectDraft(
         { ...address, hostId: identity.hostId },
         { ...parked, session: renderer.session.handle.store },
+        () => true,
       ),
   };
 }

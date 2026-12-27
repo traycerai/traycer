@@ -102,7 +102,10 @@ export interface EvictedChatSend {
     session: ChatSessionStoreHandle["store"],
   ) => boolean;
   readonly resumeLater: (send: ParkedEvictedSend) => void;
-  readonly withdraw: (send: ParkedEvictedSend, edit: boolean) => boolean;
+  readonly withdraw: (
+    send: ParkedEvictedSend,
+    edit: boolean,
+  ) => boolean | Promise<boolean>;
   readonly awaitingAck: boolean;
   readonly maySubmit: (
     message: ChatComposerSubmitInput,
@@ -288,6 +291,7 @@ export function useEvictedChatSend(input: {
   const lastDispatch = useRef<ParkedEvictedSend | null>(null);
   const uncertain = useRef<ParkedEvictedSend | null>(null);
   const parkedRef = useRef<readonly ParkedEvictedSend[]>([]);
+  const editing = useRef(new Set<ParkedEvictedSend>());
   // Taking a send may open consent before the live session accepts it.
   // Keep its row visible and exclude it from subsequent takes until settled.
   const takenRef = useRef(new Set<ParkedEvictedSend>());
@@ -332,17 +336,36 @@ export function useEvictedChatSend(input: {
 
   const withdraw = useCallback(
     (send: ParkedEvictedSend, edit: boolean) => {
-      if (!send.onOriginSignIn() || !parkedRef.current.includes(send))
-        return false;
-      if (edit && !editReconnectDraft({ epicId, chatId, hostId }, send))
-        return false;
+      const waiting = () =>
+        send.onOriginSignIn() && parkedRef.current.includes(send);
+      if (!waiting() || editing.current.has(send)) return false;
+      const finish = (ok: boolean) => {
+        editing.current.delete(send);
+        if (!waiting()) return false;
+        if (!ok) {
+          replaceParked([...parkedRef.current]);
+          return false;
+        }
+        takenRef.current.delete(send);
+        finishReconnectDraft(send.input.restore);
+        send.turn?.finish("removed");
+        replaceParked(parkedRef.current.filter((item) => item !== send));
+        releaseComposerContentImageRoots(imageRootsHolder(send));
+        releaseIfIdle();
+        return true;
+      };
+      if (!edit) return finish(true);
+      const result = editReconnectDraft(
+        { epicId, chatId, hostId },
+        send,
+        waiting,
+      );
+      if (typeof result === "boolean") return finish(result);
+      // An Edit may outlive both consent and the outage. Keep its place
+      // until the journal decides who owns the text.
       takenRef.current.delete(send);
-      finishReconnectDraft(send.input.restore);
-      send.turn?.finish("removed");
-      replaceParked(parkedRef.current.filter((item) => item !== send));
-      releaseComposerContentImageRoots(imageRootsHolder(send));
-      releaseIfIdle();
-      return true;
+      editing.current.add(send);
+      return result.then(finish);
     },
     [chatId, epicId, hostId, releaseIfIdle, replaceParked],
   );
@@ -562,7 +585,12 @@ export function useEvictedChatSend(input: {
     // messages parked until that send has dispatched or been handed back.
     if (takenRef.current.size > 0) return [];
     const send = parkedRef.current.at(0);
-    if (send === undefined || !send.onOriginSignIn()) return [];
+    if (
+      send === undefined ||
+      editing.current.has(send) ||
+      !send.onOriginSignIn()
+    )
+      return [];
     if (send.turn !== undefined && !send.turn.active()) return [];
     takenRef.current.add(send);
     return [send];

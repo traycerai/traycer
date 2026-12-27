@@ -40,7 +40,7 @@ export const HeldSendContext = createContext<ReadonlyMap<
 /** A message still on this device, waiting for the chat to reconnect. */
 export interface ReconnectingSend {
   readonly waiting: true;
-  readonly edit: () => boolean;
+  readonly edit: () => boolean | Promise<boolean>;
   readonly remove: () => void;
 }
 

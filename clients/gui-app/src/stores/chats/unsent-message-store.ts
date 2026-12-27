@@ -234,12 +234,34 @@ export function beginUnsentEdit(message: UnsentMessage): UnsentMessage | null {
       unsavedIds: new Set(
         [...state.unsavedIds].filter((id) => id !== messageId),
       ),
-    }) &&
-    unsentOfferCurrent(editing)
-  )
-    return editing;
-  void useUnsentMessageStore.persist.rehydrate();
+    })
+  ) {
+    if (unsentOfferCurrent(editing)) return editing;
+  } else {
+    // Zustand publishes before writing. Rehydrate keeps only rows still
+    // marked local, including the sole copy of a failed first save.
+    if (state.unsavedIds.has(messageId)) saved(state);
+    void useUnsentMessageStore.persist.rehydrate();
+  }
   return null;
+}
+
+/** Roll back only this browser queue's provisional Edit under its message
+ * lock. A tombstone would forbid another Edit of the same waiting row. */
+export function cancelWaitingEdit(message: UnsentMessage): void {
+  if (
+    !message.editing ||
+    desktopUndeliveredSends() ||
+    !unsentOfferCurrent(message)
+  )
+    return;
+  localStorage.removeItem(
+    recordMapStorageKey(
+      persistKey(STORE_KEYS.unsentMessages),
+      message.messageId,
+    ),
+  );
+  void useUnsentMessageStore.persist.rehydrate();
 }
 
 /** Confirm a user withdrawal against storage, including fenced desktop writes.
