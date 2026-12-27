@@ -43,8 +43,6 @@ function causeWords(
   switch (reason) {
     case COMPUTER_IS_OFF:
       return `${computer} is offline`;
-    case "clock-wrong":
-      return `the clock on ${computer} is wrong`;
     case "outside-conversation": {
       const provider = connections.at(0)?.provider;
       return provider === undefined

@@ -18,8 +18,7 @@ import { GETTING_STARTED } from "./getting-started-settings.definitions";
  * What's new tour.
  */
 export function GettingStartedSettingsPanel() {
-  const { entries, complete, guideCount, allDone } =
-    useGettingStartedChecklist();
+  const { entries, complete, guideCount } = useGettingStartedChecklist();
   const userId = useAuthStore(accountUserId);
   const { savedTick, entryHash } = useEpicMigrationLessonSettings();
   // The computer and the person the open example was opened for. With another
@@ -34,28 +33,24 @@ export function GettingStartedSettingsPanel() {
       description={GETTING_STARTED.page.description}
       bodyClassName="overflow-visible rounded-none border-0 bg-transparent"
       headerAction={
-        allDone ? null : (
-          <span
-            className="text-ui-xs tabular-nums text-muted-foreground"
-            role="status"
-          >
-            {complete} of {guideCount} complete
-          </span>
-        )
+        <span
+          className="text-ui-xs tabular-nums text-muted-foreground"
+          role="status"
+        >
+          {complete} of {guideCount} complete
+        </span>
       }
     >
-      {allDone && savedTick === null ? null : (
-        <GettingStartedCards entries={allDone ? [] : entries}>
-          {savedTick === null ? null : (
-            <MigrationLessonCard
-              onOpen={(pressed) => {
-                setCard(pressed);
-                setExampleFor(entryHash);
-              }}
-            />
-          )}
-        </GettingStartedCards>
-      )}
+      <GettingStartedCards entries={entries}>
+        {savedTick === null ? null : (
+          <MigrationLessonCard
+            onOpen={(pressed) => {
+              setCard(pressed);
+              setExampleFor(entryHash);
+            }}
+          />
+        )}
+      </GettingStartedCards>
       {savedTick === null ? null : (
         <MigrationLessonExample
           key={entryHash}

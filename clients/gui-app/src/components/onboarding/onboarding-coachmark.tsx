@@ -30,9 +30,6 @@ import {
   OVERLAY_SELECTOR,
   CLOSING_OVERLAY_SELECTOR,
 } from "./guide-overlays";
-// The card wears the acts' own button. `.onboarding-button` is global, but it
-// ships in the onboarding page's chunk - which never loads when the app starts
-// straight into the first-task guide, so the import has to be here too.
 import "./onboarding.css";
 import "./first-task-guide.css";
 

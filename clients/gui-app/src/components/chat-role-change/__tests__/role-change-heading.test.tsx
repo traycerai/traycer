@@ -15,6 +15,7 @@ import {
   querySentence,
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
+  ROLE_CHANGE_OFFICE_HOST_ID,
   ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
@@ -40,19 +41,6 @@ function startWorkerChange(
   });
 }
 
-function startBotChange(
-  rig: RoleChangeRig,
-  chatId: string,
-  botChatId: string,
-): Promise<void> {
-  return rig.startChange({
-    epicId: rig.epicId,
-    hostId: ROLE_CHANGE_HOST_ID,
-    chats: [{ id: chatId, kind: "bot" }],
-    place: { kind: "agent", botChatId },
-  });
-}
-
 function doneHeading(rig: RoleChangeRig) {
   return (
     useRoleChangeStore
@@ -65,59 +53,95 @@ describe("the role-change heading", () => {
   it("keeps the newer sentence when the older change ends later", async () => {
     const parent = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
     const target = roleChangeChat("target", { createdAt: 2, chatKind: "bot" });
-    const older = roleChangeChat("older", { createdAt: 3, chatKind: "bot" });
-    const olderChild = roleChangeChat("older-child", {
+    const officeParent = roleChangeChat("office-parent", {
+      createdAt: 3,
+      chatKind: "bot",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      revision: 1,
+    });
+    const officeTarget = roleChangeChat("office-target", {
       createdAt: 4,
+      chatKind: "bot",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      revision: 1,
+    });
+    const older = roleChangeChat("older", {
+      createdAt: 5,
       chatKind: "agent",
-      parentChatId: "older",
+      parentChatId: "parent",
       parentKind: "chat",
     });
-    const newer = roleChangeChat("newer", { createdAt: 5, chatKind: "bot" });
+    const newer = roleChangeChat("newer", {
+      createdAt: 6,
+      chatKind: "agent",
+      parentChatId: "office-parent",
+      parentKind: "chat",
+      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      revision: 1,
+    });
     const rig = await openRoleChangeWindow([
       parent,
       target,
+      officeParent,
+      officeTarget,
       older,
-      olderChild,
       newer,
     ]);
-    const olderStarted = startBotChange(rig, "older", "target");
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(
-      previewChange(rig.epicId, ["older"], {
-        workers: 1,
-        threadsToBots: 0,
-        archivedThreadsToBots: 0,
-      }),
+    const current = [parent, target, officeParent, officeTarget, older, newer];
+    rig.host.setListChats(current);
+    rig.office.setListChats(current);
+    act(() => {
+      invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID);
+      invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_OFFICE_HOST_ID);
+    });
+    await waitFor(() =>
+      expect(rig.chatRecord("newer")?.hostId).toBe(ROLE_CHANGE_OFFICE_HOST_ID),
     );
-    await screen.findByRole("button", { name: "Make worker" });
 
-    const newerStarted = startBotChange(rig, "newer", "target");
-    await waitFor(() => expect(rig.host.asked).toHaveLength(2));
-    rig.host.respondNext(previewChange(rig.epicId, ["newer"], undefined));
+    const olderStarted = startWorkerChange(rig, "older", "target");
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(previewChange(rig.epicId, ["older"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([
-      parent,
-      target,
-      asWorkerOf(newer, "target"),
-      older,
-      olderChild,
-    ]);
-    rig.host.respondNext(changedAnswer(["newer"], { statuses: undefined }));
-    await newerStarted;
-    await findSentence("newer works for target now");
 
-    fireEvent.click(screen.getByRole("button", { name: "Make worker" }));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
-    rig.host.setListChats([
+    const newerStarted = rig.officeStartChange({
+      epicId: rig.epicId,
+      hostId: ROLE_CHANGE_OFFICE_HOST_ID,
+      chats: [{ id: "newer", kind: "agent" }],
+      place: { kind: "agent", botChatId: "office-target" },
+    });
+    await waitFor(() => expect(rig.office.asked).toHaveLength(1));
+    rig.office.respondNext(previewChange(rig.epicId, ["newer"]));
+    await waitFor(() => expect(rig.office.changeRequests).toHaveLength(1));
+
+    const newerMoved = asWorkerOf(newer, "office-target");
+    const afterNewer = [
       parent,
       target,
-      asWorkerOf(older, "target"),
-      asWorkerOf(olderChild, "target"),
-      asWorkerOf(newer, "target"),
-    ]);
+      officeParent,
+      officeTarget,
+      older,
+      newerMoved,
+    ];
+    rig.host.setListChats(afterNewer);
+    rig.office.setListChats(afterNewer);
+    rig.office.respondNext(changedAnswer(["newer"], { statuses: undefined }));
+    await newerStarted;
+    await findSentence("newer works for office-target now");
+
+    const olderMoved = asWorkerOf(older, "target");
+    const afterOlder = [
+      parent,
+      target,
+      officeParent,
+      officeTarget,
+      olderMoved,
+      newerMoved,
+    ];
+    rig.host.setListChats(afterOlder);
+    rig.office.setListChats(afterOlder);
     rig.host.respondNext(changedAnswer(["older"], { statuses: undefined }));
     await olderStarted;
-    await findSentence("newer works for target now");
+    await findSentence("newer works for office-target now");
     expect(querySentence("older works for target now")).toBeNull();
   });
 
@@ -133,7 +157,7 @@ describe("the role-change heading", () => {
     const rig = await openRoleChangeWindow([parent, target, worker]);
     const started = startWorkerChange(rig, "worker", "target");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
 
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -167,7 +191,7 @@ describe("the role-change heading", () => {
     });
     const started = startWorkerChange(rig, "worker", "target");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.setListChats([parent, other, target, asWorkerOf(worker, "other")]);
     rig.host.respondNext(changedAnswer(["worker"], { statuses: ["changed"] }));
@@ -202,7 +226,7 @@ describe("the role-change heading", () => {
     });
     const started = startWorkerChange(rig, "worker", "target");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
 
     const previousListReads = rig.host.listRequests;
@@ -231,7 +255,7 @@ describe("the role-change heading", () => {
       expect(rig.chatRecord("worker")?.parentId).toBe("other"),
     );
     await waitFor(() => expect(rig.host.asked).toHaveLength(2));
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
     rig.host.setListChats([parent, other, target, asWorkerOf(worker, "other")]);
     rig.host.respondNext(changedAnswer(["worker"], { statuses: ["changed"] }));

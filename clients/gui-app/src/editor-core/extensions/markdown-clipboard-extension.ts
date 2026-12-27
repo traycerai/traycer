@@ -1,7 +1,9 @@
 import { Extension } from "@tiptap/core";
-import type { Fragment, Slice } from "@tiptap/pm/model";
+import { isAllowedUri } from "@tiptap/extension-link";
+import { DOMSerializer, type Fragment, type Slice } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 
+import { classifyHref } from "@/markdown/links/classify-href";
 import { sliceToDocJson } from "@/lib/editor/prosemirror-json";
 
 /**
@@ -22,10 +24,30 @@ export const MarkdownClipboard = Extension.create({
   name: "markdownClipboard",
   addProseMirrorPlugins() {
     const { editor } = this;
+    const { nodes, marks } = DOMSerializer.fromSchema(editor.schema);
     return [
       new Plugin({
         key: new PluginKey("markdownClipboard"),
         props: {
+          // The live page withholds href to control navigation. Other editors
+          // need a standard anchor in the detached HTML of the copied slice.
+          clipboardSerializer: new DOMSerializer(nodes, {
+            ...marks,
+            link({ attrs }) {
+              const href =
+                typeof attrs.href === "string" ? attrs.href.trim() : "";
+              // Browsers can discard controls inside a scheme before navigation.
+              if (
+                href.length === 0 ||
+                /\p{Cc}/u.test(href) ||
+                classifyHref(href).kind === "ignore" ||
+                !isAllowedUri(href)
+              ) {
+                return ["span", 0];
+              }
+              return ["a", { ...attrs, href }, 0];
+            },
+          }),
           clipboardTextSerializer: (slice) => {
             const codeText = selectedCodeText(slice);
             if (codeText !== null) return codeText;

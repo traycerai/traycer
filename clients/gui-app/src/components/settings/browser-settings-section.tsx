@@ -1,4 +1,5 @@
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { allowsBrowserLoginSync } from "@traycer-clients/shared/host-client/browser-login-ownership";
 import { loggableIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   useEffect,
@@ -193,8 +194,9 @@ function BrowserSavedLoginsRows(props: {
   readonly saveLogins: BrowserSaveLoginsController;
   readonly enabled: boolean;
 }): ReactNode {
-  const sites = useBrowserSavedLoginSitesQuery({ enabled: true });
   const hostId = useAddressableHostId();
+  const showSavedSites = allowsBrowserLoginSync(useHostDirectoryEntry(hostId));
+  const sites = useBrowserSavedLoginSitesQuery({ enabled: showSavedSites });
   const importTriggerRef = useRef<HTMLButtonElement>(null);
   const [importOpened, setImportOpened] = useState(false);
   const requested = useBrowserFocusStore((state) => state.openImportLogins);
@@ -224,26 +226,28 @@ function BrowserSavedLoginsRows(props: {
           saveLogins={props.saveLogins}
           enabled={props.enabled}
         />
-        <SavedWebsiteSessionsRow
-          browserView={props.browserView}
-          data={sites.data ?? null}
-          computerNeeded={sites.computerNeeded}
-          loading={sites.isLoading}
-          failed={sites.isError}
-          error={sites.error}
-          enabled={props.enabled}
-          importTriggerRef={importTriggerRef}
-          onImport={() => {
-            setImportOpen(true);
-          }}
-          onRefresh={() => {
-            void sites.refetch();
-          }}
-          onRetry={() => {
-            if (hostId !== null) redialHostForRetry(hostId);
-            void sites.refetch();
-          }}
-        />
+        {showSavedSites ? (
+          <SavedWebsiteSessionsRow
+            browserView={props.browserView}
+            data={sites.data ?? null}
+            computerNeeded={sites.computerNeeded}
+            loading={sites.isLoading}
+            failed={sites.isError}
+            error={sites.error}
+            enabled={props.enabled}
+            importTriggerRef={importTriggerRef}
+            onImport={() => {
+              setImportOpen(true);
+            }}
+            onRefresh={() => {
+              void sites.refetch();
+            }}
+            onRetry={() => {
+              if (hostId !== null) redialHostForRetry(hostId);
+              void sites.refetch();
+            }}
+          />
+        ) : null}
         <ImportLoginsRow
           enabled={props.enabled}
           triggerRef={importTriggerRef}

@@ -412,3 +412,33 @@ describe("courier detailed view store: a view pick storage refused", () => {
     expect(viewOf(store, "chat-y")).toBe(true);
   });
 });
+
+describe("which change of view actually landed", () => {
+  it("waits for the chosen rows, forgets a reversed pick, and ignores rehydration", async () => {
+    const store = await loadStore();
+    const { result, rerender } = renderHook(
+      (focused: boolean) => store.useLandedViewPick("c", focused),
+      { initialProps: true },
+    );
+    act(() => store.setCourierDetailedView("c", true));
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    rerender(true);
+    expect(result.current).toBe(0);
+    await act(() => anotherWindowWrote({ detailedChatIds: { c: true } }));
+    rerender(false);
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    expect(result.current).toBe(0);
+    rerender(true);
+    expect(result.current).toBe(1);
+    // Further facts can change the drawn view without another pick.
+    rerender(false);
+    rerender(true);
+    expect(result.current).toBe(1);
+    expect(stored()).toEqual({
+      detailedChatIds: {},
+      conversationChatIds: { c: true },
+    });
+  });
+});

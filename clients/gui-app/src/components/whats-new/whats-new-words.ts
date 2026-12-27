@@ -1,5 +1,6 @@
 import type {
   FloorIndex,
+  SetupStep,
   WhatsNewOpening,
 } from "@/components/whats-new/building/scene";
 
@@ -143,6 +144,30 @@ export const INTRO: Readonly<Record<WhatsNewOpening, Words>> = {
   },
 };
 
+/** The first screen for somebody new who sets this computer up first. */
+export const COMING_IN: Words = {
+  heading: "Hello from Traycer",
+  text: "Bots live here: AI agents that build, fix and review your code on their own, on your computer or in the cloud. Let yours in, then ride up to see what they do.",
+};
+
+interface SetupWords extends Words {
+  readonly label: string;
+}
+
+/** The setup, on the ground floor. */
+export const SETUP: Readonly<Record<SetupStep, SetupWords>> = {
+  agents: {
+    label: "Your agents",
+    heading: "Choose who works here.",
+    text: "Every bot runs on an agent you already use, like Claude Code or Codex, with your own account. Turn on the ones you want.",
+  },
+  work: {
+    label: "Your work",
+    heading: "Bring your work along.",
+    text: "These are your earlier sessions with your agents. Import the ones you want to go on with here.",
+  },
+};
+
 /** The last screen for somebody whose bots are there already. */
 export const END: Words = {
   heading: "Your bots are waiting.",
@@ -152,5 +177,5 @@ export const END: Words = {
 /** The last screen for somebody who makes a bot. */
 export const MAKING: Words = {
   heading: "Now make one yours.",
-  text: "You can have a bot for each kind of work. Give this one a name and a look. You choose its agent and computer when you start its task.",
+  text: "You can have a bot for each kind of work. Pick a look for the first one. Its name comes from the task you give it.",
 };
