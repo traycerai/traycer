@@ -393,7 +393,7 @@ function AcceptChange(props: {
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change, mode: null });
+        settle.mutate({ choice: "accept", change, mode: null, moved: null });
       }}
     >
       Approve

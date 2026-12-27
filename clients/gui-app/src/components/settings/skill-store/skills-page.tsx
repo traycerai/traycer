@@ -242,6 +242,7 @@ export function SkillsPage(props: {
                   skillId: skill.skillId,
                   version: change.version,
                   fromSkill: false,
+                  through: null,
                 })
               }
             />
@@ -260,12 +261,13 @@ export function SkillsPage(props: {
                   newSkillsIn={read.list.newSkillsIn}
                   kept={kept.needsApproval}
                   onSources={() => moveToTab("sources")}
-                  onOpenReview={(row) =>
+                  onOpenReview={(row, through) =>
                     openManually({
                       kind: "review",
                       skillId: row.skill.skillId,
                       version: row.changes[0].version,
                       fromSkill: false,
+                      through,
                     })
                   }
                 />
@@ -487,6 +489,9 @@ function OpenedOverTabs(props: {
           bot={bot}
           skill={shown.skill}
           historyAt={shown.historyAt}
+          deleted={props.selection.keptForText}
+          afterReview={props.selection.afterReview}
+          onUnsaved={props.selection.onUnsaved}
           onClose={close}
           onReview={(change) =>
             openManually({
@@ -494,6 +499,7 @@ function OpenedOverTabs(props: {
               skillId: shown.skill.skillId,
               version: change.version,
               fromSkill: true,
+              through: null,
             })
           }
           openSource={(source) => {
@@ -601,6 +607,12 @@ interface PageSelection {
    * afresh, on the asked tab and entry, though that skill's was open.
    */
   readonly askCount: number;
+  /** The skill shown has left the list, and stays open for the text typed into it. */
+  readonly keptForText: boolean;
+  /** The skill shown was opened by closing a review that it had opened. */
+  readonly afterReview: boolean;
+  /** Whether text typed into the skill shown is not saved. */
+  readonly onUnsaved: (unsaved: boolean) => void;
 }
 
 function usePageSelection(input: {
@@ -624,6 +636,7 @@ function usePageSelection(input: {
   } = input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
+  const [afterReview, setAfterReview] = useState(false);
   const list = listState?.data;
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
@@ -636,11 +649,12 @@ function usePageSelection(input: {
     onceClosed,
     writing,
   });
-  const { shown } = queue;
+  const text = useKeptForText(open, queue.shown);
+  const shown = text.kept ?? queue.shown;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
   if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (goneFromLists(open, list, shown, deletedRead))
+  else if (text.kept === null && goneFromLists(open, list, shown, deletedRead))
     setOpen(writing || list === null ? null : { kind: "gone" });
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
@@ -657,6 +671,7 @@ function usePageSelection(input: {
   });
   const show = (selection: OpenOverList | null): void => {
     clearReview();
+    setAfterReview(false);
     setOpen(selection);
   };
   return {
@@ -664,11 +679,43 @@ function usePageSelection(input: {
     steps: queue.steps,
     onDecided: queue.onDecided,
     openManually: show,
-    close: () => setOpen(onceClosed),
+    close: () => {
+      setAfterReview(onceClosed !== null);
+      setOpen(onceClosed);
+    },
     clear: () => show(null),
     askCount,
+    keptForText: text.kept !== null,
+    afterReview,
+    onUnsaved: text.onUnsaved,
   };
 }
+
+/**
+ * The open skill as last shown, once it has left the list with text typed into
+ * it that is not saved: the person closes it, not whoever deleted it.
+ */
+function useKeptForText(
+  open: OpenOverList | null,
+  shown: ShownOverList | null,
+): {
+  readonly kept: SkillShown | null;
+  readonly onUnsaved: (unsaved: boolean) => void;
+} {
+  const [unsaved, setUnsaved] = useState(false);
+  const [last, setLast] = useState<SkillShown | null>(null);
+  const skill = shown?.kind === "skill" ? shown : null;
+  if (skill !== null && skill.skill !== last?.skill) setLast(skill);
+  const isOpen =
+    (open?.kind === "skill" || open?.kind === "history") &&
+    open.skillId === last?.skill.skillId;
+  return {
+    kept: unsaved && skill === null && isOpen ? last : null,
+    onUnsaved: setUnsaved,
+  };
+}
+
+type SkillShown = Extract<ShownOverList, { readonly kind: "skill" }>;
 
 /**
  * The open review's way through Needs approval: its place among the changes
@@ -705,6 +752,7 @@ function useReviewQueue(input: {
   if (decided !== null) setDecided(null);
   const shown = held ?? input.shown;
   const review = shown?.kind === "review" ? shown : null;
+  const through = input.open?.kind === "review" ? input.open.through : null;
   // A held review has left the list, and keeps its place until it moves on.
   const counted =
     review !== null &&
@@ -713,12 +761,16 @@ function useReviewQueue(input: {
   return {
     shown,
     steps: counted
-      ? reviewSteps(reviewPositionOf(review.skill, review.change.at), rows)
+      ? reviewSteps(
+          reviewPositionOf(review.skill, review.change.at),
+          rows,
+          through,
+        )
       : null,
     afterDecision:
       decided === null
         ? undefined
-        : (reviewAfterDecision(decided, input.listStatus, rows) ??
+        : (reviewAfterDecision(decided, input.listStatus, rows, through) ??
           input.onceClosed),
     onDecided: setDecided,
   };
@@ -732,11 +784,15 @@ function reviewAfterDecision(
   decided: ReviewShown,
   listStatus: SkillListsStatus,
   rows: readonly WaitingRow[] | undefined,
+  through: readonly string[] | null,
 ): OpenOverList | null {
   if (listStatus !== "ready" || rows === undefined) return null;
   return (
-    reviewSteps(reviewPositionOf(decided.skill, decided.change.at), rows)
-      ?.next ?? null
+    reviewSteps(
+      reviewPositionOf(decided.skill, decided.change.at),
+      rows,
+      through,
+    )?.next ?? null
   );
 }
 

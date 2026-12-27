@@ -71,7 +71,7 @@ export function onlyOf(places: readonly TaskOrBotPlace[]): AppliesTo | null {
 }
 
 /** Where a skill applies now, from the places the list gives it in this environment. */
-export function appliesToOf(places: SkillInUse["places"]): AppliesTo {
+export function appliesToOf(places: readonly SkillPlace[]): AppliesTo {
   if (places.some((place) => place.kind === "all_users"))
     return { kind: "all_users" };
   const only = nonEmpty(places.filter(isTaskOrBot));
@@ -144,7 +144,10 @@ export function sameAppliesTo(a: AppliesTo, b: AppliesTo): boolean {
  * History counts the unnamed places shown when the panel opened. The server
  * checks which of those places still exist when it writes.
  */
-function appliesAfter(to: AppliesTo, places: SkillInUse["places"]): AppliesTo {
+export function appliesAfter(
+  to: AppliesTo,
+  places: readonly SkillPlace[],
+): AppliesTo {
   if (to.kind !== "only") return to;
   const kept = places.filter(isTaskOrBot).filter((place) => !isOpenable(place));
   return { kind: "only", places: [...to.places, ...kept] };

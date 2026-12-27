@@ -14,10 +14,12 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  authorName,
   authorNameInLine,
   authorNames,
   DECIDE_FIRST,
   formatNaturalList,
+  needsApproval,
   ownerEnvironmentName,
   possessive,
   sourceUpdateName,
@@ -319,6 +321,19 @@ export const FROZEN_EDIT = "Frozen. Change the mode to edit it.";
 /** The same on Save, for a skill that was frozen while somebody edits it. */
 export const FROZEN_SAVE = "Frozen. Change the mode to save it.";
 
+/** Why what was typed into a skill cannot be saved: somebody deleted it meanwhile. */
+export const SKILL_WAS_DELETED = "This skill was deleted.";
+
+/** The same, for one of its files. */
+export function fileWasDeleted(path: string, others: boolean): string {
+  return `${path} was deleted from this skill.${others ? " Cancel it to save the others." : ""}`;
+}
+
+/** The same, for a skill whose text its repository has by now. */
+export function editInRepository({ label }: SkillSource): string {
+  return `Its text comes from ${label}. Edit it there.`;
+}
+
 /** The tooltip on Restore this version of a skill whose text stays as it is. */
 export const FROZEN_NO_RESTORE = "Frozen. Change the mode to restore it.";
 
@@ -351,10 +366,8 @@ export interface DeletionQuestion {
 export function deletionQuestion(
   skill: SkillWithCopy,
   team: string | null,
-  viewer: boolean,
 ): DeletionQuestion {
   const title = `Delete ${skill.inUse.name}?`;
-  if (viewer) return { title, description: null };
   if (skill.reviewer)
     return team === null
       ? { title, description: DELETE_DESCRIPTION }
@@ -533,10 +546,14 @@ export function historyEventLine(
   return said.startsWith(word) ? said : `${word}. ${said}`;
 }
 
-export function waitingLine(who: string, removes: boolean): string {
-  return removes
-    ? `${who} wants to delete this.`
-    : `${who} wants to edit this.`;
+/** Of an opened skill: what waits on it. */
+export function waitingLine(waiting: readonly WaitingChange[]): string {
+  if (waiting.length > 1) return needsApproval(waiting.length);
+  const [change] = waiting;
+  const publisher = sourceUpdateName(change);
+  return publisher === null
+    ? `${authorName(change.by)} wants to ${change.gone ? "delete" : "edit"} this.`
+    : `${publisher} has an update.`;
 }
 
 /** A pull request still open on a followed skill. */

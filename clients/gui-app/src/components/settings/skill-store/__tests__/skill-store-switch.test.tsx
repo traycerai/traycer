@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -163,6 +163,24 @@ describe("a skill's switch", () => {
     await waitFor(() => expect(isOn(onOff)).toBe(true));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shell.writes()).toMatchObject([{ on: false }, { on: true }]);
+  });
+});
+
+describe("two presses in one frame on the switch of one of Traycer's", () => {
+  it("send one write", async () => {
+    const shell = new SkillStoreShell();
+    shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
+    mountSkillsPage(shell, "team", "admin");
+    const onOff = switchIn(await findListRow("traycer-review"));
+
+    act(() => {
+      onOff.click();
+      onOff.click();
+    });
+
+    await waitFor(() => expect(isOn(onOff)).toBe(false));
+    await isDone(onOff);
+    expect(shell.callsTo("traycer-skill")).toHaveLength(1);
   });
 });
 

@@ -37,36 +37,17 @@ export function confirmWarranted(
     : parts.competing.length > 0;
 }
 
-export function resolveConfirmRows(
-  confirm: BulkConfirmState | null,
-  selectedRows: readonly WaitingRow[],
-  bulkBusy: boolean,
-): readonly WaitingRow[] {
-  if (confirm === null) return [];
-  return bulkBusy ? confirm.snapshotRows : selectedRows;
-}
-
 export function pruneSelected(
   selected: ReadonlyMap<string, string>,
   selectableRows: readonly WaitingRow[],
 ): ReadonlyMap<string, string> {
-  if (selected.size === 0) return selected;
   const current = new Map(
     selectableRows.map((row) => [row.skill.skillId, rowWaitingSignature(row)]),
   );
-  let changed = false;
-  for (const [id, signature] of selected) {
-    if (current.get(id) !== signature) {
-      changed = true;
-      break;
-    }
-  }
-  if (!changed) return selected;
-  const next = new Map<string, string>();
-  for (const [id, signature] of selected) {
-    if (current.get(id) === signature) next.set(id, signature);
-  }
-  return next;
+  const next = new Map(
+    [...selected].filter(([id, signature]) => current.get(id) === signature),
+  );
+  return next.size === selected.size ? selected : next;
 }
 
 /** An update from the repository `source` that would replace edits made here. */

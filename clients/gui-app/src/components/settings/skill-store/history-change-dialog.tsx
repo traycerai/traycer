@@ -351,6 +351,7 @@ function WasHere(props: {
       skillId={props.skill.skillId}
       version={version}
       renderText={null}
+      drafted={[]}
     />
   );
   // Alone until it is read: where the skill applied comes with it, and would
