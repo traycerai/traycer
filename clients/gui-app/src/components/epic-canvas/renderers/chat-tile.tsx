@@ -708,7 +708,8 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   openingQueueItems,
-  queueOpeningFollowUp,
+  enqueueFollowUp,
+  useOpeningPress,
   queueWithOpeningFollowUps,
   sessionDrawsOpening,
   useChatTileOpening,
@@ -6036,6 +6037,7 @@ function useChatTileSessionViewModel(
     [currentEpicId, node.id, profile?.userId, viewModelHostId],
   );
   const opening = useChatTileOpening(openingChat, !isCopy);
+  const captureOpeningPress = useOpeningPress(openingChat, isActive);
   // A new task's first message stands for its chat until that is loaded.
   const openingText = opening === null ? props.openingText : null;
   // What the tile draws the chat from. What acts on the chat reads the session
@@ -8104,13 +8106,14 @@ function useChatTileSessionViewModel(
       if (profile === null) return false;
       const liveState = handle.store.getState();
       if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
-        return queueOpeningFollowUp(
+        return enqueueFollowUp(
           openingChat,
           input,
           steerByDefault &&
             (liveState.connectionStatus !== "open" ||
               !liveState.snapshotLoaded ||
               liveState.steerProtocolSupported),
+          captureOpeningPress(),
         );
       }
       const liveVerdict = effectiveChatAccessVerdict(liveState);
@@ -8220,6 +8223,7 @@ function useChatTileSessionViewModel(
       handle.store,
       canParkMessage,
       opening,
+      captureOpeningPress,
       openingChat,
       steerByDefault,
     ],
