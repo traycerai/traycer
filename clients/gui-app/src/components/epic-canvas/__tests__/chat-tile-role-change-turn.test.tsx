@@ -14,7 +14,6 @@ import {
 } from "./chat-tile-queue-edit-harness";
 import { assistantRecord } from "./chat-tile-courier-reactions-fixtures";
 import { textBlock } from "./chat-tile-focused-jump-scene";
-import { publishChats } from "./chat-tile-old-history-harness";
 import {
   applyWord,
   emitRoleChangeMessages,
@@ -109,47 +108,5 @@ describe("role changes during a running turn", () => {
     expect(
       screen.getByText("Working on the migration now today."),
     ).not.toBeNull();
-  });
-
-  it("keeps Stop on the same turn after the worker moves under another bot", async () => {
-    await openAsWorker();
-    publishChats(
-      [
-        {
-          chatId: "chat-1",
-          chatKind: "agent",
-          parentChatId: "bot-a",
-          parentKind: "chat",
-          oldHistory: { version: 1, state: "new" },
-        },
-        { chatId: "bot-a", title: "Bot A", chatKind: "bot" },
-        { chatId: "bot-b", title: "Bot B", chatKind: "bot" },
-      ],
-      4,
-    );
-    expect(screen.getByRole("button", { name: /Bot A/ })).not.toBeNull();
-    publishChats(
-      [
-        {
-          chatId: "chat-1",
-          chatKind: "agent",
-          parentChatId: "bot-b",
-          parentKind: "chat",
-          oldHistory: { version: 1, state: "new" },
-        },
-        { chatId: "bot-a", title: "Bot A", chatKind: "bot" },
-        { chatId: "bot-b", title: "Bot B", chatKind: "bot" },
-      ],
-      5,
-    );
-
-    expect(screen.getByRole("button", { name: /Bot B/ })).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-
-    expect(chatHarness.sent.at(-1)).toMatchObject({
-      kind: "stop",
-      turnId: "turn-1",
-    });
   });
 });
