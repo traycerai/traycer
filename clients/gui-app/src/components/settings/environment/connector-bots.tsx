@@ -512,7 +512,11 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
           <TriggerLine>{line}</TriggerLine>
           {added?.trigger.bindingId === bindingId ? (
             <TriggerLine>
-              <PagerDutyWeek bot={bot} installKey={added.installKey} />
+              <PagerDutyWeek
+                bot={bot}
+                installKey={added.installKey}
+                serviceId={added.trigger.serviceId}
+              />
             </TriggerLine>
           ) : null}
           {/* An older server doesn't say where the answers go. */}

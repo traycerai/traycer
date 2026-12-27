@@ -15,6 +15,10 @@ import {
   shownLabel,
   unnamedPlace,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  placeId,
+  placeLabel,
+} from "@/hooks/bot-triggers/shared-trigger-places";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import {
@@ -77,6 +81,21 @@ function everyPlace(provider: ConnectorProviderId | null): string {
     : EVERY_PLACE[provider];
 }
 
+function placeText(
+  proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
+  provider: ConnectorProviderId | null,
+): string {
+  if (proposal.scopeKey === ALL_SCOPE) return everyPlace(provider);
+  const id = placeId(proposal.scopeKey);
+  if (provider === "pagerduty" && id !== null)
+    return placeLabel(
+      "service",
+      id,
+      "state" in proposal ? undefined : proposal.scopeLabel,
+    );
+  return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
+}
+
 export interface TriggerCardText {
   readonly name: string;
   readonly scope: string;
@@ -134,11 +153,9 @@ export function triggerProposalText(
 ): TriggerCardText {
   if (edited) return edited;
   const provider = connectorCatalogueProvider(proposal.catalogueId);
-  const place =
-    "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: proposal.scopeKey === ALL_SCOPE ? everyPlace(provider) : place,
+    scope: placeText(proposal, provider),
     findEvent: "state" in proposal || proposal.dismissed,
     chips: [
       eventLabel,

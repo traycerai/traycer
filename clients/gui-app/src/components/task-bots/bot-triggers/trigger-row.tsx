@@ -27,6 +27,10 @@ import {
   serviceLabels,
   type BotTriggerServiceAdvertisement,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  placeId,
+  placeLabel,
+} from "@/hooks/bot-triggers/shared-trigger-places";
 import type { ListedTrigger } from "@/hooks/bot-triggers/use-listed-triggers";
 import type { TriggerChange } from "@/hooks/bot-triggers/use-trigger-changes";
 import { useTriggerText } from "@/hooks/bot-triggers/use-trigger-text";
@@ -72,7 +76,11 @@ export function UnreadTriggerRow({
   readonly item: ListedTrigger;
 }): ReactNode {
   const { binding } = item;
-  const place = binding.scopeName?.trim() || binding.scopeKey;
+  const id = placeId(binding.scopeKey);
+  const place =
+    binding.provider === "pagerduty" && id !== null
+      ? placeLabel("service", id, binding.scopeName ?? undefined)
+      : binding.scopeName?.trim() || binding.scopeKey;
   return (
     <li className="flex min-w-0 items-center gap-3 p-3">
       <TriggerServiceMark provider={binding.provider} />
