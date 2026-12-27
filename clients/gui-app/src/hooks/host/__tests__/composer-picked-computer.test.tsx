@@ -266,6 +266,12 @@ describe("the computer picked on the Start page", () => {
       });
       expect(result.current.submitTarget.resolvedHostId).toBe(remote);
       expect(send()).toEqual(offline);
+      act(() => {
+        authority.publishFleet([], null);
+        authority.publishRegistry([]);
+      });
+      expect(result.current.submitTarget.resolvedHostId).toBe(remote);
+      expect(send()).toEqual(offline);
     },
   );
 

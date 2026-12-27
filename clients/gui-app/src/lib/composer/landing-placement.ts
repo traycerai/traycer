@@ -1,3 +1,4 @@
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   isSurfacePinDeposed,
   type SurfacePinFleetView,
@@ -65,6 +66,7 @@ export function namedComputerIsDead(
 ): boolean | null {
   const { authorityAttached, leases, membership } = fleet;
   if (hostId === null) return false;
+  if (fleetConfirmsHostAbsent(membership, hostId)) return true;
   if (!isSurfacePinDeposed(hostId, { authorityAttached, leases })) return false;
   if (
     membership?.complete === false &&
