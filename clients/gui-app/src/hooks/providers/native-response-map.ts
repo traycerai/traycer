@@ -226,23 +226,3 @@ export function mapNativeMutateToPluginsMutate(args: {
   }
   return { plugins: result.plugins };
 }
-
-/**
- * Feature detection for native tabs: `nativeCapabilities.mcp|plugins|skills`
- * is null when the host/provider does not support the surface (old hosts get
- * DEFAULT via `.catch`, which sets all three to null).
- */
-export function isNativeSurfaceSupported(
-  caps:
-    | {
-        readonly mcp: unknown;
-        readonly plugins: unknown;
-        readonly skills: unknown;
-      }
-    | null
-    | undefined,
-  surface: "mcp" | "plugins" | "skills",
-): boolean {
-  if (caps === null || caps === undefined) return false;
-  return caps[surface] !== null;
-}
