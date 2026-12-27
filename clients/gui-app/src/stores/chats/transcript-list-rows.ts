@@ -2427,13 +2427,18 @@ export function transcriptRowsForView(
   // Folding has already placed unknown rows on either side of the cut.
   // When opened, the classic part must keep its placeholders to hydrate.
   const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const drawsNothing = (row: TranscriptListRow): boolean =>
-    row.kind === "placeholder" &&
-    row.ordinal >= classicEnd &&
-    row.entry?.outside?.kind !== "arrival" &&
-    row.entry?.outside?.kind !== "work" &&
-    (view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(row.entry, row.ordinal));
+  const drawsNothing = (row: TranscriptListRow): boolean => {
+    if (row.kind !== "placeholder" || row.ordinal < classicEnd) return false;
+    const entry = row.entry;
+    if (entry?.outside?.kind === "arrival") return false;
+    if (entry?.outside?.kind === "work") {
+      // A switch to Focused can still be using the ordinary index.
+      return entry.outside.workerOnly === true ||
+        (entry.focusedClass === "decoration" && !entry.outside.posts);
+    }
+    return view.withheldRowIds.has(row.key) ||
+      view.hidesUnloadedRow(entry, row.ordinal);
+  };
   return rows.some(drawsNothing)
     ? rows.filter((row) => !drawsNothing(row))
     : rows;

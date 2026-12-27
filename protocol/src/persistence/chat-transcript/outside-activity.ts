@@ -1,6 +1,7 @@
 import {
   isRequestAnswerMessageId,
   sliceBlockIndicesHomedToCards,
+  toolDraws,
 } from "./bots-view";
 import {
   assistantSliceRowId,
@@ -362,7 +363,7 @@ export function outsidePartTime(
     readonly sentAt?: number;
   },
 ): number {
-  if ("kind" in part) {
+  if (!("type" in part)) {
     if (part.kind === "tool") return part.startedAt ?? previous;
     return part.sentAt ?? previous;
   }
@@ -387,6 +388,7 @@ function workOf(
   const posts: OutsidePost[] = [];
   let end = last && turn.stopped;
   let fold = false;
+  let privateToolsOnly = true;
   let quiet = false;
   let at: number | undefined;
   let time = rowTime;
@@ -405,6 +407,7 @@ function workOf(
     else if (disposition === "quiet") quiet = true;
     else {
       fold = true;
+      if (block.type !== "tool_call" || toolDraws(block)) privateToolsOnly = false;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
       if (block.type !== "tool_call" || block.connectorPost === undefined)
@@ -443,6 +446,7 @@ function workOf(
   return {
     kind: "work",
     ...inputs,
+    ...(fold && privateToolsOnly ? { workerOnly: true } : {}),
     ...(at === undefined ? {} : { at }),
     ...(posts.length === 0 ? {} : { posts }),
   };

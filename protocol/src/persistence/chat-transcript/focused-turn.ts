@@ -4,12 +4,12 @@ import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-fee
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   drawsRequestCard,
-  focusedSandboxCard,
+  toolDraws,
+  liftedToolCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
-import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
@@ -461,35 +461,6 @@ function hasSendOutcome(block: ToolCallBlock): boolean {
   if (delivery === "failed" || delivery === "expired") return true;
   if (block.status === "completed") return true;
   return block.status === "errored" && !block.stopped;
-}
-
-/** `projectToolSegment`: a top-level call the bots view draws. */
-function toolDraws(block: ToolCallBlock): boolean {
-  if (drawsRequestCard(block)) return true;
-  const message = personMessageOf(block);
-  if (message !== null) return message.reached;
-  return liftedToolCard(block);
-}
-
-/** A host card that survives the removal of a subagent's private work. */
-function liftedToolCard(block: ToolCallBlock): boolean {
-  if (
-    (block.artifact ?? null) !== null ||
-    block.skillChange !== undefined ||
-    block.connectorPost !== undefined ||
-    block.connectorLine !== undefined
-  )
-    return true;
-  if (drawsRequestCard(block)) return false;
-  return (
-    (block.agentMessageSend ?? null) === null &&
-    (block.webhook !== undefined ||
-      block.triggerProposal !== undefined ||
-      block.deferredTriggerProposal !== undefined ||
-      block.connectorProposal !== undefined ||
-      focusedSandboxCard(block) !== null ||
-      dashboardPreviewCall(block) !== null)
-  );
 }
 
 /**

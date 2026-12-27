@@ -365,6 +365,7 @@ export const outsideRowSchema = lazySchema(() =>
     z.object({
       kind: z.enum(["work", "mixed"]),
       outsideOnly: z.boolean(),
+      workerOnly: z.literal(true).optional(),
       target: outsideKey.optional(),
       at: z.number().optional(),
       posts: z.array(outsidePostSchema).max(OUTSIDE_POST_LIMIT).optional(),

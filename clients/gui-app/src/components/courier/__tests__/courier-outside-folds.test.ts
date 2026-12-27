@@ -3,11 +3,14 @@ import {
   buildRowSkeleton,
   transcriptPreviewProjection,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { foldOutsideActivity } from "../courier-outside-folds";
 import {
   DAY_ONE,
   DAY_TWO,
   asListed,
+  call,
   drawRun,
   eventRow,
   outsideRow,
@@ -31,7 +34,16 @@ import {
   steer,
 } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import {
+  transcriptListRows,
+  transcriptRowsForView,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { courierRowView } from "@/components/chat/use-chat-drawing";
+import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
+import { NO_EXCHANGE_PEERS } from "../courier-bot-exchanges";
+import { createCourierOmittedRowMemory } from "../courier-omitted-row-memory";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { conversationId } from "@/components/courier/outside-fold-open";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -92,34 +104,64 @@ function summaries(
 }
 
 describe("outside activity intervals", () => {
-  it("keeps the same line across hydration when untimed words finish after midnight", () => {
+  it.each([
+    { part: "untimed words", tool: false },
+    { part: "a hidden tool", tool: true },
+  ])("keeps one Focused line across hydration for $part after midnight", ({ tool }) => {
     const midnight = new Date(2026, 11, 12).getTime();
     const start = midnight - 5_000;
     const messages = [
       outsideRow(priya("ask", midnight - 10_000)),
-      turn("t", start, [words("words", midnight + 1_000, null)]),
+      turn("t", start, [
+        tool ? call("read", midnight + 1_000) : words("words", midnight + 1_000, null),
+      ]),
     ];
     const events = [event("turn.started", "t", "ask", start)];
-    const skeleton = buildRowSkeleton(
-      { messages, events, activeTurnId: null, chatId: "chat" },
-      transcriptPreviewProjection,
-      null,
-    );
-    const cold = foldOutsideActivity({
-      rows: skeleton.map((entry, ordinal) => ({
-        kind: "placeholder",
-        ordinal,
-        key: entry.rowId,
-        entry,
-        provenance: "index",
-      })),
-      skeleton,
-      turnEvents: new Map(),
-      opened: new Set(),
-    });
+    const input = { messages, events, activeTurnId: null, chatId: "chat" };
+    const skeleton = buildRowSkeleton(input, transcriptPreviewProjection, null);
+    const { classes } = focusedRowClasses(projectTranscriptRows(input), messages, events, null);
+    const cold = (view: "focused" | "ordinary" | "worker") => {
+      const index = view === "focused"
+        ? skeleton.map((entry, i) => ({ ...entry, focusedClass: classes[i] }))
+        : skeleton;
+      const transcript = windowOf({
+        rowCount: index.length,
+        skeleton: index,
+        skeletonComplete: true,
+        invalidated: false,
+        spans: [],
+      });
+      const rows = transcriptListRows({
+        window: transcript,
+        rendered: [],
+        projected: [],
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      const focused = courierRowView({
+        messages: [],
+        drawn: [],
+        cut: null,
+        transcript,
+        tailStart: index.length,
+        fetchStart: index.length,
+        saved: null,
+        exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_SKILL_CHANGES,
+        omittedRowMemory: createCourierOmittedRowMemory(),
+      });
+      return foldOutsideActivity({
+        rows: transcriptRowsForView(rows, view === "worker" ? null : focused),
+        skeleton: index,
+        turnEvents: new Map(),
+        opened: new Set(),
+      });
+    };
     const loaded = drawRun(messages, { events, activeTurn: null }, [], asListed);
     expect(loaded.lines.size).toBe(1);
-    expect([...cold.lines.keys()]).toEqual([...loaded.lines.keys()]);
+    expect([...cold("ordinary").lines.keys()]).toEqual([...loaded.lines.keys()]);
+    expect([...cold("focused").lines.keys()]).toEqual([...loaded.lines.keys()]);
+    expect(cold("worker").lines.size).toBe(tool ? 2 : 1);
   });
 
   it("folds an arrival and its confirmed post into one line with exact counts", () => {

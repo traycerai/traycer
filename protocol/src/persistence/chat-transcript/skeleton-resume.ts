@@ -225,6 +225,7 @@ function canonicalOutside(row: OutsideRow): readonly unknown[] {
       return [
         row.kind,
         row.outsideOnly,
+        ...(row.workerOnly ? ["workerOnly"] : []),
         row.target,
         row.at,
         row.posts?.map((p) => [
