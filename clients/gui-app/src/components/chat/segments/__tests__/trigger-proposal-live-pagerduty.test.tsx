@@ -73,6 +73,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
+  useHostMethodSchemaVersion: () => ({ major: 1, minor: 2 }),
 }));
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({
