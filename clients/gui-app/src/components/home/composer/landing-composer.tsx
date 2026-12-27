@@ -503,6 +503,12 @@ function landingRunOwnerIsCurrent(
   );
 }
 
+interface DraftSettingsEdit {
+  readonly key: string;
+  readonly owner: string;
+  readonly lifetime: AccountWriteLifetime;
+}
+
 /** Only this window's edit can seed a desktop draft. Opening a replica,
  * the terminal, or a draft in another window never starts a write. */
 function useRememberDraftSettings(input: {
@@ -515,12 +521,8 @@ function useRememberDraftSettings(input: {
   readonly accountReady: boolean;
 }) {
   const { toolbarStore, draftId, accountId, hostId } = input;
-  const ready = input.active && input.hasContent && input.accountReady;
-  const [edit, setEdit] = useState<{
-    readonly id: string;
-    readonly owner: string;
-    readonly lifetime: AccountWriteLifetime;
-  } | null>(null);
+  const ready = input.active && input.accountReady;
+  const [edit, setEdit] = useState<DraftSettingsEdit | null>(null);
   const installed = useSyncExternalStore(
     subscribeAccountPreferences,
     installedAccountPreferences,
@@ -535,56 +537,63 @@ function useRememberDraftSettings(input: {
       !state.pendingSettingsEmit &&
       state.sandboxRunTarget === null,
   );
+  const save = useCallback(
+    (pending: DraftSettingsEdit, id: string) => {
+      if (
+        !ready ||
+        !settled ||
+        hostId === null ||
+        pending.owner !== accountId ||
+        installed !== accountId ||
+        !accountWriteLifetimeCurrent(pending.lifetime)
+      )
+        return;
+      const toolbar = toolbarStore.getState();
+      if (toolbar.accountChosen || !catalogSettledFor(toolbar, hostId)) return;
+      const store = useLandingDraftStore.getState();
+      const row = store.drafts.find((draft) => draft.id === id);
+      if (!row || row.closed || (row.runSettingsKey ?? row.id) !== pending.key)
+        return;
+      if (
+        selectLandingDraftRunSelection(
+          useComposerRunSettingsStore.getState(),
+          pending.key,
+        ) !== null
+      )
+        return;
+      store.setDraftRunSelection(row.id, buildChatRunSettings(toolbar), true);
+    },
+    [ready, settled, installed, hostId, accountId, toolbarStore],
+  );
+
   useLayoutEffect(() => {
-    if (
-      !ready ||
-      !settled ||
-      hostId === null ||
-      edit === null ||
-      edit.id !== draftId ||
-      edit.owner !== accountId ||
-      installed !== accountId ||
-      !accountWriteLifetimeCurrent(edit.lifetime)
-    )
-      return;
-    const toolbar = toolbarStore.getState();
-    if (toolbar.accountChosen || !catalogSettledFor(toolbar, hostId)) return;
-    // Recheck the live selection: a pick can arrive in the same turn as
-    // the list. Forks and successors share the original draft's key.
-    const store = useLandingDraftStore.getState();
-    const row = store.drafts.find((draft) => draft.id === draftId);
-    if (
-      !row ||
-      row.closed ||
-      selectLandingDraftRunSelection(
-        useComposerRunSettingsStore.getState(),
-        row.runSettingsKey ?? row.id,
-      ) !== null
-    )
-      return;
-    store.setDraftRunSelection(row.id, buildChatRunSettings(toolbar), true);
-  }, [
-    edit,
-    ready,
-    settled,
-    installed,
-    hostId,
-    accountId,
-    draftId,
-    toolbarStore,
-  ]);
+    if (edit !== null && input.hasContent && draftId !== null)
+      save(edit, draftId);
+  }, [edit, input.hasContent, draftId, save]);
 
   return useCallback(
     (id: string) => {
       if (accountId === undefined || accountId === null) return;
+      const row = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === id);
+      if (!row) return;
       // An early edit can precede the account's first admission.
       const lifetime =
         installedAccountPreferences() === null
           ? captureStagedHandoffLifetime()
           : captureAccountWriteLifetime();
-      setEdit({ id, owner: accountId, lifetime });
+      const pending = {
+        key: row.runSettingsKey ?? id,
+        owner: accountId,
+        lifetime,
+      };
+      // A foreign draft forks and can remount synchronously in noteEdit.
+      // Save the displayed selection before losing this toolbar.
+      if (landingRowIsForeign(row)) save(pending, id);
+      setEdit(pending);
     },
-    [accountId],
+    [accountId, save],
   );
 }
 
@@ -2148,7 +2157,11 @@ function ComputerLandingComposer(
       if (runtime !== null) {
         if (!runtime.acceptsEdits()) return;
         runtime.setSnapshot(content, selection);
-        if (draftId !== null && props.initialSettings === null)
+        if (
+          draftId !== null &&
+          props.initialSettings === null &&
+          contentIsSubmittable(content)
+        )
           rememberOnEdit(draftId);
         if (!runtime.acceptsEdits()) return;
         // After the write, in the same handler: a fork flushes the runtime

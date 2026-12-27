@@ -10,7 +10,6 @@ import {
   sharedComposerMocks,
   toolbar,
   typeComposerContent,
-  updateProvidersQuery,
   HOST_ID,
   TYPED,
 } from "./landing-composer-real-actions-harness";
@@ -24,6 +23,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { parseLandingRunSelections } from "@/stores/composer/composer-run-settings-persisted";
@@ -38,6 +38,7 @@ import {
   useComposerRunSettingsStore,
 } from "@/stores/composer/composer-run-settings-store";
 import {
+  releaseAutomaticDraftProfile,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -145,8 +146,11 @@ function mountStartPage(): (hostId: string) => void {
   );
   const view = render(tree());
   return (hostId) => {
-    host.placementHostId = hostId;
     act(() => {
+      const { activeDraftId } = useLandingDraftStore.getState();
+      if (host.placementHostId !== hostId && activeDraftId !== null)
+        releaseAutomaticDraftProfile(activeDraftId);
+      host.placementHostId = hostId;
       view.rerender(tree());
     });
   };
@@ -479,6 +483,9 @@ describe("settings of a desktop draft with text", () => {
 
       restartOn(hostId);
       remember(hostId, WIDER);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordProfileSelection(hostId, "codex", "codex-two");
       mountStartPage();
       expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
       expect(toolbar().getState().accountChosen).toBe(false);
@@ -486,6 +493,50 @@ describe("settings of a desktop draft with text", () => {
       await expectSent(AUTOMATIC);
     },
   );
+
+  it("keeps the first edit of a replica across its fork and restart", async () => {
+    remember(HOST_ID, CODEX_RUN);
+    openDraft();
+    useLandingDraftStore.getState().setDraftContent(
+      DRAFT_ID,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "old text" }],
+          },
+        ],
+      },
+      null,
+    );
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((row) => ({
+        ...row,
+        origin: "replica" as const,
+        ownerHostId: "other-host",
+      })),
+    }));
+    mountStartPage();
+    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+    typeComposerContent();
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    expect(activeDraftId).not.toBe(DRAFT_ID);
+    expect(
+      drafts.find((draft) => draft.id === activeDraftId)?.runSettingsKey,
+    ).toBe(DRAFT_ID);
+    expect(
+      selectLandingDraftRunSelection(
+        useComposerRunSettingsStore.getState(),
+        DRAFT_ID,
+      )?.settings,
+    ).toEqual(AUTOMATIC);
+    restartOn(HOST_ID);
+    remember(HOST_ID, WIDER);
+    mountStartPage();
+    expect(buildChatRunSettings(toolbar().getState())).toEqual(AUTOMATIC);
+    await expectSent(AUTOMATIC);
+  });
 
   it("waits for the automatic account after an early edit", () => {
     remember(HOST_ID, CODEX_RUN);
@@ -498,25 +549,25 @@ describe("settings of a desktop draft with text", () => {
     expect(toolbar().getState().accountChosen).toBe(false);
   });
 
-  it.each([false, true])(
+  it.each(["before", "after", "neither"])(
     "keeps the draft on a different computer with its own automatic account (restart: %s)",
     async (restart) => {
       remember(HOST_ID, CODEX_RUN);
       remember(CODEX_HOST, WIDER);
-      const moveTo = mountStartPage();
+      let moveTo = mountStartPage();
       typeComposerContent();
       expect(draftSettings(true)).toEqual(AUTOMATIC);
-      const providers = host.providers?.map((provider) => ({
-        ...provider,
-        profiles: provider.profiles.filter(
-          (profile) => profile.profileId !== "codex-one",
-        ),
-      }));
-      act(() => updateProvidersQuery({ providers }));
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordProfileSelection(CODEX_HOST, "codex", "codex-two");
+      if (restart === "before") {
+        restartOn(HOST_ID);
+        moveTo = mountStartPage();
+      }
       moveTo(CODEX_HOST);
       const expected = { ...AUTOMATIC, profileId: "codex-two" };
       expect(buildChatRunSettings(toolbar().getState())).toEqual(expected);
-      if (restart) {
+      if (restart === "after") {
         restartOn(CODEX_HOST);
         remember(CODEX_HOST, WIDER);
         mountStartPage();
