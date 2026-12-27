@@ -86,7 +86,7 @@ function CopyLine(props: {
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2 @max-[14rem]/webhook:flex-col @max-[14rem]/webhook:items-stretch">
       <span
         aria-hidden
         className="w-13.5 shrink-0 text-ui-xs text-muted-foreground"
@@ -99,7 +99,7 @@ function CopyLine(props: {
         font="mono"
         aria-label={props.name}
         value={props.shown}
-        className="min-w-0 flex-1 pointer-coarse:h-11"
+        className="min-w-0 flex-1 pointer-coarse:h-11 @max-[14rem]/webhook:flex-none"
       />
       {props.children}
     </div>

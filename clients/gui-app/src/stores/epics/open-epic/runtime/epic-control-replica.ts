@@ -213,6 +213,8 @@ export interface EpicControlReplica extends Replica<
    * healthy link for hours (staging, 2026-09-04).
    */
   beginAuthorityReplacementCycle(): void;
+  /** The runtime owns this fact; the control projection carries it. */
+  publishStatusAuthority(authorityEpoch: string | null): void;
   /** Reset this cycle's snapshot freshness without touching anything else. */
   clearRootSnapshotFreshness(): void;
   /**
@@ -1034,6 +1036,11 @@ export function createEpicControlReplica(
         migration: IDLE_MIGRATION_SLICE,
         ...loseChatMigrationBinding(),
       });
+    },
+
+    publishStatusAuthority(authorityEpoch): void {
+      if (sink.read().statusAuthorityEpoch === authorityEpoch) return;
+      publish({ statusAuthorityEpoch: authorityEpoch });
     },
 
     beginAuthorityReplacementCycle(): void {

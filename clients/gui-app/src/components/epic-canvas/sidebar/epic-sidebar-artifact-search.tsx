@@ -54,6 +54,8 @@ import {
   epicNodeRefForNodeId,
 } from "@/lib/epic-selectors";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactPinRequest } from "@/stores/epics/artifact-index/use-artifact-pin-request";
 import {
@@ -371,6 +373,11 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   const { openTile } = useEpicTileNavigation();
   const surface = useArtifactTreeSurface();
   const indexSession = useArtifactIndexSession();
+  const awaitsIndex = useEpicStore(artifactsAwaitIndex);
+  // Results are drawn before the index stands and while it is held, but
+  // nothing can say what a hit is then, so none is opened, revealed or called
+  // gone.
+  const held = awaitsIndex && indexSession === null;
   const confirmation = useEpicIndexConfirmation(indexSession);
   const visibleHits = searchActive ? results : typeResults.results;
   const resultCount = visibleHits.length;
@@ -381,7 +388,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
     setActiveIndex,
     staleArtifactId,
     setStaleArtifactId,
-  } = useArtifactResultSelection(visibleHits, response, indexSession !== null);
+  } = useArtifactResultSelection(visibleHits, response, awaitsIndex);
   const actionScope = useMemo(
     () => ({
       epicId,
@@ -413,7 +420,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
 
   const openHit = useCallback(
     (hit: Pick<SearchArtifactHit, "artifactId">, gesture: TileOpenGesture) => {
-      if (currentActionScope.current !== actionScope) return;
+      if (held || currentActionScope.current !== actionScope) return;
       const hostId = activeHostId ?? UNKNOWN_HOST_PLACEHOLDER;
       const open = (ref: EpicNodeRef | null): void => {
         if (ref === null) {
@@ -456,6 +463,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
       });
     },
     [
+      held,
       handle,
       activeHostId,
       indexSession,
@@ -470,12 +478,12 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   );
   const revealHit = useCallback(
     (artifactId: string): void => {
-      if (currentActionScope.current !== actionScope) return;
+      if (held || currentActionScope.current !== actionScope) return;
       clearArtifactTypes(epicId);
       closeSearch(tabId, ARTIFACTS_PANEL_ID);
       requestSidebarNodeReveal(tabId, artifactId);
     },
-    [actionScope, clearArtifactTypes, closeSearch, epicId, tabId],
+    [actionScope, clearArtifactTypes, closeSearch, epicId, held, tabId],
   );
 
   const clearSearch = useCallback(() => {
@@ -600,6 +608,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           onReveal={revealHit}
           onHoverIndex={setActiveIndex}
           staleArtifactId={staleArtifactId}
+          held={held}
         />
       ) : null}
       {!searchActive && typeActive ? (
@@ -613,6 +622,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
           onReveal={revealHit}
           onHoverIndex={setActiveIndex}
           staleArtifactId={staleArtifactId}
+          held={held}
         />
       ) : null}
     </div>
@@ -638,6 +648,8 @@ interface ArtifactSearchResultsRegionProps {
   readonly onHoverIndex: (index: number) => void;
   readonly onReveal: (artifactId: string) => void;
   readonly staleArtifactId: string | null;
+  /** The results are only drawn: the index does not stand, so none is revealed. */
+  readonly held: boolean;
 }
 
 function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
@@ -746,6 +758,7 @@ function ArtifactSearchResultsRegion(props: ArtifactSearchResultsRegionProps) {
             hit={hit}
             active={index === props.activeIndex}
             stale={props.staleArtifactId === hit.artifactId}
+            held={props.held}
             onActivate={props.onActivate}
             onReveal={props.onReveal}
             onHover={() => props.onHoverIndex(index)}
@@ -767,6 +780,7 @@ interface ArtifactSearchResultRowProps {
   readonly hit: SearchArtifactHit;
   readonly active: boolean;
   readonly stale: boolean;
+  readonly held: boolean;
   readonly onActivate: (
     hit: SearchArtifactHit,
     gesture: TileOpenGesture,
@@ -860,6 +874,7 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
       </div>
       <ArtifactResultRevealButton
         title={title}
+        disabled={props.held}
         onClick={() => props.onReveal(hit.artifactId)}
       />
     </li>

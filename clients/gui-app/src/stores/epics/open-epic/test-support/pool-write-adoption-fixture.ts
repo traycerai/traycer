@@ -93,7 +93,7 @@ export function openPoolWriteAdoptionFixture(
     });
     if (frame.kind !== "snapshot")
       throw new Error("Expected a status snapshot");
-    statusStream().onSnapshot(frame, true);
+    statusStream().onSnapshot({ ...frame, artifactPair: "state1" }, true);
   }
 
   function announceRecords(
@@ -134,8 +134,12 @@ export function openPoolWriteAdoptionFixture(
     stateStream().onConnectionStatus("open", null, null, null);
   }
 
-  openTransport();
+  const status = statusStream();
+  status.onConnectionStatus("open", null, null, null);
+  status.onPairSupport?.(true);
   announceRole(options.epoch, 1, "editor");
+  stateStream().onNegotiatedMajor?.(1);
+  stateStream().onConnectionStatus("open", null, null, null);
   announceRecords("cold", ADOPTION_BASE_TITLE);
 
   return {

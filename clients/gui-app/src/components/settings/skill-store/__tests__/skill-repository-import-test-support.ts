@@ -24,6 +24,17 @@ export const BRANCH_SCAN_SOURCE = {
 
 export const PINNED_COMMIT = "1234567890abcdef1234567890abcdef12345678";
 
+/** What a scan found at a tag or a commit, which gets no updates. */
+export const PINNED_SCAN_SOURCE = {
+  label: "acme/skills",
+  owner: "acme",
+  repo: "skills",
+  refKind: "pinned" as const,
+  ref: PINNED_COMMIT,
+  commitSha: PINNED_COMMIT,
+  subpath: "",
+};
+
 export function branchSkillSource(settled: string): SkillSourceRef {
   return {
     label: "acme/skills",

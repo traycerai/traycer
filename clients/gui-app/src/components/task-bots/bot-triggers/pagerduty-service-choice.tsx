@@ -47,6 +47,7 @@ export function PagerDutyServiceChoice(props: {
     scopeKind: "service",
     enabled: current,
     opening: useId(),
+    rereads: false,
   });
   useNextPages(scope, current);
   const back = useRef<HTMLButtonElement>(null);

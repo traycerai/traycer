@@ -9,9 +9,15 @@ import {
 } from "@/lib/epic-selectors";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
-import { liveIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  drawableIndexArtifact,
+  liveIndexArtifact,
+} from "@/stores/epics/artifact-index/pinned-artifact";
 import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
@@ -41,10 +47,13 @@ export type TraycerReferenceOpenHandler =
  *   case a chip may become a drag source: drag eligibility is narrower than
  *   click (which is also non-null for cross-epic navigation), so the resolved
  *   ref is surfaced here for the chip to gate on.
+ * - `withheld` - the target is an artifact drawn from its last answer while
+ *   the index can't confirm it: the chip stays, and `onOpen` opens nothing.
  */
 export interface TraycerReferenceOpenState {
   readonly onOpen: TraycerReferenceOpenHandler;
   readonly sameEpicNodeRef: EpicNodeRef | null;
+  readonly withheld: boolean;
 }
 
 /**
@@ -112,7 +121,8 @@ export function useTraycerReferenceOpenHandler(input: {
   const activeHostId = useCanvasHostId();
   const navigate = useNavigate();
   const { openTile } = useEpicTileNavigation();
-  const indexSession = useArtifactIndexSession();
+  const activeSession = useArtifactIndexSession();
+  const indexSession = useArtifactIndexDisplaySession();
   const pinnedNodeId =
     indexSession !== null &&
     input.nodeIsArtifact &&
@@ -122,7 +132,10 @@ export function useTraycerReferenceOpenHandler(input: {
     input.nodeId.length > 0
       ? input.nodeId
       : null;
-  const pinned = useArtifactPin(pinnedNodeId, "row");
+  const pinned = useArtifactPinOn(indexSession, pinnedNodeId, "row");
+  const withheld =
+    pinnedNodeId !== null &&
+    (activeSession === null || liveIndexArtifact(pinned) === null);
 
   const target = resolveOpenTarget({
     epicId: input.epicId,
@@ -131,13 +144,16 @@ export function useTraycerReferenceOpenHandler(input: {
     handle,
     activeHostId,
     pinned:
-      pinnedNodeId === null ? null : { artifact: liveIndexArtifact(pinned) },
+      pinnedNodeId === null
+        ? null
+        : { artifact: drawableIndexArtifact(pinned) },
   });
 
   const handler = useCallback(
     (event: MouseEvent<HTMLElement>): void => {
       event.preventDefault();
       event.stopPropagation();
+      if (withheld) return;
       switch (target.kind) {
         case "none":
           return;
@@ -180,15 +196,16 @@ export function useTraycerReferenceOpenHandler(input: {
           return;
       }
     },
-    [target, navigate, openTile],
+    [target, navigate, openTile, withheld],
   );
 
   // Only a resolved `same-epic-node` surfaces a ref; `navigate` and `none`
   // yield `null`, so the chip can gate drag to the same-epic case alone.
   const sameEpicNodeRef = target.kind === "same-epic-node" ? target.ref : null;
 
-  if (target.kind === "none") return { onOpen: null, sameEpicNodeRef: null };
-  return { onOpen: handler, sameEpicNodeRef };
+  if (target.kind === "none")
+    return { onOpen: null, sameEpicNodeRef: null, withheld: false };
+  return { onOpen: handler, sameEpicNodeRef, withheld };
 }
 
 /**
@@ -205,7 +222,7 @@ function resolveOpenTarget(input: {
   /**
    * The node's pin, where it is read from one (an artifact of a task read
    * through the index lane); `null` for a chat or a task that is not. A pin
-   * that is not live leaves the reference plain text.
+   * with no artifact to draw leaves the reference plain text.
    */
   readonly pinned: { readonly artifact: EpicIndexArtifact | null } | null;
 }): OpenTarget {

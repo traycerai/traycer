@@ -52,9 +52,11 @@ import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-
 import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
 import {
   readWriteCommandIntent,
+  RelayedWriteCommandFailureError,
   type EpicWriteCommandIntent,
   type EpicWriteCommandSendReceipt,
 } from "../runtime/epic-write-command";
+import { stoppedUnsent } from "../runtime/epic-write-command-dispatch";
 
 export interface OpenStoreForTestOptions {
   readonly epicId: string;
@@ -249,7 +251,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent, attempt) => {
+    writeCommand: async (commandId, intent, attempt, fieldValues) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -281,19 +283,32 @@ function openStoreOver(
           },
         };
       }
-      // Production's last check, so a lane write's attempt is marked or
-      // refused here exactly as `epic-session-handle-factory.ts` does.
-      const refusal = handle.store
+      // Production's last check and mark, as
+      // `epic-session-handle-factory.ts` makes them: the suite's handler is
+      // the transport, so it takes every attempt that passes.
+      const standing = handle.store
         .getState()
-        .dispatchLaneWrite(commandId, attempt, narrowed);
-      if (refusal !== null) {
-        return {
-          ok: false,
-          failure: { kind: "rejected", resolution: refusal },
-        };
+        .laneWriteStanding(commandId, narrowed, fieldValues);
+      if (standing !== "send") {
+        return handle.store
+          .getState()
+          .writeCommandFailure(commandId, narrowed, stoppedUnsent(standing));
       }
+      handle.store.getState().laneWriteHandedOff(commandId, attempt, narrowed);
       const sent = await options.writeCommand(commandId, narrowed);
-      if (!("hostId" in sent)) return { ok: false, failure: sent };
+      if (!("hostId" in sent)) {
+        return handle.store
+          .getState()
+          .writeCommandFailure(
+            commandId,
+            narrowed,
+            new RelayedWriteCommandFailureError(
+              sent,
+              false,
+              sent.kind === "queued",
+            ),
+          );
+      }
       const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
       return { ok: true, ...sent, lane };
     },

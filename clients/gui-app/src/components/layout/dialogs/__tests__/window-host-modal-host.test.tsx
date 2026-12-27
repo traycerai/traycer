@@ -132,6 +132,7 @@ import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remo
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { setMobileApp } from "@/lib/mobile-app";
 import { onHostDoorRetry } from "@/lib/host/host-door-retry";
 import { appHostDoorObserver } from "@/lib/host/host-door-observer";
@@ -1001,6 +1002,7 @@ beforeEach(() => {
 
 afterEach(() => {
   remoteSocketFactoryHarness.delegate = null;
+  useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   retireAllRemoteSessions();
   for (const socket of FakeNativeWebSocket.instances) {
     socket.fireClose(1006, "test teardown");
@@ -3552,6 +3554,28 @@ describe("<WindowHostModalHost />", () => {
     );
 
     expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
+  });
+
+  it("waits only while the What's new tour is drawn", () => {
+    applySnapshot({
+      attached: true,
+      effectiveHostId: null,
+      targetHostId: LOCAL_HOST_ID,
+      leases: [deadLease(LOCAL_HOST_ID, { reason: "offline" })],
+    });
+    useWhatsNewStore.setState({ phase: "over-app", drawn: true });
+    renderHost(
+      { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
+      false,
+      undefined,
+    );
+    expect(screen.queryByTestId("window-host-startup-layer")).toBeNull();
+
+    act(() => {
+      // Asked for during the setup, the tour is open and not drawn.
+      useWhatsNewStore.setState({ drawn: false });
+    });
+    expect(screen.getByTestId("window-host-startup-layer")).toBeTruthy();
   });
 
   it("closes by re-derivation: a later snapshot naming a ready effective host makes the card disappear with no user interaction", async () => {

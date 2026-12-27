@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
@@ -290,12 +291,7 @@ function openTask(chats: ReadonlyArray<ChatProjection>, listed: boolean): void {
   handleHostIds.set(handle, HOST_ID);
   handle.store.setState({
     snapshotLoaded: true,
-    artifactRecordMode: {
-      pair: "state1",
-      authorityEpoch: "epoch-1",
-      replicaGeneration: 1,
-      cycle: 1,
-    },
+    artifactRecordMode: WHOLE_LIST_MODE,
     chatRecordListAuthoritative: listed,
   });
 }
@@ -659,13 +655,16 @@ describe("the task column's Bots panel", () => {
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
     teammateRows.value = [TEAMMATE_BOT];
     putBots([]);
-    handle.store.setState({ snapshotLoaded: false });
+    handle.store.setState({ snapshotLoaded: false, artifactRecordMode: null });
     const section = renderColumnPanel("bots");
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
 
     putBots([bot("bot-1", "Release helper")]);
     act(() => {
-      handle.store.setState({ snapshotLoaded: true });
+      handle.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: WHOLE_LIST_MODE,
+      });
     });
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");

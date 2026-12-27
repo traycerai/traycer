@@ -1,3 +1,4 @@
+import { AskConnectorAgain } from "./ask-again";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import {
   configurationRoleOf,
@@ -6,6 +7,7 @@ import {
 } from "@/components/settings/environment/configuration-source";
 import {
   githubChoiceMatches,
+  connectsJiraTools,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
@@ -1373,6 +1375,11 @@ function LiveCard(
         kind="Connector"
         blockId={blockId}
         name={dismissedProposalTitle(catalogueId, props.repository)}
+        reopen={
+          mayDismiss && props.repository?.state !== "added" ? (
+            <AskConnectorAgain blockId={blockId} />
+          ) : null
+        }
         renderRequest={props.renderRequest}
       />
     ) : null;
@@ -1508,6 +1515,7 @@ function LiveCardFace(props: LiveCardFaceProps): ReactNode {
       workspace={props.workspace}
       connectedBy={props.connectedBy}
       forNotes={card.purpose === "notes"}
+      toolsAlone={connectsJiraTools(props.service)}
       waiting={waiting}
       connected={props.connected}
       dismissed={false}

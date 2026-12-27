@@ -1,3 +1,4 @@
+import { noteHostHandoff } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type {
   InstalledSchemaVersion,
   SchemaVersion,
@@ -210,6 +211,7 @@ export class MockHostMessenger<
       authority,
       requiredHostMethodVersion,
     });
+    noteHostHandoff(authority.abortSignal);
 
     this.emit({ kind: "open", method, requestId });
     this.emit({ kind: "auth", method, requestId });

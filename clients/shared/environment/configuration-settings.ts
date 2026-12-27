@@ -430,9 +430,18 @@ async function readMcpServerItems(
 
 /** An `mcp_server` item's whole value: its server, tool switches and `offFor`. */
 function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
+  return a.mcpServerId === b.mcpServerId && sameMcpServerSwitches(a, b);
+}
+
+/** Which agents use a server, and which of its tools. */
+export type McpServerSwitches = Pick<McpServerItem, "toolToggles" | "offFor">;
+
+export function sameMcpServerSwitches(
+  a: McpServerSwitches,
+  b: McpServerSwitches,
+): boolean {
   const providers = Object.keys(a.toolToggles);
   return (
-    a.mcpServerId === b.mcpServerId &&
     a.offFor.length === b.offFor.length &&
     a.offFor.every((target, index) => b.offFor[index] === target) &&
     providers.length === Object.keys(b.toolToggles).length &&
@@ -939,6 +948,33 @@ export async function deleteConfigurationMcpServer(
   if (outcome.outcome === "saved") {
     parseSettings(answer, authnMcpServerDeleteResponseSchema);
   }
+  return outcome;
+}
+
+/** A server's item as a list showed it. */
+export type SeenMcpServerItem = Pick<
+  NonNullable<ConfigurationConnectorServer["item"]>,
+  "key" | "revision"
+>;
+
+/**
+ * Deletes a server only as `item` shows it. Authn checks the revision in the
+ * same commit, so one changed since then is refused and stays.
+ */
+export async function deleteSeenConfigurationMcpServer(
+  cloud: EnvironmentCloud,
+  request: z.infer<typeof environmentConfigurationMcpServerDeleteRequestSchema>,
+  { key, revision }: SeenMcpServerItem,
+): Promise<EnvironmentConfigurationWriteResponse> {
+  const answer = await sendMcpWrite(
+    cloud,
+    "DELETE",
+    `${environmentPath(request.environmentId)}/mcp-servers/${encodeURIComponent(request.serverId)}`,
+    { item: { key, revision } },
+  );
+  const outcome = mutationOutcome(answer);
+  if (outcome.outcome === "saved")
+    parseSettings(answer, authnMcpServerDeleteResponseSchema);
   return outcome;
 }
 

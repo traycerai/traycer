@@ -232,7 +232,6 @@ if (cardType === "file-edits") {
                                 server: { id: "1001", name: "Acme HQ" },
                               }}
                               dismissed={false}
-                              keepsDismissed={false}
                               renderRequest={(request) => (
                                 <ProposalRequestShell
                                   blockId="discord-request"

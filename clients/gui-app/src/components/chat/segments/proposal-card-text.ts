@@ -190,7 +190,6 @@ export function triggerFindText(
 
 /**
  * The words find counts in a proposal's card, `null` where the block has none.
- * Only a bot's conversation still draws a card the person dismissed.
  */
 export function proposalFindText(
   segment: Pick<
@@ -200,7 +199,6 @@ export function proposalFindText(
     | "triggerProposal"
     | "webhook"
   >,
-  isBotConversation: boolean,
   webhookWords: (
     bindingId: string,
   ) => { readonly name: string; readonly instruction: string } | null,
@@ -213,16 +211,12 @@ export function proposalFindText(
     return [words.name, words.instruction].join("\n");
   }
   if (connectorProposal !== undefined) {
-    const { catalogueId, dismissed, place, repository } = connectorProposal;
-    if (dismissed && !isBotConversation) return null;
+    const { catalogueId, place, repository } = connectorProposal;
     return repository === undefined
       ? (place?.name ?? connectorCatalogueName(catalogueId))
       : proposedRepositoryTitle(repository);
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;
-  const dismissed =
-    "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
-  if (dismissed && !isBotConversation) return null;
   return triggerFindText(trigger, null);
 }

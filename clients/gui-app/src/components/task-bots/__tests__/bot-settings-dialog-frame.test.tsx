@@ -468,17 +468,25 @@ describe("the tab the window opens on", () => {
 
   it("is the one asked for", async () => {
     const server = createServer({ channels: [DISABLED_SLACK] });
-    openWindowWith(server, OWNER_ID, () =>
-      openBotTriggers(
-        EPIC_ID,
-        KEY.botChatId,
-        document.createElement("button"),
-        null,
-      ),
-    );
+    const opener = document.createElement("button");
+    openWindowWith(server, OWNER_ID, () => openBotTriggers(KEY, opener, null));
     await readsAnswered(server);
 
     expect(selected("Triggers")).toBe(true);
+  });
+
+  it("closes without a local read when the stale bot chat id belongs to another owner", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const staleKey = { ...KEY, botOwnerKey: "teammate-owner" };
+    const opener = document.createElement("button");
+    openWindowWith(server, OWNER_ID, () =>
+      openBotTriggers(staleKey, opener, null),
+    );
+
+    await waitFor(() => expect(open()).toBe(false));
+
+    expect(opsOf(server, "bindings.list")).toHaveLength(0);
+    expect(dialogState.queryClient.isFetching()).toBe(0);
   });
 
   it("does not move from a person in a Profile field when the reads answer", async () => {
