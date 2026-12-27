@@ -29,3 +29,9 @@ export function useHostNeedsSignIn(hostId: string | null): boolean {
     readHostSignIn(report.state, report.connection.canProvision) === false
   );
 }
+
+/** This computer's own lost sign-in, whoever serves the task on screen. */
+export function useThisComputerNeedsSignIn(): boolean {
+  const local = useReactiveLocalHostEntry();
+  return useHostNeedsSignIn(local?.hostId ?? null);
+}

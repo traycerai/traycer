@@ -7873,6 +7873,23 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     ).toBeNull();
   });
 
+  it("offers sign-in for an id the serving computer does not know while this computer's own sign-in is lost", async () => {
+    const computer = localHostCredential("this-computer");
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    seedCanvas([SPEC], SPEC.instanceId);
+    render(laneGroupView(laneSession(lane)));
+    await screen.findByText("This artifact no longer exists.");
+
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    expect(screen.queryByText("This artifact no longer exists.")).toBeNull();
+
+    computer.report("active", false);
+    expect(screen.getByText("This artifact no longer exists.")).toBeTruthy();
+  });
+
   it("draws the tile while the pin has no answer, though the projection lacks the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
