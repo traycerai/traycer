@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
 import {
@@ -1065,7 +1066,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   const awaitsIndex = useMaybeEpicStore(artifactsAwaitIndex, false);
   const unanswered = wanted && awaitsIndex && drawn === null;
   // A sleeping sandbox answers no search, so nothing waits for it.
-  const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
+  const asleep = useHostAsleep(useRequesterHostId(sessionHostClient));
   return {
     entries,
     ranks,
