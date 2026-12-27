@@ -195,7 +195,7 @@ export function Page(): ReactNode {
       messengerFactory={messengerFactory}
     >
       <EpicSessionContext value={handle}>
-        <div className="relative h-dvh w-full bg-background text-foreground">
+        <div className="relative h-safe-dvh w-full bg-background text-foreground">
           <div data-epic-shell-root className="h-full w-full bg-canvas" />
           <EpicMigrationModal tabId="task" cloudChats={cloudChats} />
         </div>

@@ -12,6 +12,8 @@ export interface ListPlace {
   /** How far the view is scrolled, and the list in it. */
   readonly view: number;
   readonly list: number;
+  /** Where the visible part starts, from the start of the list. */
+  readonly top: number;
   /** Where each row of Before ends, from the start of the list and in its order. */
   readonly ends: ReadonlyMap<string, number>;
 }
@@ -46,9 +48,7 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
       if (pairs === null || way !== 0) list.scrollTop = last.list + way;
     }
     placeRef.current =
-      pairs === null
-        ? null
-        : { view: view.scrollTop, list: list.scrollTop, ends };
+      pairs === null ? null : { ...scrollOf(view, list), ends };
   }, [placeRef, pairs]);
   return {
     viewRef,
@@ -59,12 +59,22 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
       const last = placeRef?.current ?? null;
       if (placeRef === null || last === null) return;
       if (view === null || list === null) return;
-      placeRef.current = {
-        ...last,
-        view: view.scrollTop,
-        list: list.scrollTop,
-      };
+      placeRef.current = { ...scrollOf(view, list), ends: last.ends };
     },
+  };
+}
+
+function scrollOf(
+  view: HTMLElement,
+  list: HTMLElement,
+): Omit<ListPlace, "ends"> {
+  // A short window scrolls the view too, and the start of the list out of it.
+  const hidden =
+    view.getBoundingClientRect().top - list.getBoundingClientRect().top;
+  return {
+    view: view.scrollTop,
+    list: list.scrollTop,
+    top: list.scrollTop + Math.max(0, hidden),
   };
 }
 
@@ -94,7 +104,7 @@ function wayOfTopRow(
 ): number {
   for (const [chatId, end] of last.ends) {
     const now = ends.get(chatId);
-    if (end > last.list && now !== undefined) return now - end;
+    if (end > last.top && now !== undefined) return now - end;
   }
   return 0;
 }

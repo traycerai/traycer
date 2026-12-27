@@ -136,33 +136,48 @@ async function listFor(page: Page): Promise<Locator> {
   return list;
 }
 
-async function firstVisibleRow(list: Locator): Promise<RowPlace> {
-  return list.evaluate((element) => {
-    const listTop = element.getBoundingClientRect().top;
+function outerFor(list: Locator): Locator {
+  return list.locator("xpath=../..");
+}
+
+async function firstVisibleRow(
+  list: Locator,
+  outer: Locator,
+): Promise<RowPlace> {
+  const outerTop = await outer.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  return list.evaluate((element, topOfOuter) => {
+    const visibleTop = Math.max(
+      element.getBoundingClientRect().top,
+      topOfOuter,
+    );
     const row = [
       ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
     ].find(
-      (candidate) => candidate.getBoundingClientRect().bottom > listTop + 0.5,
+      (candidate) =>
+        candidate.getBoundingClientRect().bottom > visibleTop + 0.5,
     );
     if (row === undefined) throw new Error("no visible chat row");
     return {
       id: row.dataset.oldRow ?? "",
-      top: row.getBoundingClientRect().top - listTop,
+      top: row.getBoundingClientRect().top - visibleTop,
     };
-  });
+  }, outerTop);
 }
 
 async function expectSamePlace(
   list: Locator,
+  outer: Locator,
   initial: RowPlace,
 ): Promise<void> {
   await expect
-    .poll(() => firstVisibleRow(list))
+    .poll(() => firstVisibleRow(list, outer))
     .toMatchObject({
       id: initial.id,
     });
   expect(
-    Math.abs((await firstVisibleRow(list)).top - initial.top),
+    Math.abs((await firstVisibleRow(list, outer)).top - initial.top),
   ).toBeLessThanOrEqual(1);
 }
 
@@ -211,8 +226,9 @@ test("The visible chat stays in place while names and rows change", async ({
 }) => {
   await open(page, chatsForCount(48), 1440, 900);
   const list = await listFor(page);
+  const outer = outerFor(list);
   await scrollTo(list, 613);
-  const initial = await firstVisibleRow(list);
+  const initial = await firstVisibleRow(list, outer);
 
   const withAddedChat = [
     {
@@ -228,7 +244,7 @@ test("The visible chat stays in place while names and rows change", async ({
   await expect(
     page.getByRole("button", { name: "New chat above" }),
   ).toHaveCount(2);
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
 
   const afterDeletion = withAddedChat.filter(
     (chat) => chat.id !== "added" && chat.id !== "n0" && chat.id !== "n7",
@@ -243,7 +259,7 @@ test("The visible chat stays in place while names and rows change", async ({
   await expect(
     page.getByRole("button", { name: "Chat number 8", exact: true }),
   ).toHaveCount(0);
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
 
   const renamed = afterDeletion.map((chat) => ({
     ...chat,
@@ -253,7 +269,7 @@ test("The visible chat stays in place while names and rows change", async ({
   await expect(
     page.getByRole("button", { name: `${longChatName} renamed`, exact: true }),
   ).toHaveCount(2);
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
 });
 
 test("A chat added above the first one leaves the first one where it is", async ({
@@ -261,7 +277,8 @@ test("A chat added above the first one leaves the first one where it is", async 
 }) => {
   await open(page, chatsForCount(48), 1440, 900);
   const list = await listFor(page);
-  const initial = await firstVisibleRow(list);
+  const outer = outerFor(list);
+  const initial = await firstVisibleRow(list, outer);
   expect(initial.id).toBe("n0");
 
   const withAddedChat = [
@@ -276,7 +293,7 @@ test("A chat added above the first one leaves the first one where it is", async 
   ];
   await answer(page, withAddedChat);
   await expect(page.getByRole("button", { name: "First chat" })).toHaveCount(2);
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
 });
 
 async function handover(
@@ -288,7 +305,7 @@ async function handover(
   await open(page, chats, width, height);
   const list = await listFor(page);
   await scrollTo(list, 613);
-  const outer = list.locator("xpath=../..");
+  const outer = outerFor(list);
   if (height < 600) {
     await scrollTo(outer, 60);
   }
@@ -306,14 +323,14 @@ async function handover(
   const selected = page.locator(`[data-old-row="${selectedId}"]`).first();
   await selected.click();
   await expect(selected).toHaveAttribute("aria-pressed", "true");
-  const initial = await firstVisibleRow(list);
+  const initial = await firstVisibleRow(list, outer);
   expect(initial.top).not.toBe(0);
 
   await showLesson(page, chats);
   await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
   const selectedAfter = page.locator(`[data-old-row="${selectedId}"]`).first();
   await expect(selectedAfter).toHaveAttribute("aria-pressed", "true");
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
   if (height < 600) {
     await expect
       .poll(() => outer.evaluate((element) => element.scrollTop))
@@ -331,12 +348,87 @@ test("The short lesson keeps the visible chat and its light while the page scrol
   await handover(page, 1024, 480);
 });
 
+test("The first visible chat stays put when a hidden row is added above it", async ({
+  page,
+}) => {
+  const chats = chatsForCount(48).map((chat) => ({ ...chat, parentId: null }));
+  await open(page, chats, 1024, 240);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  await scrollTo(list, 613);
+  const outerMax = await outer.evaluate(
+    (element) => element.scrollHeight - element.clientHeight,
+  );
+  await scrollTo(outer, outerMax);
+
+  const outerTop = await outer.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  const outerScrollTop = await outer.evaluate((element) => element.scrollTop);
+  const place = await list.evaluate(
+    (element, scroll) => {
+      const listTop = element.getBoundingClientRect().top;
+      const visibleTop = Math.max(listTop, scroll.outerTop);
+      const rows = [...element.querySelectorAll<HTMLElement>("[data-old-row]")];
+      const firstVisibleIndex = rows.findIndex(
+        (row) => row.getBoundingClientRect().bottom > visibleTop + 0.5,
+      );
+      const previous = rows.at(firstVisibleIndex - 1);
+      const firstVisible = rows.at(firstVisibleIndex);
+      if (firstVisible === undefined || previous === undefined) {
+        throw new Error("expected a hidden row above a visible row");
+      }
+      const previousBox = previous.getBoundingClientRect();
+      const visibleBox = firstVisible.getBoundingClientRect();
+      return {
+        hiddenWholeRow: rows.some((row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > listTop && box.bottom <= scroll.outerTop;
+        }),
+        listTop,
+        outerTop: scroll.outerTop,
+        outerScrollTop: scroll.outerScrollTop,
+        outerMax: scroll.outerMax,
+        hiddenId: previous.dataset.oldRow ?? "",
+        visibleId: firstVisible.dataset.oldRow ?? "",
+        visibleTop: visibleBox.top - visibleTop,
+        previousIsHidden: previousBox.bottom <= visibleTop,
+      };
+    },
+    { outerTop, outerScrollTop, outerMax },
+  );
+  expect(place.listTop).toBeLessThan(place.outerTop);
+  expect(place.hiddenWholeRow, JSON.stringify(place)).toBe(true);
+  expect(place.previousIsHidden).toBe(true);
+
+  const initial = await firstVisibleRow(list, outer);
+  expect(initial.id).toBe(place.visibleId);
+  const hidden = chats.find((chat) => chat.id === place.hiddenId);
+  const visible = chats.find((chat) => chat.id === place.visibleId);
+  if (hidden === undefined || visible === undefined) {
+    throw new Error("visible and hidden rows must belong to the answer");
+  }
+  const insertedChat: SeedChat = {
+    id: "between",
+    name: "New chat between rows",
+    parentId: null,
+    createdAt: (hidden.createdAt + visible.createdAt) / 2,
+    archived: false,
+  };
+  await answer(page, [...chats, insertedChat]);
+  await expect(
+    page.getByRole("button", { name: "New chat between rows" }),
+  ).toHaveCount(2);
+  await expectSamePlace(list, outer, initial);
+});
+
 test("The lesson does not scroll back to a chat that was lit earlier", async ({
   page,
 }) => {
   const chats = chatsForCount(48);
   await open(page, chats, 1440, 900);
   const list = await listFor(page);
+  const outer = outerFor(list);
   await scrollTo(list, 300);
   const selectedId = await list.evaluate((element) => {
     const listBox = element.getBoundingClientRect();
@@ -356,11 +448,11 @@ test("The lesson does not scroll back to a chat that was lit earlier", async ({
     list,
     (await list.evaluate((element) => element.scrollTop)) + 400,
   );
-  const initial = await firstVisibleRow(list);
+  const initial = await firstVisibleRow(list, outer);
   expect(initial.id).not.toBe(selectedId);
 
   await showLesson(page, chats);
   await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
   await expect(selected).toHaveAttribute("aria-pressed", "true");
-  await expectSamePlace(list, initial);
+  await expectSamePlace(list, outer, initial);
 });

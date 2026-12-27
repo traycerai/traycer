@@ -1,10 +1,13 @@
 import { use, useEffect, useState, useSyncExternalStore } from "react";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
+import { beforeNowPairs } from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
+  openWithChat,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
+import { lessonChats } from "@/components/migration-lesson/lesson-chats";
 import {
   changeLesson,
   changeWait,
@@ -55,6 +58,7 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
+import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
@@ -402,8 +406,24 @@ function useOpenWhenDue(
     const rows = wholeChatList(handle.store.getState());
     if (rows === null) return;
     keepLessonRows(handle, rows);
-    openLesson({ place, migratedAt, hideForOthers }, session, viewOfWait);
+    openLesson(
+      { place, migratedAt, hideForOthers },
+      session,
+      viewInLesson(viewOfWait, rows, migratedAt),
+    );
   }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
+}
+
+/** `viewOfWait`, with the bot open that the lit chat is a worker of now. */
+function viewInLesson(
+  viewOfWait: BeforeNowState | null,
+  rows: ChatsSlice,
+  migratedAt: number,
+): BeforeNowState | null {
+  const lit = viewOfWait?.lit ?? null;
+  if (viewOfWait === null || lit === null) return viewOfWait;
+  const pairs = beforeNowPairs(lessonChats(rows, migratedAt));
+  return { lit, open: openWithChat(viewOfWait.open, pairs, lit.chatId) };
 }
 
 function useOtherWindowIsOpen(): boolean {

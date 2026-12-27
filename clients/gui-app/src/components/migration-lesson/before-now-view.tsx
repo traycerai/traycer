@@ -11,9 +11,10 @@ import {
   type BeforeNowRow,
   type NowGroup,
 } from "@/components/migration-lesson/before-now-pairs";
-import type {
-  BeforeNowSide,
-  BeforeNowState,
+import {
+  openWithChat,
+  type BeforeNowSide,
+  type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -315,12 +316,9 @@ function listActions(
         onStateChange({ lit: null, open });
         return;
       }
-      const above = pairs
-        .flatMap((pair) => pair.now)
-        .find(({ workers }) => workers.some(({ chat }) => chat.id === chatId));
       onStateChange({
         lit: { chatId, from },
-        open: above === undefined ? open : new Set(open).add(above.top.id),
+        open: openWithChat(open, pairs, chatId),
       });
     },
     toggle: (topId) => {

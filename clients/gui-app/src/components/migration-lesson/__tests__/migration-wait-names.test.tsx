@@ -192,6 +192,24 @@ function recordFor(row: CloudChatSummaryV16): ChatRecordSummaryV116 {
   };
 }
 
+async function handOverToLesson(
+  task: OpenedTask,
+  recordRows: readonly ChatRecordSummaryV116[],
+): Promise<HTMLElement | null> {
+  const window = task.windowNode();
+  task.setListAnswer(() => Promise.resolve(listOf(recordRows)));
+  await task.say(
+    { state: "due", migratedAt: 87, hideForOtherTasks: "off" },
+    "wait-names-epoch-due",
+  );
+  await task.deliverStateSnapshot("wait-names-epoch-due", "cold", 1);
+  await task.refreshList();
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
+  );
+  return window;
+}
+
 function rpcError(
   code: "RPC_ERROR" | "FORBIDDEN" | "UNAUTHORIZED" | "E_HOST_UNSUPPORTED",
 ): HostRpcError {
@@ -852,7 +870,6 @@ describe("migration wait names", () => {
   it("keeps a selected chat lit through handover and ignores a later cloud answer", async () => {
     const rows = ownNineForTask(TASK_ID);
     const task = await openWait(rows);
-    const window = task.windowNode();
     const selected = sideRows("Before").find((row) =>
       row.textContent.includes("Conversation 2"),
     );
@@ -873,18 +890,7 @@ describe("migration wait names", () => {
         isOwnedByViewer: true,
       }),
     ];
-    task.setListAnswer(() =>
-      Promise.resolve(listOf(recordRows.map(recordFor))),
-    );
-    await task.say(
-      { state: "due", migratedAt: 87, hideForOtherTasks: "off" },
-      "wait-names-epoch-due",
-    );
-    await task.deliverStateSnapshot("wait-names-epoch-due", "cold", 1);
-    await task.refreshList();
-    await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
-    );
+    const window = await handOverToLesson(task, recordRows.map(recordFor));
     expect(task.windowNode()).toBe(window);
     expect(
       sideRows("Now")
@@ -927,6 +933,87 @@ describe("migration wait names", () => {
         .find((row) => row.textContent.includes("Conversation 2"))
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("keeps a lit worker visible under its open bot after handover", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openWait(rows);
+    const selected = sideRows("Before").find((row) =>
+      row.textContent.includes("Conversation 2"),
+    );
+    if (selected === undefined)
+      throw new Error("the selected row was not rendered");
+    fireEvent.click(selected);
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
+
+    const selectedChat = rows.find((row) => row.identity.chatId === "chat-2");
+    if (selectedChat === undefined)
+      throw new Error("the selected chat was not in the list");
+    const workerBot = ownChat({
+      chatId: "lesson-worker-bot",
+      createdAt: 1,
+      parentChatId: null,
+      title: "Worker bot",
+      taskId: TASK_ID,
+      ownerUserId: "lesson-viewer",
+      isOwnedByViewer: true,
+    });
+    const closedBot = ownChat({
+      chatId: "lesson-closed-bot",
+      createdAt: 10,
+      parentChatId: null,
+      title: "Closed bot",
+      taskId: TASK_ID,
+      ownerUserId: "lesson-viewer",
+      isOwnedByViewer: true,
+    });
+    const otherWorker = ownChat({
+      chatId: "lesson-other-worker",
+      createdAt: 11,
+      parentChatId: closedBot.identity.chatId,
+      title: "Other worker",
+      taskId: TASK_ID,
+      ownerUserId: "lesson-viewer",
+      isOwnedByViewer: true,
+    });
+    const recordRows = [
+      ...rows
+        .filter((row) => row.identity.chatId !== selectedChat.identity.chatId)
+        .map(recordFor),
+      { ...recordFor(workerBot), chatKind: "bot" as const },
+      {
+        ...recordFor(selectedChat),
+        parentChatId: workerBot.identity.chatId,
+        parentKind: "chat" as const,
+        chatKind: "agent" as const,
+      },
+      { ...recordFor(closedBot), chatKind: "bot" as const },
+      {
+        ...recordFor(otherWorker),
+        parentKind: "chat" as const,
+        chatKind: "agent" as const,
+      },
+    ];
+    const window = await handOverToLesson(task, recordRows);
+    expect(task.windowNode()).toBe(window);
+    expect(
+      sideRows("Now")
+        .find((row) => row.textContent.includes("Conversation 2"))
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    const nowRows = sideRows("Now");
+    const workerBotIndex = nowRows.findIndex((row) =>
+      row.textContent.includes("Worker bot"),
+    );
+    const closedBotIndex = nowRows.findIndex((row) =>
+      row.textContent.includes("Closed bot"),
+    );
+    expect(nowRows[workerBotIndex + 1]?.getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(nowRows[closedBotIndex + 1]?.getAttribute("aria-expanded")).toBe(
+      "false",
+    );
   });
 
   it("keeps the small migration window when expected is absent", async () => {
