@@ -62,6 +62,7 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
   await open(page);
   const side = lane(page, RELEASE_BOT).locator("> div").nth(1);
   const resting = (await boxOf(side)).width;
+  await expect(page.getByTestId("bots-depth-workers")).toHaveCount(0);
   const place = await boxOf(row(page, RELEASE_BOT));
 
   await row(page, RELEASE_BOT).click();
@@ -90,6 +91,11 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
     /Release notes first draft/,
   ]);
   await page.screenshot({ path: testInfo.outputPath("c-archived.png") });
+
+  await page.getByTestId("bots-depth-workers-fold").click();
+  await expect(workers).toHaveCount(0);
+  await page.getByTestId("bots-depth-workers-unfold").click();
+  await expect(workers).toBeVisible();
 });
 
 test("a drawing taller than the tile scrolls inside it", async ({ page }) => {
