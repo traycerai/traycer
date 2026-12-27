@@ -254,6 +254,8 @@ const NOTHING_SHOWN: Shown = {
   events: [],
   replaying: false,
   complete: false,
+  before: null,
+  unread: null,
   loadingOlder: false,
   loadOlder: null,
 };
@@ -1906,42 +1908,31 @@ describe("usePairConversation", () => {
   });
 
   describe("a refusal", () => {
-    const REFUSERS = [
-      { of: "a team's computer", refuser: TEAM },
-      { of: "a computer whose feed is not known", refuser: "computer:host-a" },
-    ];
+    it("from a team's computer fails its turn on a page read, hiding nothing", async () => {
+      const fake = createClient(() => Promise.reject(forbidden(false)));
+      const relay = turn("host-a");
+      const { result } = renderPair({
+        ...relayed(fake.client, noFeed, relay),
+        feed: TEAM,
+      });
+      await answered(fake, 1);
 
-    it.each(REFUSERS)(
-      "from $of fails its turn on a page read, hiding nothing",
-      async ({ refuser }) => {
-        const fake = createClient(() => Promise.reject(forbidden(false)));
-        const relay = turn("host-a");
-        const { result } = renderPair({
-          ...relayed(fake.client, noFeed, relay),
-          feed: refuser,
-        });
-        await answered(fake, 1);
+      expect(relay.report.mock.calls).toEqual([["unreachable"]]);
+      expect(result.current.status).toBe("loading");
+    });
 
-        expect(relay.report.mock.calls).toEqual([["unreachable"]]);
-        expect(result.current.status).toBe("loading");
-      },
-    );
+    it("from a team's computer on its live feed takes that feed's rows off, keeping another's", async () => {
+      const tab = await reading(PERSON, PERSON_PAGE);
+      const refused = tab.move("host-b", TEAM);
+      await answerNext(tab, 2, TEAM_PAGE);
+      expect(rowIds(tab.result.current.events)).toEqual([9, 20]);
 
-    it.each(REFUSERS)(
-      "from $of on its live feed takes that feed's rows off, keeping another's",
-      async ({ refuser }) => {
-        const tab = await reading(PERSON, PERSON_PAGE);
-        const refused = tab.move("host-b", refuser);
-        await answerNext(tab, 2, TEAM_PAGE);
-        expect(rowIds(tab.result.current.events)).toEqual([9, 20]);
+      act(() => feed(tab.tail, 1).handlers.onStatus("denied"));
 
-        act(() => feed(tab.tail, 1).handlers.onStatus("denied"));
-
-        expect(refused.report.mock.calls).toEqual([["unreachable"]]);
-        expect(tab.result.current.status).toBe("ready");
-        expect(rowIds(tab.result.current.events)).toEqual([9]);
-      },
-    );
+      expect(refused.report.mock.calls).toEqual([["unreachable"]]);
+      expect(tab.result.current.status).toBe("ready");
+      expect(rowIds(tab.result.current.events)).toEqual([9]);
+    });
   });
 
   it("stays denied by a denial met in its turn, whatever comes after", async () => {

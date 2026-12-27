@@ -1,6 +1,7 @@
 import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { RemoteHostFetchOutcome } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   EPIC_ID,
@@ -30,6 +31,8 @@ const MACHINE = "this-machine";
 /** What the account's list of computers answers, once a case says so. */
 let list: Deferred<RemoteHostFetchOutcome>;
 let directory: HostDirectoryService;
+/** Whom the list is read for. */
+let account: string;
 
 /** The list is read, and has no computer in it. */
 async function answerWithoutRows(): Promise<void> {
@@ -46,10 +49,11 @@ async function answerWithoutRows(): Promise<void> {
  */
 beforeEach(() => {
   list = deferred<RemoteHostFetchOutcome>();
+  account = "viewer";
   configureFeed([MACHINE], null, MACHINE, false);
   directory = new HostDirectoryService({
     onRegistryPollTick: null,
-    authContextId: () => "viewer",
+    authContextId: () => account,
     credentialGeneration: null,
     runnerHost: new MockRunnerHost({
       signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -139,5 +143,47 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
       feeds.map((name) => name !== null && isPersonCommGraphFeed(name)),
     ).toEqual([true]);
     unmount();
+  });
+});
+
+describe("another account that signs in on this machine", () => {
+  it("is asked for nothing under the previous account's team, and reads as itself once its own list is in", async () => {
+    await act(async () => {
+      list.resolve({
+        kind: "hosts",
+        entries: [
+          {
+            ...mockRemoteHostEntry,
+            hostId: MACHINE,
+            owner: { kind: "team", id: "launch", name: "Launch" },
+          },
+        ],
+      });
+      await list.promise;
+    });
+    account = "other";
+    list = deferred<RemoteHostFetchOutcome>();
+    void directory.refresh();
+    pairReadFixture.pages = [onlyPage("Page row")];
+    render(
+      <HostDirectoryTestProvider directory={directory}>
+        {tile(openTask(true))}
+      </HostDirectoryTestProvider>,
+    );
+    await settleLegendList();
+    expectNotice("Loading this task's messages…");
+    expect(pairReadFixture.askedHosts).toEqual([]);
+
+    await answerWithoutRows();
+    await reads(1);
+    const feed = await openedFeed(0);
+    expect(pairReadFixture.askedHosts).toEqual([MACHINE]);
+    expect(screen.getByText("Page row")).toBeTruthy();
+
+    // A team's refusal would have the whole feed opened.
+    act(() => feed.handlers.onStatus("denied"));
+    await settleLegendList();
+    expectUnavailable();
+    expect(openerCalls.calls).toHaveLength(1);
   });
 });

@@ -140,11 +140,6 @@ export class CommGraphCloudSubscriptionManager {
     this.relay.setRelayHostIds(hostIds);
   }
 
-  setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
-    if (this.disposed) return;
-    this.relay.setRelayReadinessKeys(readinessKeys);
-  }
-
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
     this.relay.reconcileRelays(reconciliation);

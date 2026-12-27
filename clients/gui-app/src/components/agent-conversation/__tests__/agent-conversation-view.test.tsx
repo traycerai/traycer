@@ -351,7 +351,7 @@ describe("AgentConversationView read-only transcript", () => {
       history: "complete",
       active: true,
       visible: true,
-      older: { loading: true, onStartVisibleChange: vi.fn() },
+      older: { notice: "loading", onTopMessageChange: vi.fn() },
       empty: false,
     });
     expect(screen.getByTestId("agent-conversation-older").textContent).toBe(

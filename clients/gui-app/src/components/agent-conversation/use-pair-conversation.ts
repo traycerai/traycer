@@ -13,10 +13,12 @@ import {
 import {
   leastFarBack,
   shownPairMessages,
+  unreadInOtherFeeds,
   type FeedRead,
   type PairCursor,
   type PairOpening,
   type PairPageOf,
+  type PairPosition,
   type PairRead,
   type PairState,
   type PairStep,
@@ -40,8 +42,18 @@ export interface PairConversation {
   readonly events: ReadonlyArray<CommGraphEvent>;
   /** The live feed has yet to bring messages the newest pages told of. */
   readonly replaying: boolean;
-  /** No message is left to read or held back: with no events, there are none. */
+  /** No message of the feed being read is left to read or held back. */
   readonly complete: boolean;
+  /**
+   * Where the messages of the feed being read break off: those sent before then
+   * are on its older pages. `null` with none left.
+   */
+  readonly before: PairPosition | null;
+  /**
+   * Where those of another feed do, which this host cannot bring. `null` with
+   * none missing, and until the feed being read has brought its newest.
+   */
+  readonly unread: PairPosition | null;
   readonly loadingOlder: boolean;
   /** Asks for the next older page; `null` while none can be asked for. */
   readonly loadOlder: (() => void) | null;
@@ -308,8 +320,10 @@ function useLiveTail(args: {
 }
 
 interface NextRead {
-  /** What the relay's feed has brought. */
+  /** What the feed being read has brought. */
   readonly current: FeedRead | undefined;
+  /** `PairConversation.unread`. */
+  readonly unread: PairPosition | null;
   /** The read whose older page comes next, `null` with none left. */
   readonly older: PairRead | null;
   /** An older page has been asked of this relay and is not back. */
@@ -324,8 +338,8 @@ interface NextRead {
 function useNextRead(read: PairState, relay: PairRelay | null): NextRead {
   const { feeds, newest, olderAsked } = read;
   // With nobody to read from, the feed that was opened last stands.
-  const current =
-    relay === null ? [...feeds.values()].at(-1) : feeds.get(relay.turn.feed);
+  const feed = relay === null ? [...feeds.keys()].at(-1) : relay.turn.feed;
+  const current = feed === undefined ? undefined : feeds.get(feed);
   const reads = current?.reads ?? newest;
   const older = useMemo(() => leastFarBack(reads), [reads]);
   const isNewest = relay !== null && current === undefined;
@@ -334,7 +348,11 @@ function useNextRead(read: PairState, relay: PairRelay | null): NextRead {
     if (isNewest) return newest;
     return olderOut && older !== null ? [older] : null;
   }, [isNewest, newest, older, olderOut]);
-  return { current, older, olderOut, asked };
+  const unread =
+    feed === undefined || current === undefined
+      ? null
+      : unreadInOtherFeeds(read, feed);
+  return { current, unread, older, olderOut, asked };
 }
 
 /**
@@ -367,7 +385,7 @@ export function usePairConversation(args: {
 }): PairConversation {
   const { epicId, sides, read, relay, opener, visible, readers } = args;
   const { feeds, earlier } = read;
-  const { current, older, olderOut, asked } = useNextRead(read, relay);
+  const { current, unread, older, olderOut, asked } = useNextRead(read, relay);
   const opening = current?.opening ?? null;
   usePages({ epicId, relay, asked, opening, readers });
   // The live tail: only while the tab is shown, resumed where it left off.
@@ -392,6 +410,8 @@ export function usePairConversation(args: {
     replaying: (current?.unreplayed ?? null) !== null,
     complete:
       current !== undefined && older === null && current.unreplayed === null,
+    before: older?.before ?? null,
+    unread,
     loadingOlder: canAskOlder && olderOut,
     // A hidden tab asks for nothing more. What it has out still comes in, and
     // is not asked for again when it does not.

@@ -230,8 +230,8 @@ const LANDING = {
   readerMoved: () => undefined,
 };
 const ALL_READ = {
-  loading: false,
-  onStartVisibleChange: () => undefined,
+  notice: null,
+  onTopMessageChange: () => undefined,
 };
 const SIDES = {
   a: new Set([LEAD_ID]),
@@ -439,8 +439,8 @@ function PairBrowserBody(props: {
           history={read.feeds.size > 0 ? "complete" : "loading"}
           landing={LANDING}
           older={{
-            loading: pair.loadingOlder,
-            onStartVisibleChange: () => undefined,
+            notice: pair.loadingOlder ? "loading" : null,
+            onTopMessageChange: () => undefined,
           }}
         />
       </div>

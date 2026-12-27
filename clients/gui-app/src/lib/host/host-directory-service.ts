@@ -1034,12 +1034,20 @@ export class HostDirectoryService implements IHostDirectoryService {
    * Every host the account is known to have, or `null` while
    * {@link hasSettledFleet} is false: before the registry has answered, the
    * rows are a local-only snapshot that cannot say which other machines exist,
-   * nor who owns this one. The flag and the rows are read together here, so a
-   * caller asking "is every machine accounted for" never pairs one listing with
+   * nor who owns this one. A listing answers only for the account it was read
+   * for: after a switch the rows held are still the previous account's, and it
+   * is `null` until the new one's own are in. The directory emits nothing at
+   * the switch itself.
+   *
+   * The flag, the account and the rows are read together here, so a caller
+   * asking "is every machine accounted for" never pairs one listing with
    * another's flag. The same array until a row changes.
    */
   listedEntries(): readonly HostDirectoryEntry[] | null {
-    return this.hasObservedRemoteListing ? this.snapshot() : null;
+    return this.hasObservedRemoteListing &&
+      this.lastCommitIdentity === this.authContextId()
+      ? this.snapshot()
+      : null;
   }
 
   /** The ids of {@link listedEntries}. */

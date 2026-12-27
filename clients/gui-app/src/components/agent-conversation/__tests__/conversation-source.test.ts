@@ -6,6 +6,7 @@ import {
   messagesInLog,
   NOTHING_HELD,
   openedConversation,
+  unreadInOtherFeeds,
   type ConversationAction,
   type ConversationSource,
   type HeldMessages,
@@ -211,6 +212,64 @@ function deletionLog(feed: string, below: number): CommGraphCloudLog {
 function shownIds(held: HeldMessages): number[] {
   return ids(heldMessages(held));
 }
+
+/** `feed` read back to the message numbered `before`, and no further. */
+function readBackTo(feed: string, before: number): ConversationAction {
+  return newest(feed, {
+    ids: [before],
+    next: pairPosition(before),
+    cursor: null,
+  });
+}
+
+describe("unreadInOtherFeeds", () => {
+  const OTHER_TEAM = "team:changelog";
+
+  it("is the latest place where another feed breaks off, and not the asked one's", () => {
+    const { read } = after(
+      PAIR,
+      readBackTo(PERSON, 20),
+      readBackTo(OTHER_TEAM, 30),
+      readBackTo(TEAM, 40),
+    );
+
+    expect(unreadInOtherFeeds(read, TEAM)).toEqual(pairPosition(30));
+    expect(unreadInOtherFeeds(read, OTHER_TEAM)).toEqual(pairPosition(40));
+  });
+
+  it("is nothing once the others are read back to their first messages", () => {
+    const { read } = after(PAIR, brought(PERSON, [20]), readBackTo(TEAM, 40));
+
+    expect(unreadInOtherFeeds(read, TEAM)).toBeNull();
+  });
+
+  it("is where the pages last let go of break off, for a feed not read since the sides changed", () => {
+    const { read } = after(
+      PAIR,
+      readBackTo(PERSON, 30),
+      { type: "sides", key: "others", sides: OTHER_SIDES },
+      {
+        type: "read",
+        key: "others",
+        step: newestPages(PERSON, [
+          { ids: [20], next: pairPosition(20), cursor: null },
+        ]),
+      },
+      { type: "sides", key: "sides", sides: SIDES },
+    );
+
+    expect(unreadInOtherFeeds(read, TEAM)).toEqual(pairPosition(20));
+  });
+
+  it("is nothing for a feed whose messages were taken off", () => {
+    const { read } = after(PAIR, readBackTo(TEAM, 20), {
+      type: "denied",
+      feed: TEAM,
+    });
+
+    expect(unreadInOtherFeeds(read, PERSON)).toBeNull();
+  });
+});
 
 describe("conversationSource", () => {
   it("starts on the pair read, and on the feed once that one has left it", () => {

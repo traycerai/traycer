@@ -38,6 +38,7 @@ import {
   REFUSED_PAIRS,
   UNAVAILABLE_NOTICE,
   rowTop,
+  reachFirstMessage,
   readUpFrom,
   expectUnavailable,
   expectBubble,
@@ -376,11 +377,8 @@ describe("agent conversation history states", () => {
     expect(chatMessagesFixture.drawnRows).toBe(1);
     pairReadFixture.clientAvailable = false;
     view.rerender(tile(handle));
-    const onStartVisibleChange = chatMessagesFixture.onListStartVisibleChange;
-    if (onStartVisibleChange === null)
-      throw new Error("list-start callback missing");
 
-    act(() => onStartVisibleChange(true));
+    reachFirstMessage();
     expect(pairReadFixture.requests).toHaveLength(1);
 
     pairReadFixture.clientAvailable = true;
@@ -842,11 +840,8 @@ describe("agent conversation history states", () => {
     setupWithThreads(9);
     await reads(4);
     await openedFeed(0);
-    const onStartVisibleChange = chatMessagesFixture.onListStartVisibleChange;
-    if (onStartVisibleChange === null)
-      throw new Error("list-start callback missing");
 
-    act(() => onStartVisibleChange(true));
+    reachFirstMessage();
     await reads(5);
 
     expect(pairReadFixture.requests[4]?.before).toEqual(pairPosition(50));
@@ -897,7 +892,7 @@ describe("agent conversation history states", () => {
       opened: "with the reader at the top",
       prepare: () => undefined,
       reach: () => {
-        act(() => chatMessagesFixture.onListStartVisibleChange?.(true));
+        reachFirstMessage();
       },
     },
   ])("a tab $opened, hidden while a page is out", ({ prepare, reach }) => {

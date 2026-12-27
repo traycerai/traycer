@@ -373,13 +373,20 @@ describe("CommGraphCloudSubscriptionManager", () => {
       () => undefined,
     );
 
-    manager.setRelayHostIds(["relay-a"]);
-    manager.setRelayReadinessKeys(new Map([["relay-a", "missing-endpoint"]]));
+    manager.reconcileRelays({
+      hostIds: ["relay-a"],
+      readinessKeys: new Map([["relay-a", "missing-endpoint"]]),
+      feeds: KNOWN_RELAYS.feeds,
+    });
     manager.attach();
     expect(requests).toHaveLength(0);
 
     shouldFail = false;
-    manager.setRelayReadinessKeys(new Map([["relay-a", "available:v2"]]));
+    manager.reconcileRelays({
+      hostIds: ["relay-a"],
+      readinessKeys: new Map([["relay-a", "available:v2"]]),
+      feeds: KNOWN_RELAYS.feeds,
+    });
 
     expect(requests).toHaveLength(1);
     expect(requests[0].hostId).toBe("relay-a");
@@ -401,12 +408,19 @@ describe("CommGraphCloudSubscriptionManager", () => {
       () => undefined,
     );
 
-    manager.setRelayHostIds(["relay-a"]);
-    manager.setRelayReadinessKeys(new Map([["relay-a", "available:v1"]]));
+    manager.reconcileRelays({
+      hostIds: ["relay-a"],
+      readinessKeys: new Map([["relay-a", "available:v1"]]),
+      feeds: KNOWN_RELAYS.feeds,
+    });
     manager.attach();
     expect(requests).toHaveLength(1);
 
-    manager.setRelayReadinessKeys(new Map([["relay-a", "available:v2"]]));
+    manager.reconcileRelays({
+      hostIds: ["relay-a"],
+      readinessKeys: new Map([["relay-a", "available:v2"]]),
+      feeds: KNOWN_RELAYS.feeds,
+    });
 
     expect(firstClosed).toBe(true);
     expect(requests).toHaveLength(2);
@@ -425,21 +439,24 @@ describe("CommGraphCloudSubscriptionManager", () => {
       () => undefined,
     );
 
-    manager.setRelayHostIds(["relay-a", "relay-b"]);
-    manager.setRelayReadinessKeys(
-      new Map([
+    manager.reconcileRelays({
+      hostIds: ["relay-a", "relay-b"],
+      readinessKeys: new Map([
         ["relay-a", "available:v1"],
         ["relay-b", "available:v1"],
       ]),
-    );
+      feeds: KNOWN_RELAYS.feeds,
+    });
     manager.attach();
 
-    manager.setRelayReadinessKeys(
-      new Map([
+    manager.reconcileRelays({
+      hostIds: ["relay-a", "relay-b"],
+      readinessKeys: new Map([
         ["relay-a", "available:v1"],
         ["relay-b", "available:v2"],
       ]),
-    );
+      feeds: KNOWN_RELAYS.feeds,
+    });
 
     expect(close).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
@@ -1115,21 +1132,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
         feeds: KNOWN_RELAYS.feeds,
       });
 
-      // Falsification: replace the `reconcileRelays` call above with the two
-      // setters it supersedes, in the order the hook used to run them -
-      // readiness keys FIRST, then host ids:
-      //
-      //   manager.setRelayReadinessKeys(new Map([["relay-c", "available:v1"]]));
-      //   manager.setRelayHostIds(["relay-c"]);
-      //
-      // This reddens on the close count (relay-a closed twice, not once) and
-      // then on the sequence, which becomes `["relay-a", "relay-a",
-      // "relay-c"]`. The readiness call runs while the host list is still
-      // ["relay-a", "relay-b"], sees the incumbent's own key change
-      // ("available:v1" -> absent) and so closes and REDIALS relay-a - a host
-      // the caller had already dropped - before the second call closes it
-      // again and moves to relay-c. That wasted dial against half-installed
-      // state is what "exactly one open" exists to pin.
+      // Applied before the list, the readiness keys alone would redial relay-a,
+      // whose own key is gone, only for the list to close it again.
       expect(tracked.closeSpyFor("relay-a")).toHaveBeenCalledTimes(1);
       expect(tracked.opens.map((request) => request.hostId)).toEqual([
         "relay-a",

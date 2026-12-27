@@ -75,48 +75,16 @@ export class CommGraphCloudRelay {
   }
 
   /**
-   * Clears retained dial verdicts when the directory changes the transport
-   * identity of a relay without changing its host ID. This lets a host that
-   * published late, restarted, or upgraded get another cloud-feed attempt.
-   */
-  setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
-    const changedHostIds = changedKeys(this.relayReadinessKeys, readinessKeys);
-    if (changedHostIds.size === 0) return;
-    this.relayReadinessKeys = new Map(readinessKeys);
-    if (!this.attached) return;
-    this.clearVerdictsFor(changedHostIds);
-    // A re-enrollment can keep the same host ID while rotating the relay's
-    // transport identity. Reopen an active stream as well as retrying failed
-    // candidates so it renegotiates with the new key rather than retaining a
-    // stale authenticated channel. An unrelated host's directory update must
-    // not interrupt a healthy relay.
-    if (this.relayHostId !== null && changedHostIds.has(this.relayHostId)) {
-      this.closeCurrent();
-      this.openNextRelay();
-    } else if (this.handle === null) {
-      this.openNextRelay();
-    }
-    if (this.relayHostId !== null) {
-      this.scheduleReconnectingFailover(this.relayHostId);
-    }
-    this.onChange();
-  }
-
-  /**
    * Installs a relay list, its readiness keys and its hosts' feeds as ONE
    * update, with every dial-affecting side effect deferred until all are
    * installed.
    *
-   * The two setters above are each a complete update on their own - they close
-   * and reopen synchronously - so pushing the two halves of a single directory
-   * change through them in sequence makes the relay act on half-installed
-   * state twice: the first call decides against the other half's stale value,
-   * and a terminal verdict the opener reports SYNCHRONOUSLY during that open
-   * (the replay `openNextRelay` guards below) is then wiped by the second
-   * call's readiness sweep, so the relay it just refused becomes a candidate
-   * again. Both are artifacts of the split, not decisions anyone made. They
-   * stay because the registry's acquire path and the manager suites still push
-   * one half at a time.
+   * Pushed one after another, two halves of a single directory change make the
+   * relay act on half-installed state: it decides on the first against the
+   * other half's stale value, and a terminal verdict the opener reports
+   * SYNCHRONOUSLY during that open (the replay `openNextRelay` guards below) is
+   * then wiped by the second's readiness sweep, so the relay it just refused
+   * becomes a candidate again.
    *
    * Every verdict edit here therefore happens BEFORE any open, which is what
    * makes a verdict produced during this reconcile survive it.
@@ -128,9 +96,8 @@ export class CommGraphCloudRelay {
       ...changedKeys(this.relayReadinessKeys, reconciliation.readinessKeys),
       ...changedKeys(this.feeds, reconciliation.feeds),
     ]);
-    // The conjunction of the two setters' own no-op guards. The hook rebuilds
-    // both memos by identity on every directory re-emit, and an update that
-    // moves neither value is one neither setter would have acted on.
+    // The hook rebuilds the reconciliation by identity on every directory
+    // re-emit, and one that moves no value changes nothing.
     if (hostIdsUnchanged && changedHostIds.size === 0) return;
 
     this.relayHostIds = nextHostIds;

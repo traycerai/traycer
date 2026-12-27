@@ -1127,6 +1127,32 @@ describe("HostDirectoryService", () => {
     expect(directory.listedEntries()).toBeNull();
   });
 
+  it("lists no computers for another account until its own list is read, though that has the same rows", async () => {
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+    ]);
+    let identity = "user-a";
+    const directory = makeDirectory({
+      authContextId: () => identity,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    expect(directory.listedEntries()).toHaveLength(2);
+
+    identity = "user-b";
+
+    expect(directory.listedEntries()).toBeNull();
+    expect(directory.knownHostIds()).toBeNull();
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toHaveLength(2);
+  });
+
   it("withdraws the settled fleet when a later fetch comes back signed-out", async () => {
     // Same rule as the cardinality arm below: a bearer rotating out is not the
     // registry saying those hosts are gone, so the fleet re-closes rather than

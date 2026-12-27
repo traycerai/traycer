@@ -164,13 +164,15 @@ const chatMessagesFixture = vi.hoisted(
     /** How many rows the list there is was made with. */
     rowsAsMade: number | null;
     readerMoved: (() => void) | null;
-    onListStartVisibleChange: ((startVisible: boolean) => void) | null;
+    firstMessageId: string | null;
+    onTopMessageChange: ((messageId: string | null) => void) | null;
   } => ({
     captureCallbacks: false,
     drawnRows: 0,
     rowsAsMade: null,
     readerMoved: null,
-    onListStartVisibleChange: null,
+    firstMessageId: null,
+    onTopMessageChange: null,
   }),
 );
 
@@ -304,8 +306,8 @@ vi.mock("@/components/chat/chat-messages", async (importOriginal) => {
       });
       chatMessagesFixture.drawnRows = props.messages.length;
       chatMessagesFixture.readerMoved = props.onReaderMoved;
-      chatMessagesFixture.onListStartVisibleChange =
-        props.onListStartVisibleChange ?? null;
+      chatMessagesFixture.firstMessageId = props.messages.at(0)?.id ?? null;
+      chatMessagesFixture.onTopMessageChange = props.onTopMessageChange ?? null;
       if (chatMessagesFixture.captureCallbacks) {
         return createElement("div", { "data-testid": "captured-chat-list" });
       }
@@ -790,6 +792,20 @@ export function readUpFrom(text: string, by: number): void {
   });
 }
 
+/** The captured list says that its view begins at the message `firstId`. */
+export function lookAt(firstId: string): void {
+  const { onTopMessageChange } = chatMessagesFixture;
+  if (onTopMessageChange === null) throw new Error("expected a captured list");
+  act(() => onTopMessageChange(firstId));
+}
+
+/** The captured list says that the reader is at its first message. */
+export function reachFirstMessage(): void {
+  const { firstMessageId } = chatMessagesFixture;
+  if (firstMessageId === null) throw new Error("expected a message");
+  lookAt(firstMessageId);
+}
+
 export function expectUnavailable(): void {
   const region = within(
     screen.getByTestId("agent-conversation-tile"),
@@ -819,7 +835,8 @@ beforeEach(() => {
   chatMessagesFixture.drawnRows = 0;
   chatMessagesFixture.rowsAsMade = null;
   chatMessagesFixture.readerMoved = null;
-  chatMessagesFixture.onListStartVisibleChange = null;
+  chatMessagesFixture.firstMessageId = null;
+  chatMessagesFixture.onTopMessageChange = null;
   useAgentConversationFocus.getState().focus(NODE.id, null);
   configureFeed(["host-a"], ["host-a"], "host-a", false);
   useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
@@ -852,7 +869,8 @@ afterEach(() => {
   chatMessagesFixture.drawnRows = 0;
   chatMessagesFixture.rowsAsMade = null;
   chatMessagesFixture.readerMoved = null;
-  chatMessagesFixture.onListStartVisibleChange = null;
+  chatMessagesFixture.firstMessageId = null;
+  chatMessagesFixture.onTopMessageChange = null;
 });
 
 export async function catchUp(

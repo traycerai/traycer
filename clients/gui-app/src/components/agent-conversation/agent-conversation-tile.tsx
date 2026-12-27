@@ -53,11 +53,13 @@ import {
   messagesInLog,
   NOTHING_HELD,
   openedConversation,
+  sentAfter,
   shownPairMessages,
   withLog,
   type ConversationAction,
   type HeldMessages,
   type LogReading,
+  type PairPosition,
   type PairReach,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
@@ -84,6 +86,7 @@ import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   agentConversation,
+  conversationRowId,
   isConversationMessage,
   type AgentConversation,
   type AgentConversationSides,
@@ -330,40 +333,29 @@ function PairConversationView(
     }),
     [landingReaderMoved, openedLanding],
   );
-  // Whether the list's first row is in view, as the list last said.
-  const [startVisible, setStartVisible] = useState(false);
-  // Read back while something older is wanted: the top the reader is looking
-  // at, or a message that is not in yet. That is the one the tab was opened at,
-  // the place the reader left it, or, for a reader looking at none at all, any:
-  // a page can be empty and still lead to older messages. The live feed can be
-  // about to bring it, so that comes first.
-  //
-  // Asked again whenever the read can be (its relay back, a page landed), so
-  // a reader resting at the top is not left waiting for a scroll.
-  const { loadOlder, loadingOlder } = pair;
+  // A message that is not in yet: the one the tab was opened at, the place the
+  // reader left it, or, for a reader looking at none at all, any: a page can be
+  // empty and still lead to older messages. The live feed can be about to bring
+  // it, so that comes first.
   const missesMessage =
     landing.pending ||
     restorePending ||
     (visible && conversation.rows.length === 0);
-  const wantsOlder =
-    startVisible || (missesMessage && (undeliverable || !pair.replaying));
-  useEffect(() => {
-    if (wantsOlder) loadOlder?.();
-  }, [loadOlder, wantsOlder]);
-  const older = useMemo(
-    (): AgentConversationOlderPages => ({
-      loading: loadingOlder,
-      onStartVisibleChange: setStartVisible,
-    }),
-    [loadingOlder],
-  );
+  const older = useOlderPages({
+    pair,
+    events,
+    messageMissing: missesMessage && (undeliverable || !pair.replaying),
+  });
+  const allRead = pair.complete && arm.historySettled;
   const history = pairHistoryState({
-    undeliverable,
+    // With nothing to draw, a feed that was left unread has no other place to
+    // say so.
+    unavailable:
+      undeliverable ||
+      (allRead && conversation.rows.length === 0 && pair.unread !== null),
     // Empty is only a fact once no page is left, no message is held back and
     // every arm is in.
-    settled:
-      opened &&
-      (conversation.rows.length > 0 || (pair.complete && arm.historySettled)),
+    settled: opened && (conversation.rows.length > 0 || allRead),
   });
   return (
     <AgentConversationView
@@ -377,6 +369,37 @@ function PairConversationView(
       older={older}
     />
   );
+}
+
+/**
+ * Reads back while something older is wanted: what comes before the first of
+ * the pages' messages, which the reader is looking at, or a message that is
+ * missing.
+ *
+ * Asked again whenever the read can be (its relay back, a page landed), so a
+ * reader resting there is not left waiting for a scroll.
+ */
+function useOlderPages(args: {
+  readonly pair: PairConversation;
+  /** The messages in the list. */
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  /** A message the tab needs is not in, and only an older page can bring it. */
+  readonly messageMissing: boolean;
+}): AgentConversationOlderPages {
+  const { pair, events, messageMissing } = args;
+  const { loadOlder, loadingOlder } = pair;
+  // The first message in view, as the list last said.
+  const [topRowId, setTopRowId] = useState<string | null>(null);
+  const wantsOlder =
+    hasReadBackTo(pair.before, events, topRowId) || messageMissing;
+  useEffect(() => {
+    if (wantsOlder) loadOlder?.();
+  }, [loadOlder, wantsOlder]);
+  const notice = olderPagesNotice({
+    loading: loadingOlder || (wantsOlder && loadOlder !== null),
+    missing: hasReadBackTo(pair.unread, events, topRowId),
+  });
+  return useMemo(() => ({ notice, onTopMessageChange: setTopRowId }), [notice]);
 }
 
 /** The host this conversation is read through. */
@@ -495,11 +518,44 @@ function pairReach(input: {
 }
 
 function pairHistoryState(input: {
-  readonly undeliverable: boolean;
+  readonly unavailable: boolean;
   readonly settled: boolean;
 }): CommGraphHistoryState {
-  if (input.undeliverable) return "unavailable";
+  if (input.unavailable) return "unavailable";
   return input.settled ? "complete" : "loading";
+}
+
+/**
+ * Whether a reader whose view begins at `topRowId` has come back as far as
+ * `place`: no message sent since then is above that row. Those sent before it,
+ * another feed's or a team environment's, can go on above.
+ */
+function hasReadBackTo(
+  place: PairPosition | null,
+  events: ReadonlyArray<CommGraphEvent>,
+  topRowId: string | null,
+): boolean {
+  if (place === null) return false;
+  for (const event of events) {
+    if (conversationRowId(event) === topRowId) return true;
+    const sent = { capturedAt: event.timestamp, eventId: event.eventId ?? "" };
+    if (!sentAfter(place, sent)) return false;
+  }
+  return false;
+}
+
+/** What the top of the list says. */
+type OlderPagesNotice =
+  | "loading"
+  /** Messages before the reader's place cannot be asked for now. */
+  | "missing";
+
+function olderPagesNotice(input: {
+  readonly loading: boolean;
+  readonly missing: boolean;
+}): OlderPagesNotice | null {
+  if (input.loading) return "loading";
+  return input.missing ? "missing" : null;
 }
 
 /**
@@ -749,8 +805,9 @@ export interface AgentConversationLanding {
 
 /** How the view asks for, and shows, older pages of a paged conversation. */
 export interface AgentConversationOlderPages {
-  readonly loading: boolean;
-  readonly onStartVisibleChange: (startVisible: boolean) => void;
+  readonly notice: OlderPagesNotice | null;
+  /** The message whose row is the first in view, `null` when it has none. */
+  readonly onTopMessageChange: (rowId: string | null) => void;
 }
 
 /** {@link AgentConversationTile}'s body, for a conversation already read. */
@@ -805,7 +862,7 @@ export function AgentConversationView(props: {
                 messages={conversation.rows}
                 transcriptWindow={null}
                 onVisibleOrdinalRangeChange={ignore}
-                onListStartVisibleChange={older?.onStartVisibleChange}
+                onTopMessageChange={older?.onTopMessageChange}
                 onFindReadOrdinalChange={ignore}
                 baselineEpoch={0}
                 hydrationSequence={0}
@@ -823,14 +880,14 @@ export function AgentConversationView(props: {
                 composerOverlayHeight={0}
                 subagentDrillIn={subagentDrillIn}
               />
-              {older !== null && older.loading ? (
+              {older !== null && older.notice !== null ? (
                 // Over the list, never in its flow: showing or hiding it
                 // moves no row the reader is looking at.
                 <p
                   data-testid="agent-conversation-older"
                   className="pointer-events-none absolute inset-x-0 top-0 m-0 bg-canvas/90 py-1 text-center text-ui-xs text-muted-foreground"
                 >
-                  Loading earlier messages…
+                  {OLDER_NOTICE[older.notice]}
                 </p>
               ) : null}
             </div>
@@ -840,6 +897,11 @@ export function AgentConversationView(props: {
     </div>
   );
 }
+
+const OLDER_NOTICE: Readonly<Record<OlderPagesNotice, string>> = {
+  loading: "Loading earlier messages…",
+  missing: "Earlier messages can't be loaded right now.",
+};
 
 const HISTORY_NOTICE: Readonly<Record<CommGraphHistoryState, string>> = {
   loading: "Loading this task's messages…",

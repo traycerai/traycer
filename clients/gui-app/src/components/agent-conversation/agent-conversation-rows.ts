@@ -28,6 +28,13 @@ export interface AgentConversation {
 
 const ROW_PREFIX = "agent-conversation:";
 
+/** The id of the row `event` is drawn as. */
+export function conversationRowId(
+  event: Pick<CommGraphEvent, "hostId" | "id">,
+): string {
+  return `${ROW_PREFIX}${event.hostId}:${String(event.id)}`;
+}
+
 /**
  * Each message's row, by the log row it is drawn from: a log row is never
  * rewritten, so its row is built once, and traffic between other chats or a
@@ -56,7 +63,7 @@ export function agentConversation(
     let row = rowByEvent.get(event);
     if (row === undefined) {
       row = conversationRow(
-        `${ROW_PREFIX}${event.hostId}:${String(event.id)}`,
+        conversationRowId(event),
         event.messageText ?? "",
         event.timestamp,
       );

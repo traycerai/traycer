@@ -30,6 +30,7 @@ import {
   REFUSED_PAIRS,
   UNAVAILABLE_NOTICE,
   rowTop,
+  reachFirstMessage,
   readUpFrom,
   expectUnavailable,
   relist,
@@ -305,7 +306,7 @@ describe("a conversation that goes back to its pages", () => {
 
     /** The reader reaches the top, and the older page is asked for. */
     async function readOlder(count: number): Promise<void> {
-      act(() => chatMessagesFixture.onListStartVisibleChange?.(true));
+      reachFirstMessage();
       await reads(count);
       expect(pairReadFixture.requests[count - 1]?.before).toEqual(
         pairPosition(50),

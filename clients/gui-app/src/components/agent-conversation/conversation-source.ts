@@ -40,7 +40,7 @@ export type PairPageOf = Extract<
   { readonly result: "page" }
 >;
 /** A place in the order of the pages: when a message was sent, and its event id. */
-type PairPosition = NonNullable<PairPageOf["next"]>;
+export type PairPosition = NonNullable<PairPageOf["next"]>;
 /** A place in the live feed's order: when a message arrived at the cloud. */
 export type PairCursor = HostCommunicationGraphCloudFeedCursor;
 
@@ -243,6 +243,30 @@ export function leastFarBack(
 
 function isUnfinished(read: PairRead): read is Unfinished {
   return read.before !== null;
+}
+
+/**
+ * Where what is held of the feeds other than `feed` breaks off: messages of one
+ * of them sent before then have not been read, and only a computer of that feed
+ * can bring them. The latest such place, `null` when each is read back to its
+ * first message.
+ */
+export function unreadInOtherFeeds(
+  { feeds, earlier, pagesSaid }: HeldMessages,
+  feed: string,
+): PairPosition | null {
+  let latest: PairPosition | null = null;
+  for (const other of new Set([...earlier.keys(), ...feeds.keys()])) {
+    if (other === feed) continue;
+    // What is held from before the sides became these was read by the pages
+    // that were let go of last.
+    const { reads } = feeds.get(other) ??
+      pagesSaid.get(other)?.at(-1) ?? { reads: [] };
+    const before = leastFarBack(reads)?.before ?? null;
+    if (before !== null && (latest === null || sentAfter(before, latest)))
+      latest = before;
+  }
+  return latest;
 }
 
 /**
