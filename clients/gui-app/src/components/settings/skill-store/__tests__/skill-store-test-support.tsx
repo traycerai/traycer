@@ -268,6 +268,8 @@ export type ListedSkill = {
     readonly changedAt: number;
     /** Who made the text in use; a server from before it was sent leaves it out. */
     readonly by?: Author | null;
+    /** Off, no agent is given it; left out, it is on. */
+    readonly on?: boolean;
   } | null;
   /** Set when this skill wins for no agent it reaches: the listed skill used instead. A server from before it was sent leaves it out. */
   readonly usedInstead?: string | null;
