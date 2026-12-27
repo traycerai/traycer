@@ -9,7 +9,10 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import type { ChatRecordSummaryStreamV112 } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatKind,
+  ChatRecordSummaryStreamV112,
+} from "@traycer/protocol/host/epic/chat-records";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -69,12 +72,14 @@ function row(
 interface Harness {
   readonly queryClient: QueryClient;
   readonly client: HostClient<HostRpcRegistry>;
+  readonly listReads: () => number;
 }
 
 function createHarness(
   answer: () => readonly CloudChatSummary[] | Promise<never>,
 ): Harness {
   const queryClient = createAppQueryClient();
+  let listReadCount = 0;
   queryClient.setDefaultOptions({
     // The hook under test sets its own `retry` predicate, and per-query
     // options beat these defaults - so `retry: false` never reaches it and
@@ -99,6 +104,7 @@ function createHarness(
       requestId: () => "request-1",
       handlers: {
         "epic.listCloudChats": () => {
+          listReadCount += 1;
           const chats = answer();
           return chats instanceof Promise ? chats : { chats: [...chats] };
         },
@@ -118,7 +124,11 @@ function createHarness(
     status: "signed-in",
     contextMetadata: { userId: VIEWER, username: VIEWER },
   });
-  return { queryClient, client: spine.createRequester(mockLocalHostEntry) };
+  return {
+    queryClient,
+    client: spine.createRequester(mockLocalHostEntry),
+    listReads: () => listReadCount,
+  };
 }
 
 function wrapperFor(queryClient: QueryClient) {
@@ -316,13 +326,27 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
 
   // The list is mounted by the real hook; a delta that needs the list read
   // again leaves its query fetching, and any other leaves it settled.
-  async function listWithTheirChat(): Promise<Harness> {
-    const harness = createHarness(() => [
-      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
-    ]);
+  async function listWithTheirChat(
+    chatKind: ChatKind | undefined,
+  ): Promise<Harness> {
+    const listed = row("theirs", false, LOCAL_HOST);
+    const harness = createHarness(() =>
+      chatKind === undefined ? [listed] : [{ ...listed, chatKind }],
+    );
     await mountList(harness);
     expect(harness.queryClient.isFetching()).toBe(0);
+    expect(harness.listReads()).toBe(1);
     return harness;
+  }
+
+  async function waitForRead(
+    harness: Harness,
+    readCount: number,
+  ): Promise<void> {
+    await waitFor(() => {
+      expect(harness.listReads()).toBe(readCount);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
   }
 
   function apply(harness: Harness, delta: ChatRecordDelta): boolean {
@@ -336,6 +360,15 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       delta,
     );
     return harness.queryClient.isFetching() > 0;
+  }
+
+  function roleUpsert(revision: number, chatKind: ChatKind): ChatRecordDelta {
+    const delta = upsert("theirs", "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+    return {
+      ...delta,
+      record: { ...delta.record, revision, chatKind },
+    };
   }
 
   it.each([
@@ -352,7 +385,7 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       delta: upsert("newly-shared", "someone-else", "task"),
     },
   ])("reads the list again when $why", async ({ delta }) => {
-    const harness = await listWithTheirChat();
+    const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(true);
   });
@@ -375,13 +408,13 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       delta: remove("never-listed", "someone-else"),
     },
   ])("leaves the list alone when $why", async ({ delta }) => {
-    const harness = await listWithTheirChat();
+    const harness = await listWithTheirChat("bot");
 
     expect(apply(harness, delta)).toBe(false);
   });
 
   it("reads the list again when a collaborator's listed chat changes kind", async () => {
-    const harness = await listWithTheirChat();
+    const harness = await listWithTheirChat("bot");
     const delta = upsert("theirs", "someone-else", "task");
     if (delta.kind !== "upsert") throw new Error("expected an upsert");
 
@@ -399,7 +432,7 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
   ])(
     "does not refetch for a collaborator's $label row",
     async ({ chatKind }) => {
-      const harness = await listWithTheirChat();
+      const harness = await listWithTheirChat("bot");
       const delta = upsert("theirs", "someone-else", "task");
       if (delta.kind !== "upsert") throw new Error("expected an upsert");
 
@@ -411,6 +444,36 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
       ).toBe(false);
     },
   );
+
+  it("reads once for repeated worker-to-bot rows after a stale list answer", async () => {
+    const harness = await listWithTheirChat("agent");
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(apply(harness, roleUpsert(3, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(false);
+    expect(harness.listReads()).toBe(2);
+  });
+
+  it("does not read again when the listed chat has no role", async () => {
+    const harness = await listWithTheirChat(undefined);
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(3, "bot"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(false);
+    expect(harness.listReads()).toBe(1);
+  });
+
+  it("reads a repeated difference again after a row agrees with the list", async () => {
+    const harness = await listWithTheirChat("agent");
+
+    expect(apply(harness, roleUpsert(2, "bot"))).toBe(true);
+    await waitForRead(harness, 2);
+    expect(apply(harness, roleUpsert(3, "agent"))).toBe(false);
+    expect(apply(harness, roleUpsert(4, "bot"))).toBe(true);
+    await waitForRead(harness, 3);
+    expect(harness.listReads()).toBe(3);
+  });
 
   it("leaves a task with no cached list alone", () => {
     const harness = createHarness(() => []);

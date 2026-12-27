@@ -479,17 +479,31 @@ function preserveEqualRevisionCreatorOwnership(
   };
 }
 
+/** `last` at the whole place of the row it ties with, if only that one states a kind. */
+function atTiedPlace(
+  last: HeldChatRecordRow,
+  earlier: HeldChatRecordRow,
+): HeldChatRecordRow {
+  return last.chatKind === undefined &&
+    earlier.chatKind !== undefined &&
+    !last.external &&
+    !earlier.external
+    ? atPlaceOf(earlier, last)
+    : last;
+}
+
 /** Within one snapshot, keep the final row's fields while merging creator facts. */
 function preserveBatchCreatorOwnership(
-  candidate: HeldChatRecordRow,
+  last: HeldChatRecordRow,
   earlier: HeldChatRecordRow | null,
 ): HeldChatRecordRow {
   if (
     earlier === null ||
-    candidate.revision !== earlier.revision ||
-    candidate.ownerEpoch !== earlier.ownerEpoch
+    last.revision !== earlier.revision ||
+    last.ownerEpoch !== earlier.ownerEpoch
   )
-    return candidate;
+    return last;
+  const candidate = atTiedPlace(last, earlier);
   const carryExternal =
     !candidate.external && canCarryExternal(candidate, earlier);
   const external = carryExternal ? earlier.external : candidate.external;
@@ -749,6 +763,25 @@ function fillLandedChatFacts(
   };
 }
 
+/** The revision a row must exceed to move the chat from the place `row` has. */
+function placeRevisionOf(row: HeldChatRecordRow): number {
+  return row.placeRevision ?? row.revision;
+}
+
+/** Whether `row` is, or was before its link was hidden, of an external conversation. */
+function isExternalThread(row: HeldChatRecordRow): boolean {
+  return Boolean(row.external) || row.externalThread === true;
+}
+
+/** `row` without its external link, still known as a thread of one. */
+function withoutExternalLink(row: HeldChatRecordRow): HeldChatRecordRow {
+  return {
+    ...row,
+    external: undefined,
+    externalThread: isExternalThread(row),
+  };
+}
+
 /**
  * Whether the row replacing `held` leaves the chat at the place `held` has: its
  * kind, parent, thread bot and anchor. They change together and only with the
@@ -762,27 +795,28 @@ function keepsHeldPlace(
 ): boolean {
   return (
     held.chatKind !== undefined &&
-    (candidate.chatKind === undefined || candidate.revision <= held.revision)
+    (candidate.chatKind === undefined ||
+      candidate.revision <= placeRevisionOf(held))
   );
 }
 
-/** `candidate` at the place `held` has, with what `held` lacks of it filled. */
-function atHeldPlace(
+/** `candidate` at the place `source` has, with what `source` lacks of it filled. */
+function atPlaceOf(
+  source: HeldChatRecordRow,
   candidate: HeldChatRecordRow,
-  held: HeldChatRecordRow,
 ): HeldChatRecordRow {
   return {
     ...candidate,
-    parentChatId: held.parentChatId,
+    parentChatId: source.parentChatId,
     // The kind is the named parent's, so another parent's is not taken.
     parentKind:
-      candidate.parentChatId === held.parentChatId
+      candidate.parentChatId === source.parentChatId
         ? candidate.parentKind
-        : held.parentKind,
-    chatKind: held.chatKind,
+        : source.parentKind,
+    chatKind: source.chatKind,
     ...fillThreadOriginFields(
-      held,
-      fillsMissingThreadOrigin(candidate, held) ? candidate : held,
+      source,
+      fillsMissingThreadOrigin(candidate, source) ? candidate : source,
     ),
   };
 }
@@ -802,6 +836,7 @@ function landedExternalThread(
     ...candidate,
     chatKind: held.chatKind === "thread" ? "thread" : candidate.chatKind,
     external: carryExternal ? held.external : candidate.external,
+    externalThread: true,
     threadOf: carryExternal ? held.threadOf : candidate.threadOf,
   };
 }
@@ -812,13 +847,14 @@ function landedChatRow(
   held: HeldChatRecordRow,
 ): HeldChatRecordRow {
   let row = candidate;
-  if (candidate.external || held.external) {
+  if (isExternalThread(candidate) || isExternalThread(held)) {
     row = landedExternalThread(candidate, held);
   } else if (keepsHeldPlace(candidate, held)) {
-    row = atHeldPlace(candidate, held);
+    row = atPlaceOf(held, candidate);
   }
   return {
     ...row,
+    placeRevision: Math.max(placeRevisionOf(held), candidate.revision),
     parentKind: landedParentKind(row, held),
     firstMessageAt: mergeFirstMessageAt(row, held),
   };
@@ -1273,8 +1309,7 @@ export function createChatRecordTable(
       row.revision === NO_CHAT_CONTENT_REVISION
         ? null
         : {
-            ...row,
-            external: undefined,
+            ...withoutExternalLink(row),
             remoteArchive: undefined,
             origin:
               row.origin === "own" && row.ownerUserId !== viewer
@@ -1374,7 +1409,7 @@ export function createChatRecordTable(
           return row;
         }
         pendingExternalConfirmation.delete(key);
-        return { ...row, external: undefined };
+        return withoutExternalLink(row);
       });
     }
   }

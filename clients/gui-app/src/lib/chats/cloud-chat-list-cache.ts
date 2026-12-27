@@ -1,4 +1,8 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -103,11 +107,18 @@ export function invalidateCloudChatList(
 }
 
 /**
+ * The difference in kind each listed chat was last read again for, by its list
+ * and chat: a list that still holds the old kind after that read, as one from
+ * before the change does, is not read again for every further delta.
+ */
+const kindDifferencesRead = new WeakMap<QueryClient, Map<string, string>>();
+
+/**
  * Reads the viewer's list again when a record delta shows a collaborator's
  * chat other than the cached list holds it: removed, gone private, shared and
- * not yet listed, or of another kind. Only a mismatch reads it again, and a
- * read never sends a record delta, so a refetch settles it rather than
- * repeating.
+ * not yet listed, or once for each difference in kind. Only a mismatch reads it
+ * again, and a read never sends a record delta, so a refetch settles it rather
+ * than repeating.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -123,8 +134,62 @@ export function invalidateCloudChatListOnRecordDelta(
     cloudChatListQueryKey(args),
   );
   if (list === undefined) return;
-  if (!listMissesRecordDelta(list, delta, args.viewerUserId)) return;
+  if (
+    !listMissesRecordDelta(list, delta, args.viewerUserId) &&
+    !showsUnreadKindDifference(queryClient, args, list, delta)
+  )
+    return;
   invalidateCloudChatList(queryClient, args);
+}
+
+/**
+ * Whether the delta states another kind than the list does for the chat, a
+ * difference the list was not read again for yet. A list or a delta that
+ * states no kind shows none.
+ */
+function showsUnreadKindDifference(
+  queryClient: QueryClient,
+  args: {
+    readonly hostId: string | null;
+    readonly viewerUserId: string;
+    readonly taskId: string;
+  },
+  list: ListCloudChatsResponseV16,
+  delta: ChatRecordDelta,
+): boolean {
+  if (delta.kind === "remove") return false;
+  const { ownerUserId, chatId, chatKind } = delta.record;
+  const listed = listedChat(list, ownerUserId, chatId)?.chatKind;
+  if (
+    ownerUserId === args.viewerUserId ||
+    chatKind === undefined ||
+    listed === undefined
+  )
+    return false;
+  const read =
+    kindDifferencesRead.get(queryClient) ?? new Map<string, string>();
+  kindDifferencesRead.set(queryClient, read);
+  const key = hashKey([...cloudChatListQueryKey(args), ownerUserId, chatId]);
+  if (listed === chatKind) {
+    read.delete(key);
+    return false;
+  }
+  const difference = `${listed} to ${chatKind}`;
+  if (read.get(key) === difference) return false;
+  read.set(key, difference);
+  return true;
+}
+
+function listedChat(
+  list: ListCloudChatsResponseV16,
+  ownerUserId: string,
+  chatId: string,
+): ListCloudChatsResponseV16["chats"][number] | undefined {
+  return list.chats.find(
+    (chat) =>
+      chat.identity.ownerUserId === ownerUserId &&
+      chat.identity.chatId === chatId,
+  );
 }
 
 function listMissesRecordDelta(
@@ -136,17 +201,10 @@ function listMissesRecordDelta(
     delta.kind === "upsert" ? delta.record.ownerUserId : delta.ownerUserId;
   if (owner === viewerUserId) return false;
   const chatId = delta.kind === "upsert" ? delta.record.chatId : delta.chatId;
-  const row = list.chats.find(
-    (chat) =>
-      chat.identity.ownerUserId === owner && chat.identity.chatId === chatId,
-  );
+  const row = listedChat(list, owner, chatId);
   if (delta.kind === "remove") return row !== undefined;
   if (row === undefined) return delta.record.visibility === "task";
-  const { visibility, chatKind } = delta.record;
-  return (
-    row.visibility !== visibility ||
-    (chatKind !== undefined && row.chatKind !== chatKind)
-  );
+  return row.visibility !== delta.record.visibility;
 }
 
 /**
