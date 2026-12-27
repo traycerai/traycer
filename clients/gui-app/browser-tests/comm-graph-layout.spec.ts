@@ -652,16 +652,17 @@ async function walkSwitch(
     { side: 0.25, form: "words" },
   ] as const) {
     const size = { width: from + side, height };
-    const found = [
+    const found = await faultsOf(async () => [
+      // Resizes the tile, which then stands still for both.
       ...(await barFaultsAt(page, size, form)),
-      ...(await readCell(page, {
+      ...(await cellFaults(page, {
         mode,
         text,
         around: "replay",
         kind: "closed",
         size,
       })),
-    ];
+    ]);
     if (found.length === 0) continue;
     faults[
       `${mode} bar ${String(size.width)}x${String(height)} ${String(text)}px ${family}`
