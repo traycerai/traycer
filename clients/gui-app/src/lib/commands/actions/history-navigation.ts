@@ -1,4 +1,3 @@
-import {} from "@/stores/epics/canvas/types";
 import type { RouterHistory } from "@tanstack/react-router";
 import { getHistoryController } from "@/lib/persistent-history";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";

@@ -3,6 +3,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { queryClient } from "@/lib/query-client";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 /**
  * What a nested agent row of the Activity view draws beside its status glyph:
@@ -292,6 +293,91 @@ describe("an open task's nested agent row", () => {
       expect(row.getAttribute("aria-label")).toContain("on screen");
     },
   );
+
+  it("labels and outlines the visible view when the first chat tab is hidden", () => {
+    const chatId = "bot-two-views";
+    const hostId = "host-a";
+    const publicId = "claimed-bot";
+    warmEpic(EPIC_ID, [chat(chatId, { hostId })]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("expected the warm task");
+    handle.store.getState().applyChatRecordRefs(
+      [
+        {
+          chatId,
+          title: chatId,
+          ownerUserId: OWNER,
+          originHostId: hostId,
+          pendingMove: false,
+          runSettingsSummary: null,
+          ownerEpoch: 0,
+          publicId,
+        },
+      ],
+      null,
+      true,
+      useAuthStore.getState().contextMetadata?.userId ?? "",
+    );
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTabWithId("tab-1", EPIC_ID, "Task");
+    const item = {
+      kind: "tab",
+      id: tabId,
+      ref: { kind: "epic", id: tabId },
+    } as const;
+    useTabsStore.setState({
+      items: [item],
+      activeItemId: item.id,
+      stripOrder: [item.ref],
+    });
+    const first = {
+      type: "chat",
+      id: chatId,
+      instanceId: "earlier-view",
+      name: chatId,
+      hostId,
+    } as const;
+    store.openTileInTab(tabId, first);
+    store.openTileInTab(tabId, {
+      type: "spec",
+      id: "bystander",
+      instanceId: "inst-bystander",
+      name: "Bystander",
+      hostId,
+    });
+    const firstPane =
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+    if (firstPane === undefined || firstPane === null)
+      throw new Error("expected first pane");
+    const secondPane = store.splitPaneEmptyRightInTab(tabId, firstPane);
+    if (secondPane === null) throw new Error("expected second pane");
+    const view = store.openTileInPane(
+      tabId,
+      secondPane,
+      { ...first, publicId },
+      {
+        mode: "permanent",
+        index: null,
+      },
+    );
+    if (view.kind !== "created") throw new Error("expected a second chat view");
+    store.setActiveTileTab(tabId, firstPane, "inst-bystander");
+
+    renderGroup(groupOf(EPIC_ID, [plainRow(agent(chatId, chatId))]));
+
+    const row = screen.getByTestId(`strip-agent-${chatId}`);
+    expect(row.getAttribute("aria-label")).toContain("on screen");
+    fireEvent.pointerEnter(row);
+    expect(usePaneEmphasisStore.getState().outlinedInstanceId).toBe(
+      view.instanceId,
+    );
+    act(() => store.setActiveTileTab(tabId, firstPane, first.instanceId));
+    expect(usePaneEmphasisStore.getState().outlinedInstanceId).toBe(
+      first.instanceId,
+    );
+    fireEvent.pointerLeave(row);
+    expect(usePaneEmphasisStore.getState().outlinedInstanceId).toBeNull();
+  });
 
   it("focuses the unchanged saved tab when its agent is clicked in an inactive task", async () => {
     poolOwnerState.mockReturnValue("ready");

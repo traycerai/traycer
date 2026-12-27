@@ -366,10 +366,12 @@ export interface TileIdentity {
   readonly publicId?: string | null | undefined;
 }
 
-function tileContentMatches(
+/** Whether an opener can reuse this tile on its bound computer. */
+export function tileMatchesRef(
   ref: EpicCanvasTileRef,
   node: TileIdentity,
 ): boolean {
+  if (tileHostId(ref) !== tileHostId(node)) return false;
   if (node.type === "chat" || node.type === "published-chat") {
     if (ref.type !== node.type || !isChatTabTileRef(ref)) return false;
     if (
@@ -422,15 +424,13 @@ export function findPaneTabForRefExcept(
   node: TileIdentity,
   exceptInstanceId: string | null,
 ): PaneTabLocation | null {
-  const hostId = tileHostId(node);
   for (const pane of collectPanes(state.root)) {
     for (let index = 0; index < pane.tabInstanceIds.length; index += 1) {
       const instanceId = pane.tabInstanceIds[index];
       if (instanceId === exceptInstanceId) continue;
       const ref = state.tilesByInstanceId[instanceId];
       if (ref === undefined) continue;
-      if (!tileContentMatches(ref, node) || tileHostId(ref) !== hostId)
-        continue;
+      if (!tileMatchesRef(ref, node)) continue;
       return { pane, index, instanceId, ref };
     }
   }

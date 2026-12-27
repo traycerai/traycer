@@ -144,7 +144,7 @@ function ownerMatchesRecordRef(
   );
 }
 
-export function collectMatchingCloudRows(input: {
+function collectMatchingCloudRows(input: {
   readonly chatId: string;
   readonly publicId?: string | null | undefined;
   readonly tileOwnerUserId: string | undefined;
