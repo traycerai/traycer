@@ -286,6 +286,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/ui/select.tsx": 1,
+  // Escape leaves the What's new tour and the arrows move through it: named
+  // keys, not registered shortcut identity.
+  "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Escape is left to the list that holds focus instead of the overlay around

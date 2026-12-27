@@ -89,6 +89,8 @@ import type {
   MintHostCredentialFetchResult,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
@@ -5061,6 +5063,19 @@ export class AuthService
       return { kind: "unauthorized" };
     }
     return this.runnerHost.revokeAllSessions(bearer);
+  }
+
+  /** Throws when the answer is for an account no longer signed in. */
+  async claimWhatsNew(
+    release: WhatsNewRelease,
+    expectedUserId: string,
+  ): Promise<WhatsNewClaimFetchResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.claimWhatsNew(bearer, release);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
   }
 
   /**
