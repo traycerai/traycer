@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { RefObject } from "react";
 import { useStore } from "zustand";
+import type { ComposerImageJobs } from "@/lib/composer/composer-image-jobs";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   captureDraftOwnerLifetime,
@@ -222,6 +223,8 @@ interface UseChatComposerSubmitArgs {
   readonly workspaceBlocked: boolean;
   readonly imagesUnsupported: boolean;
   readonly attachmentPreparationPending: boolean;
+  readonly imageJobs?: ComposerImageJobs | undefined;
+  readonly isIngestingImages?: boolean;
   /**
    * Takes the submitted draft. `true` means it was sent and the composer
    * clears; `false` keeps the text (a refusal). A promise means the tile is
@@ -414,6 +417,8 @@ export function useChatComposerSubmit(
     workspaceBlocked,
     imagesUnsupported,
     attachmentPreparationPending,
+    imageJobs,
+    isIngestingImages,
     onSubmitMessage,
     onSideChat,
     targetHostId,
@@ -773,10 +778,18 @@ export function useChatComposerSubmit(
         return;
       }
       const lifetime = captureDraftOwnerLifetime();
-      const edits = readBoxRevision?.();
-      const generation = captureComposerSubmitGeneration(
-        () => readComposerDraftSnapshot(storedDraft).revision,
-      );
+      const capture = () => {
+        const edits = readBoxRevision?.();
+        const generation = captureComposerSubmitGeneration(
+          () => readComposerDraftSnapshot(storedDraft).revision,
+        );
+        const content = editorRef.current?.getJSON() ?? editorContent;
+        return () =>
+          edits === readBoxRevision?.() &&
+          (!draftStored || generation.stillCurrent()) &&
+          jsonValuesEqual(editorRef.current?.getJSON(), content);
+      };
+      const unchanged = imageJobs?.captureDraft(capture) ?? capture();
       const incarnation = editor?.getEditorIncarnation() ?? null;
       const model = toolbarStore.getState().selection.modelSlug;
       pendingPress.current = {
@@ -787,21 +800,24 @@ export function useChatComposerSubmit(
           (lifetime === null
             ? captureDraftOwnerLifetime() === null
             : draftOwnerLifetimeCurrent(lifetime)) &&
-          edits === readBoxRevision?.() &&
-          (!draftStored || (stored && generation.stillCurrent())) &&
+          (!draftStored || stored) &&
           (incarnation === null ||
             live.getEditorIncarnation() === incarnation) &&
           (composerModelUnresolved(model) ||
             toolbarStore.getState().selection.modelSlug === model) &&
-          jsonValuesEqual(live.getJSON(), editorContent),
+          unchanged(),
       };
+      const reason = editor?.isReady() ? "model" : "editor";
       appLogger.info("[composer] submit waiting", {
         chatId: taskId,
-        reason: !editor?.isReady() ? "editor" : "model",
+        reason: isIngestingImages || imageJobs?.pending ? "image" : reason,
       });
     },
     [
       activeBox,
+      editorRef,
+      imageJobs,
+      isIngestingImages,
       readBoxRevision,
       draftStored,
       noteRefusedSubmit,
@@ -809,6 +825,13 @@ export function useChatComposerSubmit(
       taskId,
       toolbarStore,
     ],
+  );
+
+  const waitingForPictures = useCallback(
+    () =>
+      (isIngestingImages || imageJobs?.pending) &&
+      (gate === null || gate === "attachments-preparing"),
+    [gate, imageJobs, isIngestingImages],
   );
 
   const submitDraft = useCallback(
@@ -831,6 +854,12 @@ export function useChatComposerSubmit(
       const { annotationRecords } = readDraftSidecars(storedDraft);
       const editorContent =
         editor?.getJSON() ?? readComposerDraftSnapshot(storedDraft).content;
+      // A file paste may not have put its first node in the editor yet.
+      // Keep the same press as for editor/model startup, including its sign-in.
+      if (waitingForPictures()) {
+        waitForReady(press, source, editor, editorContent);
+        return;
+      }
       if (
         isEmptyComposerSubmit({
           contentText: extractPlainTextFromComposerJSONContent(editorContent),
@@ -1439,19 +1468,22 @@ export function useChatComposerSubmit(
       getSteerWithOtherSettingsEndsTurn,
       noteRefusedSubmit,
       waitForReady,
+      waitingForPictures,
       submitBlocked,
       targetHostId,
       taskId,
       toolbarStore,
     ],
   );
-  // Both editor readiness and catalogue resolution are observable. Consume
+  // Pictures, editor readiness and catalogue resolution are observable. Consume
   // before re-entry so another render cannot send the same press twice.
   useLayoutEffect(() => {
     const pending = pendingPress.current;
     const editor = editorRef.current;
     if (
       !pending ||
+      isIngestingImages ||
+      imageJobs?.pending ||
       !editor?.isReady() ||
       composerModelUnresolved(selection.modelSlug)
     )
@@ -1462,6 +1494,8 @@ export function useChatComposerSubmit(
     submitDraft(pending.source);
   }, [
     draftStored,
+    imageJobs,
+    isIngestingImages,
     editorReadyTick,
     selection.modelSlug,
     editorRef,
