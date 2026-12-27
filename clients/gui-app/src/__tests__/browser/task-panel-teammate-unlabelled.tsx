@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import {
@@ -71,8 +71,8 @@ useAuthStore.setState({
 
 function theirRow(
   chatId: string,
-  extra: Partial<CloudChatSummaryV13>,
-): CloudChatSummaryV13 {
+  extra: Partial<CloudChatSummaryV17>,
+): CloudChatSummaryV17 {
   return {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: "teammate-user" },
     ownerHostId: "teammate-host",
@@ -88,12 +88,13 @@ function theirRow(
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer: false,
+    publicId: null,
     ...extra,
   };
 }
 
 /** No row states a kind: the teammate's computer has not updated. */
-const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
+const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV17> = [
   theirRow(TOP_ID, { title: "Planning chat", createdAt: NOW - 200_000 }),
   ...Array.from({ length: CHILD_COUNT }, (_, index) =>
     theirRow(`teammate-unlabelled-child-${String(index)}`, {

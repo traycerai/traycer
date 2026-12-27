@@ -23,8 +23,8 @@ import {
 import { act, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
-  CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
+  CloudChatSummaryV17,
+  ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   advanceLegendListTime,
@@ -112,7 +112,7 @@ describe("a chat the viewer starts on a team's computer, once its record goes", 
     tabOwner: string | undefined,
     parentChatId: string | null,
   ) {
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     hostState.sessionOwnerUserId = TEAM;
     chatHarness.install("owner", []);
     serveTaskFrom("task-computer", () => answer.promise);
@@ -231,7 +231,7 @@ describe("an old bot's chat the task has no record of", () => {
 });
 
 describe("a chat that is no other person's bot", () => {
-  it.each<readonly [string, Partial<CloudChatSummaryV16>]>([
+  it.each<readonly [string, Partial<CloudChatSummaryV17>]>([
     ["a colleague's worker", { chatKind: "agent" }],
     ["a colleague's chat that states no kind", NO_KIND],
   ])("keeps the full transcript of %s", async (_whose, fields) => {
@@ -246,7 +246,7 @@ describe("a chat that is no other person's bot", () => {
   });
 
   it("neither holds nor changes the viewer's own chat before its record comes, whatever its row says", async () => {
-    const answer = Promise.withResolvers<ListCloudChatsResponseV16>();
+    const answer = Promise.withResolvers<ListCloudChatsResponseV17>();
     openChatOf(VIEWER, { tagged: true, list: () => answer.promise });
     await settleLegendList();
     expect(drawn()).toBe("transcript");
