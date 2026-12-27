@@ -13739,7 +13739,7 @@ function buildChatSessionStore(
       const range = planTranscriptHydration(
         transcriptWindow,
         visibleTranscriptRange,
-        [],
+        get().heldReadOrdinals,
       );
       if (range === null) return;
       openingRead = uuidv4();
@@ -16360,7 +16360,12 @@ function buildChatSessionStore(
       onSkeletonChunk: (frame) => {
         if (
           matchesChat(options, frame.epicId, frame.chatId) &&
-          takeOpeningRows((window) => applySkeletonChunk(window, frame.chunk))
+          takeOpeningRows((window) =>
+            applySkeletonChunk(
+              window,
+              skeletonResumeOffers.resolveChunk(frame.chunk, frame.retainedRows),
+            ),
+          )
         ) {
           return;
         }
@@ -19081,6 +19086,7 @@ function buildChatSessionStore(
         get().holdTranscriptOrdinals([ordinal]),
       holdTranscriptOrdinals: (ordinals: readonly number[]) => {
         set({ heldReadOrdinals: [...get().heldReadOrdinals, ...ordinals] });
+        readOpeningRows();
         requestPlannedHydration();
         let released = false;
         return () => {
