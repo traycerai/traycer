@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import {
   AttemptWaysOn,
   ReturnCodeEntry,
@@ -13,13 +12,12 @@ import {
 } from "@/components/task-bots/bot-channels/service-row";
 import { useCodeEntry } from "@/components/task-bots/bot-channels/use-slack-row";
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
-import { useBotDiscordQuery } from "@/hooks/bot-connectors/use-bot-discord";
+import {
+  discordMemberships,
+  useBotDiscordQuery,
+} from "@/hooks/bot-connectors/use-bot-discord";
 import { cn } from "@/lib/utils";
-import type {
-  ServiceRowProps,
-  ServiceRowServer,
-  ServiceRowView,
-} from "./service-row-view";
+import type { ServiceRowProps, ServiceRowServer } from "./service-row-view";
 
 /** The tones of a row that somebody has to do something about. */
 const NEEDS_A_LOOK: ReadonlySet<ServiceRowStatus["tone"]> = new Set([
@@ -37,11 +35,14 @@ export function DiscordRowInChat({
   children,
 }: ServiceRowProps): ReactNode {
   const { key, name } = bot;
-  const servers = useBotDiscordQuery(key).data?.servers ?? [];
+  const read = useBotDiscordQuery(key);
   const discord = useDiscordRows({ bot: key, botName: name, canEdit });
   const openChannels = (): void =>
     openBotTab(key.taskId, key.botChatId, "channels");
-  const added = addedIn(servers, server);
+  const added =
+    discordMemberships(read.data).find(
+      ({ serverId }) => server === null || serverId === server.id,
+    ) ?? null;
   if (discord.read.kind === "loading")
     return children({ added, standing: null, add: null, leave: null });
   const row =
@@ -103,19 +104,6 @@ function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
 /** A row without a server is one whose server is picked on Discord's page. */
 function isFor(row: DiscordRow, asked: ServiceRowServer | null): boolean {
   return asked === null || row.serverId === null || row.serverId === asked.id;
-}
-
-/** Where the bot answers: in the server asked about, or in any without one. */
-function addedIn(
-  servers: readonly DiscordServer[],
-  asked: ServiceRowServer | null,
-): ServiceRowView["added"] {
-  for (const { bots, openUrl, serverId } of servers) {
-    if (asked !== null && asked.id !== serverId) continue;
-    const live = bots.find(({ state }) => state === "live");
-    if (live !== undefined) return { name: live.name, url: openUrl };
-  }
-  return null;
 }
 
 function DiscordStanding(props: {

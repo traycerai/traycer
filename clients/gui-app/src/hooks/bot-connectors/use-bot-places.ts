@@ -61,13 +61,14 @@ function sourceOf(
  * The places and threads of one service whose level somebody set or asked
  * for. Null: this server has no such list. The bot changes levels too, and
  * nothing tells the app, so every opening reads again. `installKey` narrows
- * them to one of the Discord servers a bot is in.
+ * them to one of the Discord servers a bot is in. Chat history reuses the
+ * answer until invalidated so scrolling doesn't repeat the read.
  */
 export function useBotSetPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
   installKey: string | null,
-  enabled: boolean,
+  enabled: boolean | "history",
 ): UseQueryResult<ConnectorPlacesResponse | null> {
   const viewer = useBotConnectorViewer();
   return useQuery(
@@ -87,9 +88,64 @@ export function useBotSetPlacesQuery(
         }),
       enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
-      staleTime: 0,
+      staleTime: enabled === "history" ? Infinity : 0,
+      retryOnMount: enabled !== "history",
     }),
   );
+}
+
+function allPlacesRead(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+  installKey: string | null,
+) {
+  return {
+    queryKey: botConnectorQueryKeys.places(
+      viewer,
+      bot,
+      { provider, installKey },
+      "all",
+    ),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async ({ pageParam }: { pageParam: string | null }) => {
+      const page = await readPlaces(viewer, {
+        ...bot,
+        ...sourceOf(provider, installKey),
+        view: "all",
+        ...(pageParam === null ? {} : { cursor: pageParam }),
+      });
+      if (page === null)
+        throw new BotConnectorSettingsError({ kind: "not_found" });
+      return page;
+    },
+  };
+}
+
+/** Shares the Channels panel's pages. Only the first has places, the rest are threads. */
+export function useDiscordChannelPageQuery(
+  bot: ConnectorBotKey,
+  installKey: string,
+): UseInfiniteQueryResult<BotPlacesPages> {
+  const viewer = useBotConnectorViewer();
+  return useInfiniteQuery<
+    ConnectorPlacesResponse,
+    Error,
+    BotPlacesPages,
+    readonly unknown[],
+    string | null
+  >({
+    ...allPlacesRead(viewer, bot, "discord", installKey),
+    initialPageParam: null,
+    getNextPageParam: (page) => page.nextCursor,
+    // A refetch of an infinite query walks every cached page. Only the panel
+    // should refresh a list that has already paged into threads.
+    enabled: ({ state }) =>
+      viewer.ready && (state.data?.pages.length ?? 0) <= 1,
+    retry: retryBotConnectorRead,
+    staleTime: Infinity,
+    retryOnMount: false,
+  });
 }
 
 /** Every place the bot is in, on the first page, and its threads by page. */
@@ -108,24 +164,7 @@ export function useBotAllPlacesQuery(
       readonly unknown[],
       string | null
     >({
-      queryKey: botConnectorQueryKeys.places(
-        viewer,
-        bot,
-        { provider, installKey },
-        "all",
-      ),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: async ({ pageParam }) => {
-        const page = await readPlaces(viewer, {
-          ...bot,
-          ...sourceOf(provider, installKey),
-          view: "all",
-          ...(pageParam === null ? {} : { cursor: pageParam }),
-        });
-        if (page === null)
-          throw new BotConnectorSettingsError({ kind: "not_found" });
-        return page;
-      },
+      ...allPlacesRead(viewer, bot, provider, installKey),
       initialPageParam: null,
       getNextPageParam: (page) => page.nextCursor,
       enabled: enabled && viewer.ready,
