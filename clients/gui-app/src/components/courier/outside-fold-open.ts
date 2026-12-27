@@ -2,25 +2,39 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { StoreApi } from "zustand/vanilla";
 import type { ActivityGroupOpenState } from "@/stores/chats/activity-group-open-store-context";
+import type { OutsidePart } from "./outside-activity";
 
-const OPEN_ID_PREFIX = "outside-exchange:";
+const PREFIX = "outside-activity:";
 
-/** The id the reader's choice to open the fold over an outside message is kept under. */
-export function outsideFoldOpenId(eventId: string): string {
-  return `${OPEN_ID_PREFIX}${eventId}`;
+export function activityId(day: number, after: string): string {
+  return PREFIX + JSON.stringify([day, after]);
 }
 
-/** The outside messages whose folds the reader opened, or closed, by id. */
-export function useChosenOutsideEvents(
+/** A single indexed row can carry posts to different conversations. */
+export function activityPartKey(part: OutsidePart): string {
+  return (
+    part.post?.blockId ??
+    part.send?.blockId ??
+    part.arrival?.messageId ??
+    part.row.key
+  );
+}
+
+export function activityTargetKey(rowId: string, part: string): string {
+  return rowId === part ? rowId : JSON.stringify([rowId, part]);
+}
+
+export function conversationId(line: string, conversation: string): string {
+  return line + ":" + conversation;
+}
+
+export function useOpenActivity(
   store: StoreApi<ActivityGroupOpenState>,
-  choice: "openIds" | "closedIds",
-): ReadonlyArray<string> {
+): readonly string[] {
   return useStore(
     store,
     useShallow((state) =>
-      [...state[choice]]
-        .filter((id) => id.startsWith(OPEN_ID_PREFIX))
-        .map((id) => id.slice(OPEN_ID_PREFIX.length)),
+      [...state.openIds].filter((id) => id.startsWith(PREFIX)),
     ),
   );
 }

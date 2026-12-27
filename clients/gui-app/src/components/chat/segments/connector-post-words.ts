@@ -49,8 +49,26 @@ export function postPlaceNumber(post: ConnectorPostStamp): string | null {
     : threadNumber(post.provider, post.thread);
 }
 
+export function activityFailureText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  const service = connectorProviderLabel(post.provider);
+  switch (post.cause) {
+    case "no_answer":
+      return `Not sent · ${service} didn’t respond`;
+    case null:
+      return post.reason ? `Not sent · ${post.reason}` : "Not sent";
+    case "refused":
+      return `Not sent · ${post.reason ?? `${service} refused it`}`;
+    case "not_in_place":
+    case "place_archived":
+      return `Not sent · ${postFailureText(post, botName)}`;
+  }
+}
+
 /** Why a post did not go out, as its line says it. */
-export function postFailureText(
+function postFailureText(
   post: ConnectorPostStamp,
   botName: string,
 ): string {
@@ -75,6 +93,28 @@ export function postFailureText(
         ? `${service} didn’t answer`
         : `Couldn’t send to ${post.threadReference}`;
   }
+}
+
+export function postFindUnitId(
+  blockId: string,
+  part: "files" | "delivery",
+): string {
+  return `segment:${blockId}:${part}`;
+}
+
+/** The status line under a post, without its action buttons. */
+export function postDeliveryText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  if (post.status === "failed")
+    return post.dismissed ? "" : postFailureText(post, botName);
+  const number = postPlaceNumber(post);
+  const place = postPlaceName(post);
+  const numbered = number === null ? place : `${place} ${number}`;
+  return post.status === "checking"
+    ? `Checking that ${numbered} got this`
+    : `Sent to ${numbered}`;
 }
 
 /** Whether sending the same post again can help. */
