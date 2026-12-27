@@ -41,7 +41,6 @@ import {
   type HostEffectiveProviderOptions,
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveShell,
-  type HostEffectiveSkill,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 /**
@@ -149,14 +148,6 @@ export const moveCloudEnvironmentSnapshotSchema = lazySchema(() =>
     revision: z.string().min(1),
     hostCount: z.number().int().nonnegative(),
     items: z.array(moveEnvironmentItemSchema),
-    skills: z
-      .array(
-        z.object({
-          skillKey: z.string().min(1).max(512),
-          name: z.string().min(1).max(256),
-        }),
-      )
-      .optional(),
     modelProviderKeys: z
       .array(
         z.object({
@@ -335,6 +326,22 @@ export const movePlanSchema = lazySchema(() =>
 );
 export type MovePlan = z.infer<typeof movePlanSchema>;
 
+/** A skill in use: `store:<id>`, or `builtin:<name>` for one of Traycer's own. */
+export interface MoveSkill {
+  readonly key: string;
+  readonly name: string;
+}
+
+/**
+ * The skills in use where the computer takes them from: the environment it is
+ * in, or its owner's Personal while it is Local. The store reads both lists,
+ * so they hold whatever the computer is running and whether or not it answers.
+ */
+export interface MoveSkills {
+  readonly before: readonly MoveSkill[];
+  readonly after: readonly MoveSkill[];
+}
+
 export interface MovePlanContext {
   readonly direction: MoveDirection;
   readonly hostId: string;
@@ -343,6 +350,7 @@ export interface MovePlanContext {
   readonly sourceEnvironmentId: string | null;
   readonly sourceEnvironmentLabel: string | null;
   readonly sourceTeamId: string | null;
+  readonly skills: MoveSkills;
   readonly isThisHost?: boolean | undefined;
   readonly sourceOnline?: boolean | undefined;
   readonly storedSourceTeamSnapshot?: MoveStoredTeamSource | null | undefined;
@@ -542,30 +550,6 @@ function compareMcpServerByName(
     canonicalJsonStringify(left),
     canonicalJsonStringify(right),
   );
-}
-
-type EnvironmentSkill = Extract<HostEffectiveSkill, { scope: "environment" }>;
-
-/**
- * The environment's skills a computer has in use, by name. One that is on for
- * no provider is not in use there. An older computer also lists the skills in
- * providers' own folders: those stay where they are and are part of no move.
- */
-function environmentSkillsOf(
-  d: HostEffectiveDeclarativeSettings,
-): readonly EnvironmentSkill[] {
-  return d.skills
-    .filter(
-      (e): e is EnvironmentSkill =>
-        e.scope === "environment" &&
-        (Object.keys(e.enabledByHarness).length === 0 ||
-          Object.values(e.enabledByHarness).includes(true)),
-    )
-    .sort(
-      (left, right) =>
-        compareCodeUnits(left.name, right.name) ||
-        compareCodeUnits(left.skillKey, right.skillKey),
-    );
 }
 
 function compareModelProvider(
@@ -939,10 +923,6 @@ interface ProjectedCloudState {
       readonly config: NormalizedConnectorConfig;
     }
   >;
-  readonly skills: ReadonlyMap<
-    string,
-    { readonly skillKey: string; readonly name: string }
-  >;
   readonly modelProviders: ReadonlyMap<
     string,
     ReadonlyMap<string, { readonly hidden: boolean }>
@@ -1022,7 +1002,6 @@ function projectCloudSnapshot(
       readonly config: NormalizedConnectorConfig;
     }
   >();
-  const skills = new Map<string, { skillKey: string; name: string }>();
   const modelProviders = new Map<string, Map<string, { hidden: boolean }>>();
   const accountsMap = new Map<string, string[]>();
   const harnessesWithArtifacts = new Set<string>();
@@ -1040,9 +1019,6 @@ function projectCloudSnapshot(
     accountsMap.set(harnessId, list);
   };
 
-  for (const s of snapshot.skills ?? []) {
-    skills.set(s.skillKey, { skillKey: s.skillKey, name: s.name });
-  }
   for (const mp of snapshot.modelProviderKeys ?? []) {
     harnessesWithArtifacts.add(mp.harnessId);
     const map = ensureMprov(mp.harnessId);
@@ -1102,11 +1078,6 @@ function projectCloudSnapshot(
           ),
           config: normalizeCloudConnectorConfig(v),
         });
-        break;
-      case "skill":
-        if (!skills.has(item.key)) {
-          skills.set(item.key, { skillKey: item.key, name: item.key });
-        }
         break;
       case "model_provider_config": {
         const parts = splitColon(item.key);
@@ -1192,7 +1163,6 @@ function projectCloudSnapshot(
     shell,
     providerEnv,
     mcpServers,
-    skills,
     modelProviders,
     accountsByHarness: accountsMap,
     harnessesWithArtifacts,
@@ -1359,6 +1329,45 @@ function buildFooterNote(
   }
 }
 
+/**
+ * A row for each skill the computer loses or gains. One in use before and
+ * after has none, so a move between Local and Personal names no skill.
+ */
+function skillRows(
+  { before, after }: MoveSkills,
+  destLabel: string | null,
+): readonly MoveRow[] {
+  const onlyIn = (
+    list: readonly MoveSkill[],
+    other: readonly MoveSkill[],
+  ): readonly MoveSkill[] => {
+    const others = new Set(other.map((skill) => skill.key));
+    return list
+      .filter((skill) => !others.has(skill.key))
+      .sort(
+        (left, right) =>
+          compareCodeUnits(left.name, right.name) ||
+          compareCodeUnits(left.key, right.key),
+      );
+  };
+  return [
+    ...onlyIn(before, after).map(({ key, name }) =>
+      makeRow(
+        destLabel === null ? "depart" : "replaced",
+        "skill",
+        `skill:${key}`,
+        null,
+        name,
+        "On",
+        destLabel === null ? null : `Not in ${destLabel}`,
+      ),
+    ),
+    ...onlyIn(after, before).map(({ key, name }) =>
+      makeRow("gain", "skill", `skill:${key}`, null, name, null, "On"),
+    ),
+  ];
+}
+
 function finishMovePlan(p: {
   readonly context: MovePlanContext;
   readonly sourceEnvId: string | null;
@@ -1371,8 +1380,9 @@ function finishMovePlan(p: {
   readonly rows: MoveRow[];
   readonly operations: MoveOperation[];
 }): MovePlan {
+  const rows = [...p.rows, ...skillRows(p.context.skills, p.destLabel)];
   const count = (c: MoveRowCategory): number =>
-    p.rows.filter((r) => r.category === c).length;
+    rows.filter((r) => r.category === c).length;
   const requiresExecutableWrite = p.operations.some(
     (op) =>
       (op.op === "put_environment_item" || op.op === "put_host_override") &&
@@ -1388,7 +1398,7 @@ function finishMovePlan(p: {
     targetTeamId: p.targetTeamId,
     firstMoveToPersonal: p.firstMoveToPersonal,
     sourceSnapshotHash: p.sourceSnapshotHash,
-    rows: p.rows,
+    rows,
     operations: p.operations,
   };
   return {
@@ -1402,7 +1412,7 @@ function finishMovePlan(p: {
       keepCount: count("keep"),
       departCount: count("depart"),
       sameCount: count("same"),
-      hasRemoteAccessChange: p.rows.some(
+      hasRemoteAccessChange: rows.some(
         (r) => r.category === "remote_access" && r.before !== r.after,
       ),
       offlineWipePending: p.offlineWipePending,
@@ -1614,14 +1624,7 @@ function synthesizeStoredTeamDeclarative(
       })),
       ...hostMcps,
     ],
-    skills: [...projected.skills.values()].map((s) => ({
-      scope: "environment" as const,
-      skillKey: s.skillKey,
-      name: s.name,
-      enabledByHarness: Object.fromEntries(
-        enabledHarnesses.map((id) => [id, true]),
-      ),
-    })),
+    skills: [],
   };
 }
 
@@ -1721,10 +1724,6 @@ function collectSourceSnapshotRows(
       );
     }
   }
-  // A Local computer goes on using its owner's Personal skills.
-  if (mode === "depart")
-    for (const s of environmentSkillsOf(d))
-      emit("skill", `skill:${s.skillKey}`, null, s.name, "On");
 
   for (const id of activeHarnesses) {
     const hName = harnessName(id);
@@ -2690,7 +2689,7 @@ function planToCloudEnvironment(
     }
   }
 
-  // Shared & Machine-Only Connectors (`conn`/`xconn`) and Skills (`skill`)
+  // Shared & Machine-Only Connectors (`conn`/`xconn`)
   const sharedCtx = {
     rows,
     activeDestHarnesses,
@@ -2789,34 +2788,6 @@ function planToCloudEnvironment(
         );
       },
     });
-  }
-
-  const sourceSkills = new Map(
-    environmentSkillsOf(sourceDeclarative).map((e) => [e.skillKey, e.name]),
-  );
-  if (activeDestHarnesses.length > 0) {
-    for (const [skillKey, name] of sourceSkills) {
-      if (dest.skills.has(skillKey)) continue;
-      rows.push(
-        makeRow(
-          "replaced",
-          "skill",
-          `skill:${skillKey}`,
-          null,
-          name,
-          "On",
-          `Not in ${destSnapshot.label}`,
-        ),
-      );
-    }
-    for (const { skillKey, name } of [...dest.skills.values()].sort(
-      (left, right) => compareCodeUnits(left.skillKey, right.skillKey),
-    )) {
-      if (sourceSkills.has(skillKey)) continue;
-      rows.push(
-        makeRow("gain", "skill", `skill:${skillKey}`, null, name, null, "On"),
-      );
-    }
   }
 
   if (context.sourceEnvironmentId !== null) {

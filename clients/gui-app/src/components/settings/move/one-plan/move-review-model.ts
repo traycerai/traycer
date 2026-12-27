@@ -270,9 +270,16 @@ function shownCount(groups: readonly MoveReviewGroup[]): number {
   );
 }
 
+/** The moves the review lists; a store of another version may name others. */
+function listedMoves(plan: OnePlanMovePlan): readonly MoveRow[] {
+  return rowsIn(plan, "move").filter((row) =>
+    MOVES_ORDER.some((entry) => entry.kinds.includes(row.settingKind)),
+  );
+}
+
 /** How many moves the review promised, as its subtitle counts them. */
 export function plannedMoveCount(plan: OnePlanMovePlan): number {
-  return rowsIn(plan, "move").length;
+  return listedMoves(plan).length;
 }
 
 function rowsIn(
@@ -305,6 +312,17 @@ interface MoveReviewBase {
   readonly confirmLabel: string;
 }
 
+function gainSection(
+  from: string,
+  gains: readonly MoveRow[],
+): MoveReviewSection {
+  return {
+    kind: "gain",
+    title: `From ${from} · ${String(gains.length)}`,
+    names: plainNames(gains),
+  };
+}
+
 function buildLocalMoveReview(
   plan: OnePlanMovePlan,
   hostName: string,
@@ -320,6 +338,8 @@ function buildLocalMoveReview(
         ? clearedWhenOnline(hostName)
         : null,
     });
+    const gains = rowsIn(plan, "gain");
+    if (gains.length > 0) sections.push(gainSection("Personal", gains));
     return { ...base, subtitle: null, sections };
   }
   sections.push({
@@ -405,7 +425,7 @@ export function buildMoveReview(input: {
   const gains = rowsIn(plan, "gain");
   const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
   const stayCount = shownCount(stays);
-  const moves = rowsIn(plan, "move");
+  const moves = listedMoves(plan);
   const same = rowsIn(plan, "same").filter(
     (row) => !NOT_LISTED_AS_SAME.has(row.settingKind),
   );
@@ -423,12 +443,7 @@ export function buildMoveReview(input: {
         afterDetail: row.afterDetail,
       })),
     });
-  if (gains.length > 0)
-    sections.push({
-      kind: "gain",
-      title: `From ${dn} · ${String(gains.length)}`,
-      names: plainNames(gains),
-    });
+  if (gains.length > 0) sections.push(gainSection(dn, gains));
   if (stays.length > 0)
     sections.push({
       kind: "stay",
