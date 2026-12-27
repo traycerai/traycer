@@ -99,10 +99,6 @@ import {
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
-import {
-  useChangeOnItsWay,
-  useTakesLong,
-} from "@/lib/chat-role-change/change-on-its-way";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
@@ -218,7 +214,7 @@ import {
   RowPressMenuContext,
   useRowPressOpensMenu,
 } from "./row-press-menu-context";
-import { useBotChangeList } from "./bot-change-to";
+import { useBotRowChange, type OverBotMenu } from "./use-bot-row-change";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useArchivedBotMenuEntries } from "./use-archived-bot-menu-entries";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
@@ -1732,12 +1728,9 @@ function TaskBotRow(props: {
   const opener = (): HTMLElement | null =>
     menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
     null;
-  const changeList = useBotChangeList(epicId, bot.chat.id, opener);
-  const change = useChangeOnItsWay(epicId, bot.chat.id);
-  // One that takes long gives the "…" back: the bot is managed meanwhile.
-  const takesLong = useTakesLong(change?.sentAt ?? null);
-  const isBeingChanged = change !== null && !takesLong;
-  const listOver = changeList.isOpen ? "list" : null;
+  const change = useBotRowChange(epicId, bot.chat.id, opener);
+  // Report, all a set-aside row offers, and the dots of a change.
+  const alwaysShown = setAside || change.over === "change";
   const menuTarget: BotRowMenuTarget = {
     epicId,
     sessionHostId: props.sessionHostId,
@@ -1755,7 +1748,7 @@ function TaskBotRow(props: {
         chatId: bot.chat.id,
         hostId: bot.chat.hostId,
       }),
-    openChangeList: changeList.open,
+    openChangeList: change.openList,
     privacy: privacy.control,
   };
   const {
@@ -1825,10 +1818,8 @@ function TaskBotRow(props: {
           <div
             className={cn(
               "flex min-w-0 flex-1 flex-col gap-px",
-              // Report, all a set-aside row offers, is always shown, and so
-              // are the dots of a change.
-              (setAside || isBeingChanged || !pressOpensMenu) &&
-                botControlsInset(setAside || isBeingChanged, revealed),
+              (alwaysShown || !pressOpensMenu) &&
+                botControlsInset(alwaysShown, revealed),
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1893,12 +1884,12 @@ function TaskBotRow(props: {
             setAside={setAside}
             pressOpensMenu={pressOpensMenu}
             revealed={revealed}
-            over={isBeingChanged ? "change" : listOver}
+            over={change.over}
           />
-          {isBeingChanged ? <BotChangeDots /> : null}
+          <BotChangeDots over={change.over} />
         </div>
       </SidebarRowMenuHost>
-      {changeList.node}
+      {change.list}
       {privacy.confirm}
     </>
   );
@@ -1916,8 +1907,7 @@ function BotRowControl(props: {
   readonly setAside: boolean;
   readonly pressOpensMenu: boolean;
   readonly revealed: boolean;
-  /** What stands at the "…": the list its menu opened, or the dots. */
-  readonly over: "list" | "change" | null;
+  readonly over: OverBotMenu;
 }): ReactNode {
   const { target, title, setAside } = props;
   const drawn = useBotMenuTrigger(
@@ -1962,8 +1952,8 @@ const BOT_CONTROL_PLACE_CLASS =
   "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center";
 
 /** The dots of a change, over a "…" that keeps the focus. */
-function BotChangeDots(): ReactNode {
-  return (
+function BotChangeDots(props: { readonly over: OverBotMenu }): ReactNode {
+  return props.over !== "change" ? null : (
     <span
       role="status"
       className={cn(
@@ -1985,7 +1975,7 @@ function BotChangeDots(): ReactNode {
 function useBotMenuTrigger(
   pressOpensMenu: boolean,
   revealed: boolean,
-  over: "list" | "change" | null,
+  over: OverBotMenu,
 ): ComponentProps<typeof SidebarRowMoreMenu>["drawn"] {
   // The row is two lines tall, so in the phone layout its "…" is a
   // finger-sized control of its own, as the panel's other icon controls are.

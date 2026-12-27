@@ -16,7 +16,7 @@ import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
-import { changeToMenuEntry } from "./bot-change-to";
+import { ChangeToEntry } from "./change-to-entry";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a bot row's menu needs to act for the row it was opened from. */
@@ -77,15 +77,22 @@ export function BotRowMenuContent(props: {
       releaseAnchor: target.holdAnchor?.() ?? null,
     });
   };
-  const change =
+  const change: ReadonlyArray<SidebarRowMenuEntry> =
     ahead || assistantTask
       ? []
       : [
-          changeToMenuEntry({
-            epicId,
-            botId: bot.id,
-            openList: target.openChangeList,
-          }),
+          {
+            kind: "submenu",
+            id: "change-to",
+            render: (surface) => (
+              <ChangeToEntry
+                epicId={epicId}
+                botId={bot.id}
+                openList={target.openChangeList}
+                surface={surface}
+              />
+            ),
+          },
         ];
   const archive: ReadonlyArray<SidebarRowMenuEntry> =
     archiveSupported && !assistantTask
