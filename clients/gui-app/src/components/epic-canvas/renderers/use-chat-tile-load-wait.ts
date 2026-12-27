@@ -19,14 +19,28 @@ import {
   type ChatTileWaitIdentity,
 } from "@/stores/chats/chat-tile-load-waits";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ChatLoadWait } from "./chat-pre-content";
+import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_LOAD_DEADLINE_MS, type ChatLoadWait } from "./chat-pre-content";
 
 // A substituted copy has its own synthetic ref, but the original tab still
 // owns the wait across the live → copy → live transition.
 export const SubstitutedChatOccurrenceContext = createContext<{
   readonly instanceId: string;
-  readonly confirmedAbsent: boolean;
+  readonly ownerRead: CopyOwnerRead;
 } | null>(null);
+
+/** A silent reader cannot keep Clone hidden past the chat loading deadline. */
+export function useBoundedOwnerRead(
+  read: CopyOwnerRead,
+  key: string,
+): CopyOwnerRead {
+  const expired = useLoadDeadline(
+    read === "pending" ? key : null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  return expired ? "unknown" : read;
+}
 
 function elapsedNow(): number {
   return performance.now();

@@ -7003,7 +7003,16 @@ describe("<ChatTile />", () => {
     ).toHaveLength(3);
   });
 
-  it.each(["returns", "is missing"] as const)(
+  it.each([
+    "returns",
+    "is missing",
+    "INCOMPATIBLE",
+    "EPIC_ACCESS_DENIED",
+    "TEAM_MEMBER_REMOVED",
+    "UNAUTHORIZED",
+    "stays silent",
+    "only the pool refuses",
+  ] as const)(
     "waits for the owner's answer over a pool copy when the thread %s",
     async (result) => {
       poolChatRoutingTestState.enabled = true;
@@ -7025,8 +7034,9 @@ describe("<ChatTile />", () => {
       authority.goCold(HOST_ID);
       renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
       await advanceLegendListTime(0);
+      const pool = chatHarness.callbacks();
       act(() => {
-        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        pool.onConnectionStatus("open", null, null, null);
         chatHarness
           .callbacks()
           .onWindowedSnapshot(poolWindowedSnapshot(undefined));
@@ -7050,9 +7060,35 @@ describe("<ChatTile />", () => {
       expect(screen.getByText(/Reconnecting to your computer/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
 
-      if (result === "is missing") {
+      if (result === "only the pool refuses") {
+        expect(pool).not.toBe(owner);
+        act(() => closeComputerStream(pool, "CHAT_NOT_VISIBLE"));
+        expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      } else if (result === "is missing") {
         act(() => closeComputerStream(owner, "CHAT_NOT_VISIBLE"));
         expect(screen.getByText(/no longer on this host/)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      } else if (result !== "returns") {
+        if (result === "stays silent") {
+          await advanceLegendListTime(59_999);
+          expect(
+            screen.getByText(/Reconnecting to your computer/),
+          ).toBeTruthy();
+          await advanceLegendListTime(101);
+        } else {
+          act(() => closeComputerStream(owner, result));
+        }
+        expect(
+          screen.getByText(/Showing the last published copy of this/),
+        ).toBeTruthy();
+        expect(
+          screen.queryByText(
+            /Reconnecting to your computer|no longer on this host/,
+          ),
+        ).toBeNull();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        if (result !== "stays silent") await advanceLegendListTime(60_100);
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
         expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
       } else {
         act(() =>

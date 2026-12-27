@@ -49,6 +49,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
@@ -60,6 +61,7 @@ import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
+  useBoundedOwnerRead,
   useChatLoadDeadline,
   useChatTileLoadWait,
 } from "./use-chat-tile-load-wait";
@@ -299,7 +301,7 @@ interface PublishedCopyOwnerFacts {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
-  readonly ownerConfirmedAbsent: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -403,8 +405,10 @@ function usePublishedChatOwner(
       ownerIsReachable: reachability.status === "reachable",
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
-      ownerConfirmedAbsent:
-        use(SubstitutedChatOccurrenceContext)?.confirmedAbsent === true,
+      ownerRead: useBoundedOwnerRead(
+        use(SubstitutedChatOccurrenceContext)?.ownerRead ?? "unknown",
+        node.instanceId,
+      ),
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
       unlabelled:
         listed !== null && isUnlabelledCloudChat(listed) && copyKind === "chat",
