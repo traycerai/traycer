@@ -331,7 +331,7 @@ afterEach(() => {
 });
 
 describe("adding a bot with full access", () => {
-  it("explains the wait only while Teams is adding a new bot to its first team", async () => {
+  it("announces setup after creation whenever every team is still adding the bot", async () => {
     const note =
       "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.";
     const server = teamsServer(TEAMS_PAGE_STATES.adding.app, {});
@@ -343,20 +343,38 @@ describe("adding a bot with full access", () => {
     if (app.state !== "connected") throw new Error("not connected");
     server.state.teamsApp = app;
     await readAgain(view);
-    await screen.findByText(note);
+    const notice = await screen.findByText(note);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
     expect(screen.getByText("Adding @Reviewer")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
 
-    server.state.teamsApp = { ...app, reached: true };
+    server.state.teamsApp = { ...app, reached: true, name: "Helper" };
+    await readAgain(view);
+    await screen.findByText("Adding @Helper");
+    expect(screen.getByText(note)).not.toBeNull();
+    server.state.teamsApp = CONNECTED;
     await readAgain(view);
     await waitFor(() => expect(screen.queryByText(note)).toBeNull());
   });
 
   it("keeps Change teams and Cancel usable through a long wait without offering Open in Teams", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-    const server = teamsServer(TEAMS_PAGE_STATES["first-add"].app, {});
+    const app = TEAMS_PAGE_STATES["first-add"].app;
+    if (app.state !== "connected") throw new Error("not connected");
+    const server = teamsServer(app, {
+      onTeamsWrite: (request) =>
+        request.op === "teams-app.disconnect"
+          ? NONE_FULL
+          : {
+              ...app,
+              teams: [
+                ...app.teams,
+                { ...MARKETING, state: "adding", hearsAll: true },
+              ],
+            },
+    });
     const user = setupConnectorUser();
-    open(server);
+    const view = open(server);
     await screen.findByText("Adding @Reviewer");
     expect(screen.queryByRole("button", { name: "Open in Teams" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Change teams" }));
@@ -375,11 +393,40 @@ describe("adding a bot with full access", () => {
     expect(opsOf(server, "teams-app.teams")).toMatchObject([
       { write: { add: [MARKETING.teamId], remove: [] } },
     ]);
+    await waitForTeams(() => expect(view.queryClient.isMutating()).toBe(0));
     await user.keyboard("{Escape}");
+
+    // Hold the answer itself so it still names both teams after disconnect.
+    const oldRead = Promise.withResolvers<void>();
+    const send = server.client.send.bind(server.client);
+    vi.spyOn(server.client, "send").mockImplementation(
+      async (request, origin) => {
+        const answer = await send(request, origin);
+        if (request.op === "teams-app.get") await oldRead.promise;
+        return answer;
+      },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(122);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(opsOf(server, "teams-app.disconnect")).toMatchObject([
       { write: { installKey: INSTALL_KEY } },
     ]);
+    await connectTeams();
+    await act(async () => {
+      oldRead.resolve();
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    // Read the cache before a fresh poll could cover up the stale answer.
+    view.rerender(OPTIONS, server);
+    expect(screen.queryByText("Adding @Reviewer")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add to Teams" })).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(122);
   });
 
   it("names a pending team alongside the active team's listening status until the next minute's read", async () => {

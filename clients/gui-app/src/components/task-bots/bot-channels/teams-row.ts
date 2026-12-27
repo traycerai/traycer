@@ -216,7 +216,7 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
   if (allTeamsAdding(app))
     return {
       ...addingRow(app.name, installKey),
-      note: app.reached ? null : COPY.firstAddWait,
+      note: COPY.setupWait,
     };
   const adding = teams.filter((team) => team.state === "adding");
   const failed = teams.filter((team) => team.state === "failed");
@@ -259,7 +259,7 @@ function connectedRow(input: TeamsRowInput, app: ConnectedTeamsApp): TeamsRow {
       line: COPY.changeAsked(app.name),
       request: app.request === null ? null : requestText(app.request, bot),
     };
-  if (app.change === "sent")
+  if (app.change === "sent" || !app.reached)
     return { ...inTeams, detail: ` · ${COPY.canTakeHours}` };
   if (input.wantedName !== null && app.name !== (input.wantedName ?? bot.name))
     return { ...inTeams, line: COPY.stillShows(app.name) };

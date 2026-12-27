@@ -221,7 +221,10 @@ export function standingParts(args: {
           },
     below:
       row.note === null ? null : (
-        <p className="order-last basis-full text-ui-xs wrap-anywhere text-muted-foreground">
+        <p
+          role="status"
+          className="order-last basis-full text-ui-xs wrap-anywhere text-muted-foreground"
+        >
           {row.note}
         </p>
       ),

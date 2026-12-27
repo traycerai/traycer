@@ -3,6 +3,7 @@ import { UnreadServiceRow } from "@/components/task-bots/bot-channels/unread-ser
 import type { ReactNode } from "react";
 import {
   addedTeams,
+  allTeamsAdding,
   type TeamsRow,
 } from "@/components/task-bots/bot-channels/teams-row";
 import { TEAMS_ROW_COPY as COPY } from "@/components/task-bots/bot-channels/teams-row-copy";
@@ -77,7 +78,9 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   });
   const code = useCodeEntry(teams.trip);
   const added = addedView(teams);
-  if (!read) return children({ added, standing: null, add: null, leave: null });
+  const readOnly = isSetupCard(teams, look);
+  if (!read && !readOnly)
+    return children({ added, standing: null, add: null, leave: null });
   const parts = partsInChat({ teams, code, added, locked, look });
   if (parts === null) {
     if (!teamsApp.own && serviceUnread(channels.data, "teams"))
@@ -105,6 +108,7 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   }
   return children({
     added,
+    readOnly,
     standing:
       code.view === null ? (
         <>
@@ -116,15 +120,28 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
         <div className="min-w-0 flex-1">{parts.below}</div>
       ),
     add: null,
-    leave: parts.end,
+    leave: readOnly ? null : parts.end,
   });
+}
+
+/** Cancel would disconnect the bot. Keep it in Channels during setup. */
+function isSetupCard(
+  { trip, connectedApp }: TeamsRowControl,
+  look: ServiceRowProps["look"],
+): boolean {
+  return (
+    look === "card" &&
+    trip === null &&
+    connectedApp !== null &&
+    allTeamsAdding(connectedApp)
+  );
 }
 
 function addedView({ connectedApp }: TeamsRowControl): ServiceRowView["added"] {
   if (
     connectedApp === null ||
-    addedTeams(connectedApp).length === 0 ||
-    connectedApp.teams.some((team) => team.state === "adding")
+    connectedApp.teams.length === 0 ||
+    connectedApp.teams.some((team) => team.state !== "added")
   )
     return null;
   return { name: connectedApp.name, url: connectedApp.openUrl };
@@ -139,29 +156,31 @@ function partsInChat(args: {
   readonly look: ServiceRowProps["look"];
 }): TeamsRowParts | null {
   const { teams } = args;
-  const { row, trip, unread } = teams;
+  const { row, trip, unread, connectedApp } = teams;
   const leads = args.look === "card";
   if (trip !== null)
     return tripParts(teams, trip, args.code, { leads, locked: args.locked });
   if (row === null) return unread === null ? null : unreadParts(unread);
   if (args.added !== null && isFine(row)) return null;
-  if (row.note !== null && isFine(row))
-    return {
-      status: { text: row.note, tone: "waiting" },
-      buttons: null,
-      end: null,
-      below: null,
-    };
+  // A working team still has its link while another waits or needs a retry.
+  const openUrl =
+    leads && connectedApp !== null && addedTeams(connectedApp).length > 0
+      ? connectedApp.openUrl
+      : null;
+  const status: TeamsRow =
+    row.note !== null && isFine(row)
+      ? { ...row, line: row.note, detail: null, note: null, tone: "waiting" }
+      : row;
   // A line has room for one thing to do. The request to copy stays in Edit bot.
   const nextOnly = !leads && row.action !== null;
   const parts = standingParts({
     teams,
-    row: nextOnly ? { ...row, request: null } : row,
-    openUrl: null,
+    row: nextOnly ? { ...status, request: null } : status,
+    openUrl,
     disabled: args.locked,
     leads,
   });
-  return leads ? parts : asLine(row, parts);
+  return leads ? parts : asLine(status, parts);
 }
 
 /** What a bot that is in Teams has standing asks for nobody. */

@@ -32,7 +32,9 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
   ChatOwnerContext,
@@ -82,10 +84,20 @@ import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-
 import { createAppQueryClient } from "@/lib/query-client";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  openRequestSession,
+  OWNER_ACCESS,
+  permissionRequest,
+  seatRequests,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 
 const openLink = vi.hoisted(() => vi.fn());
@@ -165,6 +177,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  disposeAllChatSessions();
   queryClient.clear();
   signOut();
   resetSlackPage();
@@ -1592,14 +1606,120 @@ describe("a request to add the bot to a Discord server", () => {
 });
 
 describe("a request to add the bot to Teams", () => {
-  it("keeps the request open while another team is still adding the bot", async () => {
+  async function waitingCard() {
     const server = new SlackChatServer(NONE);
-    server.base.state.teamsApp = TEAMS_PAGE_STATES["partial-add"].app;
+    server.base.state.teamsApp = TEAMS_PAGE_STATES["first-add"].app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Adding @Reviewer");
+    return server.base;
+  }
+
+  it("shows setup as progress until Teams needs a person again", async () => {
+    const server = await waitingCard();
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+
+    server.state.teamsApp = TEAMS_PAGE_STATES.submitted.app;
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Waiting for a Teams admin");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Cancel").disabled).toBe(false);
+  });
+
+  it("offers neither a disconnect nor a dismissal on the setup card", async () => {
+    await waitingCard();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("only announces the unrelated open permission as needing attention", async () => {
+    const session = openRequestSession(true);
+    const chat = { epicId: EPIC_ID, chatId: BOT_ID, hostId: HOST_ID };
+    getChatSessionRegistry().acquire(
+      { ...chat, scopeKey: "requests" },
+      () => session.handle,
+    );
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("other", {})]);
+    render(
+      <ChatAttachmentScopeContext
+        value={{
+          ...chat,
+          servingHostId: HOST_ID,
+          computerOutOfReach: false,
+          imageWaitsFor: null,
+          hostVersion: null,
+          client: null,
+        }}
+      >
+        <OpenRequestsReader />
+      </ChatAttachmentScopeContext>,
+    );
+    await waitingCard();
+    expect(screen.getByText("1 needs you")).not.toBeNull();
+    act(() => session.handle.store.setState({ pendingRequests: [] }));
+    expect(screen.queryByText(/needs you/i)).toBeNull();
+  });
+
+  it("asks again if every team fails and closes as added after retry", async () => {
+    const server = await waitingCard();
+    const app = server.state.teamsApp;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    expect(screen.queryByText("Needs you")).toBeNull();
+    server.state.teamsApp = {
+      ...app,
+      teams: app.teams.map((team) => ({ ...team, state: "failed" })),
+    };
+    await act(() => queryClient.invalidateQueries());
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    server.state.onTeamsWrite = () => TEAMS_PAGE_STATES.on.app;
+    fireEvent.click(retry);
+    await screen.findByText("Added to Teams");
+    expect(screen.queryByText("Needs you")).toBeNull();
+  });
+
+  it("offers a retry when the next poll says the second team failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+
+    const [engineering, marketing] = app.teams;
+    server.base.state.teamsApp = {
+      ...app,
+      teams: [engineering, { ...marketing, state: "failed" }],
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await screen.findByText("@Reviewer can't answer in Marketing yet");
+    expect(screen.queryByText("Added to Teams")).toBeNull();
+    fireEvent.click(button("Try again"));
+    await waitFor(() =>
+      expect(opsOf(server.base, "teams-app.teams")).toMatchObject([
+        { write: { add: [marketing.teamId], remove: [] } },
+      ]),
+    );
+  });
+
+  it("opens the ready team while another team is still adding the bot", async () => {
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
     mount(server, proposal("teams", ASKED, false), CONVERSATION);
 
     await screen.findByText("Still adding @Reviewer to Marketing.");
     expect(screen.queryByText("Added to Teams")).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(button("Open in Teams"));
+    expect(openLink.mock.calls).toEqual([[app.openUrl, "service", null]]);
   });
 
   it.each<{ readonly page: string; readonly openUrl: string | null }>([
