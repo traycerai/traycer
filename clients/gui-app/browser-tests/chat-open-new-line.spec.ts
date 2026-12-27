@@ -971,6 +971,12 @@ for (const view of ["bots", "detailed"]) {
         "__chatScrollProbe" in window &&
         window.__chatScrollProbe.windowState()?.skeletonComplete,
     );
+    // The list mounts inside the recording. Load its face first so the
+    // measurement isolates the earlier page from a fallback font reflow.
+    await page.evaluate(async () => {
+      await document.fonts.load('400 16px "Figtree Variable"');
+      await document.fonts.ready;
+    });
     await installFrameReader(page);
     const recording = await page.evaluateHandle(() => {
       const probe = window.__chatScrollProbe;
