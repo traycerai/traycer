@@ -49,6 +49,8 @@ const OFFERED_CHANGES = [
   { from: "agent", to: "bot" },
   { from: "agent", to: "agent" },
   { from: "bot", to: "agent" },
+  { from: "agent", to: "thread" },
+  { from: "thread", to: "bot" },
 ] as const;
 
 export type OfferedPlace = (typeof OFFERED_CHANGES)[number]["to"];
@@ -104,6 +106,13 @@ export function useLacksRoleChange(hostId: string): boolean {
   const canAsk = useHostMethodSupport(hostId, ASK_METHOD);
   const canChange = useHostMethodSupport(hostId, CHANGE_METHOD);
   return canAsk === false || canChange === false;
+}
+
+/** Whether the computer is known to have both methods. */
+export function useHasRoleChange(hostId: string | null): boolean {
+  const canAsk = useHostMethodSupport(hostId, ASK_METHOD);
+  const canChange = useHostMethodSupport(hostId, CHANGE_METHOD);
+  return canAsk === true && canChange === true;
 }
 
 /** What {@link useAskSupportedChanges} was told, `null` until then. */

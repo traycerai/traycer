@@ -911,6 +911,21 @@ export function asWorkerOf(
   };
 }
 
+/** The chat as its computer lists it once it is a thread of `botId`. */
+export function asThreadUnder(
+  chat: ChatRecordSummaryV116,
+  botId: string,
+  parentId: string,
+): ChatRecordSummaryV116 {
+  return {
+    ...movedOn(chat),
+    chatKind: "thread",
+    parentChatId: parentId,
+    parentKind: "chat",
+    threadOf: botId,
+  };
+}
+
 function movedOn(chat: ChatRecordSummaryV116): ChatRecordSummaryV116 {
   return {
     ...chat,

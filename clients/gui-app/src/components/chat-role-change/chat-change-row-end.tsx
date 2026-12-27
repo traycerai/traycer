@@ -274,6 +274,9 @@ function useOfferedPlaces({
   )
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, chatKind);
+  // This list has no threads to choose.
+  const offered = offeredPlaces(supported, chatKind).filter(
+    (place) => place !== "thread",
+  );
   return offered.length === 0 ? null : offered;
 }

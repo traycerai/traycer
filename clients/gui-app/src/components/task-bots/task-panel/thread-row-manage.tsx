@@ -1,7 +1,7 @@
 import { notificationMenuEntry } from "@/components/notifications/notification-menu-entry";
 import { Bot } from "lucide-react";
-import { useThreadPlacementSupported } from "@/hooks/epic/use-epic-chat-mutations";
-import { ThreadPlacementDialog } from "./thread-placement-dialog";
+import { MakeRoleDialog } from "@/components/chat-role-change/make-role-dialog";
+import { useHasRoleChange } from "@/lib/chat-role-change/supported-changes";
 import { useState, use, useCallback, useRef, type ReactNode } from "react";
 import {
   chatRowArchiveState,
@@ -188,10 +188,12 @@ export function ManagedThreadRow(props: {
         )}
       </SidebarRowMenuHost>
       {promoting ? (
-        <ThreadPlacementDialog
+        <MakeRoleDialog
           epicId={epicId}
           chatId={chatId}
           title={displayTitle}
+          from="thread"
+          to="bot"
           close={() => setPromoting(false)}
         />
       ) : null}
@@ -250,7 +252,7 @@ function ThreadRowMenuContent(props: {
   readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
 }): ReactNode {
   const { epicId, chatId, canMutate, manage } = props;
-  const supported = useThreadPlacementSupported(manage.ownerHostId);
+  const supported = useHasRoleChange(manage.ownerHostId);
   const assistantTask = useIsAssistantTask(epicId);
   const movable = useEpicStore((state) => {
     const chat = state.chats.byId[chatId];

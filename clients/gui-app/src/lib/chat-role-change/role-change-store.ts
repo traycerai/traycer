@@ -141,11 +141,19 @@ export function isAtPlace(
   chat: ChatProjection,
   { hostId, place }: Pick<RoleChange, "hostId" | "place">,
 ): boolean {
-  return (
-    chat.hostId === hostId &&
-    chat.chatKind === place.kind &&
-    (place.kind === "bot" || chat.parentId === place.botChatId)
-  );
+  if (chat.hostId !== hostId || chat.chatKind !== place.kind) return false;
+  switch (place.kind) {
+    case "bot":
+      return true;
+    case "agent":
+      return chat.parentId === place.botChatId;
+    case "thread":
+      return (
+        chat.threadOf === place.botChatId &&
+        // Directly under its bot a thread has no origin.
+        (chat.originThreadId ?? place.botChatId) === place.parentChatId
+      );
+  }
 }
 
 /** What the row of `chat` says. A refusal ends when the chat goes elsewhere. */

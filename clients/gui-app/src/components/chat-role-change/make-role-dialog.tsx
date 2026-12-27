@@ -1,0 +1,210 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
+import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
+import { useComputerName } from "@/components/chat-role-change/use-computer-name";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
+import { refusalWords } from "@/lib/chat-role-change/refusal-words";
+import {
+  roleChangeKey,
+  useChatChange,
+  useRoleChangeStore,
+} from "@/lib/chat-role-change/role-change-store";
+import {
+  useComputerIsOff,
+  useLacksRoleChange,
+  useSupportedChanges,
+} from "@/lib/chat-role-change/supported-changes";
+import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
+import { workerThreadPlace } from "@/lib/chat-role-change/worker-thread-place";
+import { displayTitle } from "@/lib/display-title";
+import { countOf } from "@/lib/task-bots/bot-rules-copy";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/** The changes that are asked for by name, and only go up. */
+type Making =
+  | { readonly from: "agent"; readonly to: "thread" | "bot" }
+  | { readonly from: "thread"; readonly to: "bot" };
+
+type MakeRoleDialogProps = Making & {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly title: string;
+  readonly close: () => void;
+};
+
+/**
+ * Asks before a worker becomes a thread or a bot, or a thread a bot, and makes
+ * the change. It goes when the chat is no longer what it was opened for, or
+ * its computer cannot make the change any more.
+ */
+export function MakeRoleDialog(props: MakeRoleDialogProps): ReactNode {
+  const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
+  return chat === null ||
+    chat.hostId === null ||
+    chat.chatKind !== props.from ? null : (
+    <Asking {...props} chat={chat} hostId={chat.hostId} />
+  );
+}
+
+function Asking(
+  props: MakeRoleDialogProps & {
+    readonly chat: ChatProjection;
+    readonly hostId: string;
+  },
+): ReactNode {
+  const { epicId, chatId, title, from, to, chat, hostId, close } = props;
+  const place = usePlace(chatId, to);
+  const lacksChange = useLacksRoleChange(hostId);
+  const supported = useSupportedChanges(epicId, hostId);
+  const isOff = useComputerIsOff(hostId);
+  const computer = useComputerName(hostId);
+  const wayTo = useRoleChangeWay();
+  const change = useChatChange(epicId, chat);
+  // A refusal of an earlier press, made elsewhere, is not this dialog's.
+  const [pressed, setPressed] = useState(false);
+  const isUp = useRef(false);
+  useEffect(() => {
+    isUp.current = true;
+    return () => {
+      isUp.current = false;
+    };
+  }, []);
+  if (lacksChange || place === null) return null;
+  const isPending = change?.kind === "on-its-way";
+  const refused = pressed && change?.kind === "refused" ? change : null;
+
+  const make = async (): Promise<void> => {
+    setPressed(true);
+    const key = roleChangeKey(readCloudChatViewerId(), epicId, chatId);
+    const chats = [{ id: chatId, kind: from }];
+    await changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
+    const end = useRoleChangeStore.getState().changes.get(key);
+    if (end?.kind !== "refused") {
+      if (isUp.current) close();
+    } else if (!isUp.current) {
+      toast.error(refusalWords(end.refusal, { computer, chat }));
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogContent>
+        <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+        <DialogHeader>
+          <DialogTitle className="wrap-anywhere">
+            Make “{title}” a {to}?
+          </DialogTitle>
+          <DialogDescription className="wrap-anywhere">
+            {from === "thread" ? (
+              "This thread will become an independent bot. Its nested threads will stay with it. You can’t turn it back into a thread."
+            ) : (
+              <WorkerSentences chatId={chatId} place={place} />
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {refused === null ? null : (
+          <p role="alert">
+            {refusalWords(refused.refusal, { computer, chat })}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" onClick={close}>
+            {isPending ? "Close" : "Cancel"}
+          </Button>
+          <Button
+            // Pressed on a computer that is off, it says so.
+            disabled={isPending || (supported === null && !isOff)}
+            onClick={() => {
+              void make();
+            }}
+          >
+            {isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Make {to}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Where the chat goes, `null` while nothing there can take it. */
+function usePlace(chatId: string, to: Making["to"]): ChatRolePlace | null {
+  const state = useEpicStore((all) => all);
+  return to === "bot" ? { kind: "bot" } : workerThreadPlace(state, chatId);
+}
+
+function WorkerSentences(props: {
+  readonly chatId: string;
+  readonly place: ChatRolePlace;
+}): ReactNode {
+  const { chatId, place } = props;
+  const chats = useEpicStore((state) => state.chats);
+  const workers = workersBelow(chats, chatId);
+  const parentId = place.kind === "thread" ? place.parentChatId : null;
+  const parent = parentId === null ? null : chatRow(chats.byId, parentId);
+  return [
+    parent === null
+      ? "This worker will become an independent bot in this task."
+      : `This worker will become a thread under ${displayTitle(
+          parent.title,
+          parent.chatKind === "thread" ? "thread" : "bot",
+        )}.`,
+    ...(workers === 0
+      ? []
+      : [`Its ${countOf(workers, "worker")} will stay with it.`]),
+    "The earlier conversation stays above your first new message. You can’t turn it back into a worker.",
+  ].join(" ");
+}
+
+/** How many workers that are not archived stand below the chat. */
+function workersBelow(
+  chats: {
+    readonly allIds: readonly string[];
+    readonly byId: Readonly<Record<string, ChatProjection>>;
+  },
+  chatId: string,
+): number {
+  const below = new Map<string, ChatProjection[]>();
+  for (const id of chats.allIds) {
+    const chat = chatRow(chats.byId, id);
+    if (chat === null || chat.chatKind !== "agent" || chat.parentId === null)
+      continue;
+    below.set(chat.parentId, [...(below.get(chat.parentId) ?? []), chat]);
+  }
+  const seen = new Set([chatId]);
+  const next = [chatId];
+  let count = 0;
+  for (let id = next.pop(); id !== undefined; id = next.pop())
+    for (const chat of below.get(id) ?? []) {
+      if (seen.has(chat.id)) continue;
+      seen.add(chat.id);
+      next.push(chat.id);
+      if (chat.archivedAt === null) count += 1;
+    }
+  return count;
+}

@@ -47,6 +47,7 @@ import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
 import { MessageBotButton } from "./message-bot-button";
+import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -2081,7 +2082,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          <WorkerRoleMenu chatId={chat.chatId} />
+        </div>
       </>
     );
   }

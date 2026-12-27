@@ -2873,7 +2873,7 @@ export const reparentChatRequestSchemaV10 = lazySchema(() =>
 );
 export const reparentChatRequestSchema = lazySchema(() =>
   z.object({
-    threadAction: z.enum(["move", "promote"]).optional(),
+    threadAction: z.literal("move").optional(),
     epicId: z.string(),
     chatId: z.string(),
     newParentId: z.string().nullable(),

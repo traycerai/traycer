@@ -23,6 +23,7 @@ type ParentReaderClass =
   | "privacy-ancestry"
   | "task-move-plan"
   | "worker-only"
+  | "place-request"
   | "routed";
 
 const classMeaning: Record<ParentReaderClass, string> = {
@@ -39,6 +40,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   "task-move-plan":
     "mirrors the server task-move plan's stored-parent tree selection",
   "worker-only": "reads the parent only to place workers",
+  "place-request":
+    "names the parent a role change asks for; reads the operational parent and origin of rows",
   routed: "routes a thread fork under its bot; other chats use session parent",
 };
 const classGuide = Object.entries(classMeaning)
@@ -46,6 +49,7 @@ const classGuide = Object.entries(classMeaning)
   .join("; ");
 
 const expectedReaders: Record<string, ParentReaderClass> = {
+  "components/chat-role-change/make-role-dialog.tsx": "place-request",
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
   "components/task-bots/task-panel/cloud-chat-roles.ts": "teammate",
@@ -54,6 +58,8 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
+  "lib/chat-role-change/role-change-store.ts": "place-request",
+  "lib/chat-role-change/worker-thread-place.ts": "place-request",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
   "lib/chats/cloud-chat-list-cache.ts": "merge",
   "lib/chats/unified-chat-list.ts": "exists-only",
