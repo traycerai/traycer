@@ -1878,12 +1878,10 @@ ACCOUNT's token and cost spend, with the host as one filter INSIDE the page
 that defaults to all of them - so it does not vary by host, which is the rule
 the groups encode. Under the sidebar's picker it would have put two competing
 host scopes on one screen, with the outer one unable to describe the number
-the inner one produced. It still reads through a host CLIENT, as every RPC
-does; that is a transport fact, not a scope one. The client is the peer that
-serves the app: the app-wide computer while one serves, Traycer cloud while the
-cloud does (`host.usage.summary` is `addressed-peer`), so the page shows the
-account's usage with no computer. "No host connected" is drawn only when
-nothing serves the app at all.
+the inner one produced. For a signed-in member using a team computer or team
+sandbox, Settings asks Traycer cloud for account usage under the member's
+own sign-in. A personal computer can serve the account directly. Local-only
+usage stays on the computer. The sidebar picker has no effect on those reads.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
