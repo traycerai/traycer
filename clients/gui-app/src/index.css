@@ -443,6 +443,14 @@
       content: none;
     }
   }
+
+  /* A split Settings pane may have no room for even the empty menu column. */
+  @container (width < 210px) {
+    display: flex;
+    > [data-connector-add] {
+      width: auto;
+    }
+  }
 }
 
 /* A connector row that has just connected: a success tint that holds, then
