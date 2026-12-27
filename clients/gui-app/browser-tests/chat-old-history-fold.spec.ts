@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { installFrameReader } from "./support/painted-frames.ts";
 
 // An old chat's fold, in the real `ChatMessages` list under the bubble view's
 // skin (fixture: `src/__tests__/browser/chat-old-history-fold.tsx`). A bot
@@ -266,19 +267,28 @@ async function visibleNumbers(
   return texts.map((text) => Number(/\d+/u.exec(text)?.[0]));
 }
 
-/** Wheel up from the bottom until `reached` says the reader is where wanted. */
-async function wheelUpUntil(
+/** Wheel until `reached` says the reader is where wanted. */
+async function wheelUntil(
   page: Page,
+  { delta, frames }: { readonly delta: number; readonly frames: number },
   reached: () => Promise<boolean>,
 ): Promise<void> {
   const frame = await centreOf(page.locator(SCROLLER));
   await page.mouse.move(frame.x, frame.y);
   for (let step = 0; step < 120; step += 1) {
     if (await reached()) return;
-    await page.mouse.wheel(0, -260);
-    await nextFrames(page, 2);
+    await page.mouse.wheel(0, delta);
+    await nextFrames(page, frames);
   }
   throw new Error("the wheel never brought the reader there");
+}
+
+/** Wheel up from the bottom. */
+async function wheelUpUntil(
+  page: Page,
+  reached: () => Promise<boolean>,
+): Promise<void> {
+  await wheelUntil(page, { delta: -260, frames: 2 }, reached);
 }
 
 const OLD_ANSWER = /^Old answer \d+, written before/u;
@@ -336,48 +346,9 @@ test("a reader among the new replies stays on the same replies when the fold arr
 });
 
 /**
- * The first two rows on screen whose boxes overlap, or null; `rows` is how many
- * rows were on screen, so a sample that saw too few is not taken for clean.
+ * With the fold opened among new replies: up to the fold and open it.
  */
-async function overlappingRows(
-  page: Page,
-): Promise<{ readonly rows: number; readonly overlap: string | null }> {
-  return page.evaluate((selector) => {
-    const scroller = document.querySelector(selector);
-    if (scroller === null) throw new Error("no scroller");
-    const frame = scroller.getBoundingClientRect();
-    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
-      .map((node) => ({
-        key: node.dataset.rowKey ?? "",
-        box: node.getBoundingClientRect(),
-      }))
-      .filter(
-        ({ box }) =>
-          box.height > 0 && box.bottom > frame.top && box.top < frame.bottom,
-      )
-      .sort((a, b) => a.box.top - b.box.top);
-    for (let index = 1; index < rows.length; index += 1) {
-      const above = rows[index - 1];
-      const below = rows[index];
-      if (above.box.bottom - below.box.top > 1) {
-        return {
-          rows: rows.length,
-          overlap: `${above.key} (to ${String(Math.round(above.box.bottom))}) over ${below.key} (from ${String(Math.round(below.box.top))})`,
-        };
-      }
-    }
-    return { rows: rows.length, overlap: null };
-  }, SCROLLER);
-}
-
-/**
- * With the fold opened among new replies: up to the fold, open it, then up
- * through the old rows to the top of the chat, down past the cut into the new
- * replies, and back up across it again.
- */
-async function openFoldAndScrollAcrossTheCut(
-  page: Page,
-): Promise<{ readonly samples: number; readonly overlaps: readonly string[] }> {
+async function openFoldAmongNewReplies(page: Page): Promise<void> {
   await openFixture(page, 14);
   await setOldHistory(page, "folded");
   await wheelUpUntil(page, async () => {
@@ -389,26 +360,73 @@ async function openFoldAndScrollAcrossTheCut(
   const toggle = await centreOf(fold(page).getByRole("button"));
   await page.mouse.click(toggle.x, toggle.y);
   await expect(oldAnswer(page).first()).toBeVisible();
+}
 
-  const frame = await centreOf(page.locator(SCROLLER));
-  await page.mouse.move(frame.x, frame.y);
-  let samples = 0;
-  const overlaps: string[] = [];
-  for (const [steps, delta] of [
-    [90, 320],
-    [110, -320],
-    [40, 320],
-  ] as const) {
-    for (let step = 0; step < steps; step += 1) {
-      await page.mouse.wheel(0, delta);
-      await nextFrames(page, 1);
-      const seen = await overlappingRows(page);
-      if (seen.rows >= 3) samples += 1;
-      if (seen.overlap !== null) overlaps.push(seen.overlap);
-    }
-  }
+/**
+ * Down past the cut into the new replies, up through the old rows to the top
+ * of the chat, and back down across the cut again. Each leg stops where the
+ * list does: a wheel there moves nothing and shows nothing new.
+ */
+async function scrollAcrossTheCut(page: Page, frames: number): Promise<void> {
+  const atEnd = async () => (await distanceFromEnd(page)) <= 1;
+  const atTop = async () => (await scrollTopOf(page)) <= 1;
+  await wheelUntil(page, { delta: 320, frames }, atEnd);
+  await wheelUntil(page, { delta: -320, frames }, atTop);
+  await wheelUntil(page, { delta: 320, frames }, atEnd);
   await nextFrames(page, 6);
-  return { samples, overlaps };
+}
+
+/**
+ * Reads every painted frame from now until `finish`: how many had at least
+ * three rows on screen, so a run that saw too few is not taken for clean, and
+ * the first two rows of any frame whose boxes overlap.
+ */
+async function watchRowOverlaps(page: Page) {
+  await installFrameReader(page);
+  return page.evaluateHandle((selector) => {
+    // A frame may be read more than once; the last reading is what it paints.
+    const painted = new Map<
+      number,
+      { readonly rows: number; readonly overlap: string | null }
+    >();
+    const stop = window.__inEveryFrame((number) => {
+      const scroller = document.querySelector(selector);
+      if (scroller === null) throw new Error("no scroller");
+      const frame = scroller.getBoundingClientRect();
+      const rows = [...scroller.querySelectorAll<HTMLElement>("[data-row-key]")]
+        .map((node) => ({
+          key: node.dataset.rowKey ?? "",
+          box: node.getBoundingClientRect(),
+        }))
+        .filter(
+          ({ box }) =>
+            box.height > 0 && box.bottom > frame.top && box.top < frame.bottom,
+        )
+        .sort((a, b) => a.box.top - b.box.top);
+      let overlap: string | null = null;
+      for (let index = 1; index < rows.length; index += 1) {
+        const above = rows[index - 1];
+        const below = rows[index];
+        if (above.box.bottom - below.box.top > 1) {
+          overlap = `${above.key} (to ${String(Math.round(above.box.bottom))}) over ${below.key} (from ${String(Math.round(below.box.top))})`;
+          break;
+        }
+      }
+      painted.set(number, { rows: rows.length, overlap });
+    });
+    return {
+      finish: () => {
+        stop();
+        const frames = [...painted.values()];
+        return {
+          samples: frames.filter((each) => each.rows >= 3).length,
+          overlaps: frames.flatMap((each) =>
+            each.overlap === null ? [] : [each.overlap],
+          ),
+        };
+      },
+    };
+  }, SCROLLER);
 }
 
 interface FrameReading {
@@ -489,7 +507,13 @@ test("a reader among the new replies keeps the same replies when the chat reopen
 test("scrolling across the opened old rows and the cut draws every row clear of the others", async ({
   page,
 }) => {
-  const { samples, overlaps } = await openFoldAndScrollAcrossTheCut(page);
+  await openFoldAmongNewReplies(page);
+  const watched = await watchRowOverlaps(page);
+  // Four frames a step: more than the 200 readings asked for below.
+  await scrollAcrossTheCut(page, 4);
+  const { samples, overlaps } = await watched.evaluate((watch) =>
+    watch.finish(),
+  );
 
   expect(samples).toBeGreaterThan(200);
   expect(overlaps).toEqual([]);
@@ -545,7 +569,8 @@ async function measuredRowsByType(
 test("an old row and a bubble never share a measured height in the list", async ({
   page,
 }) => {
-  await openFoldAndScrollAcrossTheCut(page);
+  await openFoldAmongNewReplies(page);
+  await scrollAcrossTheCut(page, 1);
   const counts = await measuredRowsByType(page);
 
   // The new conversation is fifteen questions and fifteen replies. The old
