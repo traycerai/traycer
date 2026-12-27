@@ -508,6 +508,7 @@ export function publishedChatSessionState(
     retryFromUser: () => undefined,
     retryKeepingTranscript: () => undefined,
     retryAfterComputerReturn: () => undefined,
+    isComputerSnapshotHeld: () => false,
     retryHistoryBackfill: () => undefined,
     wake: () => undefined,
     // A published copy is complete: every ordinal is hydrated by construction,

@@ -18247,7 +18247,7 @@ describe("<ChatTile />", () => {
     );
     await advanceLegendListTime(0);
     expect(screen.queryByTestId("composer-editor")).toBeNull();
-    expect(chatHarness.sent).toHaveLength(0);
+    expectComputerWritePaused();
     await content("Second return", true);
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "kept words",
@@ -18540,36 +18540,102 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(1);
   });
 
-  it("keeps a returning computer from replaying a send to a viewer when wake retries first", async () => {
-    const { authority, content } = await openChatBeforeComputerLoss(false);
+  function expectComputerWritePaused() {
     const owner = __getChatSessionRegistryForTests()
       .listHandles()
       .find((handle) => handle.servingHostId === HOST_ID);
     if (!owner) throw new Error("missing computer");
     act(() => {
-      owner.store.getState().sendMessage({
-        content: sendable(PENDING_DRAFT_CONTENT),
-        sender: { type: "user", userId: "owner-1" },
-        settings: SESSION_SETTINGS,
-        attachments: [],
-        deliveryPolicy: "auto",
-        restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
-      });
-      authority.loseSession(HOST_ID);
-      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+      expect(
+        owner.store.getState().sendMessage({
+          content: sendable(PENDING_DRAFT_CONTENT),
+          sender: { type: "user", userId: "owner-1" },
+          settings: SESSION_SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+        }),
+      ).toBeNull();
     });
-    const sent = chatHarness.sent.at(-1);
-    if (sent?.kind !== "send") throw new Error("expected a sent message");
+    expect(chatHarness.sent).toHaveLength(0);
+  }
+
+  it("lets Retry replace a returning computer read held after wake started it on the copy", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    const original = chatHarness.callbacks();
     act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    act(() => {
+      closeComputerStream(original, "TEAM_MEMBER_REMOVED");
       expect(retryClosedChatSessions([owner], "wake-resume")).toEqual([owner]);
     });
     await advanceLegendListTime(0);
-    expect(chatHarness.streamCreations()).toBe(2);
-    await content("Access changed", false);
-    expect(owner.store.getState().pendingActions).toEqual({});
-    expect(readUnsentMessage(sent.messageId)).not.toBeNull();
-    expect(chatHarness.sent).toHaveLength(1);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(60_000);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    const stalled = chatHarness.streamCreations();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(stalled + 1);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expectComputerWritePaused();
+    await content("Fresh after wake", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
   });
+
+  it.each(["TEAM_MEMBER_REMOVED", "UNAUTHORIZED"] as const)(
+    "keeps a returning computer from replaying a send to a viewer when wake retries first after %s",
+    async (code) => {
+      const { authority, content } = await openChatBeforeComputerLoss(false);
+      const owner = __getChatSessionRegistryForTests()
+        .listHandles()
+        .find((handle) => handle.servingHostId === HOST_ID);
+      if (!owner) throw new Error("missing computer");
+      act(() => {
+        owner.store.getState().sendMessage({
+          content: sendable(PENDING_DRAFT_CONTENT),
+          sender: { type: "user", userId: "owner-1" },
+          settings: SESSION_SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+        });
+        authority.loseSession(HOST_ID);
+        closeComputerStream(chatHarness.callbacks(), code);
+      });
+      const sent = chatHarness.sent.at(-1);
+      if (sent?.kind !== "send") throw new Error("expected a sent message");
+      act(() => {
+        expect(retryClosedChatSessions([owner], "wake-resume")).toEqual([
+          owner,
+        ]);
+      });
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      await content("Access changed", false);
+      expect(chatHarness.sent).toHaveLength(1);
+      expect(owner.store.getState().pendingActions).toEqual({});
+      expect(readUnsentMessage(sent.messageId)).not.toBeNull();
+    },
+  );
 
   it("does not replay a checkpoint or a new press when the returning computer answers viewer", async () => {
     const { authority, content } = await openChatBeforeComputerLoss(false);

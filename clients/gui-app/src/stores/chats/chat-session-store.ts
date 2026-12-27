@@ -2912,6 +2912,8 @@ export interface ChatSessionState {
   retryKeepingTranscript: () => boolean | void;
   /** Wait for the computer to grant writes again after a terminal close. */
   retryAfterComputerReturn: () => boolean | void;
+  /** A replacement socket opened but has not proved access with its own snapshot. */
+  isComputerSnapshotHeld: () => boolean;
   retryHistoryBackfill: () => void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
@@ -5190,9 +5192,11 @@ function retireMissingScreenRows(window: TranscriptWindow): void {
 }
 
 // A wake retry can rebuild a terminal subscription before the tile sees it.
-function needsFreshTeamAccess(state: ChatSessionState): boolean {
+function needsFreshChatAccess(state: ChatSessionState): boolean {
   return (
-    state.snapshotLoaded && state.fatalClose?.code === "TEAM_MEMBER_REMOVED"
+    state.snapshotLoaded &&
+    (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
+      state.fatalClose?.code === "UNAUTHORIZED")
   );
 }
 
@@ -18777,7 +18781,7 @@ function buildChatSessionStore(
     ): boolean => {
       if (disposed) return false;
       const prior = get();
-      if (needsFreshTeamAccess(prior)) returningComputer = true;
+      if (needsFreshChatAccess(prior)) returningComputer = true;
       closeStreamClient();
       clearBufferedDeltas();
       set({
@@ -19227,6 +19231,8 @@ function buildChatSessionStore(
         retryStream(undefined, notificationAttempt?.mayNotify === false, false),
       retryKeepingTranscript: () =>
         retryStream(undefined, notificationAttempt?.mayNotify === false, true),
+      isComputerSnapshotHeld: () =>
+        returningComputer && heldOpenEpoch === connectionEpoch,
       retryAfterComputerReturn: () => {
         returningComputer = true;
         return retryStream(
