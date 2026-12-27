@@ -161,10 +161,24 @@ function piece(
   };
 }
 
+type VisibleRow = {
+  readonly kind: "end" | "quiet" | "gap";
+  readonly row: TranscriptListRow;
+};
+type Action = OutsidePart | VisibleRow;
+type Decision = (
+  | VisibleRow
+  | {
+      readonly kind: "activity";
+      readonly row: TranscriptListRow;
+      readonly actions: readonly Action[];
+      readonly pieces?: readonly Loaded[];
+    }
+) & { readonly posted?: readonly string[] };
+
 interface Walk {
-  readonly indexed: boolean;
   readonly index: Delivery;
-  readonly pieces: Map<string, Loaded[]>;
+  readonly pieces: Map<string, readonly Loaded[]>;
   readonly order: (TranscriptListRow | Interval)[];
   current: Interval | null;
   after: string;
@@ -192,11 +206,15 @@ function addPart(walk: Walk, part: OutsidePart): void {
   if (part.post) recordDelivery(walk.index, part.post);
 }
 
-function boundary(walk: Walk, row: TranscriptListRow): void {
-  walk.current = null;
-  walk.after = row.key;
-  walk.uncertain = false;
-  walk.order.push(row);
+function applyAction(walk: Walk, action: Action): void {
+  if (!("kind" in action)) return addPart(walk, action);
+  if (action.kind !== "quiet") {
+    if (action.kind === "gap" && walk.current) walk.current.complete = false;
+    walk.current = null;
+    walk.after = action.row.key;
+    walk.uncertain = action.kind === "gap";
+  }
+  walk.order.push(action.row);
 }
 
 function isPerson(
@@ -206,54 +224,35 @@ function isPerson(
 }
 
 function cold(
-  walk: Walk,
   row: Extract<ActivitySource, { kind: "placeholder" }>,
-  fact: OutsideRow | undefined,
-): void {
+  indexed: boolean,
+): Decision {
   const entry = row.entry;
-  if (!fact && walk.indexed && entry) {
-    if (isPerson(entry)) return boundary(walk, row);
-    walk.order.push(row);
-    return;
-  }
-  if (!fact || fact.kind === "mixed") {
-    if (walk.current) walk.current.complete = false;
-    boundary(walk, row);
-    walk.uncertain = true;
-    return;
-  }
-  if (fact.kind === "end") return boundary(walk, row);
-  const at = fact.at ?? row.entry?.createdAt ?? 0;
-  if (fact.kind === "arrival") {
-    addPart(walk, {
-      row,
-      at,
-      arrival: fact,
-      post: null,
-      answers: undefined,
-      send: null,
-    });
-    return;
-  }
-  if (fact.posts?.length) {
-    for (const post of fact.posts)
-      addPart(walk, {
-        row,
+  const fact = entry?.outside;
+  if (!fact && indexed && entry)
+    return { row, kind: isPerson(entry) ? "end" : "quiet" };
+  if (!fact || fact.kind === "mixed") return { row, kind: "gap" };
+  if (fact.kind === "end") return { row, kind: "end" };
+  const at = fact.at ?? entry.createdAt;
+  const part: OutsidePart = {
+    row,
+    at,
+    arrival: null,
+    post: null,
+    answers: undefined,
+    send: null,
+  };
+  if (fact.kind === "arrival")
+    return { row, kind: "activity", actions: [{ ...part, arrival: fact }] };
+  const actions = fact.posts?.length
+    ? fact.posts.map((post) => ({
+        ...part,
         at: post.at,
-        arrival: null,
         post,
         answers: post.answers,
-        send: null,
-      });
-  } else
-    addPart(walk, {
-      row,
-      at,
-      arrival: null,
-      post: null,
-      answers: fact.target,
-      send: null,
-    });
+      }))
+    : [{ ...part, answers: fact.target }];
+  return { row, kind: "activity", actions };
 }
 
 function incoming(
@@ -288,6 +287,11 @@ interface Slice {
   readonly target?: string;
 }
 
+function originFact(input: Inputs, origin: string): OutsideRow | undefined {
+  const ordinal = skeletonOrdinalByRowId(input.skeleton).get(origin);
+  return ordinal === undefined ? undefined : input.skeleton[ordinal]?.outside;
+}
+
 function inputsAt(
   input: Inputs,
   row: Loaded,
@@ -297,8 +301,7 @@ function inputsAt(
   const { id, outsideInputs } = row.model;
   const origin = outsideInputs?.origins?.get(segment.id) ?? id;
   if (origin !== id) {
-    const ordinal = skeletonOrdinalByRowId(input.skeleton).get(origin);
-    fact = ordinal === undefined ? undefined : input.skeleton[ordinal]?.outside;
+    fact = originFact(input, origin);
   }
   if (fact?.kind === "work" || fact?.kind === "mixed") return fact;
   const events = input.turnEvents.get(origin) ?? NO_EVENTS;
@@ -314,21 +317,15 @@ interface SegmentPart {
   readonly at: number;
 }
 
-function drawPart(
-  walk: Walk,
+function segmentAction(
   row: Loaded,
   part: SegmentPart,
   originalKey: string,
-): void {
-  const { kind, segment, answers, at } = part;
-  if (kind === "end") return boundary(walk, row);
-  if (kind === "quiet") {
-    walk.order.push(row);
-    return;
-  }
-  const post = part.post;
+): Action {
+  const { kind, segment, answers, at, post } = part;
+  if (kind !== "fold") return { kind, row };
   const sent = courierReplyTime(segment, row.model);
-  addPart(walk, {
+  return {
     row,
     at,
     answers,
@@ -338,7 +335,7 @@ function drawPart(
       sent === null
         ? null
         : { blockId: segment.id, at: sent, rowKey: originalKey },
-  });
+  };
 }
 
 function postAt(
@@ -395,11 +392,11 @@ function activitySegments(
 }
 
 function assistant(
-  walk: Walk,
   row: Loaded,
   fact: OutsideRow | undefined,
   input: Inputs,
-): void {
+): Decision {
+  let posted: string[] | undefined;
   const model = row.model;
   const segments = assistantTurnPartSegments(model.segments, row.part);
   let at = courierRowTime(model);
@@ -411,7 +408,7 @@ function assistant(
       (segment.kind === "text" || segment.kind === "tool") &&
       segment.externalReply?.status === "posted"
     )
-      walk.index.posted.add(answers);
+      (posted ??= []).push(answers);
     at = segmentAt(segment, at);
     const post = postAt(segment, fact, at, answers);
     return {
@@ -422,23 +419,20 @@ function assistant(
       kind: disposition(segment, outsideOnly),
     };
   });
-  if (fact?.kind === "end") return boundary(walk, row);
+  if (fact?.kind === "end") return { row, kind: "end", posted };
   if (!parts.some((p) => p.kind === "fold")) {
-    if (
+    const end =
       parts.some((p) => p.kind === "end") ||
       model.stopped ||
-      model.manualRungAnchorId
-    )
-      boundary(walk, row);
-    else walk.order.push(row);
-    return;
+      model.manualRungAnchorId;
+    return { row, kind: end ? "end" : "quiet", posted };
   }
   const pieces: Loaded[] = [];
-  walk.pieces.set(row.key, pieces);
+  const actions: Action[] = [];
   for (const [i, part] of parts.entries()) {
     const item = piece(row, [part.segment], i);
     pieces.push(item);
-    drawPart(walk, item, part, row.key);
+    actions.push(segmentAction(item, part, row.key));
   }
   if (model.stopped && (!row.part || row.part.index === row.part.count - 1)) {
     const stop = {
@@ -448,8 +442,9 @@ function assistant(
       model: { ...model, segments: [] },
     };
     pieces.push(stop);
-    boundary(walk, stop);
+    actions.push({ kind: "end", row: stop });
   }
+  return { row, kind: "activity", pieces, actions, posted };
 }
 
 function factFor(row: Loaded, input: Inputs): OutsideRow | undefined {
@@ -461,26 +456,34 @@ function factFor(row: Loaded, input: Inputs): OutsideRow | undefined {
   return at === undefined ? undefined : input.carried[at]?.outside;
 }
 
-function visit(walk: Walk, row: TranscriptListRow, input: Inputs): void {
-  if (row.kind === "fold") return boundary(walk, row);
-  if (row.kind === "placeholder") return cold(walk, row, row.entry?.outside);
+function classifyRow(
+  row: TranscriptListRow,
+  input: Inputs,
+  indexed: boolean,
+): Decision {
+  if (row.kind === "fold") return { row, kind: "end" };
+  if (row.kind === "placeholder") return cold(row, indexed);
   const fact = factFor(row, input);
-  if (row.model.role === "assistant") return assistant(walk, row, fact, input);
-  if (fact?.kind === "end") return boundary(walk, row);
-  if (row.model.agentSenderInfo || courierExchangeOf(row.model)) {
-    walk.order.push(row);
-    return;
-  }
+  if (row.model.role === "assistant") return assistant(row, fact, input);
+  if (fact?.kind === "end") return { row, kind: "end" };
+  if (row.model.agentSenderInfo || courierExchangeOf(row.model))
+    return { row, kind: "quiet" };
   const arrival = incoming(row, fact);
-  if (!arrival) return boundary(walk, row);
-  addPart(walk, {
+  if (!arrival) return { row, kind: "end" };
+  return {
     row,
-    at: arrival.at ?? courierRowTime(row.model),
-    arrival,
-    post: null,
-    answers: undefined,
-    send: null,
-  });
+    kind: "activity",
+    actions: [
+      {
+        row,
+        at: arrival.at ?? courierRowTime(row.model),
+        arrival,
+        post: null,
+        answers: undefined,
+        send: null,
+      },
+    ],
+  };
 }
 
 function marker(key: string, at: number, activity: ActivityItem): Loaded {
@@ -652,11 +655,8 @@ function drawPreview(
     );
 }
 
-function classify(input: Inputs): Walk {
+function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
-    indexed:
-      input.skeleton.some((entry) => entry?.outside !== undefined) ||
-      Boolean(input.carried?.some((entry) => entry?.outside !== undefined)),
     pieces: new Map(),
     index: deliveries(),
     order: [],
@@ -665,7 +665,14 @@ function classify(input: Inputs): Walk {
     day: 0,
     uncertain: false,
   };
-  for (const row of input.rows) visit(walk, row, input);
+  for (const decision of decisions) {
+    if (decision.posted)
+      for (const id of decision.posted) walk.index.posted.add(id);
+    if (decision.kind === "activity") {
+      if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
+      for (const action of decision.actions) applyAction(walk, action);
+    } else applyAction(walk, decision);
+  }
   if (input.awaitingIndex && !input.carried?.length) {
     for (const item of walk.order) if (!("kind" in item)) item.complete = false;
   }
@@ -737,32 +744,176 @@ function appendInterval(output: Output, drawn: Output): void {
   for (const [key, id] of drawn.closedOver) output.closedOver.set(key, id);
 }
 
-interface Projection {
+interface Revision {
   readonly input: Inputs;
-  readonly walk: Walk;
+  readonly indexed: boolean;
+  readonly decisions: Decision[];
+}
+
+interface Projection extends Revision {
+  readonly index: Delivery;
+  readonly positions: ReadonlyMap<string, number>;
   readonly intervals: ReadonlyMap<string, CachedInterval>;
   readonly result: FoldedOutsideRows;
 }
 
-function sameSources(input: Inputs, before: Inputs): boolean {
+function sameIndex(a: Inputs, b: Inputs): boolean {
   return (
-    before.rows === input.rows &&
-    before.skeleton === input.skeleton &&
-    before.carried === input.carried &&
-    before.awaitingIndex === input.awaitingIndex &&
-    before.turnEvents === input.turnEvents
+    a.carried === b.carried &&
+    (a.skeleton === b.skeleton ||
+      (a.skeleton.length === 0 && b.skeleton.length === 0))
+  );
+}
+function indexedRows(input: Inputs, prior: Projection | null): boolean {
+  if (prior && sameIndex(input, prior.input)) return prior.indexed;
+  return (
+    input.skeleton.some((entry) => entry?.outside !== undefined) ||
+    Boolean(input.carried?.some((entry) => entry?.outside !== undefined))
   );
 }
 
+function sameEvidence(row: Loaded, input: Inputs, before: Inputs): boolean {
+  const changedIndex = !sameIndex(before, input);
+  const changedEvents = before.turnEvents !== input.turnEvents;
+  if (!changedIndex && !changedEvents) return true;
+  const { id, outsideInputs } = row.model;
+  if (changedIndex && factFor(row, input) !== factFor(row, before))
+    return false;
+  if (
+    changedEvents &&
+    !shallow(before.turnEvents.get(id), input.turnEvents.get(id))
+  )
+    return false;
+  if (!outsideInputs?.origins) return true;
+  for (const origin of outsideInputs.origins.values()) {
+    if (
+      changedEvents &&
+      !shallow(before.turnEvents.get(origin), input.turnEvents.get(origin))
+    )
+      return false;
+    if (
+      changedIndex &&
+      originFact(input, origin) !== originFact(before, origin)
+    )
+      return false;
+  }
+  return true;
+}
+
+function reusableRow(
+  row: TranscriptListRow,
+  old: TranscriptListRow,
+  next: Revision,
+  prior: Projection,
+): boolean {
+  if (!isTranscriptListRowUnchanged(row, old)) return false;
+  if (row.kind === "placeholder") return prior.indexed === next.indexed;
+  return row.kind === "fold" || sameEvidence(row, next.input, prior.input);
+}
+
+function visibleRows(
+  prior: Projection,
+  changes: readonly TranscriptListRow[],
+  input: Inputs,
+): FoldedOutsideRows {
+  const { result, positions } = prior;
+  if (!result.lines.size) return { ...result, rows: input.rows };
+  if (!changes.length) return result;
+  const rows = result.rows.slice();
+  for (const row of changes) {
+    const index = positions.get(row.key);
+    if (index === undefined)
+      throw new Error("Visible row missing from activity projection");
+    rows[index] = row;
+  }
+  return { ...result, rows };
+}
+
+function patchable(old: Decision, next: Decision): boolean {
+  return (
+    old.kind !== "activity" &&
+    old.kind === next.kind &&
+    !old.posted &&
+    !next.posted
+  );
+}
+
+function sameLayout(input: Inputs, before: Inputs): boolean {
+  return (
+    input.rows.length === before.rows.length &&
+    input.awaitingIndex === before.awaitingIndex &&
+    Boolean(input.carried?.length) === Boolean(before.carried?.length) &&
+    shallow(input.opened, before.opened)
+  );
+}
+
+// The decisions belong to this reader, never to the published result.
+// A stream flush can replace every row wrapper but change only one model.
+function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
+  const { input, indexed, decisions } = next;
+  let changes: TranscriptListRow[] | null = sameLayout(input, prior.input)
+    ? []
+    : null;
+  if (
+    input.rows === prior.input.rows &&
+    input.turnEvents === prior.input.turnEvents &&
+    sameIndex(input, prior.input)
+  )
+    return changes;
+  let moved: Map<string, Decision> | undefined;
+  for (let i = 0; i < input.rows.length; i++) {
+    const row = input.rows[i];
+    if (!moved && i < decisions.length && decisions[i].row.key !== row.key) {
+      moved = new Map(decisions.slice(i).map((plan) => [plan.row.key, plan]));
+      changes = null;
+    }
+    const old = moved ? moved.get(row.key) : decisions[i];
+    if (old && reusableRow(row, old.row, next, prior)) {
+      if (moved) decisions[i] = old;
+      continue;
+    }
+    const decision = classifyRow(row, input, indexed);
+    decisions[i] = decision;
+    if (!old || !patchable(old, decision)) changes = null;
+    else changes?.push(row);
+  }
+  decisions.length = input.rows.length;
+  return changes;
+}
+
 function project(input: Inputs, prior: Projection | null): Projection {
-  const same = prior && sameSources(input, prior.input);
-  if (same && shallow(prior.input.opened, input.opened)) return prior;
-  const walk = same ? prior.walk : classify(input);
+  const indexed = indexedRows(input, prior);
+  const decisions =
+    prior?.decisions ??
+    input.rows.map((row) => classifyRow(row, input, indexed));
+  const next = { input, indexed, decisions };
+  if (prior) {
+    const changes = revise(next, prior);
+    if (changes)
+      return { ...prior, ...next, result: visibleRows(prior, changes, input) };
+  }
+  return assemble(next, prior);
+}
+
+function assemble(next: Revision, prior: Projection | null): Projection {
+  const { input, decisions } = next;
+  const positions = new Map<string, number>();
   const output = newOutput();
   const lines = new Map<string, ActivityLine>();
   const intervals = new Map<string, CachedInterval>();
+  if (!decisions.some((row) => row.kind === "activity")) {
+    return {
+      ...next,
+      positions,
+      intervals,
+      index: deliveries(),
+      result: { ...output, rows: input.rows, pieces: new Map(), lines },
+    };
+  }
+  const walk = groupRows(input, decisions);
   for (const item of walk.order) {
     if ("kind" in item) {
+      positions.set(item.key, output.rows.length);
       output.rows.push(item);
       continue;
     }
@@ -770,7 +921,7 @@ function project(input: Inputs, prior: Projection | null): Projection {
     const reusable =
       previous &&
       prior &&
-      (same || reuseInterval(item, previous, prior.walk.index, walk.index));
+      reuseInterval(item, previous, prior.index, walk.index);
     const line = reusable ? previous.line : activityLine(item, walk.index);
     const opened = [...input.opened].filter(
       (key) => key === item.id || key.startsWith(item.id + ":"),
@@ -785,8 +936,9 @@ function project(input: Inputs, prior: Projection | null): Projection {
     appendInterval(output, drawn);
   }
   return {
-    input,
-    walk,
+    ...next,
+    positions,
+    index: walk.index,
     intervals,
     result: { ...output, pieces: walk.pieces, lines },
   };
