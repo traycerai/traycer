@@ -40,6 +40,8 @@ interface ThreadStartFacts {
   readonly createdAt: number;
   readonly anchorMessageId: string | null;
   readonly anchorAt: number | null;
+  /** It held a conversation before it was a thread, as a worker made one does. */
+  readonly heldOldConversation: boolean;
 }
 
 /**
@@ -164,7 +166,13 @@ function StartedLine(props: {
   if (facts.anchorMessageId !== null && start === "unknown") {
     return "Started from a message";
   }
-  return <StartedBy starter={starter} suffix={startedSuffix(facts)} />;
+  // The starter its record names is the account it ran under, not who began it.
+  return (
+    <StartedBy
+      starter={facts.heldOldConversation ? null : starter}
+      suffix={startedSuffix(facts)}
+    />
+  );
 }
 
 /** Names no one where the starter is not known. */
@@ -216,5 +224,8 @@ function threadStartFacts(
     createdAt: chat.createdAt,
     anchorMessageId: chat.anchorMessageId ?? null,
     anchorAt: chat.anchorAt ?? null,
+    heldOldConversation:
+      chat.oldHistory?.state === "unfolded" ||
+      chat.oldHistory?.state === "folded",
   };
 }
