@@ -117,6 +117,7 @@ vi.mock(
       resolved: true,
       failed: false,
       local: false,
+      moving: false,
       retry: () => undefined,
     };
     const useHostOwnEnvironment: typeof actual.useHostOwnEnvironment = (
