@@ -575,3 +575,28 @@ for (const [view, writer, question] of [
     }
   });
 }
+
+test("web addresses read left to right in outside messages and replies", async ({
+  page,
+}) => {
+  await page.goto(fixture("bot-chat-outside") + "?view=links&detailed");
+  for (const path of ["ar", "he", "chat", "reply"]) {
+    const url = "https://example.org/" + path;
+    const link = page.getByRole("link", { name: url, exact: true });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute("href", url);
+    // The DOM text stays in source order even when the glyphs are reversed.
+    const positions = await link.evaluate((anchor) => {
+      const text = anchor.firstChild;
+      if (!(text instanceof Text)) throw new Error("Expected a text link");
+      const range = document.createRange();
+      const left = (index: number): number => {
+        range.setStart(text, index);
+        range.setEnd(text, index + 1);
+        return range.getBoundingClientRect().left;
+      };
+      return [left(0), left(text.length - 1)];
+    });
+    expect.soft(positions[0], url).toBeLessThan(positions[1]);
+  }
+});
