@@ -1,7 +1,7 @@
 import { use } from "react";
-import { toast } from "sonner";
 import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -16,23 +16,21 @@ import {
 } from "./trigger-proposal-context";
 import {
   proposalDismissRequest,
+  proposalReopenFeedback,
   useProposalDismiss,
 } from "./use-proposal-dismiss";
 
-/** Wait for the transcript to replace the dismissed row, as on another screen. */
-function AskAgain({ reopen }: { readonly reopen: () => Promise<boolean> }) {
+function AskAgain({ reopen }: { readonly reopen: () => Promise<unknown> }) {
   const { holder, take } = useWriteSlot<"reopen">();
+  const pending = holder !== null;
   const press = () => {
     const release = take("reopen");
     if (release === null) return;
+    // A second dismissal can reach the transcript before it draws the open row.
+    // Release on settlement even if this button never unmounts.
     void reopen()
-      .catch(() => false)
-      .then((opened) => {
-        if (!opened) {
-          release();
-          toast.error("Couldn’t reopen this request");
-        }
-      });
+      .catch(() => undefined)
+      .finally(release);
   };
   return (
     <Button
@@ -40,10 +38,18 @@ function AskAgain({ reopen }: { readonly reopen: () => Promise<boolean> }) {
       variant="outline"
       size="sm"
       className={REQUEST_PROPOSAL_TARGET}
-      aria-disabled={holder !== null}
+      disabled={pending}
       onClick={press}
     >
       Ask again
+      {pending ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="ask-again-pending"
+          variant={undefined}
+          tone="inherit"
+        />
+      ) : null}
     </Button>
   );
 }
@@ -62,13 +68,12 @@ export function AskConnectorAgain({ blockId }: { readonly blockId: string }) {
     return null;
   return (
     <AskAgain
-      reopen={async () => {
-        const response = await dismissMutation.mutateAsync({
+      reopen={() =>
+        dismissMutation.mutateAsync({
           ...proposalDismissRequest(session, blockId),
           action: "reopen",
-        });
-        return response.kind === "proposal" && !response.proposal.dismissed;
-      }}
+        })
+      }
     />
   );
 }
@@ -105,20 +110,20 @@ function ReopenTrigger({
     mapVariables: (request: ChatTriggerProposalRequest) => request,
     options: {
       mutationKey: botConnectorMutationKeys.proposal(viewer, bot, blockId),
+      ...proposalReopenFeedback,
     },
   });
   if (!client || !viewer.ready || session.connecting) return null;
   return (
     <AskAgain
-      reopen={async () => {
-        const response = await mutation.mutateAsync({
+      reopen={() =>
+        mutation.mutateAsync({
           epicId: bot.taskId,
           chatId: bot.botChatId,
           blockId,
           action: "reopen",
-        });
-        return response.kind === "proposal" && !response.proposal.dismissed;
-      }}
+        })
+      }
     />
   );
 }

@@ -61,14 +61,19 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { toast } from "sonner";
 import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type {
+  ChatConnectorProposalRequest,
+  ChatConnectorProposalResponse,
+} from "@traycer/protocol/host/chat/connector-proposal";
+import * as hostErrorToast from "@/lib/host-error-toast";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -147,45 +152,55 @@ function mountFailedEnvironmentList(
   };
 }
 
+const reopenedConnector: ChatConnectorProposalResponse = {
+  kind: "proposal",
+  proposal: {
+    catalogueId: CATALOGUE_ID,
+    reason: "Use Slack for team updates.",
+    dismissed: false,
+  },
+};
+
+function mountDismissedConnector(
+  answer: (nth: number) => Promise<ChatConnectorProposalResponse>,
+) {
+  if (harness.runtime === null) throw new Error("auth runtime was not started");
+  const requests: ChatConnectorProposalRequest[] = [];
+  const built = buildEnvironmentClient({
+    hostId: HOST_ID,
+    handlers: {
+      "chat.connectorProposal": (request) => {
+        requests.push(request);
+        return answer(requests.length);
+      },
+    },
+  });
+  built.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.connectorProposal": { major: 1, minor: 2 },
+  });
+  const binding = {
+    ...harness.runtime.binding,
+    hostClient: built.spine,
+    hostId: null,
+  };
+  serveListed(CATALOGUE_ID, "disconnected");
+  const live = renderLive({
+    environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+    connect: vi.fn<UnifiedConnectorConnect>(),
+    dismiss: undefined,
+    dismissed: true,
+    transcriptHostId: HOST_ID,
+    binding,
+  });
+  return { live, binding, requests };
+}
+
 describe("ConnectorProposalLive", () => {
   it("reopens the same dismissed connector on 1.2 and hides Ask again on 1.1", async () => {
-    if (harness.runtime === null)
-      throw new Error("auth runtime was not started");
-    const requests: ChatConnectorProposalRequest[] = [];
-    const built = buildEnvironmentClient({
-      hostId: HOST_ID,
-      handlers: {
-        "chat.connectorProposal": (request) => {
-          requests.push(request);
-          return Promise.resolve({
-            kind: "proposal",
-            proposal: {
-              catalogueId: CATALOGUE_ID,
-              reason: "Use Slack for team updates.",
-              dismissed: request.action !== "reopen",
-            },
-          });
-        },
-      },
-    });
-    built.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
-    recordNegotiatedHostManifest(HOST_ID, {
-      "chat.connectorProposal": { major: 1, minor: 2 },
-    });
-    const binding = {
-      ...harness.runtime.binding,
-      hostClient: built.spine,
-      hostId: null,
-    };
-    const live = renderLive({
-      environmentResolver: undefined,
-      connect: undefined,
-      dismiss: undefined,
-      dismissed: true,
-      transcriptHostId: HOST_ID,
-      binding,
-    });
-
+    const { live, binding, requests } = mountDismissedConnector(() =>
+      Promise.resolve(reopenedConnector),
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
     await waitFor(() => expect(requests).toHaveLength(1));
     expect(requests).toEqual([
@@ -199,7 +214,14 @@ describe("ConnectorProposalLive", () => {
     expect(screen.getByText("Dismissed")).toBeTruthy();
 
     live.reopenPrimary();
-    await screen.findByTestId("connector-proposal");
+    expect(screen.queryByText("Dismissed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+    const connectButton = await pressableConnect();
+    expect(connectButton).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     live.unmount();
 
     recordNegotiatedHostManifest(HOST_ID, {
@@ -215,6 +237,87 @@ describe("ConnectorProposalLive", () => {
     });
     expect(screen.getByText("Dismissed")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("keeps Ask again disabled with its label and spinner during one reopen", async () => {
+    const firstAnswer = deferred<ChatConnectorProposalResponse>();
+    const { live, requests } = mountDismissedConnector(
+      () => firstAnswer.promise,
+    );
+    const askAgain = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+
+    act(() => {
+      fireEvent.click(askAgain);
+      fireEvent.click(askAgain);
+    });
+    expect(askAgain.disabled).toBe(true);
+    expect(askAgain.textContent).toContain("Ask again");
+    expect(within(askAgain).getByTestId("ask-again-pending")).toBeTruthy();
+    await waitFor(() => expect(requests).toHaveLength(1));
+    firstAnswer.resolve(reopenedConnector);
+    await waitFor(() => expect(askAgain.disabled).toBe(false));
+    expect(requests).toHaveLength(1);
+    live.unmount();
+  });
+
+  it("allows another Ask again after a successful reopen is dismissed before the active row renders", async () => {
+    const { live, requests } = mountDismissedConnector(() =>
+      Promise.resolve(reopenedConnector),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(live.queryClient.isMutating()).toBe(0));
+    live.dismissPrimary();
+    const retry = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(retry);
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests.map(({ action }) => action)).toEqual(["reopen", "reopen"]);
+    live.unmount();
+  });
+
+  it("uses one host error toast for a rejected reopen and one retryable generic toast for an unsuccessful answer", async () => {
+    const hostToast = vi
+      .spyOn(hostErrorToast, "toastFromHostError")
+      .mockImplementation(() => undefined);
+    const genericToast = vi.spyOn(toast, "error");
+    onTestFinished(() => {
+      hostToast.mockRestore();
+      genericToast.mockRestore();
+    });
+    const { live, requests } = mountDismissedConnector((nth) => {
+      if (nth === 1) return Promise.reject(new Error("host refused reopen"));
+      if (nth === 2)
+        return Promise.resolve({ kind: "error", code: "session-unavailable" });
+      return Promise.resolve(reopenedConnector);
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(hostToast).toHaveBeenCalledTimes(1));
+    expect(genericToast).not.toHaveBeenCalled();
+    const askAgain = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Ask again",
+    });
+    expect(askAgain.disabled).toBe(false);
+
+    fireEvent.click(askAgain);
+    await waitFor(() => expect(genericToast).toHaveBeenCalledTimes(1));
+    expect(hostToast).toHaveBeenCalledTimes(1);
+    expect(genericToast).toHaveBeenCalledWith("Couldn’t reopen this request");
+    expect(askAgain.disabled).toBe(false);
+
+    fireEvent.click(askAgain);
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests.map(({ action }) => action)).toEqual([
+      "reopen",
+      "reopen",
+      "reopen",
+    ]);
+    live.unmount();
   });
 
   it("shows Slack with Dismiss when the resolver is unavailable", async () => {
