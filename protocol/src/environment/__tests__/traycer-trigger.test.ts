@@ -7,6 +7,8 @@ describe("traycerTriggerParametersSchema", () => {
     [
       "every parameter",
       {
+        startedByMe: false,
+        taskIds: ["task-1"],
         kinds: ["needs_action", "failure"],
         categories: ["task", "collaboration"],
         debounceMs: 0,
@@ -14,11 +16,18 @@ describe("traycerTriggerParametersSchema", () => {
         throttleMs: 300000,
       },
     ],
+    ["the tasks it started", { startedByMe: true, taskIds: [] }],
   ])("accepts %s", (_name, value) => {
     expect(traycerTriggerParametersSchema.parse(value)).toEqual(value);
   });
 
   it.each([
+    ["a task without an id", { taskIds: [""] }],
+    ["more than 64 tasks", { taskIds: Array(65).fill("task-1") }],
+    [
+      "the tasks it started with others",
+      { startedByMe: true, taskIds: ["task-1"] },
+    ],
     ["an unknown kind", { kinds: ["warning"] }],
     ["an unknown category", { categories: ["billing"] }],
     ["a negative time", { debounceMs: -1 }],

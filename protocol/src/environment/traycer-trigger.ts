@@ -10,11 +10,15 @@ import { HOST_NOTIFICATION_CATEGORIES } from "@traycer/protocol/host/notificatio
  */
 export const TRAYCER_TRIGGER_KIND = "notification";
 
-/**
- * `all`: every notification, also one about no task. `task:<task id>`: those
- * about that task. `started`: those about a task that this bot started.
- */
-export const TRAYCER_TRIGGER_SCOPE_KINDS = ["all", "task", "started"] as const;
+/** Its place is always `all`. Its filters say which tasks it is for. */
+export const TRAYCER_TRIGGER_SCOPE_KINDS = ["all"] as const;
+
+/** What a trigger that leaves out a time goes by, in milliseconds. */
+export const TRAYCER_TRIGGER_DEFAULT_TIMES = {
+  debounceMs: 5_000,
+  maxWaitMs: 60_000,
+  throttleMs: 300_000,
+} as const;
 
 const milliseconds = lazySchema(() =>
   z.number().int().min(0).max(2_147_483_647),
@@ -22,20 +26,28 @@ const milliseconds = lazySchema(() =>
 
 /**
  * What the trigger is narrowed to, and how its notifications are grouped. A
- * list left out or empty takes every value. A time left out has the server's
- * default.
+ * list left out or empty takes every value, and a time left out its default.
+ * With neither `startedByMe` nor `taskIds` it is for every notification, also
+ * one about no task.
  */
 export const traycerTriggerParametersSchema = lazySchema(() =>
-  z.strictObject({
-    kinds: z.array(hostNotificationSeveritySchema).optional(),
-    categories: z.array(z.enum(HOST_NOTIFICATION_CATEGORIES)).optional(),
-    /** The quiet gap that completes a message. */
-    debounceMs: milliseconds.optional(),
-    /** The longest a notification waits for that gap. */
-    maxWaitMs: milliseconds.optional(),
-    /** The shortest gap between two messages. */
-    throttleMs: milliseconds.optional(),
-  }),
+  z
+    .strictObject({
+      /** The tasks that this bot started. `false` is the same as left out. */
+      startedByMe: z.boolean().optional(),
+      taskIds: z.array(z.string().min(1).max(64)).max(64).optional(),
+      kinds: z.array(hostNotificationSeveritySchema).optional(),
+      categories: z.array(z.enum(HOST_NOTIFICATION_CATEGORIES)).optional(),
+      /** The quiet gap that completes a message. */
+      debounceMs: milliseconds.optional(),
+      /** The longest a notification waits for that gap. */
+      maxWaitMs: milliseconds.optional(),
+      /** The shortest gap between two messages. */
+      throttleMs: milliseconds.optional(),
+    })
+    .refine(({ startedByMe, taskIds }) => !startedByMe || !taskIds?.length, {
+      message: "Use two triggers, one with startedByMe and one with taskIds.",
+    }),
 );
 export type TraycerTriggerParameters = z.infer<
   typeof traycerTriggerParametersSchema

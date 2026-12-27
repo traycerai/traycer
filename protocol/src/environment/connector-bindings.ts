@@ -160,11 +160,6 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
                 required: z.boolean(),
                 /** The server fills it; a form draws no field for it. */
                 filled: z.literal(true).optional(),
-                /**
-                 * Only a bot sets it, in a proposal: a form draws no field for
-                 * it and saves what is stored.
-                 */
-                proposedOnly: z.literal(true).optional(),
               }),
             )
             .max(64),
