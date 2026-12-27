@@ -43,6 +43,8 @@ import {
 } from "@/lib/chats/chat-peer-state";
 import {
   clearChatLiveMove,
+  endPendingChatMove,
+  endPendingChatMoveOnHost,
   failChatLiveMove,
   isEarlierMoveClose,
   useChatLiveMove,
@@ -2149,7 +2151,13 @@ function useSettleLiveChatMove(input: {
     leaseStatus,
   } = input;
   useEffect(() => {
-    if (liveMove === null) return;
+    const destinationLost =
+      reachabilityStatus === "unreachable" || leaseStatus === "dead";
+    if (liveMove === null) {
+      if (destinationLost || fatalClose !== null)
+        endPendingChatMoveOnHost(epicId, chatId, tabHostId);
+      return;
+    }
     if (
       destinationMoveRecoveredLive({
         liveMove,
@@ -2170,7 +2178,8 @@ function useSettleLiveChatMove(input: {
       return;
     }
     if (!liveMoveTargetsHere) return;
-    if (reachabilityStatus === "unreachable" || leaseStatus === "dead") {
+    if (destinationLost) {
+      endPendingChatMove(epicId, chatId, liveMove.operationId);
       clearChatLiveMove(epicId, chatId);
       return;
     }
@@ -2181,6 +2190,7 @@ function useSettleLiveChatMove(input: {
       return;
     }
     if (fatalClose.code === "CHAT_NOT_VISIBLE") {
+      endPendingChatMove(epicId, chatId, liveMove.operationId);
       clearChatLiveMove(epicId, chatId);
     } else {
       failChatLiveMove({
