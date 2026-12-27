@@ -57,7 +57,6 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   );
   const teamsApp = useBotTeamsApp({
     bot: key,
-    botName: name,
     canEdit: canEdit && viewer.ready,
     connectPicture: () =>
       sendBotPicture({ viewer, bot: key, saved, wanted: () => true }),

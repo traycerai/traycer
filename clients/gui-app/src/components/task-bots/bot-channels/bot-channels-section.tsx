@@ -982,6 +982,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const teams = useTeamsRow({
     reach,
     teamsApp: form.teamsApp,
+    nameEditorDisabled: props.disabled,
     bot: form.bot,
     named: form.named,
     // Nothing is offered or sent until the server has said this person may.
