@@ -796,7 +796,9 @@ export function unlistedHostOption(
 ): HostScopeOption {
   const state = missingHostState(lists);
   if (state === "connecting" && lists.isLoading) {
-    return connectingHostOption(hostId, null);
+    const row = connectingHostOption(hostId, null);
+    // The directory can name the computer before the lists do.
+    return name === "Unavailable" ? row : { ...row, name };
   }
   const row = unavailableHostOption(hostId, name);
   if (state === "vanished") return row;
