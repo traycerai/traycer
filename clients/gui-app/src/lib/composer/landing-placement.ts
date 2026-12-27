@@ -1,3 +1,7 @@
+import {
+  isSurfacePinDeposed,
+  type SurfacePinFleetView,
+} from "@traycer-clients/shared/host-selection/surface-pin-deposed";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -48,9 +52,26 @@ export interface LandingPlacementTarget {
    * The host the person asked for is dead: one the caller NAMED
    * (`overrideHostId`), or the one picked on the landing composer. Landing the
    * task on another machine would go behind their back, so Send is refused.
-   * The in-Epic modal's pin re-resolves instead and never sets this.
+   * During discovery a missing lease gives no verdict (null).
    */
-  readonly namedHostDead: boolean;
+  readonly namedHostDead: boolean | null;
+}
+
+/** The local lease can arrive before the account list. A named requester
+ * may already be usable, so let the normal submit checks decide in that gap. */
+export function namedComputerIsDead(
+  hostId: string | null,
+  fleet: SurfacePinFleetView,
+): boolean | null {
+  const { authorityAttached, leases, membership } = fleet;
+  if (hostId === null) return false;
+  if (!isSurfacePinDeposed(hostId, { authorityAttached, leases })) return false;
+  if (
+    membership?.complete === false &&
+    !leases.some((lease) => lease.hostId === hostId)
+  )
+    return null;
+  return true;
 }
 
 export type LandingPlacement =
@@ -142,6 +163,12 @@ export function resolveLandingPlacement(
       // that would point at a control its reader cannot use.
       message: `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`,
     };
+  }
+  if (
+    target.namedHostDead === null &&
+    target.client?.getActiveHostId() !== target.resolvedHostId
+  ) {
+    return { kind: "refused", message: hostNotConnectedLine(target.hostLabel) };
   }
   if (target.client === null) {
     return {
