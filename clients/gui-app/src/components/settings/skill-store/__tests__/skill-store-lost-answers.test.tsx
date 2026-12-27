@@ -10,6 +10,7 @@ import {
   loseBeforeArrival,
   saysFailed,
   saysNotKnown,
+  storeVersion,
 } from "./skill-store-lost-answers-test-support";
 import {
   PICKER_NAME,
@@ -24,7 +25,6 @@ import {
   traycerSkill,
   turnable,
   unmountSkillsPage,
-  versionOf,
   whoChoice,
 } from "./skill-store-test-support";
 
@@ -152,26 +152,11 @@ async function whoGetsIt(): Promise<Control> {
   };
 }
 
-/** `text`'s fingerprint as the store makes it, which the page compares with its own. */
-async function sha256Of(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
 async function anEdit(): Promise<Control> {
   const shell = shellOfNotes();
-  const edited = `${SKILL_MD}Date them.`;
-  const sha256 = await sha256Of(edited);
+  // What Save will send, there for the page to find once it is made.
+  await storeVersion(shell, "v2", "notes", `${SKILL_MD}Date them.`);
   shell.onWrite = () => {
-    shell.versions.set("v2", {
-      ...versionOf("v2", { "SKILL.md": edited }, { name: "notes" }),
-      files: [{ path: "SKILL.md", sha256 }],
-    });
     shell.skills = [
       turnable(
         notes({

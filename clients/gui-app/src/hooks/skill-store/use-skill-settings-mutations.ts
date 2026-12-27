@@ -17,6 +17,7 @@ import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   appliesToOf,
   appliesToWire,
+  placesAfter,
   sameAppliesTo,
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
@@ -43,13 +44,13 @@ import {
   useSkillStoreViewer,
   type SkillListAnswer,
 } from "./use-skill-store-reads";
-import { rereadSkillLists } from "./use-skill-store-writes";
+import { changeAndReread, rereadSkillLists } from "./use-skill-store-writes";
 
 /** What the store held of the environment's settings when it was last read. */
 interface SettingsHeld {
   /** Null while it is not read. */
   readonly list: SkillList | null;
-  readonly repositories: readonly SkillRepository[];
+  readonly repositories: readonly SkillRepository[] | null;
 }
 
 /**
@@ -67,21 +68,26 @@ function useSkillSettingWrite<Picked>(
       held: SettingsHeld,
     ) => readonly SkillSettingChange[];
     readonly isHeld: (picked: Picked, held: SettingsHeld) => boolean;
+    /** The settings once it is made, which show where they can't be read again. */
+    readonly leaves: (picked: Picked, held: SettingsHeld) => SettingsHeld;
     readonly failure: (picked: Picked) => string;
+    /** The window that asked for the folder is there to say that it is refused. */
+    readonly saysRefusal?: () => boolean;
   },
 ): UseMutationResult<void, Error, Picked> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const mutationKey = skillStoreMutationKeys.settings(userId, environmentId);
+  const listKey = skillStoreQueryKeys.list(userId, environmentId);
+  const repositoriesKey = skillStoreQueryKeys.repositories(
+    userId,
+    environmentId,
+  );
   const held = (): SettingsHeld => ({
-    list:
-      queryClient.getQueryData<SkillListAnswer>(
-        skillStoreQueryKeys.list(userId, environmentId),
-      ) ?? null,
+    list: queryClient.getQueryData<SkillListAnswer>(listKey) ?? null,
     repositories:
-      queryClient.getQueryData<readonly SkillRepository[]>(
-        skillStoreQueryKeys.repositories(userId, environmentId),
-      ) ?? [],
+      queryClient.getQueryData<readonly SkillRepository[]>(repositoriesKey) ??
+      null,
   });
   return useMutation({
     mutationKey,
@@ -111,13 +117,44 @@ function useSkillSettingWrite<Picked>(
       // The account changed before an answer: nothing here is this person's
       // failure, and the change is not sent again.
       if (error instanceof SupersededAuthEraError) return;
-      // The window that asks for the folder says it.
-      if (error instanceof NewSkillsFolderRefusedError) return;
+      if (
+        error instanceof NewSkillsFolderRefusedError &&
+        write.saysRefusal?.() === true
+      )
+        return;
       toastFromAuthError(error, failedLine(error, write.failure(picked)));
     },
     // Also after a failure: one of several changes may have been made.
-    onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
+    onSettled: async (_done, error, picked) => {
+      const { reread } = await changeAndReread(
+        queryClient,
+        userId,
+        environmentId,
+        () => {
+          if (error !== null) return;
+          const { list, repositories } = write.leaves(picked, held());
+          if (list !== null)
+            queryClient.setQueryData<SkillListAnswer>(listKey, list);
+          if (repositories !== null)
+            queryClient.setQueryData<readonly SkillRepository[]>(
+              repositoriesKey,
+              repositories,
+            );
+        },
+      );
+      await reread;
+    },
   });
+}
+
+function withList(
+  held: SettingsHeld,
+  change: Partial<SkillList>,
+): SettingsHeld {
+  return {
+    ...held,
+    list: held.list === null ? null : { ...held.list, ...change },
+  };
 }
 
 /** Lets agents add and edit skills (`true`), or only use them. */
@@ -125,6 +162,7 @@ export function useSkillsSwitch(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "agents_change_skills", on }],
     isHeld: (on, { list }) => list?.agentsChangeSkills === on,
+    leaves: (on, held) => withList(held, { agentsChangeSkills: on }),
     failure: (on) =>
       on
         ? "Couldn't let agents add and edit skills."
@@ -140,8 +178,11 @@ export type NewSkillsStart = Extract<
   { readonly setting: "new_skills" }
 >["start"];
 
-/** Sets how a skill starts that is created here. A folder refused is the caller's to say. */
-export function useNewSkillsStartChange(environmentId: string) {
+/** Sets how a skill starts that is created here. `saysRefusal`: whether the caller is there to say that the folder is refused. */
+export function useNewSkillsStartChange(
+  environmentId: string,
+  saysRefusal: () => boolean,
+) {
   return useSkillSettingWrite<NewSkillsStart>(environmentId, {
     changes: (start) => [{ setting: "new_skills", start }],
     isHeld: (start, { list }) => {
@@ -152,7 +193,15 @@ export function useNewSkillsStartChange(environmentId: string) {
             newSkillsIn.folder === start.folder
         : newSkillsIn === null && newSkillsMode === start.as;
     },
+    leaves: (start, held) =>
+      withList(
+        held,
+        start.as === "pull_request"
+          ? { newSkillsIn: { sourceId: start.sourceId, folder: start.folder } }
+          : { newSkillsIn: null, newSkillsMode: start.as },
+      ),
     failure: () => NEW_SKILLS_FAILED,
+    saysRefusal,
   });
 }
 
@@ -161,6 +210,7 @@ export function useLaterTraycerSkillsChange(environmentId: string) {
   return useSkillSettingWrite<boolean>(environmentId, {
     changes: (on) => [{ setting: "later_traycer_skills", on }],
     isHeld: (on, { list }) => list?.laterTraycerSkillsOn === on,
+    leaves: (on, held) => withList(held, { laterTraycerSkillsOn: on }),
     failure: () => NEW_SKILLS_FAILED,
   });
 }
@@ -183,9 +233,28 @@ function followHeld(
   sourceId: string,
 ): Follow | null {
   return (
-    repositories.find((repository) => repository.sourceId === sourceId)
+    repositories?.find((repository) => repository.sourceId === sourceId)
       ?.follow ?? null
   );
+}
+
+function withFollow(
+  held: SettingsHeld,
+  sourceId: string,
+  change: (follow: Follow) => Partial<Follow>,
+): SettingsHeld {
+  if (held.repositories === null) return held;
+  return {
+    ...held,
+    repositories: held.repositories.map((repository) =>
+      repository.sourceId === sourceId && repository.follow !== null
+        ? {
+            ...repository,
+            follow: { ...repository.follow, ...change(repository.follow) },
+          }
+        : repository,
+    ),
+  };
 }
 
 /** Sets how a skill starts that the followed repository adds later. */
@@ -214,6 +283,15 @@ export function useLaterRepositorySkillsChange(
       const follow = followHeld(held, sourceId);
       return follow !== null && laterSkillsStart(follow) === start;
     },
+    leaves: (start, held) =>
+      withFollow(held, sourceId, () =>
+        start === "off"
+          ? { laterOn: false }
+          : {
+              laterOn: true,
+              agentsPropose: start === "auto_update_proposing",
+            },
+      ),
     failure: () => NEW_SKILLS_FAILED,
   });
 }
@@ -236,6 +314,10 @@ export function useLaterRepositorySkillsAppliesToChange(
         follow !== null && sameAppliesTo(appliesToOf(follow.places), appliesTo)
       );
     },
+    leaves: (appliesTo, held) =>
+      withFollow(held, sourceId, ({ places }) => ({
+        places: placesAfter(appliesTo, places),
+      })),
     failure: () => "Couldn't change who gets new skills.",
   });
 }

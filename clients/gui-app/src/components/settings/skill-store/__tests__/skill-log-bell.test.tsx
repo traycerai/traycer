@@ -56,6 +56,7 @@ import {
   skillLine,
   textEdit,
   type Happened,
+  addNewerPresses,
 } from "./history-test-support";
 
 // A skill opened on its History draws a change.
@@ -453,6 +454,19 @@ const TRAYCER_OFF: LogLine = {
 };
 
 describe("the bell's Changed without approval line", () => {
+  it("tells of the change it knows where the log holds entries of kinds this build does not know", async () => {
+    const { shell } = shellWithOneLine();
+    addNewerPresses(shell);
+    knownEmptyFeed();
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+
+    expect(
+      await screen.findByRole("button", {
+        name: "Integration head edited migrations",
+      }),
+    ).toBeTruthy();
+  });
+
   it("lists a line and gives the bell no dot while Info is switched off", async () => {
     const { shell } = shellWithLinesInBothEnvironments();
     knownEmptyFeed();
