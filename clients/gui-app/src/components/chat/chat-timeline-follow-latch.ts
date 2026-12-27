@@ -1279,8 +1279,16 @@ interface TypedField {
 /** How far the foot of `field` stands above the end of the content, less the
  *  space kept for the message box: the field growing as it is typed in, or
  *  the message box growing, leaves it unchanged. */
-function contentBelowField(field: HTMLElement, node: HTMLElement): number {
-  return node.scrollHeight - node.scrollTop - fieldFootFromEdge(field, node);
+function contentBelowField(
+  field: HTMLElement,
+  node: HTMLElement,
+  end: number,
+): number {
+  // Use the same end the correction would land on. The list can be holding
+  // temporary padding when the field takes focus or a reply arrives.
+  return (
+    end - node.scrollTop + node.clientHeight - fieldFootFromEdge(field, node)
+  );
 }
 
 /** From the top of the view to the foot of `field`, plus the space kept for
@@ -1313,13 +1321,14 @@ function endLeavesTypedField(
   typed: TypedField,
   field: HTMLElement,
   node: HTMLElement,
+  end: number,
 ): boolean {
   const box = field.getBoundingClientRect();
   const top = node.getBoundingClientRect().top + node.clientTop;
   return (
     box.bottom > top &&
     box.top < top + node.clientHeight &&
-    contentBelowField(field, node) >
+    contentBelowField(field, node, end) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );
 }
@@ -3008,12 +3017,17 @@ export function useChatTimelineFollowLatch(
         moveOwnerGeneration();
         const typed = typedFieldRef.current;
         const field = focusedField(typed);
-        const node = listRef.current?.getScrollableNode();
+        const list = listRef.current;
+        const node = list?.getScrollableNode();
         typedFieldRef.current =
-          typed !== null && field !== null && node
+          typed !== null && field !== null && list && node
             ? {
                 ...typed,
-                contentBelowPx: contentBelowField(field, node),
+                contentBelowPx: contentBelowField(
+                  field,
+                  node,
+                  chatTimelineEndScrollTop(list, node),
+                ),
                 held: false,
               }
             : null;
@@ -3629,28 +3643,6 @@ export function useChatTimelineFollowLatch(
         owedCorrectionRef.current = true;
         return;
       }
-      // A person typing in the transcript stays where they type, as a reader
-      // who scrolled up does.
-      const typed = typedFieldRef.current;
-      const field = focusedField(typed);
-      if (
-        typed !== null &&
-        field !== null &&
-        endLeavesTypedField(typed, field, node)
-      ) {
-        // The list may hold an end command, or still be opening at the end:
-        // both are retired before they can write. Finishing the opening
-        // releases a scroll report, which is not the reader's.
-        const retired = ownerGenerationRef.current;
-        moveOwnerGeneration();
-        publishingDepartureRef.current = true;
-        list.retireReaderAnchor(retired);
-        publishingDepartureRef.current = false;
-        keepTypedFieldInPlace(typed, field, node);
-        setExplicitFollowIntent(false);
-        typedFieldRef.current = { ...typed, held: true };
-        return;
-      }
       const correction = createActiveCorrection();
 
       const isCurrent = (): boolean =>
@@ -3713,13 +3705,35 @@ export function useChatTimelineFollowLatch(
           cancelActiveCorrection();
           return;
         }
+        const end = chatTimelineEndScrollTop(list, node);
+        // A new message can arrive between the first write and its recheck.
+        // Either can be the first to see growth below a focused answer.
+        const typed = typedFieldRef.current;
+        const field = focusedField(typed);
+        if (
+          typed !== null &&
+          field !== null &&
+          endLeavesTypedField(typed, field, node, end)
+        ) {
+          // The list may hold an end command, or still be opening at the end:
+          // both are retired before they can write. Finishing the opening
+          // releases a scroll report, which is not the reader's.
+          const retired = ownerGenerationRef.current;
+          moveOwnerGeneration();
+          publishingDepartureRef.current = true;
+          list.retireReaderAnchor(retired);
+          publishingDepartureRef.current = false;
+          keepTypedFieldInPlace(typed, field, node);
+          setExplicitFollowIntent(false);
+          typedFieldRef.current = { ...typed, held: true };
+          return;
+        }
         correction.attempts += 1;
         // Every caller runs before the frame paints (a resize or mutation
         // callback, a layout effect, the row-measure callback, a frame), but
         // the list holds its command until its layout has been still for two
         // frames after a data change. Land the end now so the painted frame
         // shows it; the command then brings the list's own offset along.
-        const end = chatTimelineEndScrollTop(list, node);
         moveChatTimelineScroller(node, end, () => {
           node.scrollTop = end;
         });
@@ -5673,14 +5687,23 @@ export function useChatTimelineFollowLatch(
     };
     const handleFocusIn = (event: FocusEvent): void => {
       const { target } = event;
-      if (target instanceof HTMLElement && isEditableEventTarget(target)) {
+      const list = listRef.current;
+      if (
+        list &&
+        target instanceof HTMLElement &&
+        isEditableEventTarget(target)
+      ) {
         const held = typedFieldRef.current?.held === true;
         typedFieldRef.current = {
           owner: new WeakRef(target.closest("[data-request-card]") ?? target),
           // A held view stands above the end, and stays there.
           contentBelowPx: held
             ? node.clientHeight - fieldFootFromEdge(target, node)
-            : contentBelowField(target, node),
+            : contentBelowField(
+                target,
+                node,
+                chatTimelineEndScrollTop(list, node),
+              ),
           held,
         };
       }
