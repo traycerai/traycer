@@ -619,6 +619,9 @@ function ChatBotRow(props: ChatBotProps): ReactNode {
   );
 }
 
+const BOT_ACTION_LAYOUT =
+  "flex items-center gap-2 @max-[7rem]:gap-1 sm:contents";
+
 function ChatBotActions(
   props: ChatBotProps & { readonly pause: ServicePause | null },
 ): ReactNode {
@@ -650,8 +653,14 @@ function ChatBotActions(
           }}
         />
       ) : null}
-      <EditBotButton buttonRef={edit} bot={bot} onChannels label="Edit" />
-      <ChatActionsMenu {...props} />
+      <div
+        className={
+          pause?.paused ? cn(BOT_ACTION_LAYOUT, "shrink-0") : "contents"
+        }
+      >
+        <EditBotButton buttonRef={edit} bot={bot} onChannels label="Edit" />
+        <ChatActionsMenu {...props} />
+      </div>
     </>
   );
 }
@@ -811,7 +820,8 @@ function BotRow(props: {
       </div>
       <div
         className={cn(
-          "flex flex-wrap items-center gap-2 empty:hidden @max-[7rem]:gap-1 sm:contents",
+          BOT_ACTION_LAYOUT,
+          "flex-wrap empty:hidden",
           multipleTextButtons
             ? "@max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end"
             : "@max-[14rem]:order-3 @max-[14rem]:col-span-full @max-[14rem]:justify-end",

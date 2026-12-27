@@ -2670,15 +2670,25 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const width of [1280, 390]) {
-  test(`Discord pause and resume keep the bot controls usable at ${width}px`, async ({
+for (const [surface, width] of [
+  ["Settings", 1280],
+  ["Settings", 640],
+  ["Settings", 390],
+  ["Settings", 350],
+  ["Settings", 320],
+  ["standalone", 390],
+] as const) {
+  test(`Discord pause and resume keep the bot controls usable in ${surface} at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 844 });
-    if (width === 390) await open(page, "discordPause");
+    if (surface === "standalone") await open(page, "discordPause");
     else await openSettingsDialog(page, "discordPause");
     const row = connector(page, "discord");
     await buttonIn(page, "discord", "1 bot").click();
+    // A bot below the fold only loads its menu when it comes into view.
+    const name = row.getByText("Checkout Reviewer", { exact: true });
+    await name.scrollIntoViewIfNeeded();
     const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
     await menu.click();
     const action = (name: string) =>
@@ -2689,12 +2699,21 @@ for (const width of [1280, 390]) {
     const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
     const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
     await expect(paused).toBeVisible();
-    const title = await boxOf(
-      row.getByText("Checkout Reviewer", { exact: true }),
-    );
+    const title = await boxOf(name);
     const status = await boxOf(paused);
-    if (width === 390)
+    if (width < 640)
       expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    await menu.scrollIntoViewIfNeeded();
+    const resumeBox = await box(resume);
+    const editBox = await box(edit);
+    const menuBox = await box(menu);
+    expect(menuBox.left).toBeGreaterThanOrEqual(editBox.right);
+    expect(
+      Math.abs(editBox.top + editBox.bottom - menuBox.top - menuBox.bottom),
+    ).toBeLessThanOrEqual(2);
+    if (surface === "Settings" && width < 640)
+      expect(menuBox.top).toBeGreaterThanOrEqual(resumeBox.bottom);
+    else expect(editBox.top).toBeCloseTo(resumeBox.top, 0);
     for (const button of [resume, edit, menu]) {
       await expect(button).toBeInViewport({ ratio: 1 });
       expect(
