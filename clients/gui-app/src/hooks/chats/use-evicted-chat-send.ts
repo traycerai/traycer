@@ -433,11 +433,12 @@ export function useEvictedChatSend(input: {
       const finish = (ok: boolean) => {
         editing.current.delete(send);
         if (!waiting()) return false;
+        // A lost read keeps the controls, never a pending file or consent send.
+        if (ok || reconnectEditSaved(send.input.restore)) takenRef.current.delete(send);
         if (!ok) {
           replaceParked([...parkedRef.current]);
           return false;
         }
-        takenRef.current.delete(send);
         finishReconnectDraft(send.input.restore);
         send.turn?.finish("removed");
         replaceParked(parkedRef.current.filter((item) => item !== send));

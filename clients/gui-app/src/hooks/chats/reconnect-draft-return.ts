@@ -138,7 +138,7 @@ function waitingContent(
 }
 
 function restoreWaiting(batch: DraftReturn): boolean {
-  const { address, owner, uncertain, refusedHead } = batch;
+  const { address, owner, uncertain } = batch;
   const auth = useAuthStore.getState();
   if (
     auth.status !== "signed-in" ||
@@ -153,6 +153,16 @@ function restoreWaiting(batch: DraftReturn): boolean {
     chatSendConfirmed(uncertain.session.getState(), uncertain.messageId);
   const messages = confirmed ? batch.messages.slice(1) : batch.messages;
   if (messages.length === 0) return true;
+  if (!writeWaiting(batch, messages)) return false;
+  if (!confirmed && uncertain !== null) {
+    markUnconfirmedDraft(owner, address);
+    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
+  }
+  return true;
+}
+
+function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]): boolean {
+  const { address, refusedHead } = batch;
   const take = messages
     .map((message) => desktopTakes.get(message))
     .find((entry) => entry !== undefined);
@@ -188,10 +198,6 @@ function restoreWaiting(batch: DraftReturn): boolean {
     take.saved = claim;
     if (!projectClaimedComposerDraft(claim)) return false;
   } else if (claim) acknowledgeDesktopDraftRestore(claim);
-  if (!confirmed && uncertain !== null) {
-    markUnconfirmedDraft(owner, address);
-    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
-  }
   return true;
 }
 

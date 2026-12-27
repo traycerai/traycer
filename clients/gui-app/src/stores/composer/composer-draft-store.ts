@@ -36,6 +36,7 @@ import {
   claimOwnerlessDraftsOnDesktop,
   currentDraftOwner,
   isDraftOwnerResetting,
+  type DraftOwnerLifetime,
   type PhoneDraftStorage,
   restoringPhoneDrafts,
   ownerScopedEntries,
@@ -2086,6 +2087,18 @@ export function composerShowsHandBack(
     : "pending";
 }
 
+// A projection of the take (an empty slot) can arrive after Edit. Protect
+// just the document on screen, and only while main still holds that slot.
+const claimedDocuments = new WeakMap<JsonContent, DraftOwnerLifetime>();
+
+function keepClaimedDocument(key: string, current: DraftState): boolean {
+  const lifetime = claimedDocuments.get(current.content);
+  if (!lifetime || !current.draftId || !draftOwnerLifetimeCurrent(lifetime))
+    return false;
+  const slot = pendingDesktopComposerSaves(lifetime.owner, key, current.draftId);
+  return slot === null || slot.row !== null;
+}
+
 /** A receipt proves the handoff, not that this window has drawn the draft. */
 export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boolean {
   const key = writableChatDraftKey(claim);
@@ -2093,6 +2106,7 @@ export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boole
   if (!key || lifetime?.owner !== claim.accountId) return false;
 
   const original = readComposerDraftSnapshot(claim);
+  if (original.draftId) claimedDocuments.set(original.content, lifetime);
   for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
     const before = readComposerDraftSnapshot(claim);
     const slot = readClaimedDesktopDraft(claim);
@@ -2110,6 +2124,7 @@ export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boole
       staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)
     )
       return false;
+    claimedDocuments.set(saved.content, lifetime);
     // Use the same preference write as a successful restore so a pending
     // reply for the earlier, empty take cannot supersede this document.
     useComposerDraftStore.setState((state) => ({
@@ -2433,6 +2448,10 @@ function rowsPreservedOverStaleOwnProjection(
   for (const [key, current] of Object.entries(held)) {
     if (current === undefined) continue;
     const incoming = persisted[key];
+    if (incoming === undefined && keepClaimedDocument(key, current)) {
+      kept[key] = current;
+      continue;
+    }
     const local = keepUnansweredEdit(key, current, incoming);
     if (local !== null) {
       kept[key] = local;
