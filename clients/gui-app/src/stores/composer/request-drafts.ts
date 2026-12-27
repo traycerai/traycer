@@ -19,8 +19,10 @@ export interface FieldDraft {
 export interface RequestDraft {
   /** Where this answer is being written, until the request settles. */
   readonly address?: ChatDraftAddress | null;
+  readonly page: number;
+  readonly highlight: string | null;
   readonly fields: Readonly<Record<string, FieldDraft>>;
-  readonly sent: boolean;
+  readonly sent: "send" | "skip" | null;
 }
 
 /**
@@ -32,6 +34,11 @@ export interface RequestDraft {
 export const useRequestDraftStore = create<{
   readonly drafts: Readonly<Record<string, RequestDraft>>;
 }>()(() => ({ drafts: {} }));
+
+export function readRequestDraft(requestId: string): RequestDraft | null {
+  const { drafts } = useRequestDraftStore.getState();
+  return Object.hasOwn(drafts, requestId) ? drafts[requestId] : null;
+}
 
 export function dropRequestDraft(requestId: string): void {
   useRequestDraftStore.setState((state) => {
@@ -52,7 +59,7 @@ export function updateRequestDraft(
   useRequestDraftStore.setState((state) => {
     const current = Object.hasOwn(state.drafts, requestId)
       ? state.drafts[requestId]
-      : { fields: {}, sent: false };
+      : { fields: {}, sent: null, page: 0, highlight: null };
     const next = update(current);
     return next === current
       ? state
@@ -63,6 +70,7 @@ export function updateRequestDraft(
 export function hasUnsentRequestAnswer(address: ChatDraftAddress): boolean {
   return Object.values(useRequestDraftStore.getState().drafts).some(
     (draft) =>
+      draft.sent === null &&
       draft.address?.epicId === address.epicId &&
       draft.address.chatId === address.chatId &&
       Object.values(draft.fields).some(

@@ -2,6 +2,10 @@ import { useSyncExternalStore } from "react";
 import { sampledMinuteNow, subscribeMinuteClock } from "@/lib/relative-time";
 
 const MINUTE_MS = 60 * 1000;
+// Allow a minute of clock skew plus one interval of the shared minute clock.
+// Otherwise a new bubble can switch from a day and clock to "Just now" as
+// the first reply arrives, shifting the text beside the timestamp.
+const MAX_CLOCK_LEAD_MS = 2 * MINUTE_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -120,7 +124,7 @@ export function courierDayClockLabel(at: number, now: number): string {
  */
 export function courierBubbleTimeLabel(at: number, now: number): string {
   const diffMs = now - at;
-  if (diffMs >= -MINUTE_MS && diffMs < HOUR_MS) {
+  if (diffMs >= -MAX_CLOCK_LEAD_MS && diffMs < HOUR_MS) {
     const minutes = Math.floor(Math.max(0, diffMs) / MINUTE_MS);
     if (minutes < 1) return "Just now";
     return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;

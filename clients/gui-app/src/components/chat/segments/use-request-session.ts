@@ -19,6 +19,7 @@ import {
   type RequestDraft,
 } from "@/stores/composer/request-drafts";
 export {
+  readRequestDraft,
   updateRequestDraft,
   type FieldDraft,
 } from "@/stores/composer/request-drafts";
@@ -453,6 +454,8 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly running: boolean;
   readonly supported: boolean;
   readonly requestAnswer: ChatSessionState["requestAnswer"];
+  /** Delayed answers must re-check a request even when its row no longer exists. */
+  readonly canStillAnswer: () => boolean;
   readonly decideRequest: ChatSessionState["decideRequest"];
   /**
    * Sends a permission decision only while the request is still open in the
@@ -499,10 +502,10 @@ function useRequestDraftUpkeep(input: {
       }));
   }, [settled, draft, requestId]);
   const refused =
-    draft !== null && draft.sent && !busy && live?.settlement === null;
+    draft !== null && draft.sent !== null && !busy && live?.settlement === null;
   useEffect(() => {
     if (refused) {
-      updateRequestDraft(requestId, (current) => ({ ...current, sent: false }));
+      updateRequestDraft(requestId, (current) => ({ ...current, sent: null }));
     }
   }, [refused, requestId]);
   useEffect(
@@ -607,6 +610,22 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     running,
     supported,
     requestAnswer,
+    canStillAnswer: () => {
+      const state = store.getState();
+      const current = state.pendingRequests.find(
+        (item) => item.id === requestId,
+      );
+      return (
+        live !== null &&
+        current?.kind === "input" &&
+        current.blockId === live.blockId &&
+        current.settlement === null &&
+        !state.settledRequests.has(requestId) &&
+        state.requestsProtocolSupported &&
+        existingRequestActionId(state, requestId) === null &&
+        (state.access?.role === "owner" || current.responders === "members")
+      );
+    },
     decideRequest,
     confirmDecision: (targetRequestId, decision) =>
       confirmDecisionInStore(store, targetRequestId, decision),

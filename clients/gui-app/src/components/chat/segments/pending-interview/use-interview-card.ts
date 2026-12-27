@@ -49,7 +49,7 @@ import {
 // Brief window where the just-picked single-select option stays highlighted
 // before the card auto-advances, so the choice visibly registers. The page
 // transition runs at the same speed so the two motions read as one.
-const ADVANCE_DELAY_MS = 110;
+export const ADVANCE_DELAY_MS = 110;
 export const QUESTION_TRANSITION = {
   duration: ADVANCE_DELAY_MS / 1000,
   ease: "easeOut",

@@ -1,3 +1,4 @@
+import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { computerReturnPossible } from "./chat-owner-return";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
@@ -4345,6 +4346,31 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+// A question can have scrolled out of the transcript before its answer
+// is refused. Restore its unsent status even when no card is mounted.
+function restoreRefusedAnswer(
+  pending: PendingChatAction | null,
+  state: ChatSessionState,
+  frame: ChatActionAckFrame,
+): void {
+  if (pending?.action !== "requestAnswer" || !pending.requestId) return;
+  const { requestId } = pending;
+  if (
+    state.settledRequests.has(requestId) ||
+    !state.pendingRequests.some(
+      (request) => request.id === requestId && request.settlement === null,
+    )
+  )
+    return;
+  updateRequestDraft(requestId, (draft) =>
+    draft.sent !== null &&
+    draft.address?.epicId === frame.epicId &&
+    draft.address.chatId === frame.chatId
+      ? { ...draft, sent: null }
+      : draft,
+  );
 }
 
 function stopCancelLostRace(
@@ -17485,6 +17511,7 @@ function buildChatSessionStore(
           frame.status === "rejected"
             ? pendingActionForId(get().pendingActions, frame.clientActionId)
             : null;
+        restoreRefusedAnswer(rejectedPending, get(), frame);
         const rejectionStagingKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: options.hostId,

@@ -26,6 +26,16 @@ describe("courierBubbleTimeLabel", () => {
     );
   });
 
+  it("keeps a new message at Just now through two minutes of clock skew", () => {
+    expect(courierBubbleTimeLabel(now + 61_000, now)).toBe("Just now");
+    expect(courierBubbleTimeLabel(now + 2 * MINUTE_MS, now)).toBe("Just now");
+
+    const later = now + 2 * MINUTE_MS + 1;
+    expect(courierBubbleTimeLabel(later, now)).toBe(
+      `Today at ${courierClockLabel(later)}`,
+    );
+  });
+
   it("shows relative minutes across midnight when under an hour old", () => {
     const justAfterMidnight = new Date(2026, 11, 27, 0, 5, 0, 0).getTime();
     const tenMinEarlier = justAfterMidnight - 10 * MINUTE_MS;

@@ -1,4 +1,7 @@
-import { hasUnsentRequestAnswer } from "@/stores/composer/request-drafts";
+import {
+  hasUnsentRequestAnswer,
+  useRequestDraftStore,
+} from "@/stores/composer/request-drafts";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   act,
@@ -101,6 +104,7 @@ const BY_MIA = {
 let session: RequestSession;
 
 beforeEach(() => {
+  useRequestDraftStore.setState({ drafts: {} });
   useAuthStore.setState({
     profile: {
       userId: REQUEST_IDS.userId,
@@ -167,7 +171,7 @@ describe("RequestQuestionCard open", () => {
     expect(press("Send answer").hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(press("US dollars"));
-    fireEvent.click(press("Send answer"));
+    finishHighlight();
 
     expect(session.sent).toContainEqual(
       expect.objectContaining({
@@ -350,7 +354,7 @@ describe("RequestQuestionCard open", () => {
     ).toBe(true);
 
     fireEvent.click(within(open).getByRole("button", { name: "US dollars" }));
-    fireEvent.click(within(open).getByRole("button", { name: "Send answer" }));
+    finishHighlight();
     expect(
       session.sent.filter((frame) => frame.kind === "requestAnswer"),
     ).toEqual([expect.objectContaining({ requestId: members.id })]);
@@ -408,10 +412,10 @@ describe("RequestQuestionCard option details", () => {
     expect(screen.getByText(/\[Home\] \[Docs\] \[Pricing\]/)).toBeDefined();
 
     fireEvent.click(press("Top bar"));
-    fireEvent.click(press("Next"));
+    finishHighlight();
     expect(screen.getByText("For late work")).toBeDefined();
     fireEvent.click(press("Dark"));
-    fireEvent.click(press("Send answers"));
+    finishHighlight();
     expect(session.sent).toContainEqual(
       expect.objectContaining({
         kind: "requestAnswer",
@@ -864,7 +868,7 @@ describe("RequestQuestionCard settled", () => {
       ),
     );
     fireEvent.click(press("US dollars"));
-    fireEvent.click(press("Send answer"));
+    finishHighlight();
     const [answer] = session.sent.filter(
       (frame) => frame.kind === "requestAnswer",
     );
@@ -1187,6 +1191,206 @@ describe("RequestQuestionCard typed answers", () => {
     fireEvent.keyDown(theLiveEditor().dom, { key: "Enter" });
 
     expect(screen.getByText("2 of 2")).toBeDefined();
+    expect(answersSent()).toEqual([]);
+  });
+});
+function rejectAnswer(): void {
+  const [answer] = session.sent.filter(
+    (frame) => frame.kind === "requestAnswer",
+  );
+  act(() => {
+    session.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      clientActionId: answer.clientActionId,
+      action: "requestAnswer",
+      status: "rejected",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
+}
+
+function finishHighlight(): void {
+  act(() => {
+    vi.advanceTimersByTime(150);
+  });
+}
+
+describe("Answering a numbered question", () => {
+  it("protects a picked answer across unmount only until the one-click send", () => {
+    const card = renderCard("delete-after-pick", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    finishHighlight();
+    expect(answersSent()).toHaveLength(1);
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+  });
+
+  it("protects a refused one-click answer before its recycled row mounts again", () => {
+    const card = renderCard("retry-offscreen", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    finishHighlight();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+    rejectAnswer();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+  });
+
+  it("highlights before sending once and ignores another pick until the reply", () => {
+    renderCard("one-press", CURRENCY, "open");
+    const first = press("Original currency");
+    fireEvent.click(first);
+    expect(first.getAttribute("aria-pressed")).toBe("true");
+    expect(answersSent()).toEqual([]);
+    fireEvent.click(press("US dollars"));
+    finishHighlight();
+    expect(first.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(press("US dollars"));
+    finishHighlight();
+    expect(answersSent()).toEqual([
+      [{ fieldId: "currency", value: { optionIds: ["orig"], text: null } }],
+    ]);
+  });
+
+  it("does not submit a partial answer if a page was passed over", () => {
+    renderCard("missed", LAYOUT, "open");
+    fireEvent.click(press("Next"));
+    fireEvent.click(press("Dark"));
+    finishHighlight();
+    expect(answersSent()).toEqual([]);
+    expect(screen.getByText("1 of 2")).toBeDefined();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+  });
+
+  it("shows only the nine single-digit shortcuts, even with ten options and Other", () => {
+    const options = Array.from({ length: 10 }, (_, index) =>
+      plainOption(String(index), "Item " + String(index + 1)),
+    );
+    renderCard(
+      "ten-choices",
+      questionInput(null, [choiceField("size", { options, pick: null })]),
+      "open",
+    );
+    expect(press("Item 9").getAttribute("aria-keyshortcuts")).toBe("9");
+    expect(press("Item 10").hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(press("Other").hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(screen.queryByText("10")).toBeNull();
+    expect(screen.queryByText("11")).toBeNull();
+    fireEvent.click(press("Item 10"));
+    finishHighlight();
+    expect(answersSent()).toEqual([
+      [{ fieldId: "size", value: { optionIds: ["9"], text: null } }],
+    ]);
+  });
+
+  it("keeps multi-choice picks for the send button", () => {
+    renderCard(
+      "many",
+      questionInput(null, [choiceField("colors", { type: "multiChoice" })]),
+      "open",
+    );
+    expect(press("Option A").getAttribute("aria-keyshortcuts")).toBe("1");
+    fireEvent.click(press("Option A"));
+    fireEvent.click(press("Option B"));
+    finishHighlight();
+    expect(answersSent()).toEqual([]);
+    fireEvent.click(press("Send answer"));
+    expect(answersSent()).toEqual([
+      [{ fieldId: "colors", value: { optionIds: ["a", "b"], text: null } }],
+    ]);
+  });
+
+  it("retains Other and its typed text after the host refuses the send", () => {
+    renderCard("other-retry", CURRENCY, "open");
+    expect(press("Other").getAttribute("aria-keyshortcuts")).toBe("3");
+    fireEvent.click(press("Other"));
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Euros" }),
+      );
+    });
+    finishHighlight();
+    expect(answersSent()).toEqual([]);
+    fireEvent.click(press("Send answer"));
+    rejectAnswer();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(true);
+    expect(screen.getByRole("textbox").textContent).toBe("Euros");
+    fireEvent.click(press("Send answer"));
+    expect(answersSent()).toHaveLength(2);
+    expect(answersSent()[1]).toEqual([
+      { fieldId: "currency", value: { optionIds: [], text: "Euros" } },
+    ]);
+  });
+});
+
+describe("a choice belongs to the request even when the transcript recycles its row", () => {
+  it("sends once after the row unmounts mid-highlight", () => {
+    const card = renderCard("recycle", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    finishHighlight();
+    expect(answersSent()).toEqual([
+      [{ fieldId: "currency", value: { optionIds: ["usd"], text: null } }],
+    ]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(card.requestId, CURRENCY, null)}
+        />,
+      ),
+    );
+    expect(press("US dollars").getAttribute("aria-busy")).toBe("true");
+  });
+  it("remembers the next page and the previous answer when remounted", () => {
+    const card = renderCard("recycle-page", LAYOUT, "open");
+    fireEvent.click(press("Side rail"));
+    card.unmount();
+    finishHighlight();
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(card.requestId, LAYOUT, null)}
+        />,
+      ),
+    );
+    expect(screen.getByText("2 of 2")).toBeDefined();
+    fireEvent.click(press("Dark"));
+    finishHighlight();
+    expect(answersSent()).toEqual([
+      [
+        { fieldId: "nav", value: { optionIds: ["side"], text: null } },
+        { fieldId: "theme", value: { optionIds: ["dark"], text: null } },
+      ],
+    ]);
+  });
+  it("does not send after losing permission while the row is gone", () => {
+    const card = renderCard("recycle-viewer", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    seatRequests(session, VIEWER_ACCESS, [
+      inputRequest(card.requestId, CURRENCY, {}),
+    ]);
+    finishHighlight();
+    expect(answersSent()).toEqual([]);
+  });
+  it("does not send if another person closes the question while it is off screen", () => {
+    const card = renderCard("recycle-closed", CURRENCY, "open");
+    fireEvent.click(press("US dollars"));
+    card.unmount();
+    session.callbacks().onRequestFrame({
+      kind: "requestClosed",
+      hasBinaryPayload: false,
+      ...REQUEST_IDS,
+      requestId: card.requestId,
+    });
+    finishHighlight();
     expect(answersSent()).toEqual([]);
   });
 });

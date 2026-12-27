@@ -71,6 +71,8 @@ const SCHEMA_WITHOUT_MENTION: Readonly<Record<string, TypeShape>> = {
       attachmentHash: null,
       mediaType: null,
       href: null,
+      title: null,
+      linkTitle: null,
     },
     "plain",
   ),
