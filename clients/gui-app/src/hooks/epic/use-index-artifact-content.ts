@@ -239,6 +239,10 @@ function pinReadyToRead(
  * while the pin is pending or answers without references while retaining the
  * object. `null` when the wait ends without one: `signal` aborted or the
  * session closed.
+ *
+ * The pin is held for the whole wait: `awaitPinAnswer` lets go of its own as
+ * it ends, and a read whose viewer has gone would find the pin pending again
+ * and ask without end.
  */
 async function answerFor(
   session: ArtifactIndexSession,
@@ -246,20 +250,25 @@ async function answerFor(
   sha256: string,
   signal: AbortSignal,
 ): Promise<ArtifactPinView | null> {
-  for (;;) {
-    const view = readArtifactPin(session, artifactId, "content");
-    if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
-      const answer = await session.awaitPinAnswer(
-        artifactId,
-        "content",
-        signal,
-      );
-      if (answer.state === "cancelled") return null;
-    } else if (!awaitsAnswer(view, sha256)) {
-      return view;
-    } else if (!(await nextStoreChange(session, signal))) {
-      return null;
+  const release = session.acquirePin(artifactId, "content");
+  try {
+    for (;;) {
+      const view = readArtifactPin(session, artifactId, "content");
+      if (view.state === "pending" || !pinReadyToRead(session, artifactId)) {
+        const answer = await session.awaitPinAnswer(
+          artifactId,
+          "content",
+          signal,
+        );
+        if (answer.state === "cancelled") return null;
+      } else if (!awaitsAnswer(view, sha256)) {
+        return view;
+      } else if (!(await nextStoreChange(session, signal))) {
+        return null;
+      }
     }
+  } finally {
+    release();
   }
 }
 
@@ -364,8 +373,9 @@ function createIndexContentReader(input: {
       contentNames(view.content, sha256)
     );
   };
+  // While the index is withheld the pin is unconfirmed, so a read asked for
+  // then waits for its next answer, as one asked for in a reconnect does.
   const waits = (sha256: string): boolean =>
-    activeSession() &&
     authorityHolds(sha256) &&
     (!pinReadyToRead(session, artifactId) ||
       awaitsAnswer(readArtifactPin(session, artifactId, "content"), sha256));
@@ -385,9 +395,9 @@ function createIndexContentReader(input: {
     const { sha256 } = params;
     const holds = (): boolean => authorityHolds(sha256);
     if (
-      !activeSession() ||
       !holds() ||
-      !(await liveAnswerNames(session, artifactId, sha256, signal))
+      !(await liveAnswerNames(session, artifactId, sha256, signal)) ||
+      !holds()
     )
       return SUPERSEDED;
     const dispatch = { asked: false, withdrawn: false };
@@ -492,38 +502,19 @@ function useIndexContentReader(
 
 /**
  * `artifactId`'s content, pinned at the `content` grade while mounted;
- * `null` where the task is not read through the index lane.
+ * `null` where the task is not read through the index lane. While the index is
+ * withheld it stays on the content last answered, which reads as awaiting its
+ * next answer.
  */
-export function useIndexArtifactContent(
-  artifactId: string,
-): IndexArtifactContent | null {
-  return useIndexArtifactContentFrom(
-    artifactId,
-    useIndexArtifactPathSource(),
-    true,
-  );
-}
-
 export function useDisplayedIndexArtifactContent(
   artifactId: string,
 ): IndexArtifactContent | null {
   const session = useArtifactIndexDisplaySession();
-  const active = useArtifactIndexSession();
+  const active = useArtifactIndexSession() === session;
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
-  return useIndexArtifactContentFrom(
-    artifactId,
-    session === null ? null : { session, client, hostId },
-    active === session,
-  );
-}
-
-function useIndexArtifactContentFrom(
-  artifactId: string,
-  source: IndexArtifactPathSource | null,
-  active: boolean,
-): IndexArtifactContent | null {
-  const view = useArtifactPinOn(source?.session ?? null, artifactId, "content");
+  const source = session === null ? null : { session, client, hostId };
+  const view = useArtifactPinOn(session, artifactId, "content");
   const reader = useIndexContentReader(artifactId, source);
   const scope = reader?.scope ?? null;
   const [last, setLast] = useState<{
@@ -534,7 +525,7 @@ function useIndexArtifactContentFrom(
   const confirmed =
     active &&
     (!TASK_STATE_SELECTION_SUPPORTED ||
-      source?.session.pinAnswerConfirmed(artifactId) === true);
+      session?.pinAnswerConfirmed(artifactId) === true);
   const pair = view === null ? null : pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
@@ -579,18 +570,13 @@ function contentFromPin(
 
 /**
  * A page held to where its artifact is placed: only while the artifact's pin
- * answers with the folder the page is mounted in does the page resolve its
- * relative links against where the artifact is.
+ * answers, under the present confirmation of the index, with the folder the
+ * page is mounted in does the page resolve its relative links against where
+ * the artifact is.
  */
 export interface PagePlacement {
   /** Whether the page is where its artifact is placed now. */
   readonly holds: () => boolean;
-  /**
-   * `signal`, also aborted the first time the page stops being where its
-   * artifact is placed: a demand made under it ends then, and is not taken
-   * up again if the artifact moves back.
-   */
-  readonly retireOnLoss: (signal: AbortSignal) => AbortSignal;
 }
 
 /**
@@ -598,10 +584,7 @@ export interface PagePlacement {
  * saved page whose folders no longer meet the artifact's: it never holds, so
  * its relative links open nothing, while its rooted links need no placement.
  */
-const UNPLACED_PAGE: PagePlacement = {
-  holds: () => false,
-  retireOnLoss: () => AbortSignal.abort(),
-};
+const UNPLACED_PAGE: PagePlacement = { holds: () => false };
 
 /**
  * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
@@ -619,27 +602,14 @@ export function useIndexPagePlacement(
   return useMemo(() => {
     if (session === null || !shown) return null;
     if (treePath === null) return UNPLACED_PAGE;
-    const holds = (): boolean => {
-      const view = readArtifactPin(session, artifactId, "content");
-      return (
-        view.state === "live" &&
-        indexArtifactSourcePaths(view.row)?.treePath === treePath
-      );
-    };
     return {
-      holds,
-      retireOnLoss: (signal) => {
-        const lost = new AbortController();
-        const demand = AbortSignal.any([signal, lost.signal]);
-        if (!holds()) {
-          lost.abort();
-          return demand;
-        }
-        const stop = session.store.subscribe(() => {
-          if (!holds()) lost.abort();
-        });
-        demand.addEventListener("abort", stop, { once: true });
-        return demand;
+      holds: () => {
+        const view = readArtifactPin(session, artifactId, "content");
+        return (
+          view.state === "live" &&
+          session.pinAnswerConfirmed(artifactId) &&
+          indexArtifactSourcePaths(view.row)?.treePath === treePath
+        );
       },
     };
   }, [session, artifactId, shown, treePath]);

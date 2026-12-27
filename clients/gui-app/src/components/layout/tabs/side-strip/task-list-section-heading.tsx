@@ -9,6 +9,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { SectionHeaderTitle } from "@/components/layout/section-header-title";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { HOST_HEALTH_WORD, hostHealthOf } from "./side-strip-host-health";
 import type {
@@ -80,15 +81,13 @@ export function TaskListSectionHeading(props: {
 }
 
 /**
- * What a computer's group says of its computer while it cannot answer:
- * "Connecting" or "Unavailable", in the account row's words; `null` while it
- * is connected, and for any other group (`hostId` `null`).
+ * Share the account row's words while a computer cannot answer.
  */
 function useSectionHostWord(hostId: string | null): string | null {
   const lease = useHostLease(hostId);
-  const health =
-    hostId === null ? null : hostHealthOf(lease?.status ?? null, false);
-  return health === "pending" || health === "down"
-    ? HOST_HEALTH_WORD[health]
-    : null;
+  const entry = useHostDirectoryEntry(hostId);
+  const health = hostHealthOf(lease, entry, false);
+  if (health === "ready" || health === "degraded" || health === "unknown")
+    return null;
+  return HOST_HEALTH_WORD[health];
 }

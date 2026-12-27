@@ -76,6 +76,7 @@ import {
 import type { EpicRouteFocus } from "@/lib/tab-navigation/intents";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   recordTaskLoss,
@@ -307,6 +308,7 @@ beforeEach(() => {
       allIds: ["art-1"],
       byId: { "art-1": artifactProjection("art-1") },
     },
+    artifactRecordMode: WHOLE_LIST_MODE,
   });
 });
 

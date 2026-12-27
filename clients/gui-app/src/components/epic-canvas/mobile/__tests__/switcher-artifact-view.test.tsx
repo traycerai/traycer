@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
@@ -136,9 +137,17 @@ vi.mock(
 );
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
-    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
+    selector({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifacts: holder.artifacts,
+      tree: treeIndex(),
+    }),
   useMaybeEpicStore: (selector: (state: unknown) => unknown) =>
-    selector({ artifacts: holder.artifacts, tree: treeIndex() }),
+    selector({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifacts: holder.artifacts,
+      tree: treeIndex(),
+    }),
 }));
 // The archive rule asks which tiles are open, so an archived-but-open row is
 // never hidden. Partial mock: everything else in the canvas store stays real.

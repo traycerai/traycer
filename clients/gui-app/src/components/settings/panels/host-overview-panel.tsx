@@ -1986,7 +1986,7 @@ export function HostOverviewPanel(props: {
       localDoor?.kind === "token-unavailable"
     ) {
       offlineNotice = DOOR_STATE_TITLES[localDoor.kind];
-    } else {
+    } else if (host.health.state !== "update-required") {
       offlineNotice = describeHostOfflineNotice({
         hostName: displayName,
         view: operationView,
@@ -2013,7 +2013,11 @@ export function HostOverviewPanel(props: {
       // Also while a restart hides the offline line: it may be the only way
       // back for a host Settings shows from its account row.
       offlineRetry={
-        usable || previousAccount !== null ? null : scope.retryEntryStatus
+        usable ||
+        previousAccount !== null ||
+        host.health.state === "update-required"
+          ? null
+          : scope.retryEntryStatus
       }
       offlineRetryPending={offlineRetryPending}
       computerNeeded={computerNeeded}

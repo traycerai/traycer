@@ -87,6 +87,7 @@ import {
   type LaneWriteAdmission,
   type LaneWriteBaseline,
   type LaneWriteIntent,
+  type LaneWriteStanding,
 } from "./runtime/epic-write-command";
 
 /**
@@ -221,6 +222,8 @@ export interface LaneWriteOverlay {
    * destination path raw rows do not show.
    */
   begin(intent: LaneWriteIntent): LaneWriteStart | null;
+  /** Whether a drawn drop uses a link predicted by a still-pending move. */
+  dependsOnPendingMove(intent: EpicWriteCommandIntent): boolean;
   /**
    * Draws and holds a write carried unsent from a replaced pool session, from
    * the evidence it was made on, under `authorityEpoch`, the authority this
@@ -239,13 +242,22 @@ export interface LaneWriteOverlay {
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void;
-  /** See `LaneWriteEvidence.dispatch`. */
-  dispatch(
+  /** See `LaneWriteEvidence.standing`. */
+  standing(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
+  ): LaneWriteStanding;
+  /** See `LaneWriteEvidence.handedOff`. */
+  handedOff(
     commandId: string,
     attempt: number,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
-  ): boolean;
+  ): void;
+  /** See `LaneWriteEvidence.failed`. */
+  failed(commandId: string, mayRun: boolean): boolean;
   /** See `LaneWriteEvidence.applied`. */
   applied(commandId: string, attempt: number): LaneReplySighting | null;
   /** What readers draw; the same reference while nothing drawn changes. */
@@ -869,20 +881,90 @@ export function createLaneWriteOverlay(
     sources.publish(published);
   }
 
+  /**
+   * The row a write is made from. An editor's rename is made on the artifact
+   * the editor opened on, so a row of another one, or a pin the index has not
+   * confirmed, is not that row.
+   */
+  function rowWrittenFrom(
+    intent: LaneWriteIntent,
+    openedOn: LaneWriteBaseline | null | undefined,
+  ): EpicIndexArtifact | null {
+    const { artifactId } = intent;
+    const pinned = records.pinnedRow(artifactId)?.artifact ?? null;
+    if (openedOn === undefined)
+      return pinned ?? records.listedArtifact(artifactId);
+    if (openedOn === null) return null;
+    const answer = records.identityAnswer(artifactId, openedOn.identity);
+    return answer === "refuted" ? null : answer;
+  }
+
+  function dependsOnPendingMove(intent: EpicWriteCommandIntent): boolean {
+    if (intent.kind !== "reparent-artifact" || intent.drawnMove === undefined) {
+      return false;
+    }
+    const { sourcePath, destination } = intent.drawnMove;
+    const path = [...sourcePath, ...destination];
+    const authorityEpoch = records.authorityEpoch();
+    for (const {
+      authorityEpoch: authority,
+      identity,
+      mutation,
+      unknownOutcome,
+    } of held.values()) {
+      if (
+        authority !== authorityEpoch ||
+        identity === null ||
+        mutation?.kind !== "reparent" ||
+        mutation.baseline === mutation.parentId ||
+        (mutation.landed && !unknownOutcome)
+      )
+        continue;
+      if (
+        path.some((link) => {
+          if (
+            mutation.nodeId !== link.artifactId ||
+            mutation.parentId !== link.parentId ||
+            !sameLaneIdentity(identity, link.identity)
+          )
+            return false;
+          const answer = records.identityAnswer(link.artifactId, link.identity);
+          return (
+            answer === null ||
+            answer === "refuted" ||
+            answer.parentId !== link.parentId
+          );
+        })
+      )
+        return true;
+    }
+    return false;
+  }
+
   return {
+    dependsOnPendingMove,
     begin(intent) {
-      if (disposed) return null;
+      if (disposed || dependsOnPendingMove(intent)) return null;
       const pinned = records.pinnedRow(intent.artifactId);
+      const openedOn =
+        intent.kind === "rename-artifact" ? intent.openedOn : undefined;
+      const drawnMove =
+        intent.kind === "reparent-artifact" ? intent.drawnMove : undefined;
       const from =
-        pinned?.artifact ?? records.listedArtifact(intent.artifactId);
-      if (drawnValue(intent, from) === targetOf(intent)) return null;
+        drawnMove === undefined ? rowWrittenFrom(intent, openedOn) : null;
       const baseline: LaneWriteBaseline | null =
-        from === null
-          ? null
+        drawnMove?.source ??
+        (from === null
+          ? (openedOn ?? null)
           : {
               identity: identityOf(from),
               value: fieldOf(mutationKindOf(intent), from),
-            };
+            });
+      const drawn =
+        drawnMove === undefined
+          ? drawnValue(intent, from)
+          : drawnMove.source.value;
+      if (drawn === targetOf(intent)) return null;
       const gathered = evidence.begin(intent, baseline?.identity ?? null);
       if (gathered === null) return null;
       const release = records.hold(intent.artifactId);
@@ -1012,8 +1094,12 @@ export function createLaneWriteOverlay(
         republish();
       }
     },
-    dispatch: (commandId, attempt, intent, lane) =>
-      evidence.dispatch(commandId, attempt, intent, lane),
+    standing: (commandId, intent, lane, fieldValues) =>
+      evidence.standing(commandId, intent, lane, fieldValues),
+    handedOff: (commandId, attempt, intent, lane) => {
+      evidence.handedOff(commandId, attempt, intent, lane);
+    },
+    failed: (commandId, mayRun) => evidence.failed(commandId, mayRun),
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),
     writes: () => published,
     recordModeChanged: () => evidence.flush(),

@@ -1,3 +1,4 @@
+import { Profiler } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { Editor } from "@tiptap/core";
@@ -108,6 +109,93 @@ function SpecPane() {
   );
 }
 
+function renderSpecPane(sweep: boolean, onCommit: () => void) {
+  const ref = { kind: "epic", id: TAB_ID } as const;
+  const itemId = `tab:epic:${TAB_ID}`;
+  useTabsStore.setState({
+    items: [{ kind: "tab", id: itemId, ref }],
+    activeItemId: itemId,
+    stripOrder: [ref],
+  });
+  const client = new QueryClient();
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://example.test",
+    authnBaseUrl: "https://example.test",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <TooltipProvider>
+          <EpicAccessCoordinator />
+          <EpicSessionProvider epicId={EPIC_ID} tabId={TAB_ID}>
+            <EpicSessionGate fallback={null}>
+              {sweep ? <RouteEffects /> : null}
+              <Profiler id="spec-pane" onRender={onCommit}>
+                <SpecPane />
+              </Profiler>
+            </EpicSessionGate>
+          </EpicSessionProvider>
+        </TooltipProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+}
+
+it("mounts a whole-list artifact body with its first rows and keeps it through a records hold", async () => {
+  const id = `spec-${NAME}`;
+  const registry = __getOpenEpicRegistryForTests();
+  const commits: { live: boolean; pending: boolean }[] = [];
+  const scenario = await openProofScenario({
+    name: NAME,
+    hosts: [{ hostId: COMPUTER_HOST_ID, minor: 5 }],
+    seed: [TEXT],
+    seedPosition: 1,
+    openedByApp: new Map(),
+    beforeFirstAnswer: () => {
+      useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+        id,
+        instanceId: INSTANCE_ID,
+        type: "spec",
+        hostId: COMPUTER_HOST_ID,
+        name: "Synthetic spec",
+      });
+      renderSpecPane(false, () => {
+        commits.push({
+          live:
+            registry.peek(EPIC_ID)?.store.getState().artifacts.byId[id] !==
+            undefined,
+          pending: screen.queryByText("Loading…") !== null,
+        });
+      });
+    },
+  });
+  const body = () => document.querySelector("[data-artifact-editor]");
+  await waitFor(() => expect(body()?.textContent).toBe(TEXT));
+  const editor = body();
+  const handle = registry.peek(EPIC_ID);
+  expect(handle?.store.getState().artifactRecordMode?.pair).toBe("state1");
+  expect(commits.some(({ live }) => !live)).toBe(true);
+  expect(commits.some(({ live }) => live)).toBe(true);
+  expect(commits.filter(({ live, pending }) => live && pending)).toEqual([]);
+
+  scenario.lose(scenario.first);
+  await scenario.settle();
+
+  expect(registry.peek(EPIC_ID)).toBe(handle);
+  expect(handle?.store.getState().artifactRecordMode).toBeNull();
+  expect(handle?.store.getState().artifactRecordDisplayMode?.pair).toBe(
+    "state1",
+  );
+  expect(body()).toBe(editor);
+  expect(body()?.textContent).toBe(TEXT);
+  expect(commits.filter(({ live, pending }) => live && pending)).toEqual([]);
+});
+
 async function loadSuccessorWithMissingRecord(sweep: boolean) {
   const scenario = await openProofScenario({
     name: NAME,
@@ -130,38 +218,7 @@ async function loadSuccessorWithMissingRecord(sweep: boolean) {
     hostId: COMPUTER_HOST_ID,
     name: "Synthetic spec",
   });
-  const ref = { kind: "epic", id: TAB_ID } as const;
-  const itemId = `tab:epic:${TAB_ID}`;
-  useTabsStore.setState({
-    items: [{ kind: "tab", id: itemId, ref }],
-    activeItemId: itemId,
-    stripOrder: [ref],
-  });
-  const client = new QueryClient();
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://example.test",
-    authnBaseUrl: "https://example.test",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
-  const { container } = render(
-    <QueryClientProvider client={client}>
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <TooltipProvider>
-          <EpicAccessCoordinator />
-          <EpicSessionProvider epicId={EPIC_ID} tabId={TAB_ID}>
-            <EpicSessionGate fallback={null}>
-              {sweep ? <RouteEffects /> : null}
-              <SpecPane />
-            </EpicSessionGate>
-          </EpicSessionProvider>
-        </TooltipProvider>
-      </RunnerHostProvider>
-    </QueryClientProvider>,
-  );
+  const { container } = renderSpecPane(sweep, () => undefined);
   const before = await waitFor(() => {
     const editor = container.querySelector("[data-artifact-editor]");
     if (editor === null) throw new Error("Expected the outgoing editor");
