@@ -455,6 +455,7 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
     subscribe: (clear: () => void) => () => void,

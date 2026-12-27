@@ -606,17 +606,15 @@ describe("a resent message refused for its missing image", () => {
   }
 
   function retryLostImage(target: Harness, hash: string) {
-    const { messageId } = sendHashOnlyMessage(target, hash);
+    const original = sendHashOnlyMessage(target, hash);
     reconnect(target);
-    expect(target.sent).toHaveLength(1);
-    expect(
-      target.handle.store
-        .getState()
-        .retryUnsentMessage(messageId, sendable(hashOnlyContent(hash))),
-    ).toBe(true);
+    expect(target.sent).toHaveLength(2);
     const retry = target.sent[1];
     if (retry.kind !== "send") throw new Error("expected a retry");
-    expect(retry.messageId).toBe(messageId);
+    expect(retry).toMatchObject({
+      messageId: original.messageId,
+      clientActionId: original.clientActionId,
+    });
     return retry;
   }
 
@@ -671,11 +669,6 @@ describe("a resent message refused for its missing image", () => {
     const unsent = plainTextPromptContent("kept in the chat");
     const { messageId } = sendMessageWithContent(target, unsent, unsent);
     reconnect(target);
-    expect(
-      target.handle.store
-        .getState()
-        .retryUnsentMessage(messageId, sendable(unsent)),
-    ).toBe(true);
     reconnect(target);
     // This image retry has no saved copy, so the close hands it to Drafts.
     const { clientActionId } = sendHashOnlyMessage(target, hash);

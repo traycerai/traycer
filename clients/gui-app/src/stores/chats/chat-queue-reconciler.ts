@@ -229,6 +229,8 @@ export type ReconcileSnapshotInput = {
    * there is evidence only for a row this tail would hold.
    */
   readonly tailMessageIds: ReadonlySet<string> | null;
+  /** Only a current, writable snapshot can justify replay on absence. */
+  readonly typedRetryCoverage?: "full" | "tail" | undefined;
   readonly nowMs: number;
 };
 
@@ -305,8 +307,21 @@ export interface LostSends {
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
 
-function shouldRetrySpeech(pending: PendingChatAction): boolean {
-  return pending.spoken === true && pending.resent !== true;
+function retryMissingSend(
+  pending: PendingChatAction,
+  input: ReconcileSnapshotInput,
+): boolean {
+  if (pending.resent || pending.messageConfirmedByHost) return false;
+  if (pending.spoken) return true;
+  if (pending.action !== "send" || pending.wireContent === null) return false;
+  // A contiguous tail reaching a message we already saw before dispatch
+  // covers every later append. A hydrated island elsewhere tells us nothing.
+  return (
+    input.typedRetryCoverage === "full" ||
+    (input.typedRetryCoverage === "tail" &&
+      pending.afterMessageId !== undefined &&
+      input.tailMessageIds?.has(pending.afterMessageId) === true)
+  );
 }
 
 /** What two passes over the same frame lost, as one. */
@@ -1335,12 +1350,11 @@ export function reconcileSnapshotChange(
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
-      // An incomplete snapshot cannot rule out a write already accepted by
-      // the host. Only the person can retry a typed message, under its old id.
-      // Speech retains the call's one automatic retry.
+      // A single retransmission retains BOTH ids, so the host can answer
+      // from its action journal or recognize the previously accepted prompt.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (shouldRetrySpeech(pending)) {
+        if (retryMissingSend(pending, input)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,

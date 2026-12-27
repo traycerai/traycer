@@ -16,8 +16,7 @@ import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UnsentSendActions, UserMessageBody } from "./chat-message-user-body";
 import {
-  type ReconnectingSend,
-  type UnsentSend,
+  type LocalSend,
   useHeldSend,
   useUnsentSend,
 } from "./waiting-send-context";
@@ -305,6 +304,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
   const { status, belowBubble } = rowStatusLabel(
+    courierSkin,
     held !== undefined,
     unsent,
     userRowStatusLabel(message, userActions, waitingFor),
@@ -372,21 +372,26 @@ function ChatMessageImpl(props: ChatMessageProps) {
 }
 
 function rowStatusLabel(
+  courierSkin: boolean,
   held: boolean,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
   label: string | null,
 ): { status: string | null; belowBubble: boolean } {
   if (unsent) {
     if ("waiting" in unsent)
       return { status: "Sends when reconnected", belowBubble: true };
-    if (unsent.deliveryUnknown)
+    if ("awaitingConfirmation" in unsent || unsent.deliveryUnknown)
       return {
         status: "Couldn't check whether this was sent.",
         belowBubble: true,
       };
     return { status: "Not sent", belowBubble: false };
   }
-  return { status: held ? "Held" : label, belowBubble: false };
+  // In a bot conversation there is no sender line to carry the status.
+  return {
+    status: held ? "Held" : label,
+    belowBubble: courierSkin && !held && label === "Sending",
+  };
 }
 
 /**

@@ -216,6 +216,7 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type LocalSend,
   type ReconnectingSend,
   type UnsentSend,
   useHeldSend,
@@ -1798,7 +1799,7 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
 ): UserRowStatus | null {
   return held || unsent ? null : userRowStatus(message, actions);
 }
@@ -1884,9 +1885,9 @@ function EditReconnectingMessage({
 export function UnsentSendActions({
   unsent,
 }: {
-  readonly unsent: UnsentSend | ReconnectingSend | undefined;
+  readonly unsent: LocalSend | undefined;
 }): ReactNode {
-  if (!unsent) return null;
+  if (!unsent || "awaitingConfirmation" in unsent) return null;
   const waiting = "waiting" in unsent;
   const failed = !waiting && !unsent.deliveryUnknown;
   return (
@@ -1992,7 +1993,7 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
 ): string {
   return cn(
     "relative min-w-0",

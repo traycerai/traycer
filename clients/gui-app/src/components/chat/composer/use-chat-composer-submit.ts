@@ -787,6 +787,7 @@ export function useChatComposerSubmit(
   const submitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       if (busy) return;
+      const submittedAt = Date.now();
       // The account this Send is made as, taken at the press before any wait.
       // A re-entry is the same Send, so it keeps its press's.
       const reentryPress = startingReentryPress.current;
@@ -1029,6 +1030,7 @@ export function useChatComposerSubmit(
               getSteerWithOtherSettingsEndsTurn?.() !== true),
         });
         const sendInput: ChatComposerSubmitInput = {
+          submittedAt,
           content: submittedContent,
           files,
           contentText: liveContentText,

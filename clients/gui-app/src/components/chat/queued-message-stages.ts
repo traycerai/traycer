@@ -14,8 +14,8 @@ export interface QueuedMessageStages {
   /** Rows with a mutation the host has not answered, by `queueItemId`. */
   readonly inFlight: ReadonlyMap<string, QueueItemInFlight>;
   /**
-   * `clientActionId`s of sends that have passed the display deadline on an open
-   * stream with no ack. Never evidence that a send failed.
+   * `clientActionId`s of sends that have passed the display deadline
+   * with no ack. Never evidence that a send failed.
    */
   readonly unconfirmedSendActionIds: ReadonlySet<string>;
   /** Asks the host what became of those sends; `null` where nothing can ask. */

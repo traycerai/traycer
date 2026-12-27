@@ -288,8 +288,7 @@ import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import {
   HeldSendContext,
   UnsentSendContext,
-  type UnsentSend,
-  type ReconnectingSend,
+  type LocalSend,
   WaitingSendContext,
   type HeldSend,
 } from "@/components/chat/waiting-send-context";
@@ -7759,6 +7758,7 @@ function useChatTileSessionViewModel(
       );
       const sent = chatActions.sendMessage({
         desktopAttempt: input.desktopAttempt,
+        submittedAt: parked === null ? input.submittedAt : undefined,
         ...(parked?.session === undefined
           ? {}
           : { parkedIdentity: parked.row }),
@@ -8178,9 +8178,25 @@ function useChatTileSessionViewModel(
     deferredStop.waiting ||
     (!canAct && !drawsOpening && !deferredStop.canDefer);
 
+  const unconfirmedIds = useMemo(
+    () =>
+      unconfirmedSendActionIdsOf({
+        unconfirmedSendActionIds: state.unconfirmedSendActionIds,
+        pendingActions: state.pendingActions,
+      }),
+    [state.unconfirmedSendActionIds, state.pendingActions],
+  );
+
   const unsentSends = useMemo(() => {
-    if (evictedSend === null || !reconnectingQueue) return undelivered;
-    const rows = new Map<string, UnsentSend | ReconnectingSend>(undelivered);
+    const waiting = evictedSend !== null && reconnectingQueue;
+    if (!waiting && unconfirmedIds.size === 0) return undelivered;
+    const rows = new Map<string, LocalSend>(undelivered);
+    for (const id of unconfirmedIds) {
+      const send = state.pendingActions[id];
+      if (send.messageId !== null && !send.spoken && send.restore !== null)
+        rows.set(send.messageId, { awaitingConfirmation: true });
+    }
+    if (!waiting) return rows;
     for (const send of evictedSend.parked) {
       const withdraw = (edit: boolean) => {
         if (edit && isQueueEditOpen()) {
@@ -8204,6 +8220,8 @@ function useChatTileSessionViewModel(
     evictedSend,
     isQueueEditOpen,
     reconnectingQueue,
+    unconfirmedIds,
+    state.pendingActions,
     undelivered,
   ]);
 
@@ -9216,10 +9234,7 @@ function useChatTileSessionViewModel(
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
-      unconfirmedSendActionIds: unconfirmedSendActionIdsOf({
-        unconfirmedSendActionIds: state.unconfirmedSendActionIds,
-        pendingActions: state.pendingActions,
-      }),
+      unconfirmedSendActionIds: unconfirmedIds,
       onCheckDelivery: chatActions.checkSendDelivery,
       // A published copy's stream is not down, it never existed: the copy is
       // frozen `closed`, and nothing will ever reconnect it.
@@ -9237,7 +9252,7 @@ function useChatTileSessionViewModel(
       state.fatalClose,
       state.pendingActions,
       state.snapshotLoaded,
-      state.unconfirmedSendActionIds,
+      unconfirmedIds,
     ],
   );
 
