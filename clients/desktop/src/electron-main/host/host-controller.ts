@@ -1490,7 +1490,12 @@ export class HostController {
     updateCheckFailed: (installedVersion) =>
       this.updateCheckFailed ||
       (this.latestVersionCache !== null &&
-        isStrictlyNewerHostVersion(this.latestVersionCache, installedVersion)),
+        (isStrictlyNewerHostVersion(
+          this.latestVersionCache,
+          installedVersion,
+        ) ||
+          !compareHostVersions(this.latestVersionCache, installedVersion)
+            .comparable)),
     onChange: () => this.notifyStatusInputsChanged(),
   });
 
@@ -5734,24 +5739,70 @@ export class HostController {
           await this.stageLatest();
           await this.awaitDownloadLaneIdle();
 
-          const eligibleStage = this.eligibleStage;
           const installed = await readDesktopHostInstallRecord(
             this.layout,
             null,
           );
-          const staged = await readDesktopHostStagedRecord(this.layout, null);
+          let staged = await readDesktopHostStagedRecord(this.layout, null);
+          const installedBelowFloor = await this.hasPublishedBelowFloorHost();
+          // `host download --automatic` refuses incomparable `local-*` installs
+          // (`host install --from`) so background updates never clobber a local
+          // build. When the user explicitly clicks "Update now" on a below-floor
+          // `local-*` host, stage the latest registry release by exact version.
+          if (
+            trigger === "manual" &&
+            this.eligibleStage === null &&
+            staged === null &&
+            installed !== null &&
+            installedBelowFloor &&
+            this.latestVersionCache !== null &&
+            !compareHostVersions(this.latestVersionCache, installed.version)
+              .comparable &&
+            !isHostVersionBelow(this.latestVersionCache, MINIMUM_HOST_VERSION)
+          ) {
+            await this.runDownloadLane(this.latestVersionCache);
+            await this.awaitDownloadLaneIdle();
+            staged = await readDesktopHostStagedRecord(this.layout, null);
+            if (
+              staged !== null &&
+              staged.stageId !== null &&
+              staged.version === this.latestVersionCache
+            ) {
+              this.eligibleStage = {
+                version: staged.version,
+                fingerprint: encodeStageFingerprint(staged.stageId),
+              };
+            }
+          }
+          const eligibleStage = this.eligibleStage;
           const carriedVersion =
             trigger === "manual" ? await carriedHostVersion() : null;
-          if (
+          const carriedNewerThanInstalled =
             carriedVersion !== null &&
             (installed === null ||
-              isStrictlyNewerHostVersion(carriedVersion, installed.version)) &&
+              isStrictlyNewerHostVersion(carriedVersion, installed.version) ||
+              (!compareHostVersions(carriedVersion, installed.version)
+                .comparable &&
+                (installed.runtimeVersion !== null
+                  ? isStrictlyNewerHostVersion(
+                      carriedVersion,
+                      installed.runtimeVersion,
+                    )
+                  : installedBelowFloor &&
+                    !isHostVersionBelow(
+                      carriedVersion,
+                      MINIMUM_HOST_VERSION,
+                    ))));
+          if (
+            carriedVersion !== null &&
+            carriedNewerThanInstalled &&
             (eligibleStage === null ||
               isStrictlyNewerHostVersion(
                 carriedVersion,
                 eligibleStage.version,
               )) &&
-            (this.latestVersionCache === null ||
+            ((eligibleStage === null && staged === null) ||
+              this.latestVersionCache === null ||
               !isStrictlyNewerHostVersion(
                 this.latestVersionCache,
                 carriedVersion,
