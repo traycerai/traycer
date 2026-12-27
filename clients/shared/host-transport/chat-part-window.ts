@@ -65,6 +65,17 @@ export class ChatPartWindow {
       f.end !== (f.objectEnd && f.object + 1 === size.objects)
     )
       return false;
+    if (f.definition) {
+      // A split definition commits its entire extent on its first byte.
+      // Reserve at least one byte per successor. The last must fit exactly.
+      const later = size.objects - f.object - 1;
+      const available = size.bytes - f.offset;
+      if (
+        f.definition.bytes > available - later ||
+        (later === 0 && f.definition.bytes !== available)
+      )
+        return false;
+    }
     // Charge holes to the sender too. A suffix ahead of a missing prefix
     // cannot spend the missing prefix's repair capacity.
     let free = this.credit;
