@@ -151,20 +151,17 @@ const botInJira = lazySchema(() =>
   }),
 );
 
-/** The most bots one list has. It is as many as "Add a bot" offers. */
-export const JIRA_APP_BOTS_MAX = 2_000;
-
 /**
  * GET `/api/connector-bindings/jira-apps?environmentId=`: the environment's
  * bots in Jira that this person can see, then the other bots they can change,
  * each with where it stands in Jira. One read fills the picker and names the
- * bots on Atlassian's row. The list ends at {@link JIRA_APP_BOTS_MAX}.
+ * bots on Atlassian's row. It has every connected one, whatever their number.
  * `available: false` has no bots: this deployment can't put bots in Jira.
  */
 export const jiraAppBotsResponseSchema = lazySchema(() =>
   z.strictObject({
     available: z.boolean(),
-    bots: z.array(botInJira).max(JIRA_APP_BOTS_MAX),
+    bots: z.array(botInJira),
   }),
 );
 /** Strip additive fields when reading the unversioned session response. */
