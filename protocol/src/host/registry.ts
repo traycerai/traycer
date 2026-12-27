@@ -770,9 +770,13 @@ import {
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
+  hostFileCopyStatusV11,
+  hostFileCopyStatusUpgradeV10ToV11,
   hostFileTransferCloseV10,
   hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
+  hostFileTransferEnumerateV11,
+  hostFileTransferEnumerateUpgradeV10ToV11,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
   hostFileTransferReadV10,
@@ -996,13 +1000,17 @@ import {
 import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import {
   chatConnectorProposalUpgradeV10ToV11,
+  chatConnectorProposalUpgradeV11ToV12,
   chatConnectorProposalV10,
   chatConnectorProposalV11,
+  chatConnectorProposalV12,
 } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   chatTriggerProposalUpgradeV10ToV11,
+  chatTriggerProposalUpgradeV11ToV12,
   chatTriggerProposalV10,
   chatTriggerProposalV11,
+  chatTriggerProposalV12,
 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
@@ -12276,7 +12284,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.connectorProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatConnectorProposalV10,
@@ -12286,6 +12294,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           contract: chatConnectorProposalV11,
           upgradeFromPreviousVersion: chatConnectorProposalUpgradeV10ToV11,
         },
+        2: {
+          contract: chatConnectorProposalV12,
+          upgradeFromPreviousVersion: chatConnectorProposalUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -12293,7 +12305,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.triggerProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatTriggerProposalV10,
@@ -12306,6 +12318,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           // dispatch serves that caller
           // `projectChatTriggerProposalResponseToV10`.
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: chatTriggerProposalV12,
+          upgradeFromPreviousVersion: chatTriggerProposalUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -12785,11 +12801,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileCopy.status": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileCopyStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileCopyStatusV11,
+          upgradeFromPreviousVersion: hostFileCopyStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -12811,11 +12831,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileTransfer.enumerate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileTransferEnumerateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileTransferEnumerateV11,
+          upgradeFromPreviousVersion: hostFileTransferEnumerateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

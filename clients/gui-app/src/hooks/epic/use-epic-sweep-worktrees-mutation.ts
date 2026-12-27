@@ -26,6 +26,7 @@ import {
   type WorktreeCleanupOutcome,
 } from "@/lib/epics/run-worktree-cleanup";
 import { reportableWarningToast } from "@/lib/reportable-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { applyWorktreeStagingWrite } from "@/stores/worktree/worktree-intent-staging-store";
 import type {
@@ -132,7 +133,7 @@ export function useEpicSweepWorktrees(): UseMutationResult<
         result.removed.length > 0 ||
         result.failed.length > 0 ||
         result.uncertain.length > 0;
-      if (sweepTold(variables)) emitSweepSummaryToast(result);
+      if (sweepTold(variables)) overMenu(() => emitSweepSummaryToast(result));
       if (settled) {
         purgeIntentsForRemovedWorktrees(
           result.hostId,
@@ -144,7 +145,7 @@ export function useEpicSweepWorktrees(): UseMutationResult<
       }
     },
     onError: (error, variables) => {
-      if (sweepTold(variables)) toast.error(error.message);
+      if (sweepTold(variables)) overMenu(() => toast.error(error.message));
     },
   });
 }

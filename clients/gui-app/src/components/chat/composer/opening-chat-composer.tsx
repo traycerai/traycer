@@ -14,10 +14,7 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
-import {
-  QueuedMessageStagesContext,
-  ReconnectNotice,
-} from "@/components/chat/queued-message-stages";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import {
   ChatOpencodeLineContext,
   ChatOpencodeLineHeldContext,
@@ -89,7 +86,6 @@ interface ComposerSlotContexts {
   readonly focusIntent: PaneActivationFocusIntent;
   readonly focusProbe: () => boolean;
   readonly queuedMessageStages: ContextType<typeof QueuedMessageStagesContext>;
-  readonly reconnectNotice: string | null;
   readonly opencodeLine: ContextType<typeof ChatOpencodeLineContext>;
   readonly opencodeLineHeld: ContextType<typeof ChatOpencodeLineHeldContext>;
   readonly paneActivity: PaneSurfaceActivity;
@@ -113,7 +109,6 @@ function useComposerSlotContexts(): ComposerSlotContexts {
     focusIntent: use(PaneActivationFocusIntentContext),
     focusProbe: use(PaneFocusProbeContext),
     queuedMessageStages: use(QueuedMessageStagesContext),
-    reconnectNotice: use(ReconnectNotice),
     opencodeLine: use(ChatOpencodeLineContext),
     opencodeLineHeld: use(ChatOpencodeLineHeldContext),
     paneActivity: use(PaneSurfaceActivityContext),
@@ -385,47 +380,39 @@ function ComposerDockPane(props: {
                                               <PanePortalContainerContext
                                                 value={contexts.panePortal}
                                               >
-                                                <ReconnectNotice
+                                                <QueuedMessageStagesContext
                                                   value={
-                                                    contexts.reconnectNotice
+                                                    contexts.queuedMessageStages
                                                   }
                                                 >
-                                                  <QueuedMessageStagesContext
+                                                  <ChatOpencodeLineContext
                                                     value={
-                                                      contexts.queuedMessageStages
+                                                      contexts.opencodeLine
                                                     }
                                                   >
-                                                    <ChatOpencodeLineContext
+                                                    <ChatOpencodeLineHeldContext
                                                       value={
-                                                        contexts.opencodeLine
+                                                        contexts.opencodeLineHeld
                                                       }
                                                     >
-                                                      <ChatOpencodeLineHeldContext
-                                                        value={
-                                                          contexts.opencodeLineHeld
-                                                        }
+                                                      <ComposerTopJoinContext
+                                                        value={contexts.topJoin}
                                                       >
-                                                        <ComposerTopJoinContext
-                                                          value={
-                                                            contexts.topJoin
+                                                        <TextOnlyBoxGate
+                                                          textOnly={
+                                                            input.openingDraft
+                                                              ?.unsent !==
+                                                            undefined
                                                           }
                                                         >
-                                                          <TextOnlyBoxGate
-                                                            textOnly={
-                                                              input.openingDraft
-                                                                ?.unsent !==
-                                                              undefined
-                                                            }
-                                                          >
-                                                            <ChatComposer
-                                                              {...input}
-                                                            />
-                                                          </TextOnlyBoxGate>
-                                                        </ComposerTopJoinContext>
-                                                      </ChatOpencodeLineHeldContext>
-                                                    </ChatOpencodeLineContext>
-                                                  </QueuedMessageStagesContext>
-                                                </ReconnectNotice>
+                                                          <ChatComposer
+                                                            {...input}
+                                                          />
+                                                        </TextOnlyBoxGate>
+                                                      </ComposerTopJoinContext>
+                                                    </ChatOpencodeLineHeldContext>
+                                                  </ChatOpencodeLineContext>
+                                                </QueuedMessageStagesContext>
                                               </PanePortalContainerContext>
                                             </EpicSessionContext>
                                           </TombstonedProfileContext>

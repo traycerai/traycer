@@ -16,7 +16,7 @@ import {
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 
-interface HistoryTitleRenameRoute {
+export interface HistoryTitleRenameRoute {
   readonly scope: HistoryActionScope;
   readonly resolveRequester: (
     scope: HistoryActionScope,
@@ -27,12 +27,15 @@ interface HistoryTitleRenameRoute {
 export const HistoryTitleRenameContext =
   createContext<HistoryTitleRenameRoute | null>(null);
 
-export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
+/**
+ * Saves a row's new title. An edit starts with `begin`, and is dropped if the
+ * account or the computer the list was read from has changed by its `commit`.
+ */
+export function useHistoryTitleCommit(item: HistoryItem) {
   const route = useContext(HistoryTitleRenameContext);
   const draftScope = useRef<HistoryActionScope | null>(null);
   const { mutateAsync: renameEpicTitle } = useEpicUpdateTitle();
   const epicId = item.epicId;
-  const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const commit = useCallback(
     (title: string) => {
       const scope = draftScope.current;
@@ -58,6 +61,18 @@ export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
     },
     [epicId, item, renameEpicTitle, route],
   );
+  return {
+    begin: () => {
+      draftScope.current = route?.scope ?? null;
+    },
+    commit,
+  };
+}
+
+export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
+  const { begin, commit } = useHistoryTitleCommit(item);
+  const epicId = item.epicId;
+  const titleBusy = useRegisteredTaskTitleBusy(epicId);
   const { startEditing, ...rename } = useInlineRename({
     value: item.title,
     canEdit,
@@ -69,7 +84,7 @@ export function useHistoryTitleRename(item: HistoryItem, canEdit: boolean) {
     titleBusy,
     startEditing: () => {
       if (rename.isEditing) return;
-      draftScope.current = route?.scope ?? null;
+      begin();
       startEditing();
     },
   };

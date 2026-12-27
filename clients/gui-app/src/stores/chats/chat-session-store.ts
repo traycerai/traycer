@@ -20,7 +20,6 @@ import {
   readDesktopDisplacedChatDrafts,
   readDesktopChatDraftTakes,
   returnDesktopDraftTake,
-  type DesktopDraftAttempt,
   trackDesktopChatDraftSend,
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
@@ -66,6 +65,7 @@ import { SendTimings } from "@traycer/protocol/host/agent/gui/send-timing";
 import {
   sendPlacement,
   reconcileSendState,
+  isOwnNextTurnPrompt,
   queueWithDrainingPrompts,
   type PendingTurn,
 } from "@/stores/chats/chat-send-state";
@@ -1111,7 +1111,6 @@ type SendActionInput = {
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
   /** Requires a grant on the submitting connection before a fresh action is queued. */
-  readonly desktopAttempt?: DesktopDraftAttempt | undefined;
   readonly requiresConnectionGrant?: true;
   /** Keeps queued transport work within the account and clear lifetime. */
   readonly transportIsCurrent?: () => boolean;
@@ -1363,6 +1362,8 @@ export interface PendingChatAction {
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
+  /** The turn may already have taken this prompt before the cancel arrives. */
+  readonly cancelForStop?: true;
   /**
    * A send that has gone out before, by the reconnect's one resend or the
    * person's Retry. Losing it, or a refusal, leaves the message in the chat
@@ -4234,7 +4235,8 @@ function actionRejectionSurfaces(input: {
     frame.code === QUEUE_STEER_RESTART_UNCONFIRMED_CODE ||
     // An interrupt refused for want of a turn to end is no failure: the
     // request's card drops its button.
-    pending?.action === "requestInterruptNow"
+    pending?.action === "requestInterruptNow" ||
+    stopCancelLostRace(pending, frame.code)
   ) {
     return {
       failedSendRestoration: state.failedSendRestoration,
@@ -4280,6 +4282,16 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+function stopCancelLostRace(
+  pending: PendingChatAction | null,
+  code: string | null,
+): boolean {
+  return (
+    pending?.cancelForStop === true &&
+    (code === "QUEUE_ITEM_NOT_FOUND" || code === "QUEUE_ITEM_STEERING")
+  );
 }
 
 /**
@@ -4575,13 +4587,7 @@ function withoutWithdrawnOpeningCopies(
   delivery: ChatMessageDeliveryV169 | null,
 ): Partial<OpeningCopySlices> {
   const messageId = withdrawnMessageDeliveryId(delivery);
-  return messageId === null ? {} : withoutLocalSendCopies(slices, messageId);
-}
-
-function withoutLocalSendCopies(
-  slices: OpeningCopySlices,
-  messageId: string,
-): Partial<OpeningCopySlices> {
+  if (messageId === null) return {};
   const isCopy = (record: {
     readonly action: ChatOwnerActionFrame["kind"];
     readonly messageId: string | null;
@@ -4799,71 +4805,6 @@ function restoreStagedWorktreeIntent(
 const liveChatSessionStores = new Set<{
   getState: () => ChatSessionState;
 }>();
-
-/** A successful draft handback transfers exclusive recovery to the editor.
- * Retire the original pending action as well as any retry row. Otherwise a
- * survivor's next snapshot can manufacture a second copy after a lost ack. */
-export function retireSendReturnedToDraft(
-  store: ChatSessionStoreHandle["store"],
-  messageId: string,
-): void {
-  store.setState((state) => withoutLocalSendCopies(state, messageId));
-  dropUnsentMessages([messageId]);
-}
-
-export function chatSendConfirmed(
-  state: ChatSessionState,
-  messageId: string,
-): boolean {
-  return (
-    Object.values(state.acceptedActions).some(
-      (action) => action.action === "send" && action.messageId === messageId,
-    ) ||
-    messageExists(state.messages, messageId) ||
-    state.queue.items.some(
-      (item) =>
-        item.kind === "prompt" &&
-        item.messageId === messageId &&
-        !isOptimisticQueuedItem(item),
-    )
-  );
-}
-
-/** Follow the message across attachment recovery, which replaces its action id.
- * Only the host can release the next waiting send. An optimistic queue item
- * belongs to this renderer even when it survives the first refusal. */
-export function chatSendSettled(
-  store: ChatSessionStoreHandle["store"],
-  messageId: string,
-): Promise<"accepted" | "refused"> {
-  return new Promise((resolve) => {
-    function check(state: ChatSessionState): void {
-      if (
-        !liveChatSessionStores.has(store) ||
-        state.connectionStatus === "closed"
-      ) {
-        unsubscribe();
-        resolve("refused");
-        return;
-      }
-      if (
-        Object.values(state.pendingActions).some(
-          (action) =>
-            action.action === "send" && action.messageId === messageId,
-        ) ||
-        Object.values(state.hashOnlyRecoveries).some(
-          (entry) => entry.messageId === messageId,
-        )
-      )
-        return;
-      unsubscribe();
-      const accepted = chatSendConfirmed(state, messageId);
-      resolve(accepted ? "accepted" : "refused");
-    }
-    const unsubscribe = store.subscribe(check);
-    check(store.getState());
-  });
-}
 
 /** A send's annotation records to keep, none for a send with no restore copy. */
 function restoreAnnotationsOf(
@@ -5946,10 +5887,8 @@ function buildChatSessionStore(
           input.pending.restore?.draftDeliveries,
           { ...input.frame, retriesActionId: input.retriesActionId },
         )
-      ) {
-        input.desktopAttempt?.onRefused();
+      )
         return null;
-      }
       sendTimings.begin(
         input.frame.messageId,
         input.frame.clientActionId,
@@ -6225,6 +6164,7 @@ function buildChatSessionStore(
     });
 
   const sendQueueCancelFrame = (input: {
+    readonly source: "stopButton" | "queue";
     readonly set: SendActionInput["set"];
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
@@ -6267,6 +6207,7 @@ function buildChatSessionStore(
       frame,
       pending: {
         ...basicPending(clientActionId, "queueCancel"),
+        ...(input.source === "stopButton" ? { cancelForStop: true } : {}),
         queueItemId,
       },
       pendingUserMessage: null,
@@ -6642,7 +6583,7 @@ function buildChatSessionStore(
           ...(restoringOrigin === state.restoringWithdrawnOrigin
             ? {}
             : { restoringWithdrawnOrigin: restoringOrigin }),
-          ...reconcileSendState(state, next),
+          ...reconcileSendState(state, next, options.userId),
         };
       });
       flushHeldStop();
@@ -6677,7 +6618,10 @@ function buildChatSessionStore(
       state: ChatSessionState,
     ): void {
       const queued = state.queue.items.find(
-        (item) => item.kind === "prompt" && item.messageId === held.messageId,
+        (item) =>
+          item.kind === "prompt" &&
+          item.messageId === held.messageId &&
+          isOwnNextTurnPrompt(item, options.userId),
       );
       if (queued !== undefined && !isOptimisticQueuedItem(queued)) {
         const attempt = held.queueCancellation;
@@ -6701,6 +6645,7 @@ function buildChatSessionStore(
           },
         });
         const sent = sendQueueCancelFrame({
+          source: "stopButton",
           set,
           get,
           clientActionId,
@@ -7839,10 +7784,6 @@ function buildChatSessionStore(
         set,
         get,
         frame,
-        desktopAttempt: input.desktopAttempt,
-        ...(input.resent || input.parkedIdentity !== undefined
-          ? { requiresConnectionGrant: true }
-          : {}),
         pending: {
           clientActionId,
           action: "send",
@@ -7862,9 +7803,8 @@ function buildChatSessionStore(
           displayWorktreeIntent: worktreeIntent,
           messageConfirmedByHost: false,
           deliveryPolicy: frame.deliveryPolicy,
-          // A pressed retry can still carry bare hashes if a byte read timed out.
-          hashOnlyRetry:
-            input.resent && hashOnlyImageHashes(input.content).length === 0,
+          // A message sent again goes out with its image bytes.
+          hashOnlyRetry: input.resent,
           ...(input.resent ? { resent: true } : {}),
           ...(input.spoken === true ? { spoken: true } : {}),
           // The document that actually went on the wire, which is NOT
@@ -7936,7 +7876,6 @@ function buildChatSessionStore(
       const message = readUnsentMessage(messageId);
       if (
         message === null ||
-        (resent && connectionChatAccessVerdict(get()).kind !== "allowed") ||
         !canSendAction(get) ||
         Object.values(get().pendingActions).some(
           (action) => action.messageId === messageId,
@@ -14614,6 +14553,7 @@ function buildChatSessionStore(
       const pending = pendingActionForId(get().pendingActions, clientActionId);
       if (pending?.action === "requestInterruptNow") return true;
       if (lostRequestRace(pending, frame.code)) return true;
+      if (stopCancelLostRace(pending, frame.code)) return true;
       return pending?.action === "send" && isEvictedChatRefusal(frame.code);
     };
     const clearSuppressedNotices = (): void => {
@@ -19249,9 +19189,8 @@ function buildChatSessionStore(
         set({ missingWorktreePaths: next });
       },
       sendMessage: (input) => {
-        const identity = input.parkedIdentity ?? input.desktopAttempt;
-        const clientActionId = identity?.clientActionId ?? uuidv4();
-        const messageId = identity?.messageId ?? uuidv4();
+        const clientActionId = uuidv4();
+        const messageId = uuidv4();
         // A worktree staged mid-chat ("Create new worktree") rides on this send;
         // the host creates it at turn-start before gating on setup. Mirrors
         // the landing page bundling its intent with `epic.create`. A send that
@@ -20185,6 +20124,7 @@ function buildChatSessionStore(
       },
       queueCancel: (queueItemId) =>
         sendQueueCancelFrame({
+          source: "queue",
           set,
           get,
           clientActionId: uuidv4(),
@@ -23053,9 +22993,6 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
-  /** A waiting row already has an identity, before its first wire dispatch. */
-  readonly parkedIdentity?: SentChatMessageAction;
-  readonly desktopAttempt?: DesktopDraftAttempt | undefined;
   readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;

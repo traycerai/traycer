@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 
+import { REQUEST_INSET } from "./request-look";
+
 export { REQUEST_TARGET as SERVICE_CARD_TARGET } from "./request-look";
 
 /** The frame of a card about one of the bot's services. */
@@ -8,7 +10,9 @@ export function ServiceCardFrame(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="@container flex w-full max-w-100 min-w-0 flex-col gap-3.5 rounded-lg border border-input p-4">
+    <div
+      className={`@container flex w-full max-w-100 min-w-0 flex-col gap-3.5 rounded-lg border border-input py-4 ${REQUEST_INSET}`}
+    >
       {props.children}
     </div>
   );

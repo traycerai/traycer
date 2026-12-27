@@ -51,5 +51,3 @@ export const NO_QUEUED_MESSAGE_STAGES: QueuedMessageStages = {
 export const QueuedMessageStagesContext = createContext<QueuedMessageStages>(
   NO_QUEUED_MESSAGE_STAGES,
 );
-
-export const ReconnectNotice = createContext<string | null>(null);

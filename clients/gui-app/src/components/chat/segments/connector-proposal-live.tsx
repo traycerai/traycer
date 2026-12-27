@@ -1,3 +1,4 @@
+import { AskConnectorAgain } from "./ask-again";
 import { useWindowHostOwnership } from "@/hooks/environment/use-window-host-is-team-computer";
 import {
   configurationRoleOf,
@@ -1373,6 +1374,11 @@ function LiveCard(
         kind="Connector"
         blockId={blockId}
         name={dismissedProposalTitle(catalogueId, props.repository)}
+        reopen={
+          mayDismiss && props.repository?.state !== "added" ? (
+            <AskConnectorAgain blockId={blockId} />
+          ) : null
+        }
         renderRequest={props.renderRequest}
       />
     ) : null;

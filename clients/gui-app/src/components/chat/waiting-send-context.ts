@@ -37,17 +37,8 @@ export const HeldSendContext = createContext<ReadonlyMap<
   HeldSend
 > | null>(null);
 
-/** A message still on this device, waiting for the chat to reconnect. */
-export interface ReconnectingSend {
-  readonly waiting: true;
-  readonly edit: () => boolean;
-  readonly remove: () => void;
-}
-
-/** What a send without a confirmation offers under its bubble. */
+/** What a message that did not go through offers under its bubble. */
 export interface UnsentSend {
-  /** A typed message may have arrived even though the answer was lost. */
-  readonly deliveryUnknown: boolean;
   /** The host's words for refusing it, or `null` when it never answered. */
   readonly reason: string | null;
   /** `null` while the chat cannot send. */
@@ -58,15 +49,13 @@ export interface UnsentSend {
   readonly remove: () => void;
 }
 
-/** Local messages waiting to go out or missing confirmation, by message id. */
+/** A chat's messages that did not go through, by message id. */
 export const UnsentSendContext = createContext<ReadonlyMap<
   string,
-  UnsentSend | ReconnectingSend
+  UnsentSend
 > | null>(null);
 
-export function useUnsentSend(
-  messageId: string,
-): UnsentSend | ReconnectingSend | undefined {
+export function useUnsentSend(messageId: string): UnsentSend | undefined {
   return use(UnsentSendContext)?.get(messageId);
 }
 
