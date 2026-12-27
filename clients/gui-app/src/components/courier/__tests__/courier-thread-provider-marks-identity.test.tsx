@@ -1,11 +1,22 @@
-import { memo, type ReactNode } from "react";
+import { memo, use, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import {
   makeAssistantMessage,
   makeMessageAt,
 } from "@/components/chat/__tests__/chat-message-fixtures";
-import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
+import {
+  IDLE,
+  asListed,
+  drawRun,
+  outsideRow,
+  ownerRow,
+  priya,
+} from "./courier-outside-folds-support";
+import {
+  NewActivityLineContext,
+  useCourierThreadMarks,
+} from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import {
   ChatUnreadScope,
@@ -145,6 +156,56 @@ describe("the thread marks a bubble reads", () => {
     });
 
     expect([...latest().dayBefore.values()]).toEqual(["Yesterday"]);
+  });
+
+  it("uses the first line with new arrivals without an index and clears it on the next visit", () => {
+    const { rows } = drawRun(
+      [
+        outsideRow(priya("seen", ASKED_AT - 4)),
+        ownerRow("question", ASKED_AT - 2),
+        outsideRow(priya("read", ASKED_AT)),
+        outsideRow(priya("fresh", ANSWERED_AT)),
+        ownerRow("next", ANSWERED_AT + 1),
+        outsideRow(priya("later", ANSWERED_AT + 2)),
+      ],
+      IDLE,
+      [],
+      asListed,
+    );
+    function Mark() {
+      return use(NewActivityLineContext);
+    }
+    const show = (visible: boolean) => (
+      <EpicSessionContext value={session}>
+        <PaneVisibilityContext value={visible}>
+          <CourierThreadProvider
+            rows={rows}
+            chatId={CHAT_ID}
+            onUnreadLineChange={report}
+          >
+            <Mark />
+          </CourierThreadProvider>
+        </PaneVisibilityContext>
+      </EpicSessionContext>
+    );
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    const view = render(show(true));
+    const marked = rows.filter(
+      (row) => row.kind === "hydrated" && row.activity?.content.kind === "head",
+    )[1];
+    expect(view.container.textContent).toBe(marked.key);
+    expect(report).toHaveBeenLastCalledWith(null);
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: EVENING } },
+      });
+    });
+    expect(view.container.textContent).toBe(marked.key);
+    view.rerender(show(false));
+    view.rerender(show(true));
+    expect(view.container.textContent).toBe("");
   });
 
   it("redraw it when the unread mark changes over the same rows", () => {
