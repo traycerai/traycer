@@ -26,6 +26,8 @@ export interface OutsidePart {
   readonly post: OutsidePost | null;
   /** The index represents folded work beside a post by the post alone. */
   readonly placementPost?: OutsidePost;
+  /** An explicit reply on a folded block, independent of the turn input. */
+  readonly stampedAnswer?: string;
   readonly answers: string | undefined;
   readonly send: BotSend | null;
   /** A failed send can answer a writer on the other side of a line boundary. */
@@ -66,6 +68,7 @@ export interface ActivityLine {
 export interface Delivery {
   readonly arrivals: Map<string, OutsidePart>;
   readonly posted: Set<string>;
+  readonly stampedAnswers: Set<string>;
   readonly checking: Set<string>;
   readonly failed: Set<string>;
 }
@@ -74,6 +77,7 @@ export function deliveries(): Delivery {
   return {
     arrivals: new Map(),
     posted: new Set(),
+    stampedAnswers: new Set(),
     checking: new Set(),
     failed: new Set(),
   };
@@ -175,6 +179,10 @@ function replyPosition(
   index: Delivery,
   questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
 ) {
+  if (part.stampedAnswer) {
+    const question = index.arrivals.get(part.stampedAnswer)?.arrival;
+    if (question) return questions.get(question);
+  }
   const post = part.post ?? part.placementPost;
   if (post?.status !== "posted" || post.answers === undefined) return;
   const source = partSource(part, index, post);
@@ -187,14 +195,18 @@ export function groupPostedAnswers(
   order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
   index: Delivery,
 ): void {
-  if (!index.posted.size) return;
+  if (!index.posted.size && !index.stampedAnswers.size) return;
   const questions = new Map<OutsideArrival, ReplyPosition>();
   const moves = new Map<OutsidePart, OutsidePart[]>();
   for (const item of order) {
     if ("kind" in item) continue;
     for (const part of item.parts) {
       const { arrival } = part;
-      if (arrival && index.posted.has(arrival.messageId))
+      if (
+        arrival &&
+        (index.posted.has(arrival.messageId) ||
+          index.stampedAnswers.has(arrival.messageId))
+      )
         questions.set(arrival, { line: item.parts, last: part });
       const earlier = replyPosition(part, index, questions);
       if (!earlier) continue;
@@ -216,12 +228,21 @@ export function groupPostedAnswers(
   }
 }
 
+function conversationSource(part: OutsidePart, index: Delivery) {
+  const own = part.stampedAnswer
+    ? index.arrivals.get(part.stampedAnswer)?.arrival
+    : undefined;
+  return (
+    own ?? partSource(part, index, part.post ?? part.placementPost ?? null)
+  );
+}
+
 function conversationFor(
   part: OutsidePart,
   index: Delivery,
   groups: Map<string, Conversation>,
 ): Conversation {
-  const source = partSource(part, index, part.post);
+  const source = conversationSource(part, index);
   const provider = source?.provider ?? "";
   const place = JSON.stringify([provider, source?.placeId]);
   const id = JSON.stringify([
