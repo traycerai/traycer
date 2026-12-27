@@ -90,6 +90,7 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatList,
   useCloudChatViewerId,
+  type CloudChatListAnswer,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
@@ -316,10 +317,13 @@ function focusRequestKeyOf(request: {
  * GUI-owned canvas/tab store synchronized after mount. These writes target
  * external stores backed by a live stream/Y.Doc, so they intentionally stay
  * in effects rather than being derived during render.
+ *
+ * Returns the answer of the task's list of cloud chats that it works with, so
+ * what stands beside it needs no reader of its own.
  */
 export function useEpicRouteSynchronization(
   intent: EpicRouteFocusIntent,
-): void {
+): CloudChatListAnswer {
   const {
     epicId,
     tabId,
@@ -1632,6 +1636,8 @@ export function useEpicRouteSynchronization(
     ...movedChatListOf(cloudChats),
     armChats,
   });
+
+  return cloudChats;
 }
 
 /** What the moved-chat reconcile reads of the task's cloud chat list. */

@@ -1,0 +1,366 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixture } from "./support/fixtures.ts";
+
+interface SeedChat {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly createdAt: number;
+  readonly archived: boolean;
+}
+
+interface RowPlace {
+  readonly id: string;
+  readonly top: number;
+}
+
+const longChatName =
+  "Compare every refund, dispute and chargeback path of the old checkout with the new one, and write down each place where totals can differ";
+const nineChats: readonly SeedChat[] = [
+  {
+    id: "a",
+    name: "Plan the checkout move",
+    parentId: null,
+    createdAt: 1,
+    archived: false,
+  },
+  {
+    id: "b",
+    name: "Webhook handler",
+    parentId: "a",
+    createdAt: 2,
+    archived: false,
+  },
+  {
+    id: "c",
+    name: "Webhook tests",
+    parentId: "b",
+    createdAt: 3,
+    archived: false,
+  },
+  {
+    id: "d",
+    name: "Cart totals service",
+    parentId: "a",
+    createdAt: 4,
+    archived: false,
+  },
+  {
+    id: "e",
+    name: "Idempotency key",
+    parentId: "a",
+    createdAt: 5,
+    archived: false,
+  },
+  {
+    id: "f",
+    name: "Checkout page redesign",
+    parentId: null,
+    createdAt: 6,
+    archived: false,
+  },
+  {
+    id: "g",
+    name: "Review the payment form",
+    parentId: "f",
+    createdAt: 7,
+    archived: false,
+  },
+  { id: "h", name: "Load test", parentId: null, createdAt: 8, archived: false },
+  {
+    id: "i",
+    name: "Refund edge cases",
+    parentId: null,
+    createdAt: 9,
+    archived: false,
+  },
+];
+
+function chatsForCount(count: number): SeedChat[] {
+  return Array.from({ length: count }, (_, index) => {
+    const parentId = index % 6 === 0 ? null : `n${String(index - (index % 6))}`;
+    return {
+      id: `n${String(index)}`,
+      name: index === 25 ? longChatName : `Chat number ${String(index + 1)}`,
+      parentId,
+      createdAt: (index + 1) * 10,
+      archived: false,
+    };
+  });
+}
+
+async function answer(page: Page, chats: readonly SeedChat[]): Promise<void> {
+  await page.evaluate(
+    `window.migrationWaitNames.answer(${JSON.stringify(chats)})`,
+  );
+}
+
+async function showLesson(
+  page: Page,
+  chats: readonly SeedChat[],
+): Promise<void> {
+  await page.evaluate(
+    `window.migrationWaitNames.lesson(${JSON.stringify(chats)})`,
+  );
+}
+
+async function scrollTo(locator: Locator, top: number): Promise<void> {
+  await locator.evaluate((element, wantedTop) => {
+    if (element.scrollTop === wantedTop) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      element.addEventListener("scroll", () => resolve(), { once: true });
+      element.scrollTop = wantedTop;
+    });
+  }, top);
+}
+
+async function open(
+  page: Page,
+  chats: readonly SeedChat[],
+  width: number,
+  height: number,
+): Promise<void> {
+  await page.setViewportSize({ width, height });
+  await page.goto(fixture("migration-wait-names"));
+  await page.getByRole("dialog").waitFor({ timeout: 40_000 });
+  await answer(page, chats);
+  await expect(page.locator("[data-old-row]").first()).toBeVisible();
+}
+
+async function listFor(page: Page): Promise<Locator> {
+  const list = page
+    .locator("[data-old-row]")
+    .first()
+    .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
+  await expect(list).toBeVisible();
+  return list;
+}
+
+async function firstVisibleRow(list: Locator): Promise<RowPlace> {
+  return list.evaluate((element) => {
+    const listTop = element.getBoundingClientRect().top;
+    const row = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
+    ].find(
+      (candidate) => candidate.getBoundingClientRect().bottom > listTop + 0.5,
+    );
+    if (row === undefined) throw new Error("no visible chat row");
+    return {
+      id: row.dataset.oldRow ?? "",
+      top: row.getBoundingClientRect().top - listTop,
+    };
+  });
+}
+
+async function expectSamePlace(
+  list: Locator,
+  initial: RowPlace,
+): Promise<void> {
+  await expect
+    .poll(() => firstVisibleRow(list))
+    .toMatchObject({
+      id: initial.id,
+    });
+  expect(
+    Math.abs((await firstVisibleRow(list)).top - initial.top),
+  ).toBeLessThanOrEqual(1);
+}
+
+test("After names line up with Before and long names do not scroll sideways", async ({
+  page,
+}) => {
+  await open(
+    page,
+    [...nineChats, { ...nineChats[2], id: "long", name: longChatName }],
+    1440,
+    900,
+  );
+
+  const before = page
+    .getByRole("group", { name: "Before" })
+    .getByRole("button");
+  const after = page.getByRole("group", { name: "After" }).getByRole("button");
+  await expect(before).toHaveCount(10);
+  await expect(after).toHaveCount(10);
+  for (let index = 0; index < 10; index += 1) {
+    const beforeBox = await before.nth(index).boundingBox();
+    const afterBox = await after.nth(index).boundingBox();
+    expect(beforeBox).not.toBeNull();
+    expect(afterBox).not.toBeNull();
+    expect(
+      Math.abs((afterBox?.y ?? 0) - (beforeBox?.y ?? 0)),
+    ).toBeLessThanOrEqual(1);
+  }
+  const overflow = await page.getByRole("dialog").evaluate((dialog) => ({
+    scrollWidth: dialog.scrollWidth,
+    clientWidth: dialog.clientWidth,
+  }));
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+  const list = await listFor(page);
+  const listOverflow = await list.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+  }));
+  expect(listOverflow.scrollWidth).toBeLessThanOrEqual(
+    listOverflow.clientWidth,
+  );
+});
+
+test("The visible chat stays in place while names and rows change", async ({
+  page,
+}) => {
+  await open(page, chatsForCount(48), 1440, 900);
+  const list = await listFor(page);
+  await scrollTo(list, 613);
+  const initial = await firstVisibleRow(list);
+
+  const withAddedChat = [
+    {
+      id: "added",
+      name: "New chat above",
+      parentId: null,
+      createdAt: 5,
+      archived: false,
+    },
+    ...chatsForCount(48),
+  ];
+  await answer(page, withAddedChat);
+  await expect(
+    page.getByRole("button", { name: "New chat above" }),
+  ).toHaveCount(2);
+  await expectSamePlace(list, initial);
+
+  const afterDeletion = withAddedChat.filter(
+    (chat) => chat.id !== "added" && chat.id !== "n0" && chat.id !== "n7",
+  );
+  await answer(page, afterDeletion);
+  await expect(
+    page.getByRole("button", { name: "New chat above" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Chat number 1", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Chat number 8", exact: true }),
+  ).toHaveCount(0);
+  await expectSamePlace(list, initial);
+
+  const renamed = afterDeletion.map((chat) => ({
+    ...chat,
+    name: `${chat.name} renamed`,
+  }));
+  await answer(page, renamed);
+  await expect(
+    page.getByRole("button", { name: `${longChatName} renamed`, exact: true }),
+  ).toHaveCount(2);
+  await expectSamePlace(list, initial);
+});
+
+test("A chat added above the first one leaves the first one where it is", async ({
+  page,
+}) => {
+  await open(page, chatsForCount(48), 1440, 900);
+  const list = await listFor(page);
+  const initial = await firstVisibleRow(list);
+  expect(initial.id).toBe("n0");
+
+  const withAddedChat = [
+    {
+      id: "first",
+      name: "First chat",
+      parentId: null,
+      createdAt: 1,
+      archived: false,
+    },
+    ...chatsForCount(48),
+  ];
+  await answer(page, withAddedChat);
+  await expect(page.getByRole("button", { name: "First chat" })).toHaveCount(2);
+  await expectSamePlace(list, initial);
+});
+
+async function handover(
+  page: Page,
+  width: number,
+  height: number,
+): Promise<void> {
+  const chats = chatsForCount(48);
+  await open(page, chats, width, height);
+  const list = await listFor(page);
+  await scrollTo(list, 613);
+  const outer = list.locator("xpath=../..");
+  if (height < 600) {
+    await scrollTo(outer, 60);
+  }
+  const selectedId = await list.evaluate((element) => {
+    const listBox = element.getBoundingClientRect();
+    const rows = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
+    ].filter((row) => {
+      const box = row.getBoundingClientRect();
+      return box.top >= listBox.top && box.bottom <= listBox.bottom;
+    });
+    if (rows.length < 4) throw new Error("expected four fully visible rows");
+    return rows[3]?.dataset.oldRow ?? "";
+  });
+  const selected = page.locator(`[data-old-row="${selectedId}"]`).first();
+  await selected.click();
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  const initial = await firstVisibleRow(list);
+  expect(initial.top).not.toBe(0);
+
+  await showLesson(page, chats);
+  await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
+  const selectedAfter = page.locator(`[data-old-row="${selectedId}"]`).first();
+  await expect(selectedAfter).toHaveAttribute("aria-pressed", "true");
+  await expectSamePlace(list, initial);
+  if (height < 600) {
+    await expect
+      .poll(() => outer.evaluate((element) => element.scrollTop))
+      .toBe(60);
+  }
+}
+
+test("The lesson keeps the visible chat and its light", async ({ page }) => {
+  await handover(page, 1440, 900);
+});
+
+test("The short lesson keeps the visible chat and its light while the page scrolls", async ({
+  page,
+}) => {
+  await handover(page, 1024, 480);
+});
+
+test("The lesson does not scroll back to a chat that was lit earlier", async ({
+  page,
+}) => {
+  const chats = chatsForCount(48);
+  await open(page, chats, 1440, 900);
+  const list = await listFor(page);
+  await scrollTo(list, 300);
+  const selectedId = await list.evaluate((element) => {
+    const listBox = element.getBoundingClientRect();
+    const row = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row]"),
+    ].find((candidate) => {
+      const box = candidate.getBoundingClientRect();
+      return box.top >= listBox.top && box.bottom <= listBox.bottom;
+    });
+    if (row === undefined) throw new Error("expected a fully visible chat");
+    return row.dataset.oldRow ?? "";
+  });
+  const selected = page.locator(`[data-old-row="${selectedId}"]`).first();
+  await selected.click();
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  await scrollTo(
+    list,
+    (await list.evaluate((element) => element.scrollTop)) + 400,
+  );
+  const initial = await firstVisibleRow(list);
+  expect(initial.id).not.toBe(selectedId);
+
+  await showLesson(page, chats);
+  await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  await expectSamePlace(list, initial);
+});

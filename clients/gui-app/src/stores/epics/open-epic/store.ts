@@ -1969,6 +1969,11 @@ export interface OpenEpicStoreHandle {
  */
 let nextIngestFenceIdentity = 1;
 
+/** The last one minted, 0 before the first store. */
+export function newestIngestFenceIdentity(): number {
+  return nextIngestFenceIdentity - 1;
+}
+
 /**
  * A published slice, as far as this layer checks.
  *

@@ -1,0 +1,207 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { listCloudChatsResponseV16Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSessionAtHost,
+} from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+const EPIC_ID = "migration-wait-task";
+const VIEWER_ID = "migration-wait-viewer";
+const HOST_ID = mockLocalHostEntry.hostId;
+
+interface SeedChat {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly createdAt: number;
+  readonly archived: boolean;
+}
+
+declare global {
+  interface Window {
+    migrationWaitNames: {
+      answer: (chats: readonly SeedChat[]) => void;
+      lesson: (chats: readonly SeedChat[]) => void;
+    };
+  }
+}
+
+useWhatsNewStore.setState({ phase: "closed" });
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+  profile: {
+    userId: VIEWER_ID,
+    userName: VIEWER_ID,
+    email: "viewer@example.invalid",
+  },
+});
+
+function cloudRow(chat: SeedChat): CloudChatSummaryV16 {
+  return {
+    ...cloudRowOwnedBy({
+      taskId: EPIC_ID,
+      chatId: chat.id,
+      ownerUserId: VIEWER_ID,
+      isOwnedByViewer: true,
+      ownerHostId: HOST_ID,
+    }),
+    title: chat.name,
+    parentChatId: chat.parentId,
+    createdAt: chat.createdAt,
+    isArchived: chat.archived,
+  };
+}
+
+const handle = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: VIEWER_ID,
+    context: emptyWorkspaceContext({
+      epicId: EPIC_ID,
+      title: "Checkout task",
+      permissionRole: "editor",
+    }),
+  },
+  HOST_ID,
+);
+handleHostIds.set(handle, HOST_ID);
+useEpicCanvasStore.setState({
+  tabsById: {
+    task: {
+      tabId: "task",
+      epicId: EPIC_ID,
+      name: "Task",
+      surfaceMode: { kind: "epic" },
+    },
+  },
+  openTabOrder: ["task"],
+  activeTabId: "task",
+});
+
+const idleMigration = handle.store.getState().migration;
+let setAnswer: (answer: CloudChatListAnswer) => void = () => undefined;
+
+function runningMigration(): void {
+  handle.store.setState({
+    hasCurrentStatusSnapshot: true,
+    lesson: { state: "expected" },
+    migration: {
+      status: "running",
+      phase: "upload",
+      chunksDone: 62,
+      chunksTotal: 100,
+    },
+  });
+}
+
+function showLesson(chats: readonly SeedChat[]): void {
+  const projectedChats = chats.map((chat) =>
+    chatProjection(chat.id, {
+      title: chat.name,
+      parentId: chat.parentId,
+      createdAt: chat.createdAt,
+      userId: VIEWER_ID,
+      hostId: HOST_ID,
+      archivedAt: chat.archived ? 5 : null,
+      chatKind: chat.parentId === null ? "bot" : "agent",
+    }),
+  );
+  handle.store.setState({
+    migration: idleMigration,
+    lesson: {
+      state: "due",
+      migratedAt: 20000,
+      hideForOtherTasks: "off",
+    },
+    chats: {
+      byId: Object.fromEntries(projectedChats.map((chat) => [chat.id, chat])),
+      allIds: projectedChats.map((chat) => chat.id),
+    },
+    chatRecordListAuthoritative: true,
+    chatRecordListCycle: handle.store.getState().statusCycle,
+    chatRecordListFailed: false,
+  });
+}
+
+function answer(chats: readonly SeedChat[]): void {
+  const response = listCloudChatsResponseV16Schema.parse({
+    chats: chats.map(cloudRow),
+  });
+  setAnswer({
+    status: "success",
+    error: null,
+    data: {
+      ...response,
+      askedIn: handle.store.getState().ingestFenceIdentity,
+    },
+  });
+}
+
+runningMigration();
+Object.assign(window, {
+  migrationWaitNames: {
+    answer,
+    lesson: showLesson,
+  },
+});
+
+const queryClient = createPageQueryClient();
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "migration-wait",
+  extra: {},
+});
+
+export function Page(): ReactNode {
+  const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
+    status: "success",
+    error: null,
+    data: {
+      chats: [],
+      askedIn: handle.store.getState().ingestFenceIdentity,
+    },
+  });
+  useEffect(() => {
+    setAnswer = setCloudChats;
+    return () => {
+      setAnswer = () => undefined;
+    };
+  }, []);
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={handle}>
+        <div className="relative h-dvh w-full bg-background text-foreground">
+          <div data-epic-shell-root className="h-full w-full bg-canvas" />
+          <EpicMigrationModal tabId="task" cloudChats={cloudChats} />
+        </div>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(Page);

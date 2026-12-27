@@ -45,6 +45,23 @@ function listKey() {
 }
 
 describe("reconcileCloudChatSummary", () => {
+  it("keeps the request session marker while patching a cached row", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(listKey(), {
+      chats: [summary("chat-1", "private", VIEWER)],
+      askedIn: 17,
+    });
+
+    reconcileCloudChatSummary(queryClient, {
+      hostId: HOST_ID,
+      viewerUserId: VIEWER,
+      taskId: TASK,
+      chats: [summary("chat-1", "task", VIEWER)],
+    });
+
+    expect(queryClient.getQueryData(listKey())).toMatchObject({ askedIn: 17 });
+  });
+
   it("replaces the matching identity triple in the viewer's list cache", () => {
     const queryClient = new QueryClient();
     queryClient.setQueryData(listKey(), {

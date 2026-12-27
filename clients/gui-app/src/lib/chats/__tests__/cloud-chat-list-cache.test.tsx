@@ -22,6 +22,7 @@ import {
   invalidateCloudChatListOnRecordDelta,
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
+import type { CachedCloudChatList } from "@/lib/chats/cloud-chat-list-cache";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -203,14 +204,14 @@ describe("readCloudKnownChatIds", () => {
 
     // Not "a key of this shape exists" - THE entry, by reference.
     expect(
-      harness.queryClient.getQueryData(
+      harness.queryClient.getQueryData<CachedCloudChatList>(
         cloudChatListQueryKey({
           hostId: mockLocalHostEntry.hostId,
           viewerUserId: VIEWER,
           taskId: TASK_ID,
         }),
-      ),
-    ).toEqual({ chats: [row("mine", true, LOCAL_HOST)] });
+      )?.chats,
+    ).toEqual([row("mine", true, LOCAL_HOST)]);
   });
 
   it("refuses to answer before anything has asked", () => {

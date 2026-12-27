@@ -13,9 +13,14 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { useEpicMigrationState } from "@/lib/epic-selectors";
-import { useMigrationLessonWindow } from "@/components/migration-lesson/use-migration-lesson-window";
+import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
+import {
+  useMigrationLessonWindow,
+  type WaitList,
+} from "@/components/migration-lesson/use-migration-lesson-window";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { routeTree } from "@/routeTree.gen";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -33,6 +38,13 @@ import {
 // Reconciliation install is owned by `WindowsBridgeProvider` in
 // production. Test mounts skip the provider, so install once here.
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
+const EMPTY_WAIT_LIST: WaitList = {
+  beganIn: 1,
+  rows: null,
+  view: NOTHING_LIT_OR_OPEN,
+  onViewChange: () => undefined,
+};
 
 const pinTestState = vi.hoisted(() => ({
   mutate: vi.fn(),
@@ -266,7 +278,10 @@ vi.mock("@/components/epic-tabs/epic-surface", () => ({
       data-testid="epic-route-session-body"
     >
       {props.epicId === "epic-migrating" ? (
-        <EpicMigrationModal tabId={props.tabId} />
+        <EpicMigrationModal
+          tabId={props.tabId}
+          cloudChats={PENDING_CLOUD_CHATS}
+        />
       ) : null}
     </div>
   ),
@@ -371,12 +386,14 @@ async function openMigration(
   });
   const lesson = vi.mocked(useMigrationLessonWindow);
   if (size === "small") lesson.mockReturnValue(null);
-  else if (status === "error") lesson.mockReturnValue({ shows: "failure" });
+  else if (status === "error")
+    lesson.mockReturnValue({ shows: "failure", list: EMPTY_WAIT_LIST });
   else
     lesson.mockReturnValue({
       shows: "wait",
       connectionIsLost: disconnected,
       progress: { step: "prepare", percent: null },
+      list: EMPTY_WAIT_LIST,
     });
   const tabId = useEpicCanvasStore
     .getState()

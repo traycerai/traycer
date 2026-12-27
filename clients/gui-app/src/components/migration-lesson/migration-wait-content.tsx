@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
-import { BeforeNowShapes } from "@/components/migration-lesson/before-now-view";
+import { useMemo, type ReactNode } from "react";
+import { BeforeNowWait } from "@/components/migration-lesson/before-now-view";
+import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
+import { waitPairs } from "@/components/migration-lesson/wait-pairs";
 import {
   STEP_LABELS,
   type WaitProgress,
@@ -16,6 +18,7 @@ import {
 export function MigrationWaitContent(props: {
   readonly title: string;
   readonly description: string;
+  readonly list: WaitList;
   /**
    * What a screen reader is told as it changes. The window keeps the focus from
    * the wait to its failure, so the title and the description go unspoken then.
@@ -26,13 +29,20 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
+  const { rows, view, onViewChange } = props.list;
+  const pairs = useMemo(() => waitPairs(rows ?? []), [rows]);
   return (
     <>
       <DialogHeader>
         <DialogTitle size="lg">{props.title}</DialogTitle>
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
-      <BeforeNowShapes spoken={props.spoken} />
+      <BeforeNowWait
+        pairs={pairs}
+        state={view}
+        onStateChange={onViewChange}
+        spoken={props.spoken}
+      />
       <DialogFooter className="flex-row flex-wrap items-center justify-end">
         {props.line === null ? null : (
           <p className="mr-auto text-muted-foreground max-sm:basis-full">

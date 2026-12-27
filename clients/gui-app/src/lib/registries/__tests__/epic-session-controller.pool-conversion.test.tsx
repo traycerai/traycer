@@ -46,6 +46,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 
 const COMPUTER = "host-a";
 const EPIC_ID = "epic-pool-conversion";
@@ -85,7 +86,7 @@ function Content() {
 function TaskSurface() {
   return useMaybeOpenEpicHandle() === null ? null : (
     <>
-      <EpicMigrationModal tabId={TAB_ID} />
+      <EpicMigrationModal tabId={TAB_ID} cloudChats={PENDING_CLOUD_CHATS} />
       <Content />
     </>
   );

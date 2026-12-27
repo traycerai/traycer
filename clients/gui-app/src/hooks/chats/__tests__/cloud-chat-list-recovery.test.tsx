@@ -12,6 +12,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/store";
 
 const TASK_ID = "epic-restart";
 
@@ -101,7 +102,7 @@ describe("useCloudChatList recovery", () => {
     }
 
     expect(fixture.requests.value).toBe(4);
-    expect(rendered.result.current.data).toEqual({ chats: [] });
+    expect(rendered.result.current.data?.chats).toEqual([]);
   });
 
   it("refetches immediately when the host transport reports recovery", async () => {
@@ -133,7 +134,30 @@ describe("useCloudChatList recovery", () => {
     await flushTimers(0);
 
     expect(fixture.requests.value).toBe(2);
-    expect(rendered.result.current.data).toEqual({ chats: [] });
+    expect(rendered.result.current.data?.chats).toEqual([]);
+  });
+
+  it("attaches the current session identity to the successful retry answer", async () => {
+    const fixture = createFixture(2);
+    const rendered = renderHook(
+      () =>
+        useCloudChatList({
+          client: fixture.client,
+          taskId: TASK_ID,
+          enabled: true,
+        }),
+      { wrapper: fixture.Wrapper },
+    );
+
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (rendered.result.current.isSuccess) break;
+      await flushTimers(30_000);
+    }
+    expect(fixture.requests.value).toBe(2);
+    expect(rendered.result.current.data?.askedIn).toBe(
+      newestIngestFenceIdentity(),
+    );
+    expect(rendered.result.current.data?.chats).toEqual([]);
   });
 });
 

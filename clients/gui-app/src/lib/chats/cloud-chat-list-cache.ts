@@ -109,13 +109,19 @@ export function invalidateCloudChatList(
   });
 }
 
-/**
- * The cached answer, with the kind a delta last stated for each chat it holds
- * under another one. Only the answer of the read this starts takes these over:
- * any other answer drops them, and they go with the cache entry.
- */
-interface CachedCloudChatList extends ListCloudChatsResponseV16 {
+/** The cached answer, with what this app noted beside it. */
+export interface CachedCloudChatList extends ListCloudChatsResponseV16 {
+  /**
+   * The kind a delta last stated for each chat it holds under another one. Only
+   * the answer of the read this starts takes these over: any other answer drops
+   * them, and they go with the cache entry.
+   */
   readonly statedKinds?: Map<string, ChatKind>;
+  /**
+   * The newest task session there was as this answer was asked for. The key
+   * names no session, so an answer outlives the opening of the task it is of.
+   */
+  readonly askedIn?: number;
 }
 
 /**

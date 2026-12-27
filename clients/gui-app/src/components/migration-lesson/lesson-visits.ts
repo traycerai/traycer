@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
@@ -138,10 +139,14 @@ function useWaitIsOver(waits: boolean): boolean {
   return isOver;
 }
 
-/** Opens the window, with what the person already did in it, if anything. */
+/**
+ * Opens the window, with what the person already did in it, if anything. One
+ * that takes the place of the wait goes on with what is lit there.
+ */
 export function openLesson(
   first: Pick<LessonVisit, "place" | "migratedAt" | "hideForOthers">,
   session: number,
+  viewOfWait: BeforeNowState | null,
 ): void {
   useVisits.setState((visits) => {
     const visit = visits.get(keyOf(first)) ?? {
@@ -149,7 +154,11 @@ export function openLesson(
       view: NOTHING_LIT_OR_OPEN,
       save: null,
     };
-    return new Map(visits).set(keyOf(first), { ...visit, openIn: session });
+    return new Map(visits).set(keyOf(first), {
+      ...visit,
+      view: viewOfWait ?? visit.view,
+      openIn: session,
+    });
   }, true);
 }
 
@@ -203,6 +212,11 @@ export interface MigrationWait {
   readonly session: number;
   /** `null` once the migration failed: the next try starts from the beginning. */
   readonly progress: WaitProgress | null;
+  /** The session it began in. A retry goes on with the wait in a new one. */
+  readonly beganIn: number;
+  /** The person's chats as last listed, `null` while no answer counts. */
+  readonly rows: readonly CloudChatSummary[] | null;
+  readonly view: BeforeNowState;
 }
 
 /** The waits that are on, by place. */
@@ -214,8 +228,26 @@ export function useMigrationWait(place: string | null): MigrationWait | null {
   );
 }
 
-export function keepWait(place: string, wait: MigrationWait): void {
-  useWaits.setState((waits) => new Map(waits).set(place, wait), true);
+export function keepWait(
+  place: string,
+  wait: Omit<MigrationWait, "view">,
+): void {
+  useWaits.setState((waits) => {
+    const held = waits.get(place);
+    const view =
+      held?.beganIn === wait.beganIn ? held.view : NOTHING_LIT_OR_OPEN;
+    return new Map(waits).set(place, { ...wait, view });
+  }, true);
+}
+
+/** Changes what is lit in the wait at `place`. */
+export function changeWait(place: string, view: BeforeNowState): void {
+  useWaits.setState((waits) => {
+    const held = waits.get(place);
+    return held === undefined
+      ? waits
+      : new Map(waits).set(place, { ...held, view });
+  }, true);
 }
 
 export function endWait(place: string, handle: OpenEpicStoreHandle): void {

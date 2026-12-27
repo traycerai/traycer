@@ -110,7 +110,7 @@ function EpicRouteActiveEffects(
   const focusedAt = address?.focusedAt;
   const focusArtifactId = address?.focusArtifactId;
   const focusAgentPublicId = address?.focusAgentPublicId;
-  useEpicRouteSynchronization({
+  const cloudChats = useEpicRouteSynchronization({
     epicId: props.epicId,
     tabId: props.tabId,
     focusedAt,
@@ -134,7 +134,7 @@ function EpicRouteActiveEffects(
           focusedAt={focusedAt}
         />
       )}
-      <EpicMigrationModal tabId={props.tabId} />
+      <EpicMigrationModal tabId={props.tabId} cloudChats={cloudChats} />
       <EpicConversionLossDialog epicId={props.epicId} />
     </>
   );

@@ -130,6 +130,7 @@ function taskWithChats(
     epicId: undefined,
     firstFrameIsMigration: false,
     listAnswer: () => Promise.resolve(listOf(chats)),
+    cloudListAnswer: () => Promise.resolve({ chats: [] }),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }

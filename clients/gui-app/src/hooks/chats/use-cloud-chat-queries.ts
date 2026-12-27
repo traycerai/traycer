@@ -27,16 +27,19 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
-import type {
-  CloudChatSummaryV16,
-  ListCloudChatsResponseV16,
-} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryWithResponseMap,
+} from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  cloudChatListCacheKeyIdentity,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   cloudChatReadRefusedWithoutVerdict,
@@ -50,6 +53,7 @@ import {
   type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/store";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -124,6 +128,12 @@ export function useCloudChatHasCloudAuthorization(): boolean {
   return useAuthStore((state) => authorizesCloudCapability(state.status));
 }
 
+/** What {@link useCloudChatList} has of the list, for a reader it is handed to. */
+export type CloudChatListAnswer = Pick<
+  UseQueryResult<CachedCloudChatList, HostRpcError>,
+  "status" | "data" | "error"
+>;
+
 export interface UseCloudChatListArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly taskId: string;
@@ -147,24 +157,26 @@ export interface UseCloudChatListArgs {
  */
 export function useCloudChatList(
   args: UseCloudChatListArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
-  HostRpcError
-> {
+): UseQueryResult<CachedCloudChatList, HostRpcError> {
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId: args.taskId }), [args.taskId]);
   const deletions = useCloudChatDeletions();
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
-    (data: ListCloudChatsResponseV16): ListCloudChatsResponseV16 => {
+    (data: CachedCloudChatList): CachedCloudChatList => {
       const united = uniteTaskChats<CloudChatSummaryV16>(data.chats, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
     [armChats, deletions],
   );
-  const viewerList = useHostQuery<HostRpcRegistry, "epic.listCloudChats">({
+  const viewerList = useHostQueryWithResponseMap<
+    HostRpcRegistry,
+    "epic.listCloudChats",
+    CachedCloudChatList,
+    number
+  >({
     // The one shared spelling of this key's viewer component -
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
     // same call to the same base, which is what keeps the two sides of that
@@ -176,6 +188,11 @@ export function useCloudChatList(
     // The verdict is re-read at DISPATCH, as the head, part and payload reads
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
+    captureRequestContext: newestIngestFenceIdentity,
+    mapResponse: ({ response, requestContext }) => ({
+      ...response,
+      askedIn: requestContext,
+    }),
     options: {
       select,
       enabled:
@@ -210,7 +227,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponseV16,
+      CachedCloudChatList,
       HostRpcError
     > = {
       ...viewerList,
