@@ -171,8 +171,8 @@ vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: recordViewed }),
 }));
 
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
+vi.mock("@/components/whats-new/first-run", () => ({
+  FirstRun: () => <div data-testid="first-run-stub" />,
 }));
 
 vi.mock("@/components/epic-canvas/epic-shell", () => ({
@@ -381,15 +381,15 @@ describe("/epics/$epicId/$tabId route", () => {
     });
   });
 
-  it("shows the onboarding tour (not the epic) for an un-onboarded user on a deep route", async () => {
-    // The tour renders over whatever route resolved, with no navigation, so a
+  it("shows the setup (not the epic) to somebody who has not done it, on a deep route", async () => {
+    // The setup renders over whatever route resolved, with no navigation, so a
     // user who boots into a deep route (e.g. a restored epic) still sees it.
     seedOpenEpicTab();
     useOnboardingStore.setState({ completedAt: null });
 
     const router = renderAt(`/epics/${EPIC_ID}/${TAB_ID}`);
 
-    await screen.findByTestId("onboarding-page-stub");
+    await screen.findByTestId("first-run-stub");
     expect(screen.queryByTestId("epic-shell")).toBeNull();
     expect(router.state.location.pathname).toBe(`/epics/${EPIC_ID}/${TAB_ID}`);
   });
