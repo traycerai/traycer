@@ -1,3 +1,4 @@
+import { readArtifactIdentity } from "@/lib/registries/artifact-record-port";
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useStore } from "zustand";
@@ -66,6 +67,7 @@ interface ExportOutput {
 interface IndexExportInput extends ExportOutput {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly minimumPlanned: 1 | 2;
+  readonly rowId: string | null;
 }
 
 interface SingleExportInput extends ExportOutput {
@@ -88,14 +90,27 @@ function captureAuthority(
   handle: OpenEpicStoreHandle,
   session: ArtifactIndexSession,
   requester: HostClient<HostRpcRegistry> | null,
+  rowId: string | null,
 ): ExportAuthority | null {
   const peer = captureArtifactExportPeer(handle, requester);
   const { authorityEpoch } = session.store.getState();
   if (peer === null || authorityEpoch === null) return null;
+  const pin = rowId === null ? null : readArtifactPin(session, rowId, "row");
+  const drawn = pin?.state === "pending" ? pin.previous : pin;
+  const pressed =
+    rowId === null ? null : readArtifactIdentity(session, rowId, null);
+  const row =
+    pressed === "refuted"
+      ? null
+      : (pressed ?? (drawn?.state === "live" ? drawn.row.artifact : null));
+  const identity =
+    row === null ? null : { kind: row.kind, createdAt: row.createdAt };
   const isCurrent = () => {
     const state = session.store.getState();
     return (
       peer.isCurrent() &&
+      (rowId === null ||
+        readArtifactIdentity(session, rowId, identity) !== "refuted") &&
       (state.authorityEpoch === null || state.authorityEpoch === authorityEpoch)
     );
   };
@@ -108,6 +123,7 @@ function captureAuthority(
       if (!isCurrent()) abort.abort(new Error("The export was interrupted."));
     };
     const release = [peer.watch(check), session.store.subscribe(check)];
+    if (rowId !== null) release.push(session.acquirePin(rowId, "row"));
     check();
     return () => {
       for (const stop of release) stop();
@@ -292,7 +308,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     const request = epicIndexExportSelectionOpenRequestSchemaV10.safeParse(
       input.request,
     );
-    const authority = captureAuthority(handle, session, requester);
+    const authority = captureAuthority(handle, session, requester, input.rowId);
     if (!request.success || authority === null || !authority.isCurrent()) {
       toast.error("Failed to export artifacts");
       return;
@@ -306,7 +322,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     title: string,
   ): void {
     if (running.current) return;
-    const authority = captureAuthority(handle, session, requester);
+    const authority = captureAuthority(handle, session, requester, artifactId);
     if (authority === null || !authority.isCurrent()) {
       toast.error("Failed to export artifacts");
       return;
@@ -343,6 +359,7 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
       archive: true,
       archiveTitle: null,
       minimumPlanned: 1,
+      rowId: artifactId,
     });
   }
 
