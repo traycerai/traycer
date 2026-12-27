@@ -22006,4 +22006,132 @@ describe("manual Update now selects the carried archive", () => {
     expect(commands("apply")[0]?.[0].args).toContain("--respect-hold");
     assertNoHostDial();
   });
+
+  it("stages the latest registry release explicitly on manual Update now over a below-floor local-* install", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    writeCarriedDescriptor(MINIMUM_HOST_VERSION);
+    const newerRegistry = "2.1.0";
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture(newerRegistry, [newerRegistry]),
+    );
+    vi.mocked(waitForHostReady).mockResolvedValue(ready(newerRegistry));
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "download" && opts.args[2] === newerRegistry) {
+        writeStagedRecord("production", newerRegistry, newerRegistry);
+        return { data: {} };
+      }
+      if (opts.args[1] === "apply") {
+        return {
+          data: {
+            outcome: "applied",
+            record: { version: newerRegistry, runtimeVersion: newerRegistry },
+            runningActivated: true,
+            installGeneration: null,
+          },
+        };
+      }
+      throw new Error(`unexpected CLI stream: ${opts.args.join(" ")}`);
+    });
+
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+
+    expect(outcome).toEqual({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: newerRegistry,
+        runningActivated: true,
+      },
+    });
+    expect(commands("download").map((call) => call[0].args)).toContainEqual([
+      "host",
+      "download",
+      newerRegistry,
+    ]);
+    expect(commands("apply")).toHaveLength(1);
+    expect(commands("ensure")).toHaveLength(0);
+  });
+
+  it("falls back to the carried archive on manual Update now when staging a newer registry release fails", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    writeCarriedDescriptor(MINIMUM_HOST_VERSION);
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("2.1.0", ["2.1.0"]),
+    );
+    vi.mocked(waitForHostReady).mockResolvedValue(ready(MINIMUM_HOST_VERSION));
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "download") {
+        throw new Error("download failed");
+      }
+      if (opts.args[1] === "ensure") {
+        return {
+          data: {
+            installed: true,
+            running: true,
+            version: MINIMUM_HOST_VERSION,
+            runtimeVersion: MINIMUM_HOST_VERSION,
+            action: "installed" as const,
+          },
+        };
+      }
+      throw new Error(`unexpected CLI stream: ${opts.args.join(" ")}`);
+    });
+
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+
+    expect(outcome).toEqual({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: MINIMUM_HOST_VERSION,
+        runningActivated: true,
+      },
+    });
+    expect(commands("ensure")).toHaveLength(1);
+    expect(commands("apply")).toHaveLength(0);
+  });
+
+  it("reports check-failed instead of no-update for an incomparable local-* install when latest cannot be staged and no carried archive exists", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("2.1.0", ["2.1.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+      new Error("download failed"),
+    );
+    const controller = newController("production");
+
+    await expect(controller.applyStaged("manual", false)).resolves.toEqual({
+      kind: "ok",
+      value: {
+        appliedVersion: "local-host-1.5.6-1798400000",
+        runningActivated: true,
+        applied: false,
+      },
+    });
+
+    await vi.waitFor(async () => {
+      expect((await controller.getStatus()).olderHostUpdate).toEqual({
+        kind: "check-failed",
+      });
+    });
+  });
 });
