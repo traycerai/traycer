@@ -721,6 +721,50 @@ async function walkLeast(
   };
 }
 
+/** The frames around the mode buttons and More that leave the canvas. */
+async function frameFaults(page: Page): Promise<string[]> {
+  return page.getByTestId("tile").evaluate((tile) => {
+    const canvas = tile.querySelector(
+      '[data-testid="comm-graph-office-canvas"], [data-testid="comm-graph-canvas"]',
+    );
+    const modes = tile.querySelector('[data-testid="comm-graph-mode-toggle"]');
+    let more = tile.querySelector('[data-testid="comm-graph-more"]');
+    // The frame is what draws a border around the button.
+    while (
+      more !== null &&
+      more !== tile &&
+      (more.tagName === "BUTTON" ||
+        getComputedStyle(more).borderTopWidth === "0px")
+    ) {
+      more = more.parentElement;
+    }
+    if (canvas === null || modes === null) return ["no canvas or modes"];
+    const around = canvas.getBoundingClientRect();
+    return [
+      { name: "modes", frame: modes },
+      ...(more === null ? [] : [{ name: "More", frame: more }]),
+    ].flatMap(({ name, frame }) => {
+      const box = frame.getBoundingClientRect();
+      return box.left >= around.left - 0.5 &&
+        box.right <= around.right + 0.5 &&
+        box.top >= around.top - 0.5 &&
+        box.bottom <= around.bottom + 0.5
+        ? []
+        : [`the frame of ${name} leaves the canvas`];
+    });
+  });
+}
+
+/** Whether the time and the live button stand in a row below Play. */
+async function isTimeBelowPlay(page: Page): Promise<boolean> {
+  const play = await boxOf(page.getByRole("button", { name: "Play timeline" }));
+  const [time, live] = [
+    await boxOf(page.getByTestId("comm-graph-transport-cursor-time")),
+    await boxOf(page.getByTestId("comm-graph-transport-follow-live")),
+  ];
+  return [time, live].every((box) => box.y >= play.y + play.height - 0.5);
+}
+
 /** Opens the panel of the two agents' messages, and the request in it. */
 async function openRequest(page: Page): Promise<void> {
   await openFrom(page, page.locator(".react-flow__edge"));
@@ -856,6 +900,44 @@ test.describe("with the longest times", () => {
           {},
         );
       });
+    }
+  }
+
+  for (const mode of ["office", "graph"] as const) {
+    for (const text of TEXT_SIZES) {
+      for (const family of ["default", "mono"] as const) {
+        test(`the ${mode} in a 240x195 tile with ${String(text)}px text in the ${family} font keeps its controls inside the canvas`, async ({
+          page,
+        }) => {
+          const size = { width: 240, height: 195 };
+          await load(page, { mode, text, family }, "pair", "replay");
+          // Chrome logs an error where a size changes too late for its frame.
+          const errors = await page.evaluateHandle(() => {
+            const said: string[] = [];
+            window.addEventListener("error", ({ message }) => {
+              said.push(message);
+            });
+            return said;
+          });
+          await resize(page, size);
+          expect(await errors.jsonValue()).toEqual([]);
+          // The longest times take a row of their own with the larger texts.
+          expect(await isTimeBelowPlay(page)).toBe(
+            text === 20 || (text === 16 && family === "mono"),
+          );
+
+          expect([
+            ...(await frameFaults(page)),
+            ...(await cellFaults(page, {
+              mode,
+              text,
+              around: "replay",
+              kind: "closed",
+              size,
+            })),
+          ]).toEqual([]);
+        });
+      }
     }
   }
 });
