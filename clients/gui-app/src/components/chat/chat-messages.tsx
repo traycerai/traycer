@@ -4125,9 +4125,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
   });
   const resolvedRowSlice = useMemo(() => {
-    if (!heldScreen) return resolveTranscriptRowSlice(chatRows, rowSlice);
-    // The bounded picture already contains exactly the rows to render.
-    // The saved slice edges belong only to the full replacement.
+    // A live list with saved lines still needs the browser height cap.
+    // Only a saved viewport has already been cut to size.
+    if (!heldScreen?.viewportOnly) return resolveTranscriptRowSlice(chatRows, rowSlice);
     return {
       start: 0,
       end: chatRows.length,
@@ -9960,7 +9960,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (fromIndex: number, toIndex: number): void => {
       const picture = heldScreenRef.current;
       if (picture) {
-        const key = picture.rows[fromIndex]?.key;
+        const key = listRowsRef.current[fromIndex]?.key;
         if (movingInPicture.current && key) {
           setMovedReader((previous) =>
             previous?.token === picture.token && previous.key === key

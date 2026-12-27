@@ -20,6 +20,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 export interface HeldPresentation {
   readonly token: object;
   readonly hasActivity: boolean;
+  readonly viewportOnly: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly demand: OrdinalRange | null;
   readonly atEnd: boolean;
@@ -344,6 +345,7 @@ export function heldPresentation({
   return {
     token: screen.token,
     hasActivity: screen.hasActivity,
+    viewportOnly: !screen.hasActivity || picture === screen.rows,
     rows: picture,
     demand,
     atEnd: screen.atEnd,

@@ -73,6 +73,7 @@ vi.mock("@/components/chat/chat-message", () => ({
  */
 const firstRender = vi.hoisted(() => ({
   seen: false,
+  currentRowCount: 0,
   parkAtEnd: null as boolean | null,
   firstRowKind: null as string | null,
 }));
@@ -85,6 +86,7 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
     ChatTimeline: function RecordingChatTimeline(
       props: ComponentProps<typeof actual.ChatTimeline>,
     ): ReactElement {
+      firstRender.currentRowCount = props.rows.length;
       if (!firstRender.seen) {
         firstRender.seen = true;
         firstRender.parkAtEnd = props.initialParkAtEnd ?? false;
@@ -974,4 +976,41 @@ it("shows the first arrivals as one line while the original ordinary screen has 
   await letTheRestoreRun();
   expect(screen.queryAllByTestId("outside-fold")).toHaveLength(1);
   for (const arrival of arrivals) expect(rowOf(arrival.id)).toBeNull();
+});
+
+it.each([1, 10])("keeps the timeline slice and fold position through %i arrivals under a height cap", async (count) => {
+  const screenScope = {};
+  const prefix = Array.from({ length: 200 }, (_, i) => userRow(i, "Earlier", i));
+  const tail = userRow(222, "Last", 400);
+  const first = activityArrival(201);
+  const prior = [...prefix, first, tail];
+  const burst = Array.from({ length: count }, (_, i) => activityArrival(i + 202));
+  const next = [...prefix, first, ...burst, tail];
+  const view = mount({
+    ...scene(null, prior),
+    heightCap: SLICING_HEIGHT_CAP,
+    transcriptWindow: { ...replacementWindow(prior, true), screenScope },
+  });
+  await letTheRestoreRun();
+  const saved = screenFor(screenScope, sceneIdentity(null));
+  expect(saved?.hasActivity).toBe(true);
+  const before = firstRender.currentRowCount;
+  expect(before).toBeLessThan(prior.length);
+  const top = () => {
+    const row = screen.getByTestId("outside-fold").closest("[data-row-key]");
+    if (!row) throw new Error("Missing activity line");
+    return row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  };
+  const y = top();
+  for (const complete of [false, true]) {
+    view.update({
+      messages: next,
+      transcriptWindow: { ...replacementWindow(next, complete), screenScope },
+    });
+    await letTheRestoreRun();
+    const current = screenFor(screenScope, sceneIdentity(null));
+    expect(current?.token === saved?.token).toBe(!complete);
+    expect(firstRender.currentRowCount).toBe(before);
+    expect(Math.abs(top() - y)).toBeLessThanOrEqual(2);
+  }
 });
