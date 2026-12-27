@@ -757,6 +757,49 @@ describe("outside activity intervals", () => {
     expect(line).toMatchObject({ active: 1, answered: 0, unanswered: 0 });
   });
 
+  it.each([
+    ["gitlab", "GitLab", "repositories"],
+    ["pagerduty", "PagerDuty", "services"],
+  ] as const)(
+    "counts only named places on the %s line",
+    (provider, label, noun) => {
+      const trigger = (id: string, service: string | null) => {
+        const row = eventRow(id, DAY_ONE, { title: "Checkout", reference: id });
+        const { message } = row;
+        if (message.kind !== "external" || !message.event)
+          throw new Error("expected an event");
+        const facts =
+          provider === "gitlab" ? ["Issue opened"] : ["Incident triggered"];
+        if (service !== null) facts.push(service);
+        return {
+          ...row,
+          message: {
+            ...message,
+            sender: { displayName: null, provider },
+            event: { ...message.event, facts },
+          },
+        };
+      };
+      const named = (name: string) =>
+        provider === "gitlab"
+          ? outsideRow(
+              providerMessage(priya(name, DAY_ONE + 1), provider, name, name),
+            )
+          : trigger(name, name);
+      const unknown = trigger("without-place", null);
+      const first = named("checkout");
+      const second = named("billing");
+      const mixed = lineAt(draw([unknown, first]), 0);
+      expect(mixed.name).toBe(label);
+      expect(mixed.conversations.map((group) => group.name)).toContain(
+        "checkout",
+      );
+      expect(lineAt(draw([first, second, unknown]), 0).name).toBe(`2 ${noun}`);
+      expect(lineAt(draw([first]), 0).name).toBe("checkout");
+      expect(lineAt(draw([unknown]), 0).name).toBe(label);
+    },
+  );
+
   it("prioritizes failed and active conversations before the newest ones in a one-place card", () => {
     const arrivals = Array.from({ length: 6 }, (_, index) => {
       const id = `conversation-${String(index + 1)}`;

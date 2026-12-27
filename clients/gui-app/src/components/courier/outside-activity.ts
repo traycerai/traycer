@@ -34,6 +34,7 @@ export interface Conversation {
   readonly id: string;
   readonly place: string;
   readonly name: string;
+  readonly unnamedPlace?: true;
   readonly provider: string;
   readonly parts: OutsidePart[];
   at: number;
@@ -120,8 +121,13 @@ function lineName(
     const last = names.pop();
     return `${names.join(", ")} and ${last}`;
   }
-  if (places.size > 1)
-    return `${formatCount(places.size)} ${placeNoun(first.provider)}`;
+  if (places.size > 1) {
+    let known = 0;
+    for (const place of places.values()) if (!place.unnamedPlace) known++;
+    return known > 1
+      ? `${formatCount(known)} ${placeNoun(first.provider)}`
+      : connectorProviderLabel(first.provider);
+  }
   if (!complete || posted === 0) return first.name;
   return posted === 1
     ? `Sent to ${first.name}`
@@ -179,6 +185,8 @@ function conversationFor(
     parts: [],
     at: part.at,
     count: 0,
+    // The tab still needs a heading when the event supplied no place.
+    ...(!source?.name.trim() && { unnamedPlace: true }),
     answered: 0,
     resolved: 0,
     unanswered: 0,
