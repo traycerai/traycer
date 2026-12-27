@@ -237,7 +237,33 @@ function open(state: EpicCanvasState): void {
     factories: silentLaneFactories(),
     writeCommand: null,
   });
+  const artifacts = [
+    [SPEC_A, "spec"],
+    [SPEC_B, "spec"],
+    [TICKET_C, "ticket"],
+  ] as const;
   session.store.setState({
+    snapshotLoaded: true,
+    artifacts: {
+      allIds: artifacts.map(([tile]) => tile.id),
+      byId: Object.fromEntries(
+        artifacts.map(([tile, kind]) => [
+          tile.id,
+          {
+            id: tile.id,
+            kind,
+            title: tile.name,
+            folderName: tile.id,
+            parentId: null,
+            artifactRoomId: null,
+            createdAt: 0,
+            updatedAt: 0,
+            status: kind === "ticket" ? 0 : null,
+            createdManually: false,
+          },
+        ]),
+      ),
+    },
     artifactRecordMode: WHOLE_LIST_MODE,
     artifactRecordDisplayMode: WHOLE_LIST_MODE,
   });
