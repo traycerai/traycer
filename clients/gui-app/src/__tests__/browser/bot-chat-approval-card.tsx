@@ -80,6 +80,26 @@ const PENDING: ReadonlyArray<ChatApprovalState> = [
   approval("deploy", "./scripts/deploy.sh", { reviewing: "reviewing" }),
 ];
 
+const NESTED_APPROVAL = approval(
+  "nested-permission",
+  "Use custom server traycer-browser: request action confirmation?",
+  {
+    toolName: "mcp__traycer-browser__request_action_confirmation",
+    input: {
+      title: "Comment on EXAMPLE-123",
+      message:
+        "Add the requested comment to the Sentry issue in example-web-dashboard. The comment will be visible to the team.",
+      artifact: {
+        type: "draft",
+        data: {
+          service: "Sentry",
+          project: "example-web-dashboard",
+        },
+      },
+    },
+  },
+);
+
 function settled(
   id: string,
   command: string,
@@ -190,7 +210,11 @@ function SettledApprovalRow(props: {
 }
 
 export function BotChatApprovals(): ReactNode {
-  const [pending, setPending] = useState(PENDING);
+  const nestedScene =
+    new URLSearchParams(window.location.search).get("scene") === "nested";
+  const [pending, setPending] = useState<ReadonlyArray<ChatApprovalState>>(
+    nestedScene ? [NESTED_APPROVAL] : PENDING,
+  );
   return (
     <CourierSkinContext value>
       <div className="mx-auto flex max-w-2xl flex-col gap-3 bg-canvas p-4 text-canvas-foreground">
