@@ -8,6 +8,7 @@ import {
   ChoiceTileTitle,
 } from "@/components/ui/choice-tile";
 import { DialogFooter } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -360,7 +361,7 @@ export function FollowedRepositoryView(props: {
           </ul>
         </SkillsList>
       </div>
-      <DialogFooter>
+      <DialogFooter ref={keepNoticesAbove}>
         <Button
           type="button"
           variant="outline"

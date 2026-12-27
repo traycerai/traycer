@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import type { SkillReview } from "@/lib/composer/skill-review";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   isNewSkill,
   isRestore,
@@ -381,6 +382,14 @@ const PERSONAL = "Personal";
 /** The name of the environment a skill belongs to: Personal, or its team's. */
 export function ownerEnvironmentName(owner: SkillOwner): string {
   return owner.kind === "user" ? PERSONAL : (owner.name ?? "a team");
+}
+
+/** Of a deletion that counts where it was made: the rest are the other places the skill reaches. */
+export const DECIDES_FOR_THE_REST = "An admin decides for the rest.";
+
+/** The environment whose skills the page shows, as in "Deleted in your Personal". */
+export function whereShown(environment: SkillsPickEnvironment): string {
+  return environment.personal ? `your ${PERSONAL}` : environment.name;
 }
 
 /**

@@ -71,13 +71,16 @@ import {
   type SkillOperationOf,
 } from "@/lib/skill-store/skill-write";
 import {
+  DECIDES_FOR_THE_REST,
   addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
   usedHereFirst,
+  whereShown,
   whyNotRaised,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { followedRepository } from "@/components/settings/skill-store/skill-repository";
 import { notSavedWords, sendEachSkillWrite } from "./send-each-skill-write";
 import {
@@ -287,13 +290,15 @@ export function useSkillWriteOnItsWay(skillId: string | null): boolean {
 
 function changedNotice(
   done: "Deleted" | "Restored",
+  /** Where it counts here and waits for the other places. */
+  liveHere: string,
 ): (answer: SkillWritten) => string | null {
   return (answer) => {
     switch (answer.outcome) {
       case "live":
         return done;
       case "live_here":
-        return `${done}. Sent for approval.`;
+        return liveHere;
       case "waiting":
         return "Sent for approval";
       case "raised":
@@ -466,11 +471,11 @@ export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
 
 /** Delete, which the store may hold for a reviewer. */
 export function useSkillRemove(
-  environmentId: string,
+  environment: SkillsPickEnvironment,
   skill: ChangeableSkill,
 ): UseMutationResult<SkillWriteResult, Error, string> {
   return useSkillStoreWrite(
-    environmentId,
+    environment.environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
     {
@@ -482,7 +487,10 @@ export function useSkillRemove(
           base,
           reason: "Deleted",
         },
-        notice: changedNotice("Deleted"),
+        notice: changedNotice(
+          "Deleted",
+          `Deleted in ${whereShown(environment)}. ${DECIDES_FOR_THE_REST}`,
+        ),
       }),
     },
   );
@@ -517,7 +525,7 @@ export function useSkillRestore(
           version: restore.version,
           reason: "Restored",
         },
-        notice: changedNotice("Restored"),
+        notice: changedNotice("Restored", "Restored. Sent for approval."),
       }),
     },
   );

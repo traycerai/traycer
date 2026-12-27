@@ -22,6 +22,7 @@ import {
   formatNaturalList,
   needsApproval,
   ownerEnvironmentName,
+  whereShown,
   possessive,
   sourceUpdateName,
   usedHereFirst,
@@ -408,21 +409,23 @@ export interface DeletionQuestion {
 
 /**
  * What Delete asks, from the skill as the row shows it: a member's deletion of
- * a skill that holds changes waits whole, and one of a skill everyone gets stops
- * here and waits for the rest. The notice afterwards says what the store did.
+ * a skill that holds changes waits whole, and one of a skill everyone gets
+ * counts here and waits for the other places. The notice afterwards says what
+ * the store did.
  *
- * `team`: whose the skill is, when it is asked in Personal; null where the
- * skill is the page's own. A team's skill reaches Personal only as one that
- * everyone gets, so an admin takes it from everyone in the team. The
- * store refuses a `viewer` of the team.
+ * A team's skill reaches Personal only as one that everyone gets, so an admin
+ * takes it from everyone in the team. The store refuses a `viewer` of the team.
  */
 export function deletionQuestion(
-  skill: SkillWithCopy,
+  environment: SkillsPickEnvironment,
   /** Whose list it is deleted from; null for the whole one. */
   bot: BotPlace | null,
-  team: string | null,
+  skill: SkillWithCopy,
 ): DeletionQuestion {
   const { name, on, places } = skill.inUse;
+  const team = ownedHere(environment, skill.owner)
+    ? null
+    : ownerEnvironmentName(skill.owner);
   const title = `Delete ${name}?`;
   if (skill.reviewer && team !== null)
     return {
@@ -437,18 +440,17 @@ export function deletionQuestion(
       description: `Asks an admin${ofTeam}.${on ? " Agents use it until one approves." : ""}`,
       actionLabel: ASK_TO_DELETE,
     };
-  const forTheRest =
-    !skill.reviewer && places.some((place) => place.kind === "all_users");
-  const stops = forTheRest
-    ? "Stops on these computers."
-    : `Agents stop using it${wherever(bot, [skill])}.`;
+  if (!skill.reviewer && places.some((place) => place.kind === "all_users"))
+    return {
+      title,
+      description: `${on ? "Agents stop using it" : "Deletes it"} in ${whereShown(environment)}. An admin${ofTeam} decides for the rest.`,
+      actionLabel: "Delete",
+    };
   return {
     title,
     description: [
-      ...(on ? [stops] : []),
-      forTheRest
-        ? `An admin${ofTeam} decides for the rest.`
-        : "You can restore it from History.",
+      ...(on ? [`Agents stop using it${wherever(bot, [skill])}.`] : []),
+      "You can restore it from History.",
     ].join(" "),
     actionLabel: "Delete",
   };

@@ -49,7 +49,8 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(unmountSkillsPage);
 
 const WAITING_DELETION = "Asks an admin. Agents use it until one approves.";
-const STOPS_HERE = "Stops on these computers. An admin decides for the rest.";
+const STOPS_HERE =
+  "Agents stop using it in Acme. An admin decides for the rest.";
 const ORDINARY_DELETION =
   "Agents stop using it. You can restore it from History.";
 const SEE_LINE = "You can see Acme's settings but not change them.";
@@ -184,12 +185,11 @@ describe("what Delete tells a member, and what the store's answer says afterward
       expect(within(question).queryByText(ORDINARY_DELETION)).toBeNull();
 
       await user.click(
-        within(question).getByRole("button", { name: "Delete" }),
+        within(question).getByRole("button", { name: "Ask to delete" }),
       );
 
       await findNotice("Sent for approval");
       expect(noticeIsShown("Deleted")).toBe(false);
-      expect(noticeIsShown("Deleted. Sent for approval.")).toBe(false);
       expect(shell.writes()).toEqual([
         {
           kind: "delete",
@@ -231,7 +231,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
       who: "a member which team's admin decides for the rest",
       fields: {},
       question: "Delete notes?",
-      line: "Stops on these computers. An admin of Acme decides for the rest.",
+      line: "Agents stop using it in your Personal. An admin of Acme decides for the rest.",
     },
     {
       who: "a member which team's admin it is sent to",
@@ -309,7 +309,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
 
     await user.click(within(question).getByRole("button", { name: "Delete" }));
 
-    await findNotice("Deleted. Sent for approval.");
+    await findNotice("Deleted in Acme. An admin decides for the rest.");
     expect(noticeIsShown("Deleted")).toBe(false);
     expect(noticeIsShown("Sent for approval")).toBe(false);
     expect(await screen.findByText("Nothing here yet.")).toBeTruthy();

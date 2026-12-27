@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import type { SkillMode } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
@@ -149,7 +150,7 @@ export function AddSkillFooter(props: {
           {refusal}
         </p>
       )}
-      <DialogFooter>
+      <DialogFooter ref={keepNoticesAbove}>
         <Button
           type="button"
           variant="ghost"

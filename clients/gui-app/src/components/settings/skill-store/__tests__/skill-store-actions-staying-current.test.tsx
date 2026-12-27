@@ -375,7 +375,9 @@ describe("the page keeps itself true", () => {
 
     await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    await findNotice("Couldn't approve the change.");
+    expect((await within(review).findByRole("alert")).textContent).toMatch(
+      /^Couldn't approve the change\./,
+    );
     await act(async () => {
       await listReadFailed;
     });

@@ -235,17 +235,15 @@ describe("a repository's update to a skill edited here", () => {
       button: "Keep yours",
       resultVersion: "ours-v1",
       reason: "Declined",
-      hint: "Keeps yours.",
     },
     {
       button: "Take theirs",
       resultVersion: "upstream-v1",
       reason: "Accepted",
-      hint: "Replaces yours with acme/skills's.",
     },
   ] as const)(
     "$button reconciles the update to the selected version",
-    async ({ button, resultVersion, reason, hint }) => {
+    async ({ button, resultVersion, reason }) => {
       const other = ordinaryWaitingSkill();
       const shell = shellWith(
         editedSkill([repositoryUpdate("upstream-v1")], {}),
@@ -268,8 +266,9 @@ describe("a repository's update to a skill edited here", () => {
         if (choice.hasAttribute("disabled"))
           throw new Error("Review choice is disabled");
       });
-      await user.hover(choice);
-      expect(await screen.findByText(hint)).toBeTruthy();
+      expect(
+        within(review).getByText("Taking theirs replaces your team's edits."),
+      ).toBeTruthy();
       await user.click(choice);
 
       await waitFor(() => {
