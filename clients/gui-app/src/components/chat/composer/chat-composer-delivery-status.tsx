@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 
 export const CHAT_STREAM_RECONNECTING_COPY =
-  "Reconnecting. Messages will send when you’re back online.";
+  "Reconnecting. Your messages go out when the connection is back.";
 
 /** One mount per uninterrupted, visible outage. A brief retry must not
  * displace a delivery warning or move the transcript under the reader. */
@@ -16,7 +16,7 @@ function ReconnectingStatus({ children }: { readonly children: ReactNode }) {
       3_000,
     );
     const prolonged = setTimeout(
-      () => setNotice("Still reconnecting. Your text is kept."),
+      () => setNotice("Still reconnecting. Your messages are kept."),
       30_000,
     );
     return () => {
