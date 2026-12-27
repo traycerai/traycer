@@ -4,7 +4,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -36,7 +36,7 @@ const FEED_ENDED: ReadonlySet<CommGraphHostStatus> = new Set([
 ]);
 
 type PairPageOf = Extract<
-  HostCommunicationGraphPairPageResponseV10,
+  HostCommunicationGraphPairPageResponseV20,
   { readonly result: "page" }
 >;
 /** Where the next older page starts: a stored time, never a place in the feed. */

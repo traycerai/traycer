@@ -1,6 +1,6 @@
 import {
-  hostCommunicationGraphPairPageResponseSchemaV10,
-  type HostCommunicationGraphPairPageResponseV10,
+  hostCommunicationGraphPairPageResponseSchemaV20,
+  type HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -33,8 +33,8 @@ export async function readCommunicationGraphPairPage<
     responseTimeoutMs,
     signal,
   }: Pick<HostRequestDispatchOptions, "responseTimeoutMs" | "signal">,
-): Promise<HostCommunicationGraphPairPageResponseV10> {
-  const answer = hostCommunicationGraphPairPageResponseSchemaV10.safeParse(
+): Promise<HostCommunicationGraphPairPageResponseV20> {
+  const answer = hostCommunicationGraphPairPageResponseSchemaV20.safeParse(
     await reader.requestWithOptions(method, params, {
       idempotencyKey: null,
       responseTimeoutMs,
@@ -56,7 +56,7 @@ export async function readCommunicationGraphPairPage<
 
 /** Whether a reader who goes on from the answer gets further back than `before`. */
 function leadsBack(
-  answer: HostCommunicationGraphPairPageResponseV10,
+  answer: HostCommunicationGraphPairPageResponseV20,
   before: RequestOfMethod<HostRpcRegistry, PairPageMethod>["before"],
 ): boolean {
   if (answer.result !== "page" || answer.next === null || before === null) {
