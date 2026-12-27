@@ -2353,11 +2353,15 @@ export function AssistantSegment({
           />
         );
       if (segment.request !== undefined)
+        // Detailed draws no bubble to take focus from a click. This box does,
+        // so a number key answers the question the reader clicked.
         return (
-          <RequestQuestionCard
-            stamp={segment.request}
-            askedAt={segment.startedAt}
-          />
+          <div tabIndex={-1} className="w-full min-w-0 outline-none">
+            <RequestQuestionCard
+              stamp={segment.request}
+              askedAt={segment.startedAt}
+            />
+          </div>
         );
       if (segment.connectorPost !== undefined)
         return (
