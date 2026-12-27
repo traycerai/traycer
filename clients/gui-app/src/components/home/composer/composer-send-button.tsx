@@ -347,7 +347,6 @@ function SendButton(props: SendButtonProps) {
           onClick={hintActive ? off?.onPress : press.onClick}
           onKeyDown={off?.onKeyDown}
           disabled={hintActive ? false : !canSubmit}
-          aria-busy={attachmentPending || undefined}
           aria-disabled={hintActive || undefined}
           aria-describedby={off?.reasonId}
           aria-label={label}

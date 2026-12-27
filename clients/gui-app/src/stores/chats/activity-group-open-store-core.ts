@@ -99,6 +99,25 @@ export function getOrCreateActivityGroupOpenStore(
   return store;
 }
 
+export function readActivityGroupChoices(
+  key: string,
+): ActivityGroupOpenChoices | undefined {
+  const state = activityGroupOpenStoreRegistry.get(key)?.getState();
+  if (!state) return;
+  const { openIds, closedIds } = state;
+  return { openIds, closedIds };
+}
+
+export function restoreActivityGroupChoices(
+  key: string,
+  choices: ActivityGroupOpenChoices,
+): void {
+  activityGroupOpenStoreRegistry.set(
+    key,
+    createActivityGroupOpenStore(choices),
+  );
+}
+
 export function evictActivityGroupOpenStores(
   tileInstanceIds: ReadonlyArray<string>,
 ): void {
@@ -112,12 +131,8 @@ export function evictActivityGroupOpenStores(
 export function promoteActivityGroupOpenStoreToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
-  const store = activityGroupOpenStoreRegistry.get(
-    chatTabPersistenceTabKey(identity),
-  );
-  if (store === undefined) return;
-  const { openIds, closedIds } = store.getState();
-  durableActivityGroupOpenCache.set(identity, { openIds, closedIds });
+  const choices = readActivityGroupChoices(chatTabPersistenceTabKey(identity));
+  if (choices) durableActivityGroupOpenCache.set(identity, choices);
 }
 
 /** Drops the durable chat-key entry - called when the CHAT itself is

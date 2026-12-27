@@ -44,6 +44,8 @@ import {
   courierReplayViewOffset,
   savedCourierBodyInsetFor,
   savedReaderAnchorFields,
+  rememberClosedReading,
+  showsClosedReading,
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
@@ -291,6 +293,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { rememberClosedCourierPosition } from "@/stores/epics/canvas/store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
@@ -547,6 +550,7 @@ interface ChatMessagesProps {
 export type ChatTranscriptLayoutOutcome = "laid-out" | "hidden" | "unsettled";
 
 export interface ChatTranscriptLayoutHandle {
+  readonly showsClosedReading?: () => boolean;
   /**
    * Answers once the rows this transcript holds stand where the reader will
    * see them. That means every row in the list's rendered window has been
@@ -6242,8 +6246,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           ? mirror
           : (captureLiveChatTabScrollSnapshot() ?? mirror);
       if (snapshot === null) return;
-      const commit = isLive ? saveChatTabState : commitChatTabStateToDurable;
-      commit({ identity, ...snapshot });
+      if (isLive) return saveChatTabState({ identity, ...snapshot });
+      const saved = commitChatTabStateToDurable({ identity, ...snapshot });
+      rememberClosedCourierPosition(instanceId, identity, saved);
+      if (snapshot !== mirror)
+        rememberClosedReading(
+          saved,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
     return (): void => {
@@ -8369,6 +8381,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     layoutHandleRef,
     (): ChatTranscriptLayoutHandle => ({
       whenLaidOut,
+      showsClosedReading: () =>
+        showsClosedReading(
+          restoreSourceSnapshotRef.current,
+          transcriptWindowRef.current,
+          chatTimelineRef.current,
+          committedEndInsetRef.current,
+        ),
       placeForOtherView: () => placeForOtherViewRef.current(),
     }),
     [whenLaidOut],

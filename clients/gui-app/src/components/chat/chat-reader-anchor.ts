@@ -29,7 +29,10 @@ import {
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
-import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
+import {
+  skeletonOrdinalByRowId,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
 /** How far the reading may stand from where the reader's anchor saw it. */
@@ -263,6 +266,130 @@ function savedReadingCandidates(
     (node) =>
       node.tagName === reading.tagName &&
       contentFingerprint(tailBlockHead(node)) === reading.headFingerprint,
+  );
+}
+
+// Key this proof by the exact final save, after the canvas has swept the
+// closed tile. A disk read, another view or a later save gets no shortcut.
+// Keep measurements only, never a session, list, or transcript body.
+interface ReadingBox {
+  readonly width: number;
+  readonly height: number;
+  readonly rowWidth: number;
+  readonly rowHeight: number;
+}
+
+interface ClosedPlace extends ReadingBox {
+  readonly stream: WeakRef<object>;
+  readonly epoch: number;
+  readonly index: number;
+  readonly records: number;
+  readonly count: number;
+  readonly inset: number;
+}
+
+const closedPlaces = new WeakMap<SavedChatTabScrollState, ClosedPlace>();
+
+function measuredReading(
+  saved: SavedChatTabScrollState,
+  list: LegendListRef | null,
+): ReadingBox | null {
+  // Only this row and its paragraph define the restored reading position.
+  // Rows below it may correctly move down under a new unread marker.
+  const key = saved.anchorMessageId;
+  if (
+    !list ||
+    !key ||
+    saved.mode !== "free-scrolling" ||
+    list.getState().scrollAdjustPending !== 0
+  )
+    return null;
+  const row = renderedRow(list, key);
+  const viewport = list.getScrollableNode().getBoundingClientRect();
+  if (!row || !viewport.height || !viewport.width) return null;
+  const box = row.getBoundingClientRect();
+  if (
+    box.bottom <= viewport.top ||
+    box.top >= viewport.bottom ||
+    Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX
+  )
+    return null;
+  const reading = saved.readerAnchorReading;
+  if (reading) {
+    const paragraph = savedReadingCandidates(row, reading).at(
+      reading.occurrence,
+    );
+    if (
+      !paragraph ||
+      Math.abs(
+        paragraph.getBoundingClientRect().top - box.top - reading.offsetInRow,
+      ) > SAVED_READING_HELD_PX
+    )
+      return null;
+  }
+  return {
+    width: viewport.width,
+    height: viewport.height,
+    rowWidth: box.width,
+    rowHeight: box.height,
+  };
+}
+
+export function rememberClosedReading(
+  saved: SavedChatTabScrollState,
+  window: TranscriptWindow | null,
+  list: LegendListRef | null,
+  inset: number,
+): void {
+  if (!window?.screenStream || window.invalidated || !window.skeletonComplete)
+    return;
+  const box = measuredReading(saved, list);
+  if (!box) return;
+  closedPlaces.set(saved, {
+    ...box,
+    inset,
+    stream: new WeakRef(window.screenStream),
+    epoch: window.epoch,
+    index: window.indexRevision,
+    records: window.records.revision,
+    count: window.rowCount,
+  });
+}
+
+export function showsClosedReading(
+  saved: SavedChatTabScrollState | null,
+  window: TranscriptWindow | null,
+  list: LegendListRef | null,
+  inset: number,
+): boolean {
+  if (
+    !saved ||
+    !window?.screenStream ||
+    window.invalidated ||
+    !window.skeletonComplete
+  )
+    return false;
+  const before = closedPlaces.get(saved);
+  if (
+    !before ||
+    before.stream.deref() !== window.screenStream ||
+    before.epoch !== window.epoch ||
+    before.index !== window.indexRevision ||
+    before.records !== window.records.revision ||
+    before.count !== window.rowCount ||
+    before.inset !== inset
+  )
+    return false;
+  const box = measuredReading(saved, list);
+  return box !== null && sameReadingBox(box, before);
+}
+
+function sameReadingBox(box: ReadingBox, before: ReadingBox): boolean {
+  return (
+    box.width === before.width &&
+    box.height === before.height &&
+    box.rowWidth === before.rowWidth &&
+    box.rowHeight === before.rowHeight
   );
 }
 

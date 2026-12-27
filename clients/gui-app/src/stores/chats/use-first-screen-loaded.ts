@@ -1,3 +1,4 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { screenFor, wasTranscriptShown } from "./drawn-screen";
 import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -47,6 +48,7 @@ export interface FirstScreenView {
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
   readonly firstPresentation?: boolean;
+  readonly borrowsFullIndex?: boolean;
 }
 
 interface FirstScreen {
@@ -117,6 +119,7 @@ export function useFirstScreenLoaded(
   view: FirstScreenView,
 ): boolean {
   const { standing, opening, firstPresentation } = view;
+  const visible = useTileBodyVisibleWhile(view.borrowsFullIndex === true);
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -162,6 +165,15 @@ export function useFirstScreenLoaded(
           : { ...screen, chatLoaded: false };
       }
       const screen = firstScreenOf(state, view, held);
+      // A hidden tile can still land a jump on a complete page. Defer only
+      // the read for replies missing from its borrowed full window.
+      if (
+        view.borrowsFullIndex &&
+        !visible &&
+        !state.transcriptWindow.focused &&
+        !screen.loaded
+      )
+        return notHereYet(false);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
       // A lost connection may end the wait for an initial page. It cannot
@@ -349,7 +361,7 @@ function openingReadStart(
 
 function firstScreenOf(
   state: HeldTranscript,
-  { index, opening, replaces }: FirstScreenView,
+  { index, opening, replaces, borrowsFullIndex }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -362,7 +374,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
-    replaces,
+    filterFullIndex: replaces || borrowsFullIndex === true,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });

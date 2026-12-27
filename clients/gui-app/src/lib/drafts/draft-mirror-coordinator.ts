@@ -149,7 +149,6 @@ import {
   applyComposerHostDocumentsForOwner,
   pendingComposerInstall,
   collectComposerDirtyWrites,
-  noteUnansweredComposerSave,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
@@ -2277,18 +2276,14 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       claimComposerSave: (revision, cloud) => {
         if (!desktopLandingSends() || !draft.draftId) return undefined;
         const owner = currentDraftBlobOwnerId();
-        if (owner === null) return "stale";
-        try {
-          return claimDesktopComposerSave(
-            owner,
-            chatDraftKey(address),
-            { draftId: draft.draftId, editId: draft.draftEditId ?? null },
-            { hostId, revision, cloud },
-          );
-        } catch (error) {
-          noteUnansweredComposerSave(draft);
-          throw error;
-        }
+        return owner === null
+          ? "stale"
+          : claimDesktopComposerSave(
+              owner,
+              chatDraftKey(address),
+              { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+              { hostId, revision, cloud },
+            );
       },
       composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
