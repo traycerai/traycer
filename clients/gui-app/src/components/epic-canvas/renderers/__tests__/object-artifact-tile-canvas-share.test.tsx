@@ -3,7 +3,7 @@
  * with React Flow and the board frame stood in for, as jsdom lays nothing out.
  */
 import { act, screen, within } from "@testing-library/react";
-import { createElement, type ComponentType } from "react";
+import { createElement, useEffect, type ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Node, NodeProps } from "@xyflow/react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -11,6 +11,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { GetArtifactShareResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { storeFromFixture } from "@/components/canvas-artifact/__tests__/canvas-fixtures";
 import type { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
+import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
   serveArtifactShare,
   SHARE_METHODS,
@@ -26,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   sessionClient: null as HostClient<HostRpcRegistry> | null,
   layoutStore: null as RecordsCanvasLayoutStore | null,
+  /** Renders of the board's frame, and the files it was given to load. */
+  frameRenders: 0,
+  frameLoads: 0,
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -53,10 +57,18 @@ vi.mock(
     useRecordsCanvasLayout: () => ({ store: mocks.layoutStore, failure: null }),
   }),
 );
+// A real frame loads its file each time it is given another source.
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
-  SandboxFrame: (props: { readonly title: string }) => (
-    <iframe title={props.title} />
-  ),
+  SandboxFrame: (props: {
+    readonly title: string;
+    readonly source: SandboxSource;
+  }) => {
+    mocks.frameRenders += 1;
+    useEffect(() => {
+      mocks.frameLoads += 1;
+    }, [props.source]);
+    return <iframe title={props.title} />;
+  },
 }));
 vi.mock("@xyflow/react", () => ({
   ReactFlow: (props: {
@@ -112,6 +124,8 @@ afterEach(() => {
   mocks.layoutStore?.dispose();
   mocks.sessionClient = null;
   mocks.phone = false;
+  mocks.frameRenders = 0;
+  mocks.frameLoads = 0;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -193,13 +207,13 @@ describe("an open canvas's Share button", () => {
     await screen.findByTitle("Home");
     await vi.waitFor(() => {
       expect(tile.share.reads).toHaveLength(1);
-      expect(tile.share.queryClient.isFetching()).toBe(0);
+      expect(tile.queryClient.isFetching()).toBe(0);
     });
 
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
   });
 
-  it("comes and goes leaving a board's frame where it is", async () => {
+  it("comes and goes without its board being drawn or loaded again", async () => {
     let answer = (_share: GetArtifactShareResponse): void => undefined;
     let reading = new Promise<GetArtifactShareResponse>((resolve) => {
       answer = resolve;
@@ -207,6 +221,8 @@ describe("an open canvas's Share button", () => {
     const tile = mountCanvas(() => reading);
     const frame = await screen.findByTitle("Home");
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    const drawn = { renders: mocks.frameRenders, loads: mocks.frameLoads };
+    expect(drawn.loads).toBe(1);
 
     await act(async () => {
       answer(shareable());
@@ -215,6 +231,10 @@ describe("an open canvas's Share button", () => {
     await screen.findByRole("button", { name: "Share" });
 
     expect(screen.getByTitle("Home")).toBe(frame);
+    expect({
+      renders: mocks.frameRenders,
+      loads: mocks.frameLoads,
+    }).toEqual(drawn);
 
     reading = Promise.resolve(NOTHING);
     await act(() => tile.queryClient.refetchQueries());
@@ -223,5 +243,9 @@ describe("an open canvas's Share button", () => {
     );
 
     expect(screen.getByTitle("Home")).toBe(frame);
+    expect({
+      renders: mocks.frameRenders,
+      loads: mocks.frameLoads,
+    }).toEqual(drawn);
   });
 });
