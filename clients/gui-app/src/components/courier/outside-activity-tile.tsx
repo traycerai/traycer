@@ -133,6 +133,7 @@ function selectTranscript(
     liveAssistantMessage: s.liveAssistantMessage,
     activeTurn: s.activeTurn,
     pendingApprovals: s.pendingApprovals,
+    pendingRequests: s.pendingRequests,
     pendingFileEditApprovals: s.pendingFileEditApprovals,
     pendingInterviews: s.pendingInterviews,
     runStatus: resolvedTurnStatus(s, composerTurnStatus(s.runStatus)) ?? "idle",

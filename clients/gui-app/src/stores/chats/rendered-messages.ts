@@ -1,3 +1,4 @@
+import { approvalDisplay } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { leavesRequestOpen } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
   hasOutsideStamp,
@@ -39,6 +40,7 @@ import type {
 import type {
   ChatActiveTurn,
   ChatApprovalState,
+  ChatRequest,
   ChatFileEditApprovalState,
   ChatPendingInterviewState,
   OpenChatQueuedItem,
@@ -311,6 +313,7 @@ export interface RenderedMessagesInput {
   readonly liveAssistantMessage: LiveAssistantMessage | null;
   readonly activeTurn: ChatActiveTurn | null;
   readonly pendingApprovals?: ReadonlyArray<ChatApprovalState>;
+  readonly pendingRequests?: readonly ChatRequest[];
   readonly pendingFileEditApprovals?: ReadonlyArray<ChatFileEditApprovalState>;
   readonly pendingInterviews?: ReadonlyArray<ChatPendingInterviewState>;
   /**
@@ -1488,6 +1491,75 @@ function activeTurnPrimitives(activeTurn: ChatActiveTurn | null): {
   };
 }
 
+function openApprovalBlocks(
+  approvals: readonly ChatApprovalState[],
+  requests: readonly ChatRequest[] | undefined,
+): Map<string, Extract<OpenContentBlock, { type: "approval" }>> {
+  const blocks = new Map<
+    string,
+    Extract<OpenContentBlock, { type: "approval" }>
+  >();
+  const add = (
+    card: ChatApprovalState,
+    id: string,
+    request: ChatRequestStamp | null,
+  ) => {
+    if (card.kind !== "tool") return;
+    blocks.set(id, {
+      type: "approval",
+      blockId: id,
+      status: "streaming",
+      timestamp: card.requestedAt,
+      toolName: card.toolName,
+      ...approvalDisplay(card.toolName, card.description, card.input),
+      decision: null,
+      request,
+    });
+  };
+  for (const card of approvals) add(card, card.approvalId, null);
+  for (const request of requests ?? []) {
+    if (request.kind !== "permission" || request.settlement !== null) continue;
+    const { approval, change, listening } = request.payload;
+    if (approval.kind === "tool")
+      add(approval.card, request.blockId, {
+        requestId: request.id,
+        input: null,
+        secret: null,
+        settlement: null,
+        change,
+        listening,
+      });
+  }
+  return blocks;
+}
+
+// On reconnect a Focused tail can omit a turn whose only block is an
+// open approval. Its live card still precedes a steer accepted before the
+// next snapshot. Supply the missing block for display only.
+function withJoiningApprovals(
+  live: LiveAssistantMessage | null,
+  last: OpenMessage | undefined,
+  approvals: readonly ChatApprovalState[],
+  requests: readonly ChatRequest[] | undefined,
+): LiveAssistantMessage | null {
+  if (
+    !live ||
+    last?.role !== "user" ||
+    last.message.kind !== "external" ||
+    (!approvals.length && !requests?.length)
+  )
+    return live;
+  const missing = openApprovalBlocks(approvals, requests);
+  for (const block of live.blocks) missing.delete(block.blockId);
+  const joined = [...missing.values()].filter(
+    (block) =>
+      block.timestamp >= live.startedAt && block.timestamp <= last.timestamp,
+  );
+  return joined.length
+    ? { ...live, blocks: [...live.blocks, ...joined] }
+    : live;
+}
+
 export function useRenderedMessages(
   input: RenderedMessagesInput,
   displayContext: RenderedMessagesDisplayContext,
@@ -1677,7 +1749,22 @@ export function useRenderedMessages(
   // turns). The store routes streamed deltas to EITHER `messages` or
   // `liveAssistantMessage`, never both, so in the common streaming case the
   // live row stands alone and the persisted render is independent of it.
-  const liveAssistant = input.liveAssistantMessage;
+  const lastMessage = input.messages.at(-1);
+  const liveAssistant = useMemo(
+    () =>
+      withJoiningApprovals(
+        input.liveAssistantMessage,
+        lastMessage,
+        pendingApprovals,
+        input.pendingRequests,
+      ),
+    [
+      input.liveAssistantMessage,
+      lastMessage,
+      pendingApprovals,
+      input.pendingRequests,
+    ],
+  );
   const liveTurnKey = liveAssistant === null ? null : liveAssistant.turnId;
 
   // Head/tail partition for the merge case: carve the live turn's records out
