@@ -44,23 +44,24 @@ async function openReview(
   return review;
 }
 
-test('is on the Needs approval tab after "Replace & accept", as Accept goes with the last tick', async ({
+test('is on the Needs approval tab after "Replace & approve", as Approve goes with the last tick', async ({
   page,
 }) => {
   const waiting = await openNeedsApproval(page);
-  const accept = waiting.getByRole("button", { name: "Accept", exact: true });
+  // In the bar at the foot, which stands while anything is ticked.
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
   await waiting
     .getByRole("checkbox", { name: "Select imported-notes" })
     .click();
 
-  await press(page, accept);
+  await press(page, approve);
   await press(
     page,
-    page.getByRole("button", { name: "Replace & accept", exact: true }),
+    page.getByRole("button", { name: "Replace & approve", exact: true }),
   );
 
   await expect(openerOf(waiting, "imported-notes")).toHaveCount(0);
-  await expect(accept).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
   await expect(
     page.getByRole("tab", { name: /^Needs approval/ }),
   ).toBeFocused();
@@ -84,7 +85,7 @@ test("is on the review itself once it steps to the next change, and on the Needs
   const waiting = await openNeedsApproval(page);
   const review = await openReview(page, waiting, "alpha");
 
-  await press(page, review.getByRole("button", { name: "Accept" }));
+  await press(page, review.getByRole("button", { name: "Approve" }));
 
   const next = page.getByRole("dialog", { name: "bravo" });
   await expect(next).toBeVisible();
@@ -111,9 +112,9 @@ async function openAppliesTo(page: Page): Promise<Locator> {
 for (const change of [
   {
     way: "wider",
-    box: "Acme and Personal",
+    box: "Acme and everyone's Personal",
     asks: false,
-    says: "Acme and Personal",
+    says: "Acme and everyone's Personal",
   },
   {
     way: "narrower, through the question",
@@ -167,7 +168,9 @@ test('is on "Who gets it" when that is written while its panel is still closing'
 
   await press(page, appliesTo);
   const panel = page.getByRole("dialog", { name: PICKER_NAME });
-  await panel.getByRole("checkbox", { name: "Acme and Personal" }).focus();
+  await panel
+    .getByRole("checkbox", { name: "Acme and everyone's Personal" })
+    .focus();
   await page.keyboard.press("Space");
   const apply = panel.getByRole("button", { name: "Apply" });
   await press(page, apply);
