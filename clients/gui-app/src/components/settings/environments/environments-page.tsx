@@ -1,3 +1,5 @@
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -91,6 +93,7 @@ import {
   buildShortHostIds,
   DETAIL_HOSTS_PREVIEW_CAP,
   environmentMatchesSearch,
+  environmentLocalLabel,
   formatHostDisplayName,
   formatHostsCountWord,
   formatLocalRowSubtitle,
@@ -145,9 +148,9 @@ function previewStatus(
 function formatPageSubtitle(thisMac: ThisMacEnvironmentInfo | null): string {
   if (thisMac === null) return ENVIRONMENTS.page.description;
   if (thisMac.pick.kind === "local") {
-    return `This Mac (${thisMac.hostName}) is a local environment`;
+    return `${thisMac.localLabel} (${thisMac.hostName}) is a local environment`;
   }
-  return `This Mac (${thisMac.hostName}) is in ${thisMac.envLabel}`;
+  return `${thisMac.localLabel} (${thisMac.hostName}) is in ${thisMac.envLabel}`;
 }
 
 function EnvironmentRowIcon(props: {
@@ -207,7 +210,7 @@ function previewTrailingStateText(
   host: EnvironmentHostPreviewItem,
 ): string | null {
   if (host.status === "unreachable") return "Can't reach";
-  if (host.isThisMac) return "This Mac";
+  if (host.localLabel !== null) return host.localLabel;
   if (host.kind === "sandbox") return host.statusLabel;
   if (host.status === "offline") return "Offline";
   return null;
@@ -364,7 +367,7 @@ function useEnvironmentsFleetData(input: {
           isDuplicateName: id.isDuplicateName,
           kind: row.kind,
           platformLabel: row.platformLabel,
-          isThisMac: row.isThisMac,
+          localLabel: row.localLabel,
           status,
           statusLabel: status.charAt(0).toUpperCase() + status.slice(1),
           canUpdate: row.canUpdate,
@@ -425,7 +428,9 @@ function useEnvironmentsFleetData(input: {
         shortId: idInfo.shortId,
         isDuplicateName: idInfo.isDuplicateName,
         platformLabel: formatPlatform(platform),
-        isThisMac: scopeHost?.isLocalMachine ?? false,
+        localLabel: scopeHost?.isLocalMachine
+          ? thisComputerLabel(hostOsOfPlatform(platform))
+          : null,
         isOnline,
         canUpdate: scopeHost?.updateState === "available" && isOnline,
         pickerRow,
@@ -437,7 +442,8 @@ function useEnvironmentsFleetData(input: {
       };
     });
     return [...mapped].sort(
-      (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+      (left, right) =>
+        Number(right.localLabel !== null) - Number(left.localLabel !== null),
     );
   }, [scopeByHostId, shortIds, status.picker.localRows]);
 
@@ -636,6 +642,7 @@ export function EnvironmentsPage(): ReactNode {
 
   const matchesEnvironment = (pick: EnvironmentPick): boolean =>
     environmentMatchesSearch({
+      thisMac: fleet.thisMac,
       pick,
       teamLabelById: fleet.teamLabelById,
       localById: fleet.localById,
@@ -686,6 +693,7 @@ export function EnvironmentsPage(): ReactNode {
   };
 
   const detail = resolveEnvironmentsDetail({
+    thisMac: fleet.thisMac,
     activePick,
     selectedEnv,
     selectedHostId,
@@ -919,8 +927,6 @@ function EnvironmentsListPane(props: {
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const activeValue = environmentPickValue(props.activePick);
-  const thisMacValue =
-    props.thisMac === null ? null : environmentPickValue(props.thisMac.pick);
   const isRowSelected = (rowPick: EnvironmentPick): boolean => {
     if (props.detail.kind !== "detail" || props.detail.selectedHost !== null) {
       return false;
@@ -961,7 +967,7 @@ function EnvironmentsListPane(props: {
             testId="environments-row-personal"
             selected={isRowSelected(PERSONAL_PICK)}
             isActiveEnv={activeValue === environmentPickValue(PERSONAL_PICK)}
-            isThisMac={thisMacValue === environmentPickValue(PERSONAL_PICK)}
+            localLabel={environmentLocalLabel(props.thisMac, PERSONAL_PICK)}
             tileKind="personal"
             hostIcon={null}
             title="Personal"
@@ -985,7 +991,7 @@ function EnvironmentsListPane(props: {
           invitationsQuery={props.invitationsQuery}
           openCreateTeam={props.openCreateTeam}
           activeValue={activeValue}
-          thisMacValue={thisMacValue}
+          thisMac={props.thisMac}
           isRowSelected={isRowSelected}
           onPreviewEnvironment={props.onPreviewEnvironment}
           onOpenAddHost={props.onOpenAddHost}
@@ -1006,7 +1012,6 @@ function EnvironmentsListPane(props: {
           personalFailed={props.personalFailed}
           onRetryPersonalHosts={props.onRetryPersonalHosts}
           activeValue={activeValue}
-          thisMacValue={thisMacValue}
           isRowSelected={isRowSelected}
           onPreviewEnvironment={props.onPreviewEnvironment}
           onOpenMoveSheet={props.onOpenMoveSheet}
@@ -1072,6 +1077,7 @@ function HostSearchStatus(props: {
 }
 
 interface TeamsListSectionProps {
+  readonly thisMac: ThisMacEnvironmentInfo | null;
   readonly isSearching: boolean;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
@@ -1080,7 +1086,6 @@ interface TeamsListSectionProps {
   readonly invitationsQuery: QueryStatusHandle;
   readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
   readonly activeValue: string;
-  readonly thisMacValue: string | null;
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
   readonly onOpenAddHost: () => void;
@@ -1224,7 +1229,7 @@ function TeamListRow(props: {
       testId={`environments-row-team-${team.environmentId}`}
       selected={section.isRowSelected(pick)}
       isActiveEnv={section.activeValue === value}
-      isThisMac={section.thisMacValue === value}
+      localLabel={environmentLocalLabel(section.thisMac, pick)}
       tileKind="team"
       hostIcon={null}
       title={team.label}
@@ -1352,7 +1357,6 @@ function LocalComputersListSection(props: {
   readonly personalFailed: boolean;
   readonly onRetryPersonalHosts: () => void;
   readonly activeValue: string;
-  readonly thisMacValue: string | null;
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
   readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
@@ -1407,7 +1411,7 @@ function LocalComputersListSection(props: {
             testId={`environments-row-local-${item.hostId}`}
             selected={props.isRowSelected(localPick)}
             isActiveEnv={props.activeValue === localVal}
-            isThisMac={props.thisMacValue === localVal}
+            localLabel={item.localLabel}
             tileKind="local"
             hostIcon={null}
             title={item.name}
@@ -1492,7 +1496,7 @@ function SearchHostsListSection(props: {
             testId={`environments-search-host-${host.hostId}`}
             selected={selected}
             isActiveEnv={false}
-            isThisMac={host.isThisMac}
+            localLabel={host.localLabel}
             tileKind={
               host.environmentPick.kind === "team" ? "team" : "personal"
             }
@@ -1601,7 +1605,7 @@ function EnvironmentListRow(props: {
   readonly testId: string;
   readonly selected: boolean;
   readonly isActiveEnv: boolean;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly tileKind: "personal" | "team" | "local";
   readonly hostIcon: "computer" | "sandbox" | null;
   readonly title: string;
@@ -1617,7 +1621,7 @@ function EnvironmentListRow(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+        "@container/env-row flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
         props.selected
           ? "bg-accent text-accent-foreground"
           : "hover:bg-accent/50",
@@ -1628,7 +1632,11 @@ function EnvironmentListRow(props: {
         data-testid={props.testId}
         aria-pressed={props.selected}
         onClick={props.onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          props.localLabel !== null &&
+            "@max-[15rem]/env-row:grid @max-[15rem]/env-row:grid-cols-[auto_minmax(0,1fr)_auto] @max-[15rem]/env-row:gap-y-1",
+        )}
       >
         <span className={tileClass} aria-hidden>
           <EnvironmentRowIcon
@@ -1652,9 +1660,13 @@ function EnvironmentListRow(props: {
             {props.subtitle}
           </span>
         </span>
-        {props.isThisMac ? (
-          <Badge variant="secondary" size="xs" className="shrink-0">
-            This Mac
+        {props.localLabel !== null ? (
+          <Badge
+            variant="secondary"
+            size="xs"
+            className="@max-[15rem]/env-row:order-last @max-[15rem]/env-row:col-start-2 @max-[15rem]/env-row:col-end-4"
+          >
+            {props.localLabel}
           </Badge>
         ) : null}
         {props.isActiveEnv ? (

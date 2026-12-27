@@ -153,6 +153,7 @@ function isMember(
 }
 
 export interface EnvironmentProviderComputer {
+  readonly platform: string | null;
   readonly hostId: string;
   readonly name: string;
   readonly offline: boolean;
@@ -230,6 +231,7 @@ export function useEnvironmentProviderComputers(
   const computers = members
     .map((host, index) => ({
       hostId: host.hostId,
+      platform: host.hostPlatform ?? null,
       name:
         (nameCounts.get(names[index]) ?? 0) > 1
           ? `${names[index]} (${host.hostId.slice(0, 8)})`
@@ -329,7 +331,8 @@ export function useEnvironmentProviderComputers(
     computers.filter((host) => host.routable).map((host) => host.hostId),
   );
 
-  return computers.map(({ hostId, name, routable, client }, index) => {
+  return computers.map((computer, index) => {
+    const { hostId, name, platform, routable, client } = computer;
     const query = queries[index];
     const queryKey = options[index].queryKey;
     const queryHash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
@@ -356,6 +359,7 @@ export function useEnvironmentProviderComputers(
     return {
       hostId,
       name,
+      platform,
       offline: !routable || !readiness.canExecute || interrupted,
       list: refused ? undefined : report,
       query: {

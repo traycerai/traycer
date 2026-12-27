@@ -796,7 +796,7 @@ name, endpoint route and active byte counters inline with wrapping rows.
 - `environment/environment-sidebar-switcher.tsx` &
   `environment/environment-pick-upkeep.tsx` The sidebar's `ENVIRONMENT` heading
   with **Manage** opening the directory, the searchable switcher and the
-  mounted pick upkeep. The quick return to this Mac's environment has its
+  mounted pick upkeep. The quick return to this computer's environment has its
   own line below the card when the active pick differs.
 - `panels/*.definitions.ts` One section's search collection each - see Search.
 - `panels/*.tsx` Route-mounted settings sections.
@@ -1050,11 +1050,16 @@ Account; the rest is the app itself.
   fails: a toast then names the sandboxes that may still be running, the
   person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
-  `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
-  Environment switcher. On desktop, the card switches directly between
+  a return link whenever viewing another environment) and the Environment
+  switcher. The link shows the environment name, a middle dot and the local
+  computer label. The sidebar, host lists, update dialog, search results and
+  launch command picker use **This Mac** for macOS and **This computer**
+  for Windows, Linux or an unknown platform. The platform comes from the
+  computer being described, independent of the viewing device. On desktop,
+  the card switches directly between
   Personal, teams and Local computers. It keeps the current section when
   available and uses the same fallback as **Open settings** otherwise; the
-  `This Mac` link does too, and stays on the Environments page.
+  return link does too, and stays on the Environments page.
   **Manage** opens the full **Environments** directory for previews, invitations
   and moves. On a phone the card opens that directory directly. Hosts comes
   first under the card, followed by Worktrees, Providers, Connectors (id `mcp-servers`),
