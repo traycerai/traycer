@@ -117,11 +117,22 @@ export interface CachedCloudChatList extends ListCloudChatsResponseV16 {
    * them, and they go with the cache entry.
    */
   readonly statedKinds?: Map<string, ChatKind>;
+  /** The answer itself: what is written over `chats` meanwhile is not in it. */
+  readonly lastRead?: CloudChatListRead;
+}
+
+interface CloudChatListRead {
+  readonly chats: readonly CloudChatSummaryV16[];
   /**
-   * The newest task session there was as this answer was asked for. The key
-   * names no session, so an answer outlives the opening of the task it is of.
+   * The newest task session there was as it was asked for. The key names no
+   * session, so an answer outlives the opening of the task it is of.
    */
-  readonly askedIn?: number;
+  readonly askedIn: number;
+  /**
+   * How many reads of the entry had failed by then. A write to the entry clears
+   * its error, but not its `errorUpdateCount`.
+   */
+  readonly failuresBefore: number;
 }
 
 /**

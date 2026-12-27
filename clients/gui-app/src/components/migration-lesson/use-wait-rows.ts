@@ -15,8 +15,9 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 /**
  * The person's own chats for the wait that began in the session `beganIn`,
  * `null` while no answer counts. An answer asked for before that session can be
- * of a task that had this id earlier. The rows of the wait so far, `held`, stay
- * through a failure, but not through a refusal.
+ * of a task that had this id earlier, and what this app writes over the list is
+ * no answer. The rows of the wait so far, `held`, stay through a failure, but not
+ * through a refusal.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
@@ -27,23 +28,29 @@ export function useWaitRows(
   const personId = useCloudChatViewerId();
   const mayUseCloud = useCloudChatHasCloudAuthorization();
   const deletions = useCloudChatDeletions();
-  const { status, data, error } = list;
+  const { data, error, errorUpdateCount } = list;
+  const read = data?.lastRead;
   const listed = useMemo(
     () =>
-      (data?.chats ?? []).filter(
-        ({ identity }) =>
-          identity.taskId === epicId && identity.ownerUserId === personId,
+      filterDeletedCloudChats(
+        (read?.chats ?? []).filter(
+          ({ identity }) =>
+            identity.taskId === epicId && identity.ownerUserId === personId,
+        ),
+        deletions,
       ),
-    [data, epicId, personId],
+    [read, epicId, personId, deletions],
   );
   const kept = useMemo(
     () => (held === null ? null : filterDeletedCloudChats(held, deletions)),
     [held, deletions],
   );
   if (!mayUseCloud || isRefusal(error)) return null;
-  return status === "success" && (data?.askedIn ?? 0) >= beganIn
-    ? listed
-    : kept;
+  if (error !== null || read === undefined) return kept;
+  // A read has failed since. A write to the list cleared the error, which may
+  // have been a refusal.
+  if (errorUpdateCount !== read.failuresBefore) return null;
+  return read.askedIn >= beganIn ? listed : kept;
 }
 
 function isRefusal(error: HostRpcError | null): boolean {

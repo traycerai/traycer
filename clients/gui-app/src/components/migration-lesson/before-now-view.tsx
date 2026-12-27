@@ -62,6 +62,7 @@ export function BeforeNowView(props: {
     ...listActions(props.pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     showsNumbers,
+    bringsOtherRow: true,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
@@ -107,6 +108,7 @@ export function BeforeNowWait(props: {
     ...listActions(pairs, props.state, props.onStateChange),
     notKnownLine: null,
     showsNumbers: false,
+    bringsOtherRow: false,
   };
   return (
     <BeforeNowHalves
@@ -300,6 +302,11 @@ interface ListActions extends BeforeNowState {
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly showsNumbers: boolean;
+  /**
+   * Whether a press brings the chat's other row into sight. In the wait that one
+   * stands beside it, and drawn anew it would scroll the list back to it.
+   */
+  readonly bringsOtherRow: boolean;
 }
 
 function listActions(
@@ -377,9 +384,10 @@ function ChatRow(props: {
   const { chat, side, list } = props;
   const descriptionId = useId();
   const lit = list.lit?.chatId === chat.id;
+  const isOtherRow = lit && list.lit.from !== side;
   return (
     <button
-      ref={lit && list.lit.from !== side ? scrollIntoSight : undefined}
+      ref={isOtherRow && list.bringsOtherRow ? scrollIntoSight : undefined}
       type="button"
       data-old-row={side === "before" ? chat.id : undefined}
       aria-pressed={lit}

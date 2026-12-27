@@ -25,7 +25,8 @@ export const ListPlaceContext =
 /**
  * Leaves the row at the top of the visible part where it is when the `pairs` of
  * the wait change, and when the lesson takes the place of the wait: that one
- * gives `null`, and goes on alone from there.
+ * gives `null`, and goes on alone from there. The grey shapes of no pairs have no
+ * place: the last one with names stays.
  */
 export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
   readonly viewRef: RefObject<HTMLDivElement | null>;
@@ -35,18 +36,27 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
   const placeRef = use(ListPlaceContext);
   const viewRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  /** Whether the names in this list have their place. */
+  const isPlaced = useRef(false);
   useLayoutEffect(() => {
     const view = viewRef.current;
     const list = listRef.current;
     if (placeRef === null || view === null || list === null) return;
+    if (pairs?.length === 0) {
+      isPlaced.current = false;
+      return;
+    }
     const ends = endsOfRows(list);
     const last = placeRef.current;
     if (last !== null) {
       const way = wayOfTopRow(last, ends);
-      if (pairs === null) view.scrollTop = last.view;
+      if (!isPlaced.current) view.scrollTop = last.view;
       // Untouched where nothing moved: a write ends a scroll that is under way.
-      if (pairs === null || way !== 0) list.scrollTop = last.list + way;
+      if (!isPlaced.current || way !== 0) list.scrollTop = last.list + way;
+    } else if (!isPlaced.current) {
+      list.scrollTop = 0;
     }
+    isPlaced.current = true;
     placeRef.current =
       pairs === null ? null : { ...scrollOf(view, list), ends };
   }, [placeRef, pairs]);
@@ -57,7 +67,7 @@ export function useListPlace(pairs: readonly BeforeNowPair[] | null): {
       const view = viewRef.current;
       const list = listRef.current;
       const last = placeRef?.current ?? null;
-      if (placeRef === null || last === null) return;
+      if (placeRef === null || last === null || !isPlaced.current) return;
       if (view === null || list === null) return;
       placeRef.current = { ...scrollOf(view, list), ends: last.ends };
     },

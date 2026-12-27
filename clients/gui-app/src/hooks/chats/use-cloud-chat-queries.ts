@@ -131,7 +131,7 @@ export function useCloudChatHasCloudAuthorization(): boolean {
 /** What {@link useCloudChatList} has of the list, for a reader it is handed to. */
 export type CloudChatListAnswer = Pick<
   UseQueryResult<CachedCloudChatList, HostRpcError>,
-  "status" | "data" | "error"
+  "data" | "error" | "errorUpdateCount"
 >;
 
 export interface UseCloudChatListArgs {
@@ -189,9 +189,14 @@ export function useCloudChatList(
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
     captureRequestContext: newestIngestFenceIdentity,
-    mapResponse: ({ response, requestContext }) => ({
+    mapResponse: ({ response, queryClient, queryKey, requestContext }) => ({
       ...response,
-      askedIn: requestContext,
+      lastRead: {
+        chats: response.chats,
+        askedIn: requestContext ?? 0,
+        failuresBefore:
+          queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0,
+      },
     }),
     options: {
       select,
