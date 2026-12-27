@@ -30,8 +30,10 @@
  * the caller, task and serving backend. It binds this method, the
  * `artifactId` and the `subtreeToken`. The receipt and any deletion commit together:
  *
- * - It checks the caller's right to delete before it consults a receipt, and
- *   consults the receipt before it reads whether the artifact is live.
+ * - Under the write lock, it checks the current task home, the caller's
+ *   delete grant, and the original receiver namespace and restore epoch
+ *   before looking up the receipt. An unreadable receipt aborts the write.
+ *   It consults the receipt before checking whether the artifact is live.
  * - A request whose action has a terminal answer (every outcome but
  *   `pending`) gets that answer again, and nothing is done again.
  * - A request that reuses an `actionId` with another `artifactId` or

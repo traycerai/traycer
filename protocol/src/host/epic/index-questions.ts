@@ -715,9 +715,11 @@ function refineSummaryPage(
  *
  * A page:
  *
- * - reads counts and tokens from one confirmed Records view for explicit IDs
- *   or one publication for positions. Outermost membership considers the
- *   entire selection on every page. If the view moves while reading a page,
+ * - resolves level positions to IDs from the index publication. It reads
+ *   counts and tokens from one confirmed Records view in either mode, using
+ *   the view matching the publication for positions. Outermost membership
+ *   considers the entire selection on every page. If the view moves while
+ *   reading a page,
  *   the serving computer retries or answers `unavailable` (`loading`).
  *   The app can ask again with
  *   the same cursor. Nothing holds a revision across pages, so a total over
