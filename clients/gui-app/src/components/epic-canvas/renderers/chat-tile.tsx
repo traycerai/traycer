@@ -571,6 +571,7 @@ import {
 } from "@/hooks/chats/use-unrecorded-chat";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useChatServing } from "@/lib/chats/chat-serving-witness";
 import {
@@ -876,6 +877,7 @@ import {
 import {
   CHAT_COMPUTER_RETURN,
   useChatComputerReturn,
+  useComputerLeaseAllowsReturn,
 } from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
@@ -8840,6 +8842,21 @@ function useChatTileSessionViewModel(
     state.subscriberMayAct !== true;
   const readsOnly = (accessFlags.isViewer || restingViewer) && !canParkMessage;
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
+  // The pool can take over before the stream closes. Keep a loaded owner's
+  // editor mounted while its computer can return. The stream still owns Send.
+  const mayReturn = useComputerReturnPossible(handle);
+  const ownerUnavailable = usePoolComputerUnavailable(chatHostId);
+  const ownLiveChat =
+    !isCopy &&
+    !readsOnly &&
+    !servedByPool &&
+    profile !== null &&
+    profile.userId === handle.userId &&
+    handle.servingHostId === chatHostId;
+  const waitingForComputer = useComputerLeaseAllowsReturn(
+    ownLiveChat && mayReturn && ownerUnavailable ? chatHostId : null,
+    "live",
+  );
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
@@ -8848,6 +8865,7 @@ function useChatTileSessionViewModel(
       isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
+      waitingForComputer,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
       accessPending,
@@ -8863,6 +8881,7 @@ function useChatTileSessionViewModel(
       readsOnly,
       sandboxesReadOnly,
       canAct,
+      waitingForComputer,
       props.ownerHostId,
       sourceOwnerUserId,
       props.readOnlyNotice,
@@ -9023,7 +9042,6 @@ function useChatTileSessionViewModel(
   // Local facts about this client's own unanswered frames, for the queue rows
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
-  const mayReturn = useComputerReturnPossible(handle);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
@@ -9035,11 +9053,12 @@ function useChatTileSessionViewModel(
       // A published copy's stream is not down, it never existed: the copy is
       // frozen `closed`, and nothing will ever reconnect it.
       streamReconnecting:
-        !isCopy &&
-        state.snapshotLoaded &&
-        state.connectionStatus !== "open" &&
-        (state.fatalClose === null ||
-          (mayReturn && state.fatalClose.code === "TEAM_MEMBER_REMOVED")),
+        waitingForComputer ||
+        (!isCopy &&
+          state.snapshotLoaded &&
+          state.connectionStatus !== "open" &&
+          (state.fatalClose === null ||
+            (mayReturn && state.fatalClose.code === "TEAM_MEMBER_REMOVED"))),
       connectionStatus: state.connectionStatus,
     }),
     [
@@ -9048,6 +9067,7 @@ function useChatTileSessionViewModel(
       state.connectionStatus,
       state.fatalClose,
       mayReturn,
+      waitingForComputer,
       state.pendingActions,
       state.snapshotLoaded,
       state.unconfirmedSendActionIds,

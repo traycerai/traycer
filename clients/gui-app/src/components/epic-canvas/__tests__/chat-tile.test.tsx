@@ -18073,7 +18073,11 @@ describe("<ChatTile />", () => {
     },
   );
 
-  async function openChatBeforeComputerLoss(pool: boolean) {
+  function openChatBeforeComputerLoss(pool: boolean) {
+    return openChatOnComputer(pool, "remote");
+  }
+
+  async function openChatOnComputer(pool: boolean, owner: "remote" | "local") {
     poolChatRoutingTestState.enabled = pool;
     poolChatRoutingTestState.directoryEnabled = pool;
     poolChatRoutingTestState.directoryConcluded = true;
@@ -18085,7 +18089,16 @@ describe("<ChatTile />", () => {
     setLegendListScrollContainerScrollHeightOverride(700);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
-    const authority = mountReadyNamedChatOwnerWithPool();
+    const authority =
+      owner === "local"
+        ? mountTestSelectionAuthority({
+            hosts: [fleetHost(HOST_ID, "local")],
+            localHostId: HOST_ID,
+            readyComputers: [HOST_ID],
+            pool: "ready",
+          })
+        : mountReadyNamedChatOwnerWithPool();
+    poolChatRoutingTestState.authority = authority;
     const view = renderChatTileWithNode({
       ...CHAT_ARTIFACT,
       ownerUserId: "owner-1",
@@ -18146,6 +18159,102 @@ describe("<ChatTile />", () => {
     ).toBeNull();
     expect(chatDraftPlainText()).toBe("kept words");
   });
+
+  async function restartChatComputer(drop: "reconnecting" | "closed") {
+    const { authority, content } = await openChatOnComputer(true, "local");
+    const editor = screen.getByTestId("composer-editor");
+    const expectEditor = () => {
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Connect a computer" }),
+      ).toBeNull();
+    };
+
+    act(() => {
+      authority.expectRestart(HOST_ID);
+      authority.loseSession(HOST_ID);
+    });
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(
+      authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+        ?.status,
+    ).toBe("restarting-expected");
+    expectEditor();
+
+    act(() => {
+      if (drop === "closed")
+        closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+      else
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+    });
+    expectEditor();
+    return { authority, content, editor, expectEditor };
+  }
+
+  it("keeps an open live chat editor while its computer returns, until a fresh snapshot", async () => {
+    const { authority, content, editor, expectEditor } =
+      await restartChatComputer("closed");
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    await advanceLegendListTime(0);
+    expect(
+      authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+        ?.status,
+    ).toBe("ready");
+    expectEditor();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await content("Computer snapshot after return", true);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(editor.textContent).toContain("kept words");
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it.each(["directory-removed", "computer-dead", "signed-out"] as const)(
+    "ends the open chat's reconnecting state on %s",
+    async (ending) => {
+      const { authority, content } = await restartChatComputer("reconnecting");
+      act(() => {
+        if (ending === "directory-removed") authority.publishFleet([], null);
+        else if (ending === "computer-dead") authority.goCold(HOST_ID);
+        else useAuthStore.getState().setSignedOut();
+      });
+      await advanceLegendListTime(0);
+
+      if (ending === "signed-out") {
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        return;
+      }
+      await content("Pool copy after owner ended", false);
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Connect a computer" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Start a sandbox" }),
+      ).toBeTruthy();
+      expect(chatDraftPlainText()).toBe("kept words");
+    },
+  );
 
   function closeComputerStream(
     owner: ChatStreamCallbacks,

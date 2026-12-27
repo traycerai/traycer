@@ -316,6 +316,8 @@ export interface ChatLowerRuntimeState {
 }
 
 export interface ChatLowerAccessState {
+  /** Keep the editor in place without changing what the session allows. */
+  readonly waitingForComputer?: boolean;
   /** A published copy's owning computer, when its tile binds to a read peer. */
   readonly ownerHostId?: string;
   readonly ownerUserId?: string | null;
@@ -1723,7 +1725,9 @@ function ComposerSurface(props: {
   const stateLine = useContext(ChatStateLineContext);
   const topJoin = useContext(ComposerTopJoinContext);
   const courierQuestion = useCourierQuestionCard(model);
-  const ownerUnavailable = usePoolComputerUnavailable(model.ownerHostId);
+  const ownerUnavailable =
+    usePoolComputerUnavailable(model.ownerHostId) &&
+    !model.access.waitingForComputer;
   const footerBlocksComposer = useContext(
     ChatSandboxFooterBlocksComposerContext,
   );
