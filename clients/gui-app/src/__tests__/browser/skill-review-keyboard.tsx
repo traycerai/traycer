@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { toast } from "sonner";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   SkillsRequestResult,
@@ -8,6 +9,7 @@ import type {
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { SkillsPage } from "@/components/settings/skill-store/skills-page";
+import { Toaster } from "@/components/ui/sonner";
 import { useHostBinding } from "@/lib/host";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TestRouterProvider } from "../with-test-router";
@@ -40,11 +42,15 @@ import { createPageQueryClient } from "./page-query-client";
  * `answer-places` do the same for a search of those bots, whose words, as last
  * asked, stand on `<body data-places-asked>`.
  *
+ * With `?notices` the app's `Toaster` is on the page, and the window event
+ * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
+ *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
  * the fixture's runner host accepts, and the runner host answers the store.
  */
 
 const NOW = Date.now();
+const NOTICES = new URLSearchParams(window.location.search).has("notices");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -344,10 +350,15 @@ export function Page(): ReactNode {
       >
         <ThemeProvider>
           <SignedInSettings />
+          {NOTICES ? <Toaster /> : null}
         </ThemeProvider>
       </FixtureProviders>
     </TestRouterProvider>
   );
 }
+
+window.addEventListener("raise-notice", () => {
+  toast("Something else happened.", { duration: Infinity });
+});
 
 mountFixturePage(Page);
