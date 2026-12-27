@@ -230,6 +230,34 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
+test("New keeps its place as the inset above the divider changes during the jump", async ({
+  page,
+}) => {
+  await open(page, TALL);
+  await expect(chip(page)).toHaveText("5 new");
+  // Model a heading changing size as neighbouring replies arrive. Each
+  // measurement moves the destination before the jump can validate it.
+  const changes = await page.evaluateHandle(() => {
+    window.__chatScrollProbe.holdRanges();
+    let count = 0;
+    Reflect.set(window, "__holdChatJumpSettlement", (view: HTMLElement) => {
+      const row = view
+        .querySelector("[data-unread-divider]")
+        ?.closest<HTMLElement>("[data-row-key]");
+      if (!row) throw new Error("Missing unread reply");
+      count += 1;
+      row.style.paddingTop = `${String(count * 11)}px`;
+      if (count === 4)
+        Reflect.deleteProperty(window, "__holdChatJumpSettlement");
+      return false;
+    });
+    return () => count;
+  });
+  await chip(page).click();
+  await page.waitForFunction((read) => read() === 4, changes);
+  await expectLandedOnNewLine(page);
+});
+
 test("New moves from a closed outside line to its first unread reply on a chip press", async ({
   page,
 }) => {

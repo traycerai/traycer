@@ -7921,8 +7921,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           viewOffset(),
           listTopOffsetAdjustmentRef.current,
         );
+      let issuedTarget: number | null = null;
       const issue = (index: number): Promise<void> => {
         const target = issueTarget(index);
+        issuedTarget = target;
         if (target === null) return Promise.resolve();
         return list.scrollToOffset({ offset: target, animated: false });
       };
@@ -8128,6 +8130,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         };
         void pendingScrollPromise.then(handBack, handBack);
       };
+      // Retargeting New shares the first command's wait. Even a divider
+      // that keeps moving must eventually use the bounded retry path.
+      const retargetUntil =
+        performance.now() + CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
+      let waitMs = CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
       let lastSettleTimedOut = false;
       const cancelLandingLoop = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
@@ -8137,13 +8144,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               lastSettleTimedOut = timedOut;
               onSettle();
             },
-            CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            waitMs,
             null,
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
         shouldYieldToReader: () => false,
-        isStillSettling: () => false,
+        isStillSettling: () => {
+          if (request.source !== "new-line") return false;
+          waitMs = CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS;
+          const remaining = retargetUntil - performance.now();
+          if (lastSettleTimedOut || issuedTarget === null || remaining <= 0)
+            return false;
+          const index = targetIndex();
+          const target = index === null ? null : issueTarget(index);
+          // A changed heading or a measured neighbour can move the divider
+          // between issue and validation. A miss at the old offset says
+          // nothing about whether the new offset is reachable.
+          if (
+            target === null ||
+            Math.abs(target - issuedTarget) <=
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX ||
+            Math.abs(target - scrollNode.scrollTop) <=
+              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
+          )
+            return false;
+          waitMs = remaining;
+          return true;
+        },
         validate: () =>
           !lastSettleTimedOut &&
           // A reindexed reply can be aligned against the old row sizes.
