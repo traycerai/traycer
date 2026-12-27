@@ -277,6 +277,16 @@ export const readingPositionKeyPrefix = (accountId: string): string =>
     encodeURIComponent(scopeBucket(accountId)),
   )}:`;
 
+export const computerModelLookKey = (
+  viewer: string,
+  computer: string,
+  catalog: string,
+): string =>
+  scopedPersistKey(
+    "computer-model-look",
+    ...[viewer, computer, catalog].map(encodeURIComponent),
+  );
+
 // Host-scoped (not identity-scoped): the worktrees panel's warm-open snapshot
 // of per-path activity entries (worktrees-enrichment-persistence.ts). A host
 // id is always non-empty, so no `scopeBucket` collapse applies.
@@ -768,6 +778,11 @@ export const PERSIST_STORES = [
   {
     camelName: "appLocalNotificationDisplayReceipt",
     leaf: "app-local-notification-display-receipt",
+    kind: "scoped",
+  },
+  {
+    camelName: "computerModelLook",
+    leaf: "computer-model-look",
     kind: "scoped",
   },
   // `worktree-activity-cache:<hostId>` — the worktrees panel's warm-open
