@@ -58,9 +58,9 @@ const serviceLine = (): string | null =>
 
 beforeEach(resetPagedTileTest);
 afterEach(() => {
+  cleanUpPagedTileTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  cleanUpPagedTileTest();
 });
 
 describe("the first screen boundary", () => {
