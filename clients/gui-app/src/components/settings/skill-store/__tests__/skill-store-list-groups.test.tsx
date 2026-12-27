@@ -12,6 +12,7 @@ import {
 import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
+  chooseMode,
   findListRow,
   mountSkillsPage,
   rowAround,
@@ -252,5 +253,47 @@ describe("what was set on the list", () => {
     await findListRow("personal-one");
     expect([sortedBy(), sortOf("Skill")]).toEqual(["Last changed", "none"]);
     expect(chips()).toEqual([]);
+  });
+});
+
+describe("the keyboard after a save in an opened skill", () => {
+  it("is on the skill's row when its window closes, also where the save moved it under another heading", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      skill("gamma", [WHOLE_ENVIRONMENT], 5),
+      { ...skill("alpha", [WHOLE_ENVIRONMENT], 10), mode: "supervised" },
+    ];
+    const answer = shell.onWrite;
+    shell.onWrite = (operation) => {
+      shell.skills = shell.skills.map((each) =>
+        each.skillId === operation.skillId
+          ? { ...each, mode: "supervised" }
+          : each,
+      );
+      return answer(operation);
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("gamma");
+    await groupBy(user, "Mode");
+    await user.click(screen.getByRole("button", { name: "gamma" }));
+    const dialog = await screen.findByRole("dialog", { name: "gamma" });
+
+    await chooseMode(user, dialog, "Mode", "Supervised");
+    // Behind the window, gamma's row is now under alpha's heading.
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^Supervised/, hidden: true })
+          .textContent,
+      ).toBe("Supervised2");
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "gamma" }),
+      ),
+    );
   });
 });
