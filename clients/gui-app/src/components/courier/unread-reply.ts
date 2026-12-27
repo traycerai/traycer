@@ -67,11 +67,15 @@ export function loadedUnreadKey(
 ): string | null {
   const closed = blockId === null ? undefined : closedOver?.get(blockId);
   if (closed !== undefined) return closed;
-  const row = rows.find(candidate =>
-    candidate.kind === "hydrated" &&
-    candidate.model.id === rowId &&
-    (blockId === null || assistantTurnPartSegments(candidate.model.segments, candidate.part)
-      .some(segment => segmentContainsBlockId(segment, blockId))),
+  const row = rows.find(
+    (candidate) =>
+      candidate.kind === "hydrated" &&
+      candidate.model.id === rowId &&
+      (blockId === null ||
+        assistantTurnPartSegments(
+          candidate.model.segments,
+          candidate.part,
+        ).some((segment) => segmentContainsBlockId(segment, blockId))),
   );
   return row?.key ?? closedOver?.get(rowId) ?? null;
 }

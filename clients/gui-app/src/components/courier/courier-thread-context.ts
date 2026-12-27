@@ -37,4 +37,6 @@ export const CourierChatIdContext = createContext<string | null>(null);
 export const DetailedUnreadRowContext = createContext<string | null>(null);
 
 /** A press on New opens the exact reply hidden behind a connector line. */
-export const RevealUnreadReplyContext = createContext<(() => void) | null>(null);
+export const RevealUnreadReplyContext = createContext<(() => void) | null>(
+  null,
+);
