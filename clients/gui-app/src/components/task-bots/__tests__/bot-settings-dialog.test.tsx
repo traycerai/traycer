@@ -975,6 +975,31 @@ describe("a bot's Archive bot", () => {
     });
   });
 
+  it("keeps the bot and thread when a worker refuses and leaves queued workers alone", async () => {
+    const more = Array.from({ length: 5 }, (_, index) =>
+      chatProjection(`extra-worker-${index}`, {
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        parentId: THREAD_ID,
+        parentKind: "chat",
+      }),
+    );
+    const mounted = mountScenario(
+      scenarioOf([...ownFamily, ...more], { failedArchives: [WORKER_ID] }),
+    );
+    const confirm = await openArchiveConfirm();
+    fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+
+    const alert = await within(confirm).findByRole("alert");
+    expect(mounted.archives).toHaveLength(4);
+    expect(mounted.archives).toContain(WORKER_ID);
+    expect(mounted.archives).not.toContain(THREAD_ID);
+    expect(mounted.archives).not.toContain(BOT_ID);
+    expect(alert.textContent).toBe(
+      "Couldn't archive 3 of its workers. Release helper stays. Try again.",
+    );
+  });
+
   it("archives the task's only bot and its workers", async () => {
     const mounted = mountScenario(
       scenarioOf(

@@ -1971,6 +1971,104 @@ describe("useEpicArchiveChat", () => {
 });
 
 describe("useEpicArchiveChats", () => {
+  function archiveSelection(size: number) {
+    return {
+      epicId: "epic-1",
+      chats: Array.from({ length: size }, (_, index) => ({
+        chatId: `worker-${index}`,
+        hostId: "host-test",
+        selectedRows: 1,
+        coveredRows: () => 1,
+      })),
+    };
+  }
+
+  it("bounds a large archive to four in flight and finishes all 200 in order", async () => {
+    const selection = archiveSelection(200);
+    const started: string[] = [];
+    const first = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    archiveChatMutateAsync.mockImplementation(
+      async (input: ArchiveChatMutationInput) => {
+        started.push(input.chatId);
+        active++;
+        peak = Math.max(peak, active);
+        first.resolve();
+        await release.promise;
+        active--;
+        return { updated: true, outcome: "applied" };
+      },
+    );
+    const { result } = renderHook(() => useEpicArchiveChats(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      const pending = result.current.mutateAsync(selection);
+      await first.promise;
+      release.resolve();
+      const outcomes = await pending;
+      expect(outcomes).toHaveLength(200);
+      expect(outcomes.every((entry) => entry.status === "fulfilled")).toBe(
+        true,
+      );
+    });
+    expect(started).toEqual(selection.chats.map((chat) => chat.chatId));
+    expect(active).toBe(0);
+    expect(peak).toBe(4);
+  });
+
+  it("drains the active archives on backend pressure and reports the unsent rows", async () => {
+    const pressure = new HostRpcError({
+      code: "RPC_ERROR",
+      message: "BACKEND_PRESSURE",
+      requestId: "archive",
+      method: "epic.setChatArchived",
+      fatalDetails: null,
+    });
+    const first = Promise.withResolvers<SetChatArchivedResponse>();
+    const refused = Promise.withResolvers<void>();
+    archiveChatMutateAsync.mockImplementation(
+      (input: ArchiveChatMutationInput) => {
+        if (input.chatId === "worker-0") return first.promise;
+        if (input.chatId === "worker-1") {
+          refused.resolve();
+          return Promise.reject(pressure);
+        }
+        return Promise.resolve({ updated: true, outcome: "applied" });
+      },
+    );
+    const { result } = renderHook(() => useEpicArchiveChats(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      const pending = result.current.mutateAsync(archiveSelection(6));
+      await refused.promise;
+      first.resolve({ updated: true, outcome: "applied" });
+      const outcomes = await pending;
+      expect(archiveChatMutateAsync).toHaveBeenCalledTimes(4);
+      expect(outcomes.map((entry) => entry.status)).toEqual([
+        "fulfilled",
+        "rejected",
+        "fulfilled",
+        "fulfilled",
+        "skipped",
+        "skipped",
+      ]);
+      expect(outcomes[1]).toEqual({ status: "rejected", reason: pressure });
+    });
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "Couldn't confirm all 6 selected agents were archived.",
+      ),
+      expect.anything(),
+    );
+  });
+
   it("tracks the aggregate archive batch with a Query mutation", async () => {
     let resolveArchive: (value: SetChatArchivedResponse) => void = () => {
       throw new Error("Archive resolver is unavailable");

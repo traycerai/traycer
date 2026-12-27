@@ -1356,8 +1356,13 @@ const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't confirm all ${attempted} selected agents were archived. Check them and archive any that weren't.`,
 };
 
-export type ArchiveChatsMutationResult =
-  readonly PromiseSettledResult<SetChatArchivedResponse>[];
+const ARCHIVE_CONCURRENCY = 4;
+
+type ArchiveChatOutcome =
+  | PromiseSettledResult<SetChatArchivedResponse>
+  | { readonly status: "skipped" };
+
+export type ArchiveChatsMutationResult = readonly ArchiveChatOutcome[];
 
 /**
  * Query-owned lifecycle for a user-initiated archive batch.
@@ -1379,18 +1384,36 @@ export function useEpicArchiveChats(): UseMutationResult<
     ArchiveChatsMutationInput
   >({
     mutationKey: epicMutationKeys.archiveChats(),
-    mutationFn: (variables) =>
-      Promise.allSettled(
-        variables.chats.map((chat) =>
-          archiveChat.mutateAsync({
-            epicId: variables.epicId,
-            chatId: chat.chatId,
-            hostId: chat.hostId,
-            archived: true,
-            notices: variables.notices,
-          }),
-        ),
-      ),
+    mutationFn: async ({ chats, epicId, notices }) => {
+      // A stand-in host can turn every row into a separate cloud write.
+      // Drain each group before starting another. A pressure refusal can
+      // arrive as a generic RPC error, so stop on any rejected write.
+      const results: ArchiveChatOutcome[] = [];
+      while (results.length < chats.length) {
+        const group = chats.slice(
+          results.length,
+          results.length + ARCHIVE_CONCURRENCY,
+        );
+        const settled = await Promise.allSettled(
+          group.map(({ chatId, hostId }) =>
+            archiveChat.mutateAsync({
+              epicId,
+              chatId,
+              hostId,
+              archived: true,
+              notices,
+            }),
+          ),
+        );
+        results.push(...settled);
+        if (settled.some((entry) => entry.status === "rejected")) {
+          while (results.length < chats.length)
+            results.push({ status: "skipped" });
+          break;
+        }
+      }
+      return results;
+    },
     onSuccess: (results, variables) => {
       // `updated: false` from the owner is an already-satisfied no-op, or a
       // chat deleted while its write waited its turn on the host: neither
@@ -1407,9 +1430,10 @@ export function useEpicArchiveChats(): UseMutationResult<
           const chat = variables.chats[index];
           const selectedRows = chat.selectedRows;
           if (
-            result.status === "fulfilled" &&
-            result.value.outcome !== "requested" &&
-            !result.value.updated
+            result.status === "skipped" ||
+            (result.status === "fulfilled" &&
+              result.value.outcome !== "requested" &&
+              !result.value.updated)
           ) {
             unconfirmedRows += selectedRows;
             return [];
