@@ -55,6 +55,10 @@ export interface SelectionAuthorityFixture {
     hostId: string,
     incompatibility: SelectionIncompatibility,
   ) => SelectionAuthoritySnapshot;
+  readonly stopComputer: (
+    hostId: string,
+    delivery: "snapshot" | "selection-first",
+  ) => SelectionAuthoritySnapshot;
   readonly expectRestart: (hostId: string) => SelectionAuthoritySnapshot;
   readonly goCold: (hostId: string) => SelectionAuthoritySnapshot;
   readonly advance: (ms: number) => SelectionAuthoritySnapshot;
@@ -84,14 +88,22 @@ export function hasActiveTestSelectionAuthority(): boolean {
 export function publishTestSelectionAuthority(
   engine: TestAuthority["engine"],
 ): SelectionAuthoritySnapshot {
-  const snapshot = engine.snapshot();
+  return deliverSelection(engine.snapshot(), "snapshot");
+}
+
+function deliverSelection(
+  snapshot: SelectionAuthoritySnapshot,
+  delivery: "snapshot" | "selection-first",
+): SelectionAuthoritySnapshot {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
-    leases: snapshot.leases,
+    // During reattachment the selection change can reach a fresh kernel
+    // before it receives its first leases event.
+    leases: delivery === "selection-first" ? [] : snapshot.leases,
     ...(snapshot.departedHostIds === undefined
       ? {}
       : { departedHostIds: snapshot.departedHostIds }),
@@ -101,6 +113,9 @@ export function publishTestSelectionAuthority(
     ...(snapshot.returnWatchHostIds === undefined
       ? {}
       : { returnWatchHostIds: snapshot.returnWatchHostIds }),
+    ...(snapshot.recoveringHostIds === undefined
+      ? {}
+      : { recoveringHostIds: snapshot.recoveringHostIds }),
     selectionRevision: snapshot.revision,
   });
   return snapshot;
@@ -299,6 +314,17 @@ export function mountTestSelectionAuthority(
         at: clock.now(),
       });
       return publish();
+    },
+    stopComputer: (hostId, delivery) => {
+      requireComputerId(hostId);
+      ingest({
+        kind: "final-stop",
+        hostId,
+        hostInstanceId: "stopped-computer",
+        at: clock.now(),
+      });
+      lose(hostId);
+      return deliverSelection(engine.snapshot(), delivery);
     },
     expectRestart: (hostId) => {
       requireComputerId(hostId);

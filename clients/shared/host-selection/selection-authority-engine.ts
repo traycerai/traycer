@@ -635,6 +635,7 @@ interface LocalEnsureToken {
 interface SelectionState {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly recoveringHostIds?: readonly string[];
   readonly fleetMembership?: SelectionFleetMembership;
   /**
    * The fleet's local host id, or null. An epic session's `targetHostId`
@@ -703,6 +704,7 @@ function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
     hostIdsEqual(a.departedHostIds, b.departedHostIds) &&
     hostIdsEqual(a.returnWatchHostIds, b.returnWatchHostIds) &&
+    hostIdsEqual(a.recoveringHostIds, b.recoveringHostIds) &&
     fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.targetHostId === b.targetHostId &&
     a.effectiveHostId === b.effectiveHostId &&
@@ -3922,8 +3924,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       derived.servingPeer,
       leases,
     );
+    // A stopped process or failed local launch can already be offline to
+    // dispatch. Keep the existing session's deadline visible to open chats,
+    // independently of the serving peer and the renderer's directory.
+    const recoveringHostIds = leases.flatMap((lease) => {
+      const evidence = this.evidence.get(lease.hostId);
+      return evidence !== undefined &&
+        evidence.sessionDeadline !== null &&
+        now < evidence.sessionDeadline &&
+        !evidence.nobodySignedIn &&
+        lease.dead?.reason !== "incompatible" &&
+        (lease.hostId === this.fleet.localHostId ||
+          evidence.refusalStreak < CONFIRMED_DEATH_REFUSAL_STREAK)
+        ? [lease.hostId]
+        : [];
+    });
     const selection: SelectionState = {
       ...derived,
+      ...(recoveringHostIds.length === 0 ? {} : { recoveringHostIds }),
       ...(this.departures.size === 0
         ? {}
         : { departedHostIds: [...this.departures.keys()] }),

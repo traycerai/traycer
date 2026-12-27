@@ -971,6 +971,13 @@ function readReturnWatches(value: unknown): {
   return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
+function readRecoveringHosts(value: unknown): {
+  recoveringHostIds?: readonly string[];
+} {
+  const recoveringHostIds = readHostIds(value);
+  return recoveringHostIds === null ? {} : { recoveringHostIds };
+}
+
 /**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
@@ -997,6 +1004,8 @@ export interface SelectionChange {
    * local computer has its own transport. Absent when there is none.
    */
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  recoveringHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   /**
    * The engine's automatic target: the local host when registered (M5), or
@@ -1045,6 +1054,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       : {}),
     ...readDepartures(record.departedHostIds),
     ...readReturnWatches(record.returnWatchHostIds),
+    ...readRecoveringHosts(record.recoveringHostIds),
     ...readFleetMembership(record.fleetMembership),
     targetHostId,
     effectiveHostId,
@@ -1070,6 +1080,8 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
 export interface SelectionAuthoritySnapshot {
   departedHostIds?: readonly string[];
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  recoveringHostIds?: readonly string[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1181,6 +1193,7 @@ export function parseSelectionAttachResult(
       snapshot: {
         ...readDepartures(snapshot.departedHostIds),
         ...readReturnWatches(snapshot.returnWatchHostIds),
+        ...readRecoveringHosts(snapshot.recoveringHostIds),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],

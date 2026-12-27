@@ -1,3 +1,5 @@
+import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
 import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -50,6 +52,15 @@ export function useChatComputerReturn(
   );
 }
 
+/** Only a session already shown in this tile can bridge a loss. */
+export function useRecoveringComputer(hostId: string | null): boolean {
+  const door = useHostDoorState(hostId);
+  const recovering = useSelectionAuthorityStore(
+    (state) => hostId !== null && state.recoveringHostIds.includes(hostId),
+  );
+  return recovering && (door === null || !doorStateRefusesForGood(door.kind));
+}
+
 /** A resting sandbox must keep its Start action, even with a retained lease. */
 export function useComputerLeaseAllowsReturn(
   hostId: string | null,
@@ -57,6 +68,9 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
+  const recovering = useRecoveringComputer(hostId);
+  if (view === "live" && recovering && !isStartedHostEntry(computer))
+    return true;
   return (
     computer !== null &&
     !isStartedHostEntry(computer) &&

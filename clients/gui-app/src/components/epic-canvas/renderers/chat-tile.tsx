@@ -399,7 +399,7 @@ import {
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
-  useComputerReturnPossible,
+  useLiveEditorCanWait,
   retryChatAccess,
   useHeldComputerRead,
 } from "@/lib/registries/chat-session-registry";
@@ -883,6 +883,7 @@ import {
   useChatAccessDenial,
   useChatComputerReturn,
   useComputerLeaseAllowsReturn,
+  useRecoveringComputer,
 } from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
@@ -1243,6 +1244,60 @@ function useRoutingHeldWhileComposing(
   return routed;
 }
 
+// A cold tile never borrows a warm registry entry to postpone the copy.
+function useReturningChatOwner(
+  servingKey: ChatServingKey,
+  previous: ChatSessionStoreHandle | null,
+  ownerPoolState: ChatPeerState,
+  parked: boolean,
+) {
+  const { hostId, chatId } = servingKey;
+  const viewer = useAuthStore(signedInUserId);
+  const recovering = useRecoveringComputer(hostId);
+  const returningOwner = useLiveEditorCanWait(previous);
+  const listed = useHostDirectoryEntry(hostId) !== null;
+  const liveOwner =
+    !parked &&
+    returningOwner &&
+    previous?.epicId === servingKey.epicId &&
+    previous.chatId === chatId &&
+    previous.servingHostId === hostId &&
+    viewer !== null &&
+    previous.userId === viewer &&
+    ownerPoolState !== "dropped";
+  const keepOwner = liveOwner && recovering;
+  return {
+    keepOwner,
+    route:
+      keepOwner && ownerPoolState === "offline"
+        ? ("connecting" as const)
+        : ownerPoolState,
+    canAcquire: !keepOwner || listed,
+    // Acquisition happens in an effect after the directory row returns.
+    keepShown: keepOwner || (liveOwner && ownerPoolState === "ready" && listed),
+  };
+}
+
+function useChatAcquisitionEnabled(
+  servingKey: ChatServingKey,
+  canOpen: boolean,
+  parked: boolean,
+  routedPoolState: ChatPeerState,
+) {
+  // A chat whose folded create this renderer saw land needs no record: the
+  // host answered only once the chat was committed, so the subscribe-first
+  // race the record gate closes cannot occur. The marker stands in only until
+  // the gate's own evidence arrives.
+  const { epicId, chatId, hostId } = servingKey;
+  const createLanded = useInitialChatLanded(hostId, epicId, chatId);
+
+  useEffect(() => {
+    if (canOpen && createLanded)
+      retireInitialChatLanded(hostId, epicId, chatId);
+  }, [canOpen, createLanded, hostId, epicId, chatId]);
+  return !parked && (canOpen || createLanded || routedPoolState !== "legacy");
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -1261,23 +1316,21 @@ function useChatTileTranscript(
     dropHeld,
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
-  const routedPoolState = useRoutingHeldWhileComposing(
+  const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
+  const { keepOwner, route, canAcquire, keepShown } = useReturningChatOwner(
+    servingKey,
+    previous,
     ownerPoolState,
-    tile.composing,
+    tile.parked,
   );
-  // A chat whose folded create this renderer saw land needs no record: the
-  // host answered only once the chat was committed, so the subscribe-first
-  // race the record gate closes cannot occur. The marker stands in only until
-  // the gate's own evidence arrives.
+  const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
-  const createLanded = useInitialChatLanded(hostId, epicId, chatId);
-  const canOpen = admission.known;
-  useEffect(() => {
-    if (canOpen && createLanded)
-      retireInitialChatLanded(hostId, epicId, chatId);
-  }, [canOpen, createLanded, hostId, epicId, chatId]);
-  const enabled =
-    !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy");
+  const enabled = useChatAcquisitionEnabled(
+    servingKey,
+    admission.known,
+    tile.parked,
+    routedPoolState,
+  );
   const {
     binding: next,
     servingHostId,
@@ -1286,7 +1339,7 @@ function useChatTileTranscript(
     hostRefuses,
     hostCannotOpen,
   } = useChatTileSessionBinding(chatId, hostId, {
-    enabled,
+    enabled: enabled && canAcquire,
     instanceId: node.instanceId,
     ownerUserId: sessionOwnerUserId,
     ownerPoolState: routedPoolState,
@@ -1301,6 +1354,7 @@ function useChatTileTranscript(
   const shown = useShownChatSession({
     chat: servingKey,
     next: { binding: next, servingHostId },
+    keepOwner: keepShown && enabled,
     composing: tile.composing,
     onSandbox: sandboxRow !== undefined,
     hostArrives:
@@ -1310,6 +1364,7 @@ function useChatTileTranscript(
   });
   useRecordTileSession(epicId, node.instanceId, shown.binding);
   const handle = shown.binding?.handle ?? null;
+  if (handle !== previous) setPrevious(handle);
   const address = shown.binding?.address ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
@@ -1342,6 +1397,7 @@ function useChatTileTranscript(
   return {
     handle: shown.handle,
     snapshotLoaded: shown.snapshotLoaded,
+    keepOwner,
     keptAutoLate: shown.keptAutoLate,
     address,
     servingHostId,
@@ -1789,6 +1845,7 @@ function useTriggerSession({
 }
 
 function resolveLiveChatBanner(input: {
+  readonly keepOwner: boolean;
   readonly hasSandboxLine: boolean;
   readonly reachabilityStatus: HostReachability["status"];
   readonly lease: HostLeaseSnapshot | null;
@@ -1806,15 +1863,15 @@ function resolveLiveChatBanner(input: {
   readonly offline: boolean;
   readonly retryRowAction: ChatOriginalComputerRetry | null;
 } {
-  // A sandbox's one line is its only line: no offline or starting strip
-  // beside it, whatever the host reads.
-  const strip = input.hasSandboxLine
-    ? null
-    : chatPreContentStrip(
-        input.reachabilityStatus,
-        input.lease,
-        input.hasReadySession,
-      );
+  // The sandbox or reconnecting line already explains the wait.
+  const strip =
+    input.keepOwner || input.hasSandboxLine
+      ? null
+      : chatPreContentStrip(
+          input.reachabilityStatus,
+          input.lease,
+          input.hasReadySession,
+        );
   if (strip === "offline") {
     const retryAction = input.snapshotLoaded
       ? input.originalComputerRetry
@@ -2132,6 +2189,7 @@ function LiveChatTile(props: ChatTileProps) {
     handle,
     snapshotLoaded,
     keptAutoLate,
+    keepOwner,
     address,
     servingHostId,
     retryAcquisition,
@@ -2242,7 +2300,13 @@ function LiveChatTile(props: ChatTileProps) {
   const originalComputerRetry = explainsLoad ? null : ownerRetryAction;
   useReportChatTileKeepsScreen(
     node.instanceId,
-    keepsScreen({ snapshotLoaded, fatalClose, connectionStatus, sandbox }),
+    keepsScreen({
+      keepOwner,
+      snapshotLoaded,
+      fatalClose,
+      connectionStatus,
+      sandbox,
+    }),
   );
   // The chat's own bounded load (invariant 6), for both halves of the wait:
   // while `handle === null`, and after it until the first snapshot. The
@@ -2324,6 +2388,7 @@ function LiveChatTile(props: ChatTileProps) {
     retryRowAction,
     offline,
   } = resolveLiveChatBanner({
+    keepOwner,
     hasSandboxLine: sandbox.line !== null,
     reachabilityStatus: reachability.status,
     lease,
@@ -2657,16 +2722,18 @@ function closesToItsSandbox(
  * unreachable until Traycer is connected.
  */
 function keepsScreen(tile: {
+  readonly keepOwner: boolean;
   readonly snapshotLoaded: boolean;
   readonly fatalClose: FatalErrorDetails | null;
   readonly connectionStatus: StreamConnectionStatus | null;
   readonly sandbox: ChatSandboxView;
 }): boolean {
   return (
-    tile.snapshotLoaded &&
-    tile.fatalClose === null &&
-    (tile.connectionStatus === "open" ||
-      tile.sandbox.composer.kind === "waiting")
+    tile.keepOwner ||
+    (tile.snapshotLoaded &&
+      tile.fatalClose === null &&
+      (tile.connectionStatus === "open" ||
+        tile.sandbox.composer.kind === "waiting"))
   );
 }
 
@@ -8849,7 +8916,7 @@ function useChatTileSessionViewModel(
   const sandboxesReadOnly = servedByPool || ownerAnswer !== true;
   // The pool can take over before the stream closes. Keep a loaded owner's
   // editor mounted while its computer can return. The stream still owns Send.
-  const mayReturn = useComputerReturnPossible(handle);
+  const mayReturn = useLiveEditorCanWait(handle);
   const ownerUnavailable = usePoolComputerUnavailable(chatHostId);
   const ownLiveChat =
     !isCopy &&
@@ -8858,8 +8925,12 @@ function useChatTileSessionViewModel(
     profile !== null &&
     profile.userId === handle.userId &&
     handle.servingHostId === chatHostId;
+  const awaitingBaseline =
+    state.snapshotLoaded && connectionAccessVerdict.kind === "pending";
   const waitingForComputer = useComputerLeaseAllowsReturn(
-    ownLiveChat && mayReturn && ownerUnavailable ? chatHostId : null,
+    ownLiveChat && mayReturn && (ownerUnavailable || awaitingBaseline)
+      ? chatHostId
+      : null,
     "live",
   );
   const lowerAccess = useMemo(

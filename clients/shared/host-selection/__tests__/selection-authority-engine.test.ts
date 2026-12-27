@@ -1229,6 +1229,80 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     },
   );
 
+  it("keeps an offline process in the open session's return window until the original deadline", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const recovering = () =>
+      parseSelectionChange({
+        ...engine.snapshot(),
+        previousEffectiveHostId: null,
+      })?.recoveringHostIds ?? [];
+    expect(recovering()).toEqual([]);
+    engine.ingestEvidence("A", a, {
+      ...sessionEvidence("H", "session", "established", 0),
+      hostInstanceId: "first",
+      transportKind: "local-ws",
+    });
+    engine.ingestEvidence("A", a, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "first",
+      at: 0,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    const second = engine.attach(
+      "B",
+      attachRequest(engine.allocateAttachSeq("B"), []),
+    );
+    const parsed = parseSelectionAttachResult(second);
+    expect(parsed?.ok && parsed.snapshot.recoveringHostIds).toEqual(["H"]);
+    expect(recovering()).toEqual(["H"]);
+    clock.advance(1);
+    expect(recovering()).toEqual([]);
+    authority.dispose();
+  });
+
+  it("stops waiting when the relay confirms the missing computer three times", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) clock.advance(15000);
+      expect(engine.snapshot().recoveringHostIds).toEqual(["H"]);
+      engine.ingestEvidence(
+        "A",
+        a,
+        hostAbsentRefusal("H", String(i), "park", clock.now()),
+      );
+    }
+    expect(engine.snapshot().recoveringHostIds).toBeUndefined();
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    authority.dispose();
+  });
+
   it("a confirmed-refusal streak derives a dead lease whose reason is offline", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({

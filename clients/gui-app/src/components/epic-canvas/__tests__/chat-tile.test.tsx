@@ -18100,15 +18100,13 @@ describe("<ChatTile />", () => {
     setLegendListScrollContainerScrollHeightOverride(700);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
     useComposerDraftStore.setState({ drafts: {} });
-    const authority =
-      owner === "local"
-        ? mountTestSelectionAuthority({
-            hosts: [fleetHost(HOST_ID, "local")],
-            localHostId: HOST_ID,
-            readyComputers: [HOST_ID],
-            pool: "ready",
-          })
-        : mountReadyNamedChatOwnerWithPool();
+    const authority = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST_ID, owner)],
+      localHostId: owner === "local" ? HOST_ID : null,
+      readyComputers: [HOST_ID],
+      authenticatedSessions: true,
+      pool: "ready",
+    });
     poolChatRoutingTestState.authority = authority;
     const view = renderChatTileWithNode({
       ...CHAT_ARTIFACT,
@@ -18210,6 +18208,117 @@ describe("<ChatTile />", () => {
     });
     expect(screen.getByText("Reconnecting to your computer.")).toBeTruthy();
     expectControls();
+  });
+
+  it.each(["local", "remote", "missing entry", "missing lease"] as const)(
+    "keeps the live owner editor through a short restart with %s",
+    async (kind) => {
+      const { authority, content } = await openChatOnComputer(
+        true,
+        kind === "remote" ? "remote" : "local",
+      );
+      const editor = screen.getByTestId("composer-editor");
+      const check = async () => {
+        await advanceLegendListTime(0);
+        expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+        expect(editor.textContent).toContain("kept words");
+        expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Connect a computer" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Start a sandbox" }),
+        ).toBeNull();
+        expect(
+          screen.queryByText(
+            /Read-only viewer|showing the last published copy/i,
+          ),
+        ).toBeNull();
+      };
+      act(() =>
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null),
+      );
+      // A restart announcement can end before the last socket is lost.
+      if (kind === "local") {
+        act(() => {
+          authority.expectRestart(HOST_ID);
+          authority.loseSession(HOST_ID);
+        });
+        await check();
+        act(() => {
+          authority.connectComputer(HOST_ID);
+        });
+        await check();
+      }
+      act(() => {
+        authority.loseSession(HOST_ID);
+      });
+      await check();
+      const directory =
+        kind === "missing entry"
+          ? vi
+              .spyOn(MOCK_HOST_DIRECTORY, "findById")
+              .mockImplementation((id) =>
+                id === HOST_ID ? null : readAuthorityDirectoryEntry(id),
+              )
+          : null;
+      act(() => {
+        authority.stopComputer(
+          HOST_ID,
+          kind === "missing lease" ? "selection-first" : "snapshot",
+        );
+        publishPoolDirectoryChange();
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+      expect(
+        authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+          ?.status,
+      ).toBe("dead");
+      await check();
+      await advanceLegendListTime(16500);
+      await check();
+      directory?.mockRestore();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        publishPoolDirectoryChange();
+      });
+      await check();
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      await check();
+      await content("Fresh computer snapshot", true);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("ends an open editor's wait on the original session deadline even when the lease is already dead", async () => {
+    const { authority, content } = await openChatOnComputer(true, "local");
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      authority.stopComputer(HOST_ID, "snapshot");
+      authority.advance(89_999);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    act(() => {
+      authority.advance(1);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy after expiry", false);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(chatDraftPlainText()).toBe("kept words");
   });
 
   async function restartChatComputer(drop: "reconnecting" | "closed") {
