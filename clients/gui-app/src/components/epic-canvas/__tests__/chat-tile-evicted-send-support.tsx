@@ -263,7 +263,7 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
-  readonly sent: ChatSubscribeClientFrame[];
+  readonly sent: readonly ChatSubscribeClientFrame[];
 }
 
 export const streams: ChatStream[] = [];
@@ -995,7 +995,11 @@ export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
 
 export function closeStreamForGood(
   stream: ChatStream,
-  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+  code:
+    | "CHAT_OPEN_FAILED"
+    | "FORBIDDEN"
+    | "EPIC_ACCESS_DENIED"
+    | "TEAM_MEMBER_REMOVED",
 ): void {
   act(() => {
     stream.callbacks.onConnectionStatus(

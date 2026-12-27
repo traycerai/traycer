@@ -1,7 +1,13 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CHAT_STREAM_RECONNECTING_COPY,
+  ChatReconnectClock,
   ChatComposerDeliveryStatus,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import {
@@ -22,13 +28,16 @@ function renderWithVisibility(
     <QueuedMessageStagesContext
       value={{ ...NO_QUEUED_MESSAGE_STAGES, ...overrides }}
     >
-      <ChatComposerDeliveryStatus hideReconnecting={hide} />
+      <ChatReconnectClock hideReconnecting={hide}>
+        <ChatComposerDeliveryStatus />
+      </ChatReconnectClock>
     </QueuedMessageStagesContext>,
   );
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
 describe("<ChatComposerDeliveryStatus />", () => {
@@ -63,15 +72,24 @@ describe("<ChatComposerDeliveryStatus />", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the reconnecting line, and not the delivery line, even with unconfirmed sends", () => {
+  it("immediately says messages are kept when a send is unconfirmed throughout a reconnect", async () => {
+    vi.useFakeTimers();
     renderStatus({
       streamReconnecting: true,
       unconfirmedSendActionIds: new Set(["action-1"]),
       onCheckDelivery: vi.fn(),
     });
 
+    expect(screen.getByRole("status").textContent).toContain(
+      "Still reconnecting. Your messages are kept.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain(CHAT_STREAM_RECONNECTING_COPY);
+    expect(status.textContent).toContain(
+      "Still reconnecting. Your messages are kept.",
+    );
     expect(screen.queryByText(/Delivery not confirmed/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Check delivery" })).toBeNull();
   });
@@ -86,7 +104,9 @@ describe("<ChatComposerDeliveryStatus />", () => {
     expect(screen.getByRole("status").textContent).toContain(
       "Delivery not confirmed",
     );
-    expect(screen.queryByText(CHAT_STREAM_RECONNECTING_COPY)).toBeNull();
+    expect(
+      screen.queryByText(/Reconnecting\. Your messages go out/),
+    ).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Check delivery" }));
     expect(onCheckDelivery).toHaveBeenCalledTimes(1);
   });
