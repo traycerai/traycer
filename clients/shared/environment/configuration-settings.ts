@@ -430,9 +430,18 @@ async function readMcpServerItems(
 
 /** An `mcp_server` item's whole value: its server, tool switches and `offFor`. */
 function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
+  return a.mcpServerId === b.mcpServerId && sameMcpServerSwitches(a, b);
+}
+
+/** Which agents use a server, and which of its tools. */
+export type McpServerSwitches = Pick<McpServerItem, "toolToggles" | "offFor">;
+
+export function sameMcpServerSwitches(
+  a: McpServerSwitches,
+  b: McpServerSwitches,
+): boolean {
   const providers = Object.keys(a.toolToggles);
   return (
-    a.mcpServerId === b.mcpServerId &&
     a.offFor.length === b.offFor.length &&
     a.offFor.every((target, index) => b.offFor[index] === target) &&
     providers.length === Object.keys(b.toolToggles).length &&

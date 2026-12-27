@@ -4,9 +4,11 @@ import type {
   CommandStart,
   CustomConnectorDefinition,
 } from "@traycer/protocol/environment/custom-connector-form-body";
-import type {
-  ConfigurationConnectorServer,
-  SeenMcpServerItem,
+import type { EnvironmentConfigurationWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
+import {
+  sameMcpServerSwitches,
+  type ConfigurationConnectorServer,
+  type McpServerSwitches,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   useCustomConnectorSave,
@@ -84,17 +86,30 @@ function definitionOf(
   return { name, transport, url, command, args };
 }
 
+const NO_SWITCHES: McpServerSwitches = { toolToggles: {}, offFor: [] };
+
 /** Whether the connector still is what the form saved, and nobody else's. */
 function isStill(
   server: ConfigurationConnectorServer,
   { serverId, definition }: SavedCommand,
+  switches: McpServerSwitches,
 ): boolean {
   return (
+    server.item !== null &&
+    sameMcpServerSwitches(server.item, switches) &&
     server.serverId === serverId &&
     server.name === definition.name &&
     server.url === definition.url &&
     sameCommand(server, definition)
   );
+}
+
+/** Taken back, or somebody else's by now. */
+function isOver({
+  outcome,
+  reason,
+}: EnvironmentConfigurationWriteResponse): boolean {
+  return outcome === "saved" || reason === "revision_conflict";
 }
 
 /**
@@ -124,31 +139,47 @@ export function useCommandTrial(
   );
   const cancelled = useRef(false);
   const unanswered = useRef<SavedCommand | null>(null);
-  /** The item of `unanswered` as it was first read, before anybody else's change. */
-  const firstSeen = useRef<SeenMcpServerItem | null>(null);
+  /** `unanswered` as the form saved it: the only version that is taken back. */
+  const ours = useRef<ConfigurationConnectorServer | null>(null);
+  /** The form leaves them as they were, so any others are somebody else's. */
+  const switches = useRef<McpServerSwitches>(saved?.item ?? NO_SWITCHES);
   /** What closing the form goes back to, null for no connector at all. */
   const kept = useRef(saved === null ? null : definitionOf(saved));
 
-  /** The connector as the form saved it, null once somebody else changed it. */
+  /**
+   * The connector as the form saved it, null once somebody else changed it. A
+   * list reads the connectors and their items apart, so an item is known to be
+   * the command's only when a later list still has the command.
+   */
   const readBack = async (
     command: SavedCommand,
   ): Promise<ConfigurationConnectorServer | null> => {
-    const { data } = await listed.refetch({ throwOnError: true });
-    return data?.find((server) => isStill(server, command)) ?? null;
+    const read = async (): Promise<ConfigurationConnectorServer | null> => {
+      const { data } = await listed.refetch({ throwOnError: true });
+      return (
+        data?.find((server) => isStill(server, command, switches.current)) ??
+        null
+      );
+    };
+    const first = await read();
+    if (first === null) return null;
+    const later = await read();
+    return later?.item?.revision === first.item?.revision ? first : null;
   };
 
   /** False when the new connector could not be removed. */
   const removeNew = async (command: SavedCommand): Promise<boolean> => {
     const pressed = pressNow(null);
-    const item = firstSeen.current ?? (await readBack(command))?.item ?? null;
-    if (item === null) return true;
-    const { outcome, reason } = await remove.mutateAsync({
-      environmentId,
-      serverId: command.serverId,
-      item,
-      pressed,
-    });
-    return outcome === "saved" || reason === "revision_conflict";
+    const seen = ours.current ?? (await readBack(command));
+    if (seen === null || seen.item === null) return true;
+    return isOver(
+      await remove.mutateAsync({
+        environmentId,
+        serverId: command.serverId,
+        item: seen.item,
+        pressed,
+      }),
+    );
   };
 
   /** False when the earlier version could not be brought back. */
@@ -157,7 +188,7 @@ export function useCommandTrial(
     definition: CustomConnectorDefinition,
   ): Promise<boolean> => {
     const pressed = pressNow(null);
-    const seen = await readBack(command);
+    const seen = ours.current ?? (await readBack(command));
     if (seen === null) return true;
     earlier.current = {
       seen,
@@ -166,13 +197,14 @@ export function useCommandTrial(
       awaitsSignIn: false,
       switchOn: false,
     };
-    const { outcome } = await restore.mutateAsync({
-      environmentId,
-      serverId: command.serverId,
-      fence: null,
-      pressed,
-    });
-    return outcome === "saved";
+    return isOver(
+      await restore.mutateAsync({
+        environmentId,
+        serverId: command.serverId,
+        fence: null,
+        pressed,
+      }),
+    );
   };
 
   const takeBack = (): void => {
@@ -194,7 +226,7 @@ export function useCommandTrial(
   return {
     start: async (command, pressedAt) => {
       unanswered.current = command;
-      firstSeen.current = null;
+      ours.current = null;
       if (isCancelled()) {
         takeBack();
         return { kind: "cancelled" };
@@ -203,7 +235,7 @@ export function useCommandTrial(
         environmentId,
         async () => {
           const server = await readBack(command);
-          firstSeen.current ??= server?.item ?? null;
+          ours.current ??= server;
           return server;
         },
         isCancelled,

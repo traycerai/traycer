@@ -164,6 +164,12 @@ async function edit(command: string): Promise<void> {
   press("Save");
 }
 
+function listReads({ harness }: FormAuthn): number {
+  return harness.cloudRequests.filter(
+    ({ method, url }) => method === "GET" && url.endsWith("/mcp-servers"),
+  ).length;
+}
+
 /** Until nothing the page sent is still unanswered. */
 async function settledAnswers({ harness }: FormAuthn): Promise<void> {
   await waitFor(() => {
@@ -419,6 +425,59 @@ describe("Adding a command", () => {
     expect(sent(fake)).toEqual([CREATE]);
   });
 
+  it.each([
+    [
+      "switched it off for an agent before the save answered",
+      ["-y", "qa-browser"],
+      ["codex"],
+      false,
+    ],
+    ["repaired it between two answers", ["-y", "browser"], [], true],
+  ])("stays when somebody else %s", async (_what, args, offFor, between) => {
+    const fake = mountCommands({
+      servers: [],
+      start: () => MISSING,
+      applied: true,
+    });
+    const { create } = fake;
+    const gate = held();
+    let body: Record<string, unknown> = {};
+    fake.create = (submitted) => {
+      body = submitted;
+      return gate.answer;
+    };
+    fake.render();
+    await add(COMMAND);
+    await waitFor(() => expect(sent(fake)).toEqual([CREATE]));
+    press("Cancel");
+    const answer = await create(body);
+    const change = () =>
+      fake.servers.splice(0, 1, {
+        ...saved(),
+        args,
+        serverId: NEW_ID,
+        item: { key: "Browser", revision: 2, toolToggles: {}, offFor },
+      });
+    const list = `GET ${BASE}/mcp-servers`;
+    const rows = fake.harness.cloudResponses.get(list);
+    if (rows === undefined) throw new Error("No list");
+    const before = listReads(fake);
+    if (between)
+      fake.harness.cloudResponses.set(list, (request) => {
+        const asSaved = rows(request);
+        // The page reads the list after the save, then the form does.
+        if (listReads(fake) === before + 2) change();
+        return asSaved;
+      });
+    else change();
+    gate.release(answer);
+    await waitFor(() => expect(listReads(fake)).toBeGreaterThan(before));
+    await settledAnswers(fake);
+    expect(sent(fake)).toEqual([CREATE]);
+    expect(fake.servers).toHaveLength(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("isn't called connected when its arguments changed while it started", async () => {
     const fake = mountCommands({
       servers: [],
@@ -553,6 +612,27 @@ describe("Editing a command", () => {
       args: ["-y", "browser"],
       item: { revision: 6 },
     });
+  });
+
+  it("keeps somebody else's repair when Cancel comes after it", async () => {
+    const fake = mountCommands({
+      servers: [saved()],
+      start: () => MISSING,
+      applied: true,
+    });
+    fake.render();
+    await edit("npx-qa-missing");
+    await screen.findByText(NOT_STARTED);
+    fake.servers.splice(0, 1, {
+      ...saved(),
+      command: "repaired",
+      item: { key: "Browser", revision: 9, toolToggles: {}, offFor: [] },
+    });
+    press("Cancel");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await settledAnswers(fake);
+    expect(sent(fake)).toEqual([PATCH_SAVED]);
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it("offers none of the other servers of a paste once it is saved", async () => {
