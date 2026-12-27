@@ -33,6 +33,7 @@ function expectInside(inner: Box, outer: Box): void {
 async function openPage(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("comm-graph-notice")}?${query}`);
   await expect(page.getByTestId("tile")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
 }
 
 /** The graph's or the office's own area, which the notice is on or above. */

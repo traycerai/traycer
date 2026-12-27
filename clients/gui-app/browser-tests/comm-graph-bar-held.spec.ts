@@ -7,6 +7,8 @@ const STEP_MS = 700;
 async function openBar(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("comm-graph-bar-held")}${query}`);
   await expect(track(page)).toBeVisible();
+  // The controls beside the track change their width with it.
+  await page.evaluate(() => document.fonts.ready);
 }
 
 const bar = (page: Page) => page.getByTestId("comm-graph-transport");

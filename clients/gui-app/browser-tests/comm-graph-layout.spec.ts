@@ -545,6 +545,7 @@ async function load(
     `${fixture("comm-graph-notice")}?mode=${mode}&width=560&height=500&font=${String(text)}&view=mission-control&messages&names=${names}${around === "replay" ? "&bar" : ""}${family === "mono" ? "&family=mono" : ""}`,
   );
   await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
   await expect(page.locator("html")).toHaveCSS(
     "font-size",
     `${String(text)}px`,
