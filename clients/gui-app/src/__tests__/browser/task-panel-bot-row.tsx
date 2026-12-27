@@ -1302,6 +1302,10 @@ const EVENT_DESCRIPTORS = (["github", "linear"] as const).map(
     },
   }),
 );
+const GITHUB_REPOSITORIES = [
+  { key: "repo:1", label: "a-long-organization-name/web" },
+  { key: "repo:2", label: "a-long-organization-name/api" },
+];
 const EVERY_MENTION: ConnectorMentionChoice[] = [
   {
     ...LINEAR_MENTION,
@@ -1444,6 +1448,8 @@ function connectorMentionAnswer(
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
       else if (SETTINGS_MENTIONS === "jira") mentions = [JIRA_MENTION];
+      else if (SETTINGS_MENTIONS === "github")
+        mentions = [{ ...LINEAR_MENTION, provider: "github" }];
       if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
@@ -1485,6 +1491,25 @@ function connectorMentionAnswer(
 function connectorDescriptorAnswer(
   request: Extract<BotConnectorSettingsRequest, { op: "descriptors.list" }>,
 ): BotConnectorSettingsResult {
+  if (SETTINGS_MENTIONS === "github") {
+    const github = EVERY_DESCRIPTOR[0];
+    const event = EVENT_DESCRIPTORS[0].bindingSchema.triggers[0];
+    const descriptor: ConnectorTriggerDescriptor = {
+      ...github,
+      bindingSchema: {
+        ...github.bindingSchema,
+        scopeKinds: ["repo"],
+        triggers: [
+          ...github.bindingSchema.triggers,
+          { ...event, label: "New issues" },
+        ],
+      },
+    };
+    return {
+      kind: "ok",
+      answer: { op: request.op, descriptors: { providers: [descriptor] } },
+    };
+  }
   if (PARAMS.has("settings-webhooks"))
     return {
       kind: "ok",
@@ -1582,6 +1607,16 @@ function connectorListeningAnswer(
 }
 
 function connectorBindings(): ConnectorBindingDetails[] {
+  if (SETTINGS_MENTIONS === "github")
+    return GITHUB_REPOSITORIES.map(({ key, label }) => ({
+      ...SLACK_BINDINGS[0],
+      id: key,
+      provider: "github",
+      installKey: LINEAR_INSTALL_KEY,
+      scopeKey: key,
+      scopeName: label,
+      triggers: [{ kind: "issue_opened", parameters: {} }],
+    }));
   return SETTINGS_CHANNELS === null ? [] : [...slackBindings, ...JIRA_BINDINGS];
 }
 
@@ -1614,20 +1649,17 @@ function connectorBindingAnswer(
       ];
       return { kind: "ok", answer: { op: request.op, binding: stored } };
     }
-    case "options.list":
+    case "options.list": {
+      const { provider } = request.query;
+      let options = SLACK_CHANNEL_OPTIONS;
+      if (provider === "jira") options = JIRA_PROJECT_OPTIONS;
+      if (provider === "github" && SETTINGS_MENTIONS === "github")
+        options = GITHUB_REPOSITORIES;
       return {
         kind: "ok",
-        answer: {
-          op: request.op,
-          page: {
-            options:
-              request.query.provider === "jira"
-                ? JIRA_PROJECT_OPTIONS
-                : SLACK_CHANNEL_OPTIONS,
-            nextCursor: null,
-          },
-        },
+        answer: { op: request.op, page: { options, nextCursor: null } },
       };
+    }
     default:
       return { kind: "unavailable" };
   }

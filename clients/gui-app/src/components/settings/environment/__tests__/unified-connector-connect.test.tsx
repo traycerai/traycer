@@ -5969,6 +5969,56 @@ describe("a trip for bots' own Teams apps", () => {
     expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
   });
 
+  it.each(["receipt", "restored status"])(
+    "keeps the Teams refusal from its own %s after a connected Teams read",
+    async (source) => {
+      const test = harness({
+        row: TEAMS_ROW,
+        capabilities: {
+          version: 1,
+          providers: ["teams"],
+          fixedMcpCatalogueIds: [],
+          teamsOwnApps: true,
+        },
+        redeemResult: DENIED,
+      });
+      await beginConnector(
+        {
+          ...test.press,
+          name: "Teams",
+          target: { kind: "teams", approval: "full", botAddress: null },
+          needsBots: false,
+        },
+        test.runtime,
+      );
+      const saved = [...test.store.records.values()].at(0);
+      if (!saved) throw new Error("the Teams trip did not start");
+      let owner = test;
+      if (source === "receipt") {
+        deliverConnectorReturn({
+          attemptId: saved.attemptId,
+          receipt: "A".repeat(43),
+        });
+      } else {
+        test.live.value = false;
+        retireSignedOutConnections();
+        owner = harness({
+          row: TEAMS_ROW,
+          otherAttemptIds: [saved.attemptId],
+          statusResult: DENIED,
+        });
+        owner.store.records.set(saved.attemptId, saved);
+        await restoreConnectorReturns(owner.runtime, owner.press.cloud);
+      }
+      await settled(owner);
+      expect(returnView(TEAMS_KEY)?.failure?.code).toBe(DENIED.code);
+
+      await readConnectedTeams(owner);
+
+      expect(returnView(TEAMS_KEY)?.failure?.code).toBe(DENIED.code);
+    },
+  );
+
   it("uses saved first-connection intent after restore, and leaves legacy intent unknown", async () => {
     const known = await startedAndRestored(null, false);
     await readConnectedTeams(known);

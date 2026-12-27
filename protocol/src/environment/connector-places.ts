@@ -37,6 +37,42 @@ export const connectorPlacesQuerySchema = lazySchema(() =>
 );
 export type ConnectorPlacesQuery = z.infer<typeof connectorPlacesQuerySchema>;
 
+/** Off belongs to service settings. Stored conversations use listeningLevelSchema. */
+export const placeLevelSchema = lazySchema(() =>
+  z.enum([...listeningLevelSchema.options, "off"]),
+);
+export type PlaceLevel = z.infer<typeof placeLevelSchema>;
+
+/** One bot across all of its connections to a service. */
+const pauseSchema = lazySchema(() =>
+  z.strictObject({
+    at: z.string().datetime({ offset: true }),
+    byName: z.string().nullable(),
+  }),
+);
+const pauseReaderSchema = lazySchema(() => pauseSchema.strip().nullable());
+
+/** PUT /api/connector-bindings/places/pause */
+export const connectorPlacesPauseWriteSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    provider: connectorProviderIdSchema,
+    paused: z.boolean(),
+  }),
+);
+export type ConnectorPlacesPauseWrite = z.infer<
+  typeof connectorPlacesPauseWriteSchema
+>;
+
+export const connectorPlacesPauseAnswerSchema = lazySchema(() =>
+  z.strictObject({ paused: pauseSchema.nullable() }),
+);
+export const connectorPlacesPauseAnswerReaderSchema = lazySchema(() =>
+  z.object({ paused: pauseReaderSchema }),
+);
+export type ConnectorPlacesPauseAnswer = z.infer<
+  typeof connectorPlacesPauseAnswerReaderSchema
+>;
+
 /**
  * One place, or one thread of it. `place` and `thread` name it in a write;
  * `name` is what the row shows: "#eng", or a thread's first message. Empty when
@@ -55,7 +91,7 @@ export const connectorPlaceRowSchema = lazySchema(() =>
     group: placeName.nullable().optional(),
     /** A thread's own place, as shown. Null on a place. */
     inPlace: placeName.nullable(),
-    level: listeningLevelSchema,
+    level: placeLevelSchema,
     /** The worker or thread that hears it. Null: the bot. */
     receiverChatId: identifier.nullable(),
     /** What it brought the bot in the last 24 hours, where it hears everything. */
@@ -76,9 +112,9 @@ export const connectorPlaceRowSchema = lazySchema(() =>
     updatedAt: z.string().datetime({ offset: true }).nullable(),
   }),
 );
-export type ConnectorPlaceRow = z.infer<typeof connectorPlaceRowSchema>;
+export type ConnectorPlaceLevelRow = z.infer<typeof connectorPlaceRowSchema>;
 
-const levels = lazySchema(() => z.array(listeningLevelSchema).min(1).max(3));
+const levels = lazySchema(() => z.array(placeLevelSchema).min(1).max(4));
 
 /**
  * Places are in the first page only; threads follow by page, newest first.
@@ -94,6 +130,8 @@ export const connectorPlacesResponseSchema = lazySchema(() =>
       threads: z.number().int().nonnegative(),
     }),
     levels: z.strictObject({ place: levels, thread: levels }),
+    /** Absent on servers without pause. Null when the bot is listening. */
+    paused: pauseSchema.nullable().optional(),
     /** False when the asking person's writes are refused. Absent when not. */
     canEdit: z.boolean().optional(),
     nextCursor: cursor.nullable(),
@@ -102,6 +140,8 @@ export const connectorPlacesResponseSchema = lazySchema(() =>
 
 const rowReaderSchema = lazySchema(() =>
   connectorPlaceRowSchema.strip().extend({
+    // A reader without an Off control skips an Off row and its choice.
+    level: listeningLevelSchema,
     setBy: z
       .object({
         how: z.enum(["set", "asked"]),
@@ -112,6 +152,8 @@ const rowReaderSchema = lazySchema(() =>
       .catch(null),
   }),
 );
+export type ConnectorPlaceRow = z.infer<typeof rowReaderSchema>;
+
 // A level or a kind of place this app does not know costs its own row only.
 const rowsReader = lazySchema(() =>
   z.array(z.unknown()).transform((rows) =>
@@ -138,6 +180,7 @@ export const connectorPlacesResponseReaderSchema = lazySchema(() =>
       threads: z.number().int().nonnegative(),
     }),
     levels: z.object({ place: levelsReader, thread: levelsReader }),
+    paused: pauseReaderSchema.optional().catch(undefined),
     canEdit: z.boolean().optional(),
     nextCursor: cursor.nullable(),
   }),
@@ -150,14 +193,22 @@ export type ConnectorPlacesResponse = z.infer<
  * A person sets a level. `updatedAt` is the row's, so a change somebody else
  * made in between is answered 409 with `CONNECTOR_BOT_SETTINGS_STALE`.
  */
-export const connectorPlaceWriteSchema = lazySchema(() =>
+export const connectorPlaceLevelWriteSchema = lazySchema(() =>
   connectorBotKeySchema.extend({
     provider: connectorProviderIdSchema,
     place: identifier,
     thread: identifier.nullable(),
-    level: listeningLevelSchema,
+    level: placeLevelSchema,
     updatedAt: z.string().datetime({ offset: true }).nullable(),
   }),
+);
+export type ConnectorPlaceLevelWrite = z.infer<
+  typeof connectorPlaceLevelWriteSchema
+>;
+
+/** Writes from an app that knows only the listening levels. */
+export const connectorPlaceWriteSchema = lazySchema(() =>
+  connectorPlaceLevelWriteSchema.extend({ level: listeningLevelSchema }),
 );
 export type ConnectorPlaceWrite = z.infer<typeof connectorPlaceWriteSchema>;
 

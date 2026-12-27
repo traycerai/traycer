@@ -282,6 +282,8 @@ export interface ReturnView {
   readonly state: State;
   readonly busy: boolean;
   readonly doing: Doing | null;
+  /** This attempt submitted a proof or received its own connection result. */
+  readonly ownReturn?: boolean;
   /** Why it failed, for a surface with words of its own. */
   readonly failure: ConnectorFailure | null;
   /** The sign-in page never opened, so only a copied link reaches it. */
@@ -494,6 +496,7 @@ async function restoreRecord(
   );
   spendRetries(key);
   owners.get(key)?.remove();
+  recentInstalls.delete(key);
   owners.set(key, owner);
   await owner.restore(record);
 }
@@ -552,6 +555,65 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
         person: part === "person",
         discord: null,
       };
+}
+
+// A service read ends the waiting row before the query publishes its replacement.
+// Keep just the installation identity across that gap, scoped to the original sign-in.
+interface RecentInstall {
+  readonly installKey: string;
+  readonly ownershipGeneration?: string;
+}
+
+export function serviceInstall(
+  service: EnvironmentConnectorSummary,
+): RecentInstall | null {
+  if ("github" in service) {
+    const { accounts } = service.github;
+    const account = accounts.length === 1 ? accounts[0] : undefined;
+    return account?.status === "connected" && account.installKey
+      ? { installKey: account.installKey }
+      : null;
+  }
+  return service.actionSnapshot.install;
+}
+
+const recentInstalls = new Map<
+  string,
+  RecentInstall & { live: () => boolean }
+>();
+
+function rememberConnection(
+  key: string,
+  service: EnvironmentConnectorSummary,
+  app: ConnectorRuntime,
+  cloud: EnvironmentCloud,
+): void {
+  const install = serviceInstall(service);
+  if (!install) return;
+  const recent = {
+    ...install,
+    live: () => cloud.onOriginSignIn() && app.stillCurrent(cloud),
+  };
+  recentInstalls.set(key, recent);
+  window.setTimeout(() => {
+    if (recentInstalls.get(key) !== recent) return;
+    recentInstalls.delete(key);
+    publish();
+  }, 60_000);
+}
+
+export function justConnected(
+  environmentId: string,
+  service: EnvironmentConnectorSummary,
+): boolean {
+  const key = connectorKey(environmentId, service.catalogueId, null);
+  const recent = recentInstalls.get(key);
+  if (!recent || !recent.live()) return false;
+  const install = serviceInstall(service);
+  return (
+    install?.installKey === recent.installKey &&
+    install.ownershipGeneration === recent.ownershipGeneration
+  );
 }
 
 const listeners = new Set<() => void>();
@@ -1316,6 +1378,14 @@ class Connection {
       }, due - now);
     return true;
   }
+  /** From submission on, only this return can settle the attempt. A status
+   * read can also deliver its result after a restart or a lost response. */
+  private takeOwnReturn(): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    this.view = { ...this.view, ownReturn: true };
+  }
+
   /** Only a first connection can be satisfied by the service alone. Another
    * account, a bot's own app or a personal sign-in needs its own return. */
   private watchService(selection: Attempt["selection"]): void {
@@ -1324,6 +1394,7 @@ class Connection {
     const { catalogueId } = selection;
     const { origin } = this.subject;
     if (
+      this.view.ownReturn ||
       catalogueId === null ||
       !firstConnection(origin, selection, this.view.bots)
     )
@@ -1336,18 +1407,24 @@ class Connection {
     )
       return;
 
-    const connected = () => {
+    const connected = (service: EnvironmentConnectorSummary | null) => {
       if (!this.live() || this.cancelling) return;
+      const remember = () => {
+        if (service)
+          rememberConnection(this.key, service, this.app, this.cloud);
+      };
       if (
         this.view.state.kind === "failed" ||
         this.view.state.kind === "rereading"
       ) {
+        remember();
         this.remove();
       } else if (
         this.attempt?.selection === selection &&
         this.view.state.kind === "waiting" &&
         !this.view.busy
       ) {
+        remember();
         this.finishFromRead();
       }
     };
@@ -1362,7 +1439,8 @@ class Connection {
         const row = services.connectors.find(
           (service) => service.catalogueId === catalogueId,
         );
-        if (row && connectorServiceConnection(row) === "connected") connected();
+        if (row && connectorServiceConnection(row) === "connected")
+          connected(row);
       },
     );
     // Teams' own apps have their own read under the services key.
@@ -1381,7 +1459,7 @@ class Connection {
               client.getQueryData<TeamsConnection>(teamsKey)?.state ===
                 "connected"
             )
-              connected();
+              connected(null);
           })
         : undefined;
     this.stopReadingServices = () => {
@@ -1392,6 +1470,8 @@ class Connection {
 
   private retain(attempt: Attempt): void {
     forgetEndedAttempt(attempt.attemptId);
+    if (this.attempt !== attempt)
+      this.view = { ...this.view, ownReturn: false };
     this.attempt = attempt;
     if (!this.restored || firstConnectMarker(attempt, this.app.scope).matches())
       this.watchService(attempt.selection);
@@ -1610,8 +1690,7 @@ class Connection {
     const teams = attempt?.provider === "teams";
     if (attempt) this.rememberEnded(attempt, attempt.expiresAtMs);
     if (this.gaveWay()) return;
-    // The credential and retry timer end here. The failure line remains
-    // until dismissed or a fresh read shows the service has connected.
+    // Keep an outside connection watcher only if no return took over.
     this.forget(true);
     this.queuedReceipt = null;
     let line: string;
@@ -2171,6 +2250,13 @@ class Connection {
     source: ReturnSource,
   ) {
     const { result, phaseId, expiresAtMs } = envelope;
+    // After a restart, status may be the first we hear of our own return.
+    // Expiry alone says nothing about whether the person came back.
+    if (
+      result.kind === "connected" ||
+      (source === "status" && bringsBack(result))
+    )
+      this.takeOwnReturn();
     const samePhase = attempt.phaseId === phaseId;
     if (!samePhase) {
       // A browser that went on to its next approval takes no code field from
@@ -2828,11 +2914,10 @@ class Connection {
     }
     const epoch = ++this.epoch;
     this.claimingReceipt = action.kind === "receipt" ? action.receipt : null;
-    if (
-      attempt.selection.part === "tools" &&
-      (action.kind === "receipt" || action.kind === "code")
-    )
-      this.proof = action;
+    if (action.kind === "receipt" || action.kind === "code") {
+      this.takeOwnReturn();
+      if (attempt.selection.part === "tools") this.proof = action;
+    }
     const source = claimSource(action, this.app);
     this.update(state, claimDoing(action), null);
     void runConnectorOperation(this.app.client, async () => {
@@ -2923,6 +3008,7 @@ export function returnActions(view: ReturnView) {
       const owner = current();
       if (
         owner?.view === view &&
+        !view.ownReturn &&
         view.catalogueId === "discord" &&
         view.discordInstall === null &&
         !view.busy &&
@@ -3006,6 +3092,7 @@ function beginOwner(
 ): Promise<void> {
   spendRetries(owner.key);
   owners.get(owner.key)?.remove();
+  recentInstalls.delete(owner.key);
   owners.set(owner.key, owner);
   publish();
   return runConnectorOperation(app.client, () => run(owner));

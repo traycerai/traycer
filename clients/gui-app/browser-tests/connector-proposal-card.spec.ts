@@ -287,7 +287,12 @@ for (const theme of THEMES) {
         });
         await expect(connect).toBeEnabled();
         await connect.click();
-        await expect(frame.getByText("Waiting for Sentry")).toBeVisible();
+        await expect(
+          frame.getByText("Finish connecting in your browser"),
+        ).toBeVisible();
+        await expect(
+          frame.getByRole("button", { name: "Open the page again" }),
+        ).toBeVisible();
         await expectCardLayout(page, viewport.width, "chat-waiting");
         await saveShot(page, "chat-waiting", viewport.width, theme);
 
