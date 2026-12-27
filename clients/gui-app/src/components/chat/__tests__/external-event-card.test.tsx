@@ -209,6 +209,58 @@ describe("outside message links", () => {
     },
   );
 
+  const task = "https://example.org/tasks/17";
+  it.each([
+    [`Read “${task}” today.`, task],
+    [`See [${task}] for details.`, task],
+    [`请看：${task}。下一条`, task],
+    [`‘${task}’`, task],
+    [`{${task}}！`, task],
+    [`[{${task}/(a)[b]{c}}].`, task + "/(a)[b]{c}"],
+    ["[http://[::1]:3000/]", "http://[::1]:3000/"],
+    ["http://[::1]", "http://[::1]"],
+  ])("opens only the address in %s", (text, href) => {
+    const message = {
+      ...eventMessage(undefined),
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    };
+    draw(message);
+    expect(countedPart(message).textContent).toContain(text);
+    fireEvent.click(screen.getByRole("link"));
+    expect(openLink).toHaveBeenCalledWith(href, "markdown", expect.anything());
+  });
+
+  it("links prose inside lists and quotes but skips code blocks", () => {
+    const paragraph = (text: string) => ({
+      type: "paragraph",
+      content: [{ type: "text", text }],
+    });
+    const code = "https://example.org/snippet";
+    draw({
+      ...eventMessage(undefined),
+      structuredContent: {
+        type: "doc",
+        content: [
+          ...["bulletList", "orderedList"].map((type) => ({
+            type,
+            content: [
+              { type: "listItem", content: [paragraph(task + "/" + type)] },
+            ],
+          })),
+          { type: "blockquote", content: [paragraph(task)] },
+          { type: "codeBlock", content: [{ type: "text", text: code }] },
+        ],
+      },
+    });
+    expect(screen.getByText(code).closest("a")).toBeNull();
+    expect(
+      screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+    ).toEqual([task + "/bulletList", task + "/orderedList", task]);
+  });
+
   it("leaves an existing link and inline code alone", () => {
     const url = "https://example.org/already";
     const code = "https://example.org/code";
