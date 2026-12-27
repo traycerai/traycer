@@ -21,7 +21,6 @@ type TaskUndo = {
   chatId: string;
   undoId: string;
   until: number;
-  order: number;
 };
 type Task = {
   life: string;
@@ -32,8 +31,7 @@ type Task = {
   readonly presses: Map<string, Press>;
   readonly places: Map<string, Place>;
   readonly making: Set<string>;
-  readonly undo: TaskUndo[];
-  nextUndo: number;
+  undo: TaskUndo[];
 };
 
 /** Small stateful host for protocol and client tests. */
@@ -55,7 +53,6 @@ export class ChatChoicesHostDouble {
       places: new Map(),
       making: new Set(),
       undo: [],
-      nextUndo: 1,
     };
   }
 
@@ -85,21 +82,13 @@ export class ChatChoicesHostDouble {
     }
   }
 
-  isChoiceBeingMade(chatId: string): boolean {
-    return this.task.making.has(chatId);
-  }
-
   moveChatByHand(chatId: string, place: Place): void {
     const task = this.task;
     if (task.open) return;
     task.places.set(chatId, place);
     task.choices.delete(chatId);
     task.making.delete(chatId);
-    task.undo.splice(
-      0,
-      task.undo.length,
-      ...task.undo.filter((entry) => entry.chatId !== chatId),
-    );
+    task.undo = task.undo.filter((entry) => entry.chatId !== chatId);
     task.number += 1;
   }
 
@@ -227,11 +216,9 @@ export class ChatChoicesHostDouble {
       this.savedChoicesMade.push({ chatId, place: choice.place });
       task.undo.push({
         chatId,
-        undoId: `undo-${task.nextUndo}`,
-        until: 10,
-        order: task.nextUndo,
+        undoId: `undo-${chatId}-${choice.number}`,
+        until: Number.MAX_SAFE_INTEGER,
       });
-      task.nextUndo += 1;
     }
   }
 
@@ -248,11 +235,7 @@ export class ChatChoicesHostDouble {
       places: task.expired ? [] : ["bot", "agent", "thread"],
       results,
       choices: task.expired ? [] : [...task.choices.values()],
-      undo: task.expired
-        ? []
-        : [...task.undo]
-            .sort((left, right) => right.order - left.order)
-            .map(({ order: _order, ...entry }) => entry),
+      undo: task.expired ? [] : [...task.undo].reverse(),
     });
     if (answer.kind !== "choices") throw new Error("expected choices answer");
     return answer;
