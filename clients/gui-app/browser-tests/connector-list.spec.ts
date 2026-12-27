@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -66,7 +71,7 @@ async function openSettingsDialog(page: Page, scene: string): Promise<void> {
   await page.goto(
     `${fixture("connector-settings-dialog")}?scene=${scene}&environment=Studio`,
   );
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await settledLayer(page, page.getByRole("dialog"));
   await ready(page);
 }
 
@@ -369,7 +374,7 @@ for (const size of [
     await page.setViewportSize(size);
     await open(page, "githubKnown");
     await buttonIn(page, "github", "Connect GitHub").click();
-    const accounts = page.getByRole("dialog");
+    const accounts = await settledLayer(page, page.getByRole("dialog"));
     await expect(
       accounts.getByRole("button", { name: "Cancel", exact: true }),
     ).toBeInViewport({ ratio: 1 });
@@ -384,7 +389,7 @@ for (const size of [
 
     await open(page, "githubLinked");
     await buttonIn(page, "github", "412 repositories").click();
-    const repositories = page.getByRole("dialog");
+    const repositories = await settledLayer(page, page.getByRole("dialog"));
     const done = repositories.getByRole("button", {
       name: "Done",
       exact: true,
@@ -791,8 +796,10 @@ test("opening GitHub accounts from the menu stays in the chooser when the linked
   await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("Enter");
 
-  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
-  await expect(chooser).toBeVisible();
+  const chooser = await settledLayer(
+    page,
+    page.getByRole("dialog", { name: "Choose a GitHub account" }),
+  );
   const switchUser = chooser.getByRole("button", { name: "Switch user" });
   await expect(switchUser).toBeVisible();
   for (let tab = 0; tab < 10; tab += 1) {
@@ -908,7 +915,7 @@ for (const name of ["Edit", "Disconnect for Acme Team", "Remove"] as const) {
     await more.press("Enter");
     await item(page, name).press("Enter");
     const dialog = page.locator("[role=dialog], [role=alertdialog]");
-    await expect(dialog).toBeVisible();
+    await settledLayer(page, dialog);
     // Behind the dialog, the row ends up out of sight.
     await more.evaluate((button) => {
       const main = button.closest("main");
@@ -1686,7 +1693,7 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await buttonIn(page, "discord", "More for Discord").click();
   await item(page, "Disconnect for Acme Team").click();
 
-  const dialog = page.getByRole("dialog");
+  const dialog = await settledLayer(page, page.getByRole("dialog"));
   const names = dialog.getByRole("listitem");
   await expect(names).toHaveCount(30);
   for (const name of ["Cancel", "Disconnect"]) {
@@ -1771,7 +1778,10 @@ for (const { surface, width, row, search: field } of [
     const botBox = await box(botRow);
     expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
     await buttonIn(page, "pagerduty", "Add a bot").click();
-    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    const picker = await settledLayer(
+      page,
+      page.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
     const has = picker.getByRole(row, { name: /^Incident triage/u });
     const newBot = picker.getByRole(row, { name: "New bot" });
 
@@ -2587,8 +2597,9 @@ for (const width of [390, 1440]) {
       0,
     );
     await buttonIn(page, "linear", "More for Linear").click();
+    const menu = await settledLayer(page, page.getByRole("menu"));
     await expect(linear).toBeInViewport({ ratio: 1 });
-    await expect(page.getByRole("menu")).toBeInViewport({ ratio: 1 });
+    await expect(menu).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole("menuitem")).toHaveText([
       "Tools",
       "Disconnect for Acme Team",

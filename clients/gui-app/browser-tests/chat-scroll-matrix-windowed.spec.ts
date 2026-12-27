@@ -4,6 +4,8 @@ import {
   expectPositionKept,
   intentOf,
   readView,
+  settle,
+  transcriptMounted,
   type ChatScrollView,
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
@@ -159,6 +161,42 @@ test.describe("W1: a reader parked in the cold region through a re-estimate", ()
       await expectAtRest(page, intent, "W1 evictCold");
     });
   });
+});
+
+test("older rows arriving between inline edit focus attempts keep the reading row", async ({
+  page,
+}) => {
+  await open(page, "&view=detailed&mountLater=1");
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await transcriptMounted(page);
+  await settle(page, 12);
+  await pointAtTranscript(page);
+  await wheel(page, [-350], 0);
+  const parked = await settle(page, 12);
+  const intent = intentFrom(parked);
+
+  // Opening commits the editor and runs its first focus synchronously.
+  // Answer the waiting history request before the next animation frame.
+  const first = await page.evaluate(() => {
+    const probe = window.__chatScrollProbe;
+    probe.openLastEditor();
+    const from = probe.hydratedRange()?.spans[0]?.fromOrdinal;
+    probe.releaseRanges();
+    return from;
+  });
+  await expectAtRest(page, intent, "history during inline edit");
+  const after = await page.evaluate(
+    () => window.__chatScrollProbe.hydratedRange()?.spans[0]?.fromOrdinal,
+  );
+  expect(after, "older messages were loaded").toBeLessThan(first ?? 0);
+  await expect(
+    page
+      .locator('[data-testid="chat-messages-scroll"] [contenteditable="true"]')
+      .last(),
+  ).toBeFocused();
 });
 
 test.describe("W2: a reader parked on rows a completion snapshot dehydrates", () => {

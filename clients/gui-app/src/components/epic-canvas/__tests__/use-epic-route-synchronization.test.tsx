@@ -43,6 +43,13 @@ import {
 } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { markChatLinkRequest } from "@/lib/chat-link-requests";
+import {
+  beginChatLiveMove,
+  clearChatLiveMove,
+  completeChatLiveMoveRequest,
+  recordNumberedChatAnswer,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { chatLinkMissingToast } from "@/lib/toast/channels";
 import {
   forgetChatCreatedHere,
@@ -5640,12 +5647,15 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     // Both tabs are the task's records, so the record sweep leaves them open.
     testState.records = [{ id: MOVED_CHAT_ID }, { id: "spec-1" }];
   });
-  afterEach(resetStores);
+  afterEach(() => {
+    resetChatLiveMovesForTests();
+    resetStores();
+  });
 
   function holdChatRefs(
     rows: ReadonlyArray<{
       readonly hostId: string;
-      readonly ownerEpoch: number;
+      readonly ownerEpoch: number | "unstated";
       readonly publicId?: string | null;
       readonly deltaSeq: number | null;
     }>,
@@ -5816,6 +5826,87 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
       }, saved);
     },
   );
+
+  function answerMove(): void {
+    const chat = { epicId: EPIC_ID, chatId: MOVED_CHAT_ID };
+    const source = { ...chat, sourceHostId: OLD_TAB.hostId, targetLabel: null };
+    const operationId = "move-to-new-host";
+    const press = beginChatLiveMove({
+      ...source,
+      operationId,
+      targetHostId: NEW_HOST,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+    recordNumberedChatAnswer({
+      ...chat,
+      operationId,
+      press,
+      stay: { ownerHostId: NEW_HOST, ownerUserId: "user-1", ownerEpoch: 4 },
+      confirmed: false,
+    });
+    completeChatLiveMoveRequest({ ...source, ownerHostId: NEW_HOST });
+  }
+
+  function activeChatHost(pane: MountedPane): string | undefined {
+    const { activeTabId, tiles } = pane.read();
+    return activeTabId === null ? undefined : tiles[activeTabId]?.hostId;
+  }
+
+  it("keeps a numbered move across confirmation, disconnect and a partial list, then follows a newer stay", async () => {
+    await withMovedBotPane((pane) => {
+      pane.announce(() => {
+        answerMove();
+        holdCloudRowOwnedBy(OLD_TAB.hostId);
+        holdChatRefs([
+          { hostId: OLD_TAB.hostId, ownerEpoch: 3, deltaSeq: null },
+          { hostId: NEW_HOST, ownerEpoch: 2, deltaSeq: null },
+        ]);
+      });
+      expect(activeChatHost(pane)).toBe(NEW_HOST);
+
+      pane.announce(() => {
+        holdCloudRowOwnedBy(NEW_HOST);
+        holdChatRefs([{ hostId: NEW_HOST, ownerEpoch: 4, deltaSeq: null }]);
+      });
+      pane.announce(() => {
+        clearChatLiveMove(EPIC_ID, MOVED_CHAT_ID);
+        holdCloudRowOwnedBy(OLD_TAB.hostId);
+        holdChatRefs([
+          { hostId: OLD_TAB.hostId, ownerEpoch: 3, deltaSeq: null },
+          { hostId: NEW_HOST, ownerEpoch: "unstated", deltaSeq: null },
+        ]);
+      });
+      expect(activeChatHost(pane)).toBe(NEW_HOST);
+
+      pane.announce(() => {
+        holdChatRefs([{ hostId: "host-3", ownerEpoch: 5, deltaSeq: null }]);
+      });
+      expect(activeChatHost(pane)).toBe("host-3");
+
+      pane.announce(() => {
+        holdCloudRowOwnedBy(NEW_HOST);
+        holdChatRefs([{ hostId: NEW_HOST, ownerEpoch: 4, deltaSeq: null }]);
+      });
+      expect(activeChatHost(pane)).toBe("host-3");
+    }, OLD_TAB);
+  });
+
+  it("follows a record at the promised number on another host even while the destination is catching up", async () => {
+    await withMovedBotPane((pane) => {
+      pane.announce(answerMove);
+      expect(activeChatHost(pane)).toBe(NEW_HOST);
+
+      pane.announce(() => {
+        holdChatRefs([{ hostId: "host-3", ownerEpoch: 4, deltaSeq: null }]);
+      });
+      expect(activeChatHost(pane)).toBe("host-3");
+
+      pane.announce(() => holdCloudRowOwnedBy(NEW_HOST));
+      expect(activeChatHost(pane)).toBe("host-3");
+    }, OLD_TAB);
+  });
 
   it.each([null, "claimed-chat-id"])(
     "refetches the list on a live transfer and follows its answer, with public ID %s",

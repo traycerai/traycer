@@ -2403,6 +2403,7 @@ function awaitChatTimelineScrollPromiseSettle(
   getPendingScroll: () => Promise<void>,
   onSettle: (timedOut: boolean) => void,
   timeoutMs: number,
+  settleImmediatelyIf: (() => boolean) | null,
 ): () => void {
   let finished = false;
   let cancelDoubleRaf = (): void => {};
@@ -2414,6 +2415,10 @@ function awaitChatTimelineScrollPromiseSettle(
   };
   const settleAfterQuietWindow = (timedOut: boolean): void => {
     if (finished) return;
+    if (!timedOut && settleImmediatelyIf !== null && settleImmediatelyIf()) {
+      finish(false);
+      return;
+    }
     cancelDoubleRaf = scheduleChatTimelineDoubleRaf(() => finish(timedOut));
   };
   void getPendingScroll().then(
@@ -5585,9 +5590,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
-  // Continuously mirrors the last KNOWN-COHERENT scroll snapshot while the
-  // DOM is genuinely measurable (kept fresh by the rAF-throttled viewport
-  // update below, same cadence as `scrolledActiveUserMessageIdRef`). A
+  // Mirror the last measurable position on scroll and when the reading
+  // row finishes loading without another scroll event. A
   // top-level pane hide zeroes this tile's scroll container's measured
   // geometry in the SAME commit as the `visible` prop flipping false - a
   // hide-time read would already observe zeroed geometry, so the
@@ -7145,18 +7149,113 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const imperativeScrollGeneration = beginImperativeScrollOperation(
         location.animated,
       );
-      const issue = (index: number, animated: boolean): Promise<void> =>
-        list.scrollToIndex({
+      const scrollNode = list.getScrollableNode();
+      const scrollTopBeforeFirstIssue = scrollNode.scrollTop;
+      let maxScrollAtLastIssue: number | null = null;
+      const targetClampsToTail = (
+        index: number | undefined,
+      ): { clamps: boolean; maxScroll: number; mounted: boolean } => {
+        const maxScroll = Math.max(
+          0,
+          scrollNode.scrollHeight - scrollNode.clientHeight,
+        );
+        if (index === undefined || !isLaidOutScrollNode(scrollNode)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const state = list.getState();
+        const position = state.positionAtIndex(index);
+        if (typeof position !== "number" || !Number.isFinite(position)) {
+          return { clamps: false, maxScroll, mounted: false };
+        }
+        const target =
+          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
+        return {
+          clamps:
+            target >= maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          maxScroll,
+          mounted: state.elementAtIndex(index) instanceof HTMLElement,
+        };
+      };
+      const landedAtCurrentLocation = (): boolean => {
+        if (!isLaidOutScrollNode(scrollNode)) return false;
+        const index = currentIndex();
+        if (index === undefined) return false;
+        const state = list.getState();
+        const maxScroll = Math.max(
+          0,
+          scrollNode.scrollHeight - scrollNode.clientHeight,
+        );
+        const position = state.positionAtIndex(index);
+        if (typeof position !== "number" || !Number.isFinite(position)) {
+          return false;
+        }
+        const target =
+          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
+        const clampsToTail = target > maxScroll;
+        // A minimap jump off the tail hands the row directly to a detached
+        // reader. Its offset can still change during hydration, before the
+        // latch can take an anchor. Find instead hands off to its own inner
+        // reveal, and a jump clamped to the tail grants follow with no anchor.
+        if (
+          !clampsToTail &&
+          "rowKey" in location &&
+          afterSettle === null &&
+          state.readerAnchorCaptureBlocked
+        )
+          return false;
+        if (
+          chatTimelineNavigationSettledAtLocation(
+            {
+              positionAtIndex: (rowIndex) => state.positionAtIndex(rowIndex),
+              scroll: scrollNode.scrollTop,
+              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+            },
+            maxScroll,
+            { index, viewOffset: location.viewOffset },
+            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          )
+        ) {
+          return true;
+        }
+        // When a row in the last screenful clamps to the tail and streaming
+        // grows `maxScroll` before the settle check, reaching the tail that
+        // stood when the command was issued already landed it: the latch's
+        // completion reconciles and catches up to the streaming tail instead
+        // of burning non-animated retries against an active stream.
+        return (
+          clampsToTail &&
+          maxScrollAtLastIssue !== null &&
+          maxScroll >= maxScrollAtLastIssue &&
+          scrollNode.scrollTop >=
+            maxScrollAtLastIssue - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
+        );
+      };
+      const initialTail = targetClampsToTail(initialIndex);
+      let settledAtClampedTailBeforeIssue =
+        initialTail.clamps &&
+        initialTail.mounted &&
+        scrollNode.scrollTop >=
+          initialTail.maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX;
+      const issue = (index: number, animated: boolean): Promise<void> => {
+        const tail = targetClampsToTail(index);
+        maxScrollAtLastIssue = tail.maxScroll;
+        followLatchRef.current?.noteOwnedFreeNavigationTargetEnd(
+          tail.clamps ? tail.maxScroll : null,
+        );
+        if (settledAtClampedTailBeforeIssue) {
+          return list.scrollToEnd({ animated });
+        }
+        return list.scrollToIndex({
           index,
           animated,
           viewPosition: 0,
           viewOffset: location.viewOffset,
         });
+      };
       let pendingScroll = issue(initialIndex, location.animated);
       const releaseSettle = claimNavigationSettle(() => pendingScroll);
       let lastSettleTimedOut = false;
       let cancelled = false;
-      const scrollNode = list.getScrollableNode();
       let completed = false;
       const notifyCancelled = (): void => {
         if (completed) return;
@@ -7197,33 +7296,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // aborted by a pointer preflight that did not move the reader.
         void pendingScroll.then(resumeIfStillOwned, resumeIfStillOwned);
       };
-      const landedAtCurrentLocation = (): boolean => {
-        if (!isLaidOutScrollNode(scrollNode)) return false;
-        const index = currentIndex();
-        const state = list.getState();
-        // A minimap jump hands the row directly to the reader. Its offset
-        // can still change during hydration, before the latch can take an
-        // anchor. Find instead hands off to its own inner reveal.
-        if (
-          "rowKey" in location &&
-          afterSettle === null &&
-          state.readerAnchorCaptureBlocked
-        )
-          return false;
-        return (
-          index !== undefined &&
-          chatTimelineNavigationSettledAtLocation(
-            {
-              positionAtIndex: (index) => state.positionAtIndex(index),
-              scroll: scrollNode.scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            },
-            scrollNode.scrollHeight - scrollNode.clientHeight,
-            { index, viewOffset: location.viewOffset },
-            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-          )
-        );
-      };
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
           awaitChatTimelineScrollPromiseSettle(
@@ -7233,6 +7305,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            () => {
+              const wasSettledAtTail = settledAtClampedTailBeforeIssue;
+              settledAtClampedTailBeforeIssue = false;
+              return (
+                wasSettledAtTail &&
+                scrollNode.scrollTop === scrollTopBeforeFirstIssue &&
+                landedAtCurrentLocation()
+              );
+            },
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
@@ -7242,6 +7323,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () => !lastSettleTimedOut && landedAtCurrentLocation(),
         reissue: () => {
+          settledAtClampedTailBeforeIssue = false;
           const index = currentIndex();
           // A missing row cannot supersede the last command. Keep waiting
           // on its actual promise while the list may still run it.
@@ -7538,6 +7620,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            null,
           ),
         // The caller's own predicate must run FIRST. A scrollbar
         // pointerdown bumps `readerPositionGenerationRef` and can go on to
@@ -8067,6 +8150,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+            null,
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
@@ -8076,7 +8160,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           !lastSettleTimedOut &&
           // A reindexed reply can be aligned against the old row sizes.
           // Hand it to the reader only when the list can take its anchor.
-          (!request.unread || !list.getState().readerAnchorCaptureBlocked) &&
+          (request.source !== "new-line" ||
+            !list.getState().readerAnchorCaptureBlocked) &&
           (landedOnHydratedRow() || landedOnGlideBlock()),
         reissue: () => {
           glideSuperseded = true;
@@ -8773,10 +8858,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // write, even while `clientHeight` already reads non-zero - a guarded
       // live read in that window does not fail safely (return null); it can
       // silently resolve to the WRONG row (verified empirically: row 0, not
-      // the target). The mirror is only ever written from `handleScroll`,
-      // after LegendList's own state is internally coherent, so it never
-      // carries that failure mode - at worst it is one scroll event behind,
-      // which is still a position the reader genuinely was at.
+      // the target). Keep the last coherent capture from the visible list.
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
@@ -10391,9 +10473,112 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     transcriptWindow,
   ]);
 
+  // A streaming reply can resize every frame. Check the list's measured
+  // positions first, so an unchanged reader never pays for DOM measurements
+  // of fallback rows and paragraphs. A partial layout has no new position.
+  const readingPositionChanged = useCallback((): boolean => {
+    const list = chatTimelineRef.current;
+    if (!list) return false;
+    const node = getScrollableNodeOrNull(list);
+    if (!isLaidOutScrollNode(node)) return false;
+    // The browser can move before the scroll report reaches the list.
+    // Leave that new position to the synchronous scroll handler.
+    if (
+      lastVisibleScrollTopRef.current !== null &&
+      node.scrollTop !== lastVisibleScrollTopRef.current
+    )
+      return false;
+    const state = {
+      positionAtIndex: list.getState().positionAtIndex,
+      scroll: node.scrollTop,
+      topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+    };
+    const key = viewportAnchorRowKey(state, listRowsRef.current);
+    if (key === null || isUnplacedRowKey(key)) return false;
+    const index = rowIndexByKeyRef.current.get(key);
+    if (index === undefined) return false;
+    const saved = lastVisibleScrollSnapshotRef.current;
+    return (
+      saved?.anchorMessageId !== key ||
+      saved.anchorIndex !== index + resolvedRowSliceRef.current.start ||
+      saved.offset !==
+        captureChatFreeScrollingOffset({ getState: () => state }, index)
+    );
+  }, []);
+
+  // LegendList can queue its size pass *after* onItemSizeChanged. Read
+  // the measured position in the following frame, even if growth above
+  // and shrinkage below cancel and no scroll event follows.
+  const anchorRefreshRef = useRef<{
+    snapshot: typeof lastVisibleScrollSnapshotRef.current;
+    generation: number;
+    trailing: boolean;
+    cancel: () => void;
+  } | null>(null);
+  useLayoutEffect(() => {
+    return () => {
+      anchorRefreshRef.current?.cancel();
+      anchorRefreshRef.current = null;
+    };
+  }, [visible, courierSkin]);
+
+  // Measure during a stationary press. The pane can disappear before
+  // a release has a frame to run.
+  const refreshReadingPosition = useCallback((): void => {
+    const snapshot = lastVisibleScrollSnapshotRef.current;
+    if (!wasSurfaceVisibleRef.current || snapshot?.mode !== "free-scrolling")
+      return;
+    const generation = readerPositionGenerationRef.current;
+    const pending = anchorRefreshRef.current;
+    // A reply can grow every frame. Keep the first deadline and fold any
+    // further measurements into one trailing read of the settled layout.
+    if (pending?.snapshot === snapshot && pending.generation === generation) {
+      pending.trailing = true;
+      return;
+    }
+    pending?.cancel();
+    const refresh = {
+      snapshot,
+      generation,
+      trailing: false,
+      cancel: scheduleChatTimelineDoubleRaf(save),
+    };
+    anchorRefreshRef.current = refresh;
+
+    function save(): void {
+      anchorRefreshRef.current = null;
+      if (
+        !wasSurfaceVisibleRef.current ||
+        generation !== readerPositionGenerationRef.current ||
+        timelineScrollModeRef.current !== "free-scrolling" ||
+        pendingScrollRequestLandingRef.current !== null ||
+        inFlightNavigationSettleRef.current !== null ||
+        pendingTranscriptJumpRef.current ||
+        lastVisibleScrollSnapshotRef.current !== refresh.snapshot
+      )
+        return;
+
+      if (readingPositionChanged()) captureLastVisibleScrollSnapshot();
+      if (refresh.trailing) {
+        refresh.snapshot = lastVisibleScrollSnapshotRef.current;
+        refresh.trailing = false;
+        refresh.cancel = scheduleChatTimelineDoubleRaf(save);
+        anchorRefreshRef.current = refresh;
+      }
+    }
+  }, [captureLastVisibleScrollSnapshot, readingPositionChanged]);
+
+  // A retained list can finish measuring while hidden. Check it once
+  // when shown, without restarting cancelled work on a view switch.
+  const refreshOnReveal = useEffectEvent(refreshReadingPosition);
+  useLayoutEffect(() => {
+    if (visible) refreshOnReveal();
+  }, [visible]);
+
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
-  }, [onTimelineItemSizeChanged]);
+    refreshReadingPosition();
+  }, [onTimelineItemSizeChanged, refreshReadingPosition]);
 
   // Use the exact slice handed to ChatTimeline. A bot can project away
   // every message, and a closed divider can be the only item left.

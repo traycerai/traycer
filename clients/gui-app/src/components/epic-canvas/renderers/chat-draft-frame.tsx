@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useMemo, useState, type ReactNode } from "react";
 import {
   COMPOSER_COLUMN_CLASS,
@@ -111,6 +112,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
           className={cn("pointer-events-none shrink-0", frame.gutter)}
         >
           <div
+            ref={keepNoticesAbove}
             className={cn(
               COMPOSER_COLUMN_CLASS,
               readingWidth.className,
