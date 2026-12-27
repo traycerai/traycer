@@ -25,7 +25,11 @@ export function readAssistantTaskId(): string | null {
 export function useIsAssistantTask(epicId: string | null): boolean {
   const userId = useStoreWhen(
     epicId !== null,
-    useAuthStore,
+    {
+      subscribe: useAuthStore.subscribe,
+      getState: useAuthStore.getState,
+      getInitialState: useAuthStore.getInitialState,
+    },
     (state) => state.contextMetadata?.userId ?? null,
   );
   return useMemo(

@@ -341,8 +341,14 @@ export function useCourierViewChoiceWhen(
   chatId: string,
   enabled: boolean,
 ): "detailed" | "conversation" | null {
-  return useStoreWhen(enabled, useCourierDetailedViewStore, (state) =>
-    viewChoiceOf(state, chatId),
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (state) => viewChoiceOf(state, chatId),
   );
 }
 
@@ -356,8 +362,14 @@ export function useLandedViewPick(
   focused: boolean,
   enabled: boolean,
 ): number {
-  const pick = useStoreWhen(enabled, useCourierDetailedViewStore, (s) =>
-    s.pick?.chatId === chatId ? s.pick : null,
+  const pick = useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (s) => (s.pick?.chatId === chatId ? s.pick : null),
   );
   const choice = useCourierViewChoiceWhen(chatId, enabled);
   const [prior, remember] = useState({
@@ -391,7 +403,15 @@ export function useDefaultDetailedView(): boolean {
 }
 
 export function useDefaultDetailedViewWhen(enabled: boolean): boolean {
-  return useStoreWhen(enabled, useDefaultViewStore, (state) => state.detailed);
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useDefaultViewStore.subscribe,
+      getState: useDefaultViewStore.getState,
+      getInitialState: useDefaultViewStore.getInitialState,
+    },
+    (state) => state.detailed,
+  );
 }
 
 export function setDefaultDetailedView(detailed: boolean): void {

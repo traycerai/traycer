@@ -137,8 +137,14 @@ export function readChatGreeting(chatId: string): ChatGreeting | null {
 }
 
 export function useChatGreeting(chatId: string | null): ChatGreeting | null {
-  return useStoreWhen(chatId !== null, useChatGreetingStore, (state) =>
-    chatId === null ? null : greetingIn(state.byChatId, chatId),
+  return useStoreWhen(
+    chatId !== null,
+    {
+      subscribe: useChatGreetingStore.subscribe,
+      getState: useChatGreetingStore.getState,
+      getInitialState: useChatGreetingStore.getInitialState,
+    },
+    (state) => (chatId === null ? null : greetingIn(state.byChatId, chatId)),
   );
 }
 

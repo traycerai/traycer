@@ -170,8 +170,14 @@ function ThreadMarks(props: ThreadProps) {
   // The day of the fixed greeting drawn above the conversation, if one is.
   const greetedAt = use(DrawnGreetingAtContext);
   const shownGroup = useCourierGroupChat(chatId, enabled);
-  const viewerUserId = useStoreWhen(enabled, useAuthStore, (s) =>
-    enabled ? (s.profile?.userId ?? null) : null,
+  const viewerUserId = useStoreWhen(
+    enabled,
+    {
+      subscribe: useAuthStore.subscribe,
+      getState: useAuthStore.getState,
+      getInitialState: useAuthStore.getInitialState,
+    },
+    (s) => (enabled ? (s.profile?.userId ?? null) : null),
   );
   const authors = use(CourierRowAuthorsContext);
   const teamChat = use(CourierTeamChatContext);

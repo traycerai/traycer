@@ -10,7 +10,7 @@ export const noSubscription = (): (() => void) => () => undefined;
  */
 export function useStoreWhen<S, T>(
   enabled: boolean,
-  store: StoreApi<S>,
+  store: Pick<StoreApi<S>, "subscribe" | "getState" | "getInitialState">,
   select: (state: S) => T,
 ): T {
   return useSyncExternalStore(

@@ -28,7 +28,11 @@ export const useCourierGroupChatStore = create<CourierGroupChatState>()(
 export function useCourierGroupChat(chatId: string, enabled: boolean): boolean {
   return useStoreWhen(
     enabled,
-    useCourierGroupChatStore,
+    {
+      subscribe: useCourierGroupChatStore.subscribe,
+      getState: useCourierGroupChatStore.getState,
+      getInitialState: useCourierGroupChatStore.getInitialState,
+    },
     (state) => enabled && Object.hasOwn(state.chatIds, chatId),
   );
 }
