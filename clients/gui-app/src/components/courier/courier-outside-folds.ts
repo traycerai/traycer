@@ -580,6 +580,16 @@ function materialize(
   drawPreview(line, expanded, rows);
 }
 
+/** Opening a saved line changes only its presentation, never its membership. */
+export function heldLineRows(
+  line: ActivityLine,
+  opened: ReadonlySet<string>,
+): readonly TranscriptListRow[] {
+  const output = newOutput();
+  materialize(line, opened, output, line.conversations.flatMap(group => group.parts));
+  return output.rows;
+}
+
 function drawPreview(
   line: ActivityLine,
   expanded: ReadonlySet<string>,

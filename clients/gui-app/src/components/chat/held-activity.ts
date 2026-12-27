@@ -1,3 +1,4 @@
+import { heldLineRows } from "@/components/courier/courier-outside-folds";
 import {
   activityLine,
   deliveries,
@@ -92,4 +93,59 @@ export function drawActivity(
     picture.push({ ...row, ordinal: null });
   }
   return picture;
+}
+
+// Use the saved membership for presses too. A preview can acquire a body
+// from its replacement, but a missing body cannot displace a loaded one.
+function fillBodies(saved: ActivityLine, incoming: ActivityLine | undefined) {
+  if (!incoming || saved === incoming) return saved;
+  const loaded = new Map(incoming.conversations.flatMap(group =>
+    group.parts.map(part => [activityPartKey(part), part.row] satisfies [string, typeof part.row]),
+  ));
+  return {
+    ...saved,
+    conversations: saved.conversations.map(group => ({
+      ...group,
+      parts: group.parts.map(part => {
+        if (part.row.kind === "hydrated") return part;
+        const row = loaded.get(activityPartKey(part));
+        return row?.kind === "hydrated" ? { ...part, row } : part;
+      }),
+    })),
+  };
+}
+
+export function readHeldActivity(
+  rows: readonly TranscriptListRow[],
+  opened: readonly string[],
+  lines: ReadonlyMap<string, ActivityLine>,
+): readonly TranscriptListRow[] {
+  const choices = new Set(opened);
+  const result: TranscriptListRow[] = [];
+  let heading: string | undefined;
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || !row.activity) {
+      result.push(row);
+      continue;
+    }
+    const { line, content, open } = row.activity;
+    if (content.kind !== "head") {
+      // The three-row margin may begin inside an already open thread.
+      if (heading !== line.id && choices.has(line.id)) result.push(row);
+      continue;
+    }
+    heading = line.id;
+    if (!open && !choices.has(line.id)) {
+      result.push(row);
+      continue;
+    }
+    const filled = fillBodies(line, lines.get(line.id));
+    for (const part of heldLineRows(filled, choices)) {
+      if (part.kind !== "hydrated") continue;
+      if (part.key === row.key && row.heldStart)
+        result.push({ ...part, heldStart: row.heldStart });
+      else result.push(part.ordinal === null ? part : { ...part, ordinal: null });
+    }
+  }
+  return result;
 }

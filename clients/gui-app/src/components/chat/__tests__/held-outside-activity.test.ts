@@ -1,3 +1,6 @@
+import { readHeldActivity } from "../held-activity";
+import { createActivityGroupOpenStore } from "@/stores/chats/activity-group-open-store-core";
+import { conversationId } from "@/components/courier/outside-fold-open";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
 import { afterEach, expect, it } from "vitest";
@@ -251,4 +254,37 @@ it("retains only the newest twenty live rows beyond the saved picture", () => {
   const { frame } = replacing(prior.rows);
   const live = draw(Array.from({length: 22}, (_, i) => ownerRow("send-" + i, i + 2)), [], asListed);
   expect(visible(frame(live.rows).rows)).toEqual(visible([...prior.rows, ...live.rows.slice(2)]));
+});
+
+it("opens a saved line and conversation and closes both during a replacement", () => {
+  const source = [ownerRow("before", 1), outsideRow(priya("ask", 2))];
+  const prior = draw(source, [], asListed);
+  const line = prior.rows[1].key;
+  const conversation = prior.lines.get(line)?.conversations[0];
+  if (!conversation) throw new Error("Expected the Slack conversation");
+  const card = conversationId(line, conversation.id);
+  const store = createActivityGroupOpenStore(null);
+  const {frame} = replacing(prior.rows);
+  function check(ids: string[]) {
+    const held = frame([]);
+    const rows = readHeldActivity(held.rows, [...store.getState().openIds], new Map());
+    expect(visible(rows)).toEqual(visible(draw(source, ids, asListed).rows));
+  }
+  store.getState().setOpen(line, true);
+  check([line]);
+  store.getState().setOpen(card, true);
+  check([line,card]);
+  store.getState().setOpen(line, false);
+  check([]);
+});
+
+it("hands the reader back to a loaded destination during a replacement", () => {
+  const prior = draw([outsideRow(priya("ask", 1)), ownerRow("middle", 2), ownerRow("tail", 3)], [], asListed);
+  const {owner, window, frame} = replacing(prior.rows);
+  const {token} = frame([]);
+  const moved = heldPresentation({
+    owner, identity, window, rows: prior.rows, rendered: prior.rendered,
+    movedReader: {token, key: "middle"},
+  });
+  expect(moved).toBeNull();
 });

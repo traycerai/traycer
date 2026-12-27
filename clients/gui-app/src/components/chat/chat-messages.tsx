@@ -1,3 +1,4 @@
+import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
@@ -3810,7 +3811,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     key: string;
   } | null>(null);
   const movingInPicture = useRef(false);
-  const heldScreen = useMemo(
+  const savedPresentation = useMemo(
     () =>
       heldPresentation({
         owner: screenOwner,
@@ -3829,6 +3830,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       renderedMessages,
       movedReader,
     ],
+  );
+  const heldScreen = useMemo(
+    () => savedPresentation && {
+      ...savedPresentation,
+      rows: readHeldActivity(savedPresentation.rows, openedActivity, activityLines),
+    },
+    [savedPresentation, openedActivity, activityLines],
   );
   const chatRows = heldScreen?.rows ?? projectedRows;
   const heldScreenRef = useRef(heldScreen);

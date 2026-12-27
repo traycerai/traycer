@@ -279,6 +279,16 @@ function stillDrawn(
   return previous === screen.rows.length;
 }
 
+function canHandBack(
+  screen: DrawnScreen,
+  reader: DrawnScreen,
+  rows: readonly TranscriptListRow[],
+) {
+  return screen !== reader &&
+    screen.rows.some(row => row.activity) &&
+    rows.some(row => row.key === reader.anchor && row.kind === "hydrated");
+}
+
 /** The held picture never supplies a reader, action or hydration ordinal. */
 export function heldPresentation({
   owner,
@@ -315,6 +325,7 @@ export function heldPresentation({
     movedReader?.token === screen.token
       ? { ...screen, anchor: movedReader.key, atEnd: false }
       : screen;
+  if (canHandBack(screen, reader, rows)) return null;
   const from = replacementStart(rows, reader, count);
   const to = Math.min(rows.length, from + count);
   const missing = rows
