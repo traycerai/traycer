@@ -59,13 +59,14 @@ function sourceOf(
  * The places and threads of one service whose level somebody set or asked
  * for. Null: this server has no such list. The bot changes levels too, and
  * nothing tells the app, so every opening reads again. `installKey` narrows
- * them to one of the Discord servers a bot is in.
+ * them to one of the Discord servers a bot is in. Chat history reuses the
+ * answer until invalidated so scrolling doesn't repeat the read.
  */
 export function useBotSetPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
   installKey: string | null,
-  enabled: boolean,
+  enabled: boolean | "history",
 ): UseQueryResult<ConnectorPlacesResponse | null> {
   const viewer = useBotConnectorViewer();
   return useQuery(
@@ -85,7 +86,8 @@ export function useBotSetPlacesQuery(
         }),
       enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
-      staleTime: 0,
+      staleTime: enabled === "history" ? Infinity : 0,
+      retryOnMount: enabled !== "history",
     }),
   );
 }

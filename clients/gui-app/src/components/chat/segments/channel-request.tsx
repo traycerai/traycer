@@ -9,6 +9,7 @@ import {
   connectorCatalogueName,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
+import type { ConnectorPlaceLevelRow } from "@traycer/protocol/environment/connector-places";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
@@ -25,6 +26,11 @@ import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
+import {
+  addedInDiscord,
+  useBotDiscordHistoryQuery,
+} from "@/hooks/bot-connectors/use-bot-discord";
+import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -61,6 +67,15 @@ function requestedService(catalogueId: string): string | null {
     : connectorCatalogueName(catalogueId);
 }
 
+/** Discord asks to join by the name in Traycer. Other services use a mention. */
+function askingName(
+  bot: Pick<ServiceRowBot, "name"> | null,
+  joins: boolean,
+): string {
+  if (bot === null) return outsideBotName(null);
+  return joins ? bot.name : `@${bot.name}`;
+}
+
 /**
  * "Add @Reviewer to Slack": a bot asks to be added to a chat service. While it
  * is asked, the card holds the bot's own row of that service. Closed it says
@@ -75,10 +90,8 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const canEdit = useCanEditProposals();
   const service = requestedService(catalogueId);
   if (service === null) return null;
-  // A Discord bot joins one server, by the name it has in Traycer.
   const joins = catalogueId === "discord";
-  const named = bot === null ? outsideBotName(null) : bot.name;
-  const name = bot === null || joins ? named : `@${named}`;
+  const name = askingName(bot, joins);
   const card = {
     ...props,
     name,
@@ -88,7 +101,12 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   };
   if (channel.state === "added")
     return (
-      <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
+      <AddedRequest
+        {...card}
+        rowBot={canEdit ? rowBot : null}
+        name={channel.name ?? name}
+        url={channel.url}
+      />
     );
   if (props.dismissed)
     return props.keepsDismissed
@@ -258,19 +276,67 @@ function ChannelAsk(props: ChannelAskProps): ReactNode {
   );
 }
 
+const ANY_DISCORD_CHANNEL = "a channel it's in";
+
+function isDiscordChannel(row: ConnectorPlaceLevelRow): boolean {
+  return (
+    row.thread === null &&
+    row.kind !== "direct" &&
+    row.level !== "off" &&
+    row.name.trim() !== ""
+  );
+}
+
+function DiscordChannel(props: {
+  readonly bot: ConnectorBotKey;
+  readonly server: ServiceRowServer | null;
+}): ReactNode {
+  const discord = useBotDiscordHistoryQuery(props.bot);
+  const installKey = discord.isError
+    ? null
+    : (addedInDiscord(discord.data, props.server?.id)?.installKey ?? null);
+  const places = useBotSetPlacesQuery(
+    props.bot,
+    "discord",
+    installKey,
+    installKey === null ? false : "history",
+  );
+  if (installKey === null || places.isError) return ANY_DISCORD_CHANNEL;
+  const channel = places.data?.places.find(isDiscordChannel);
+  return channel === undefined
+    ? ANY_DISCORD_CHANNEL
+    : `#${channel.name.trim().replace(/^#+/, "")}`;
+}
+
 function AddedRequest(
   props: ChannelAskProps & {
+    readonly rowBot: ServiceRowBot | null;
     readonly url: string | null;
     readonly renderRequest: RenderProposalRequest;
   },
 ): ReactNode {
-  const { name, service, url } = props;
+  const { rowBot, joins, server, service, url } = props;
+  const name = joins ? `@${props.name.replace(/^@+/, "")}` : props.name;
   const openLink = useOpenLink();
   return props.renderRequest({
     kind: "Connector",
     readOnly: true,
     subject: name,
     verdict: `Added to ${service}`,
+    verdictNotice: joins ? (
+      <p
+        data-find-skip=""
+        className="text-ui-xs text-muted-foreground wrap-anywhere"
+      >
+        In{" "}
+        {rowBot === null ? (
+          ANY_DISCORD_CHANNEL
+        ) : (
+          <DiscordChannel bot={rowBot.key} server={server} />
+        )}
+        , write {name} and your question.
+      </p>
+    ) : null,
     link:
       url === null ? null : (
         <Button
