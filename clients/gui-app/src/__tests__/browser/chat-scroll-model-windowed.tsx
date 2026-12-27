@@ -1,6 +1,11 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
-import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  issueRow,
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -603,6 +608,7 @@ function toolBlocks(
  * the last K of them, and the chat was last written after the newest, so a
  * `?view=bots` page opens with K new replies.
  */
+const ARRIVALS = Number(params.get("arrivals") ?? 0);
 const BOT_SENDS = Number(params.get("botSends") ?? 0);
 const BOT_SEND_LINES = Number(params.get("botSendLines") ?? 1);
 const UNSEEN_SENDS = params.has("unseenSends")
@@ -661,7 +667,7 @@ const BOT_SEND_READING =
             Number(
               params.get("listThrough") ??
                 params.get("unreadThrough") ??
-                BOT_SENDS - 1,
+                BOT_SENDS + ARRIVALS - 1,
             ),
           ) + 5,
       };
@@ -741,6 +747,12 @@ const unreadIssues =
     ? []
     : [BOT_SENDS - UNSEEN_SENDS - 1, BOT_SENDS - UNSEEN_SENDS];
 
+function channelMessage(index: number): Message {
+  return outsideRow(
+    priya(`arrival-${String(index)}`, botSendAt(BOT_SENDS + index)),
+  );
+}
+
 function botSendRecords(): Message[] {
   const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
@@ -818,7 +830,11 @@ interface PendingSend {
  * transcript; every frame it sends is derived from them at send time.
  */
 class WindowedHostDouble {
-  private records: Message[] = [...initialRecords(), ...botSendRecords()];
+  private records: Message[] = [
+    ...initialRecords(),
+    ...botSendRecords(),
+    ...Array.from({ length: ARRIVALS }, (_, i) => channelMessage(i)),
+  ];
   private readonly events: ChatEvent[] = unreadIssues.flatMap((index) =>
     ran(
       `turn-bot-send-${String(index)}`,
@@ -1013,6 +1029,11 @@ class WindowedHostDouble {
       chatId: TASK_ID,
       event,
     });
+    this.broadcastAppend();
+  }
+
+  appendArrival(): void {
+    this.records.push(channelMessage(ARRIVALS));
     this.broadcastAppend();
   }
 
@@ -2425,7 +2446,12 @@ function watchSliceIntegrity() {
 }
 
 const passiveQueryClient = createAppQueryClient();
-const passiveRunner = new MockRunnerHost({
+class ScrollRunner extends MockRunnerHost {
+  override readonly poolBaseUrl = params.has("poolUnread")
+    ? "wss://pool.test.invalid/v1/session"
+    : "";
+}
+const passiveRunner = new ScrollRunner({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -2444,14 +2470,22 @@ const passiveRunner = new MockRunnerHost({
 });
 
 const exactUnread = params.has("exactUnread");
+const poolStream = params.has("poolUnread")
+  ? {
+      tileInstanceId: "pool-chat",
+      subscriptionId: "chat-stream",
+      readCurrent: () => "chat-stream",
+    }
+  : undefined;
 if (exactUnread)
-  recordNegotiatedHostManifest(HOST_ID, {
+  recordNegotiatedHostManifest(poolStream ? POOL_HOST_ID : HOST_ID, {
     "chat.unreadReplies": { major: 1, minor: 0 },
   });
 
 const unreadAnswers: Array<(offset: number) => void> = [];
 
 const unreadProbe = {
+  appendArrival: () => host.appendArrival(),
   holdFinalChunk: () => host.holdFinalChunk(),
   pendingFinalChunk: () => host.hasPendingFinalChunk(),
   finishIndex: () => host.finishPassiveFollowRestream(),
@@ -2554,7 +2588,7 @@ function UnreadFixture({ children }: { readonly children: ReactNode }) {
       source={unreadSource({
         bot: true,
         live: true,
-        peer: {},
+        peer: poolStream ? { poolStream } : {},
         currentSnapshot,
         canAskHost: currentSnapshot,
         transcript,
