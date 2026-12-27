@@ -319,10 +319,6 @@ vi.mock(
   },
 );
 
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
-}));
-
 vi.mock("@/providers/epic-session-provider", () => ({
   EpicSessionProvider: (props: {
     readonly children: ReactNode;
