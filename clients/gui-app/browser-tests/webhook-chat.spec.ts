@@ -90,6 +90,32 @@ async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
+test("webhook status and copy fields fit in a narrow chat", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await open(page, "c-missed");
+  await page.addStyleTag({
+    content: '[data-testid="webhook-scene"] { width: 158px; }',
+  });
+  const card = page.getByTestId("webhook-card");
+  const status = card.getByTestId("webhook-status");
+  const resume = card.getByRole("button", { name: "Resume", exact: true });
+  await expect(status).toBeVisible();
+  await expect(resume).toBeVisible();
+  await expect(
+    card.getByRole("button", { name: "Copy address" }),
+  ).toBeVisible();
+  await expect(card.getByRole("button", { name: "Copy key" })).toBeVisible();
+  await nextFrames(page, 2);
+
+  const statusBox = await boxOf(status);
+  const resumeBox = await boxOf(resume);
+  expect(statusBox.width).toBeCloseTo(resumeBox.width, 0);
+  expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(resumeBox.y);
+  expect(await pastEdge(card)).toBeLessThanOrEqual(0.5);
+});
+
 for (const width of [158, 390, 1280]) {
   test(`dismissed card status and Ask again do not overlap at ${String(width)}px`, async ({
     page,
