@@ -770,7 +770,7 @@ describe("a bot's row for a server", () => {
     await waitFor(() => expect(settings()).toEqual([false, false, false]));
   });
 
-  it("puts the keyboard back on Having trouble? from the return code form", async () => {
+  it("puts the keyboard back on the first wait action from the return code form", async () => {
     discordPage.attempt = waitingAtDiscord();
     const { server } = discordWith([], []);
     const user = userEvent.setup();
@@ -787,7 +787,7 @@ describe("a bot's row for a server", () => {
     await user.click(back);
 
     await waitFor(() =>
-      expect(document.activeElement).toBe(buttonNamed("Having trouble?")),
+      expect(document.activeElement).toBe(buttonNamed("Open the page again")),
     );
   });
 

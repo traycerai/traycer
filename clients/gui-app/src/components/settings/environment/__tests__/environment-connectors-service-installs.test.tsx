@@ -242,7 +242,9 @@ describe("environment-scoped service-only connector rows", () => {
         },
       });
       await waitFor(() =>
-        expect(standingOf(connectorNamed(name))).toMatch(/^Waiting for /u),
+        expect(standingOf(connectorNamed(name))).toMatch(
+          /^Finish connecting in your browser/u,
+        ),
       );
       await waitForReturnIdle(connectorNamed(name));
 
@@ -446,7 +448,9 @@ describe("the Teams row's add-to-team link", () => {
       choose(row, "Connect");
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
       await waitFor(() =>
-        expect(standingOf(connectorNamed(name))).toMatch(/^Waiting for /u),
+        expect(standingOf(connectorNamed(name))).toMatch(
+          /^Finish connecting in your browser/u,
+        ),
       );
 
       // The install is completed outside this app. The next authoritative

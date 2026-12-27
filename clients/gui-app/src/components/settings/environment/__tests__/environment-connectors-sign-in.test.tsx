@@ -74,8 +74,7 @@ async function offersRemove(name: string): Promise<void> {
 }
 const BROWSER_SIGN_IN_UNAVAILABLE =
   "Browser sign-in is unavailable for this connector. Use an access token if the service supports it.";
-const REVISION_CONFLICT_LINE =
-  "The connector changed while you were connecting";
+const REVISION_CONFLICT_LINE = "Couldn't connect Notion.";
 const NO_BROWSER_LOGIN_LINE = "Asana has no browser login. Use an API key";
 const CREATED_ACTION_SNAPSHOT = {
   tools: {
@@ -1799,7 +1798,9 @@ describe("one press creates then connects", () => {
       switchSignIn: false,
     });
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
-    expect(await screen.findByText("Waiting for Notion")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     await press("Notion", "Cancel");
 
     await waitFor(() =>

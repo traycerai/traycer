@@ -364,7 +364,7 @@ for (const theme of THEMES) {
 
           await otherConnect.click();
           await expect(
-            frame.getByText(`Waiting for ${other.name}`),
+            frame.getByText("Finish connecting in your browser"),
           ).toBeVisible();
           await expectCardLayout(page, viewport.width, other.waiting);
           await saveShot(page, other.waiting, viewport.width, theme);

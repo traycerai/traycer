@@ -824,7 +824,9 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
 
     await waitForOffer(() => {
       for (const name of ["Slack", "Sentry"])
-        expect(standingOf(connectorNamed(name))).toBe(`Waiting for ${name}`);
+        expect(standingOf(connectorNamed(name))).toBe(
+          "Finish connecting in your browser",
+        );
     });
     expect(
       await within(connectorNamed("Sentry")).findByRole("button", {
@@ -844,7 +846,7 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
     await sentryRow("Not connected");
 
     await press("Sentry", "Reconnect");
-    const row = await sentryRow("Waiting for Sentry");
+    const row = await sentryRow("Finish connecting in your browser");
     fireEvent.click(await within(row).findByRole("button", { name: "1 bot" }));
 
     expect(within(row).getByText("sentry bot")).toBeTruthy();
