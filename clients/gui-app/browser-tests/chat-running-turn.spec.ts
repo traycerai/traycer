@@ -73,11 +73,12 @@ async function ready(page: Page, detail: boolean) {
   await expect.poll(() => tail(page)).toBeLessThanOrEqual(2);
   await nextFrames(page, 6);
 }
+const wheelDistance = 370;
 async function up(page: Page) {
   const scroller = transcript(page);
   const p = await centreOf(scroller);
   await page.mouse.move(p.x, p.y);
-  await wheelsDelivered(page, [{ deltaX: 0, deltaY: -370 }], 1);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: -wheelDistance }], 1);
   await expect(scroller).toHaveAttribute("data-scroll-mode", "free-scrolling");
   await expect(newest(page)).toBeVisible();
   await expect.poll(() => tail(page)).toBeGreaterThan(180);
@@ -89,7 +90,9 @@ test("moving up during streamed text keeps the visible rows in place on every pa
   await open(page, true, false, Date.now() - 300000);
   await page.evaluate(() => window.__runningTurn.write(1, false));
   await expect(transcript(page)).toContainText("Result 1 is ready.");
-  const scrollFrames = await record(page);
+  // Keep one recording from before the native scroll until all writes have painted.
+  const reader = await record(page);
+  await nextFrames(page, 2);
   await page.evaluate(() =>
     window.addEventListener(
       "wheel",
@@ -100,17 +103,7 @@ test("moving up during streamed text keeps the visible rows in place on every pa
     ),
   );
   await up(page);
-  const gesture = await stop(scrollFrames, info, "wheel");
-  expect(
-    gesture.find((f) => f.ph || !f.visible.some((row) => row.text.trim())),
-  ).toBeUndefined();
-  // Once the wheel moves away, no intervening paint can jump back to the end.
-  const away = gesture.findIndex((frame) => frame.end > 180);
-  expect(away).toBeGreaterThanOrEqual(0);
-  expect(gesture.slice(away).every((frame) => frame.end > 180)).toBe(true);
   await expect(transcript(page)).toContainText("Result 2 is ready.");
-  const reader = await record(page);
-  await nextFrames(page, 3);
   for (let i = 3; i <= 6; i++) {
     await page.evaluate((i) => window.__runningTurn.write(i, false), i);
     await nextFrames(page, 6);
@@ -118,9 +111,28 @@ test("moving up during streamed text keeps the visible rows in place on every pa
   await expect(transcript(page)).toContainText("Result 6 is ready.");
   const frames = await stop(reader, info, "streaming while reading");
   expect(
-    frames[0].visible.filter((row) => row.y >= 0 && row.text.trim()).length,
-  ).toBeGreaterThan(2);
-  checkStationary(frames, "reading older rows while the reply grows", false);
+    frames.find((f) => f.ph || !f.visible.some((row) => row.text.trim())),
+  ).toBeUndefined();
+  const before = frames[0].visible.find((row) => row.text === "s-3");
+  if (!before) throw new Error("Missing reading line before the wheel");
+  // Chrome delivers this single wheel tick in one step. Anchor to the
+  // original text plus the wheel distance, even on the first detached paint.
+  const landing = frames.findIndex((frame) => frame.end > 2);
+  expect(landing).toBeGreaterThan(0);
+  const reading = frames.slice(landing);
+  expect(reading.length).toBeGreaterThan(12);
+  for (const frame of reading) {
+    const line = frame.visible.find(
+      (row) => row.id === before.id && row.text === before.text,
+    );
+    if (!line)
+      throw new Error("Reading line lost in frame " + String(frame.frame));
+    expect(
+      Math.abs(line.y - before.y - wheelDistance),
+      "reading line in frame " + String(frame.frame),
+    ).toBeLessThanOrEqual(1);
+  }
+  checkStationary(reading, "reading older rows while the reply grows", false);
 });
 
 test("a real click reaches newest during an outstanding running-turn repair", async ({
@@ -172,7 +184,10 @@ for (const split of [false, true]) {
     split
       ? "a whole record followed by a split renders each steer and reply once"
       : "the updated row appears before the usage echo of its sibling",
-    async ({ page }) => {
+    async ({ page }, info) => {
+      // Fit the whole turn in the viewport so virtualization cannot hide a
+      // missing or repeated row. Check its visual order, not DOM insertion order.
+      if (split) await page.setViewportSize({ ...viewport, height: 1600 });
       await open(page, true, true, Date.now() - 300000);
       await expect.poll(async () => (await pendingReads(page)).length).toBe(1);
       await page.evaluate(() => window.__runningTurn.answer(0));
@@ -221,11 +236,50 @@ for (const split of [false, true]) {
         scroller.getByText("Checkpoint 6", { exact: true }),
       ).toHaveCount(1);
       await expect(scroller.getByText("s-6", { exact: true })).toHaveCount(1);
-      if (split)
+      if (split) {
+        await expect(
+          scroller.getByText("Begin done", { exact: true }),
+        ).toBeInViewport();
+        await expect(
+          scroller.getByText("s-6", { exact: true }),
+        ).toBeInViewport();
+        const track = await record(page);
+        await nextFrames(page, 5);
+        const frames = await stop(track, info, "split reply");
+        // Only message bodies matter here. Ignore timestamps and the live status.
+        for (const frame of frames) {
+          const drawn = frame.visible
+            .toSorted((a, b) => a.y - b.y)
+            .flatMap(
+              (row) =>
+                row.text
+                  .replace(/\s+/g, " ")
+                  .match(/Begin done|Checkpoint \d+|s-\d+(?:more)?/g) ?? [],
+            );
+          expect(
+            drawn,
+            "visible messages in frame " + String(frame.frame),
+          ).toEqual([
+            "Begin done",
+            "Checkpoint 1",
+            "s-1",
+            "Checkpoint 2",
+            "s-2",
+            "Checkpoint 3",
+            "s-3more",
+            "Checkpoint 4",
+            "s-4",
+            "Checkpoint 5",
+            "s-5",
+            "Checkpoint 6",
+            "s-6",
+          ]);
+        }
         expect(await state(page)).toMatchObject({
           whole: { length: 11 },
           continuation: { length: 2 },
         });
+      }
     },
   );
 }
@@ -247,16 +301,20 @@ test("Focused and Detailed windows follow the same chat with independent reading
     expect((await state(focused)).chatId).toBe((await state(page)).chatId);
     await page.bringToFront();
     await up(page);
-    const older = await transcript(page)
-      .getByText("Checkpoint 3", { exact: true })
-      .boundingBox();
+    const readingLine = transcript(page).getByText("Checkpoint 3", {
+      exact: true,
+    });
+    await expect(readingLine).toBeInViewport();
+    const older = await readingLine.boundingBox();
     if (!older) throw new Error("Reading line absent before writing");
     for (const tab of [page, focused])
       await tab.evaluate(() => window.__runningTurn.write(2, true));
     // The older viewport may have virtualized the newest row. Check the
     // index in both windows and count its DOM nodes when scrolled into view.
     for (const tab of [page, focused])
-      expect((await state(tab)).count).toBe(56);
+      await expect
+        .poll(() => tab.evaluate(() => window.__resetTile.state().index[1]))
+        .toBe(56);
     await expect(
       transcript(focused).getByText("Live request 2", { exact: true }),
     ).toBeInViewport();
@@ -268,9 +326,8 @@ test("Focused and Detailed windows follow the same chat with independent reading
     await expect(
       transcript(focused).locator("[data-courier-row-box]").first(),
     ).toBeAttached();
-    const after = await transcript(page)
-      .getByText("Checkpoint 3", { exact: true })
-      .boundingBox();
+    await expect(readingLine).toBeInViewport();
+    const after = await readingLine.boundingBox();
     if (!after) throw new Error("Reading line absent after writing");
     expect(Math.abs(after.y - older.y)).toBeLessThanOrEqual(1);
     await newest(page).click();
