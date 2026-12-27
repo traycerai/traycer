@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { fixture } from "./support/fixtures.ts";
 
 const CUSTOM = "server:44444444-0000-4000-8000-00000000000";
 
@@ -207,6 +207,22 @@ test("the Connectors page result remains while connector data is pending", async
   await page.evaluate("window.__connectorList?.release()");
 });
 
+/** In one frame: the window can still be moving after it opens or is resized. */
+async function boxesTogether(page: Page, locators: readonly Locator[]) {
+  const nodes = await Promise.all(
+    locators.map((locator) => locator.elementHandle()),
+  );
+  return page.evaluate(
+    (elements) =>
+      elements.map((element) => {
+        if (element === null) throw new Error("an element is gone");
+        const { x, y, height } = element.getBoundingClientRect();
+        return { x, y, height };
+      }),
+    nodes,
+  );
+}
+
 test("a long environment name leaves the typed search readable beside Add custom", async ({
   page,
 }) => {
@@ -222,11 +238,9 @@ test("a long environment name leaves the typed search readable beside Add custom
   await page.evaluate(() => document.fonts.ready);
   const title = page.getByRole("heading", { name: "Connectors", exact: true });
   const add = page.getByRole("button", { name: "Add custom", exact: true });
-  const input = await boxOf(field);
-  for (const item of [title, add]) {
-    const rect = await boxOf(item);
+  const [input, ...beside] = await boxesTogether(page, [field, title, add]);
+  for (const rect of beside)
     expect(Math.abs(rect.y - input.y)).toBeLessThan(8);
-  }
   expect(
     await field.evaluate((input) => input.scrollWidth - input.clientWidth),
   ).toBeLessThanOrEqual(1);
@@ -235,8 +249,7 @@ test("a long environment name leaves the typed search readable beside Add custom
   // window could fit all four items on one line.
   for (const width of [800, 1440]) {
     await page.setViewportSize({ width, height: 820 });
-    const heading = await boxOf(title);
-    const scope = await boxOf(environment);
+    const [heading, scope] = await boxesTogether(page, [title, environment]);
     expect(scope.y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
     expect(scope.x).toBeCloseTo(heading.x, 0);
   }
