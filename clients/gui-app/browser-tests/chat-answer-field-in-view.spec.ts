@@ -517,6 +517,29 @@ test.describe("answer field stays in view while the chat grows", () => {
     expect(Math.abs(afterClick.scrollTop - before)).toBeLessThanOrEqual(1);
   });
 
+  test("a finger resting above an answer keeps it in place through the first reply", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await prepareAnswer(page, "view=detailed&question=text", false);
+    const paragraph = await visibleParagraphAboveEditor(page);
+    await withFingerDown(page, paragraph, async (move) => {
+      const stop = await startSampling(page);
+      await streamUntilGrowth(page);
+      await nextFrames(page, 22);
+      await stopStream(page);
+      expectStayed(await stop(), "first reply during touch");
+      await expectHeld(page, "first reply during touch");
+
+      const scroll = page.locator(SCROLL);
+      const before = await scroll.evaluate((node) => node.scrollTop);
+      await move(110);
+      expect(await scroll.evaluate((node) => node.scrollTop)).toBeLessThan(
+        before - 30,
+      );
+    });
+  });
+
   test("a held answer stays put when its caret returns during touch on phone", async ({
     page,
   }) => {
