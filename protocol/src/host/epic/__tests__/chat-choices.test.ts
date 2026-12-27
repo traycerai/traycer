@@ -8,15 +8,13 @@ const worker = { kind: "agent" as const, botChatId: "bot-1" };
 const thread = {
   kind: "thread" as const,
   botChatId: "bot-1",
-  parentChatId: "parent",
+  parentChatId: "thread-parent",
 };
-const choice = (chatId: string) => ({ chatId, place: bot, threadsTold: true });
-const choiceAt = (
-  chatId: string,
-  place: ChatRolePlace,
-  threadsTold: boolean,
-) => ({ chatId, place, threadsTold });
-const waiting = (chatId: string) => ({ ...choice(chatId), status: "waiting" });
+const choice = (chatId: string, place: ChatRolePlace) => ({ chatId, place });
+const waiting = (chatId: string) => ({
+  ...choice(chatId, bot),
+  status: "waiting",
+});
 const refusal = {
   reason: "future-reason",
   connections: [{ provider: "future-provider", kind: "channel" }],
@@ -35,9 +33,9 @@ const request = {
   epicId: "epic-1",
   mark: "mark-1",
   choices: [
-    choice("bot-1"),
-    choiceAt("worker-1", worker, false),
-    choiceAt("thread-1", thread, true),
+    choice("bot-1", bot),
+    choice("worker-1", worker),
+    choice("thread-1", thread),
   ],
 };
 const answer = {
@@ -45,15 +43,9 @@ const answer = {
   mark: "mark-1",
   open: true,
   choices: [
-    waiting("waiting"),
-    { ...choice("already"), status: "already-there" },
-    {
-      ...choice("changed"),
-      status: "changed",
-      undo: { undoId: "undo-1", until: 10 },
-    },
-    { ...choice("changed-no-undo"), status: "changed", undo: null },
-    { ...choice("refused-choice"), status: "refused", ...refusal },
+    { ...choice("waiting", bot), status: "waiting" },
+    { ...choice("changed", bot), status: "changed" },
+    { ...choice("refused-choice", bot), status: "refused", ...refusal },
   ],
   refused: [refused("refused-chat")],
 };
@@ -89,19 +81,18 @@ describe("epic.chatChoices@1.0 registered contract", () => {
     ],
     ["empty mark", { ...request, mark: "" }],
     ["long mark", { ...request, mark: "x".repeat(257) }],
-    [
-      "missing threadsTold",
-      { ...request, choices: [{ chatId: "chat-1", place: bot }] },
-    ],
+    ["missing place", { ...request, choices: [{ chatId: "chat-1" }] }],
     [
       "duplicate request chatId",
-      { ...request, choices: [choice("chat-1"), choice("chat-1")] },
+      { ...request, choices: [choice("chat-1", bot), choice("chat-1", bot)] },
     ],
     [
       "101 request rows",
       {
         ...request,
-        choices: Array.from({ length: 101 }, (_, i) => choice(`chat-${i}`)),
+        choices: Array.from({ length: 101 }, (_, i) =>
+          choice(`chat-${i}`, bot),
+        ),
       },
     ],
   ])("refuses request: %s", (_name, value) =>
@@ -114,10 +105,6 @@ describe("epic.chatChoices@1.0 registered contract", () => {
     ["101 choice rows", withChoices(waitingRows(101))],
     ["101 refusal rows", withRefused(refusedRows(101))],
     [
-      "changed without undo",
-      withChoices([{ ...choice("changed"), status: "changed" }]),
-    ],
-    [
       "missing refusal reason",
       withRefused([{ chatId: "chat-1", connections: [] }]),
     ],
@@ -127,7 +114,7 @@ describe("epic.chatChoices@1.0 registered contract", () => {
     ],
     [
       "unknown status",
-      withChoices([{ ...choice("chat-1"), status: "future" }]),
+      withChoices([{ ...choice("chat-1", bot), status: "future" }]),
     ],
     ["unknown place", withChoices([{ ...waiting("x"), place: unknownPlace }])],
     [
@@ -142,7 +129,9 @@ describe("epic.chatChoices@1.0 registered contract", () => {
   );
 
   it("accepts 100 choices in a request and answer", () => {
-    const choices = Array.from({ length: 100 }, (_, i) => choice(`chat-${i}`));
+    const choices = Array.from({ length: 100 }, (_, i) =>
+      choice(`chat-${i}`, bot),
+    );
     expect(
       contract.requestSchema.safeParse({ ...request, choices }).success,
     ).toBe(true);

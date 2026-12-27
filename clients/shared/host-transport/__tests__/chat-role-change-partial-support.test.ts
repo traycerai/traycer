@@ -457,9 +457,7 @@ describe("chat choices partial support", () => {
         kind: "save",
         epicId: "epic-1",
         mark: "mark-1",
-        choices: [
-          { chatId: "chat-1", place: { kind: "bot" }, threadsTold: true },
-        ],
+        choices: [{ chatId: "chat-1", place: { kind: "bot" } }],
       };
     const oldComputer = await sendOnFreshSocket({
       ...rig,
@@ -492,7 +490,6 @@ describe("chat choices partial support", () => {
         {
           chatId: "chat-1",
           place: { kind: "bot" },
-          threadsTold: true,
           status: "waiting",
         },
       ],

@@ -1,11 +1,12 @@
 /**
  * `epic.chatChoices@1.0`: what a person wants their chats to become once their
- * task's migration is over. The task does not open while its data moves, so
- * `epic.changeChatRole` cannot run then. The computer they work with keeps one
- * list of choices for this person and this task, and makes them at the end.
- * Every answer is that list as it is now. Optional and off the released floor:
- * a computer has it only when it can make every kind of change, and a client
- * offers no choice on one without it.
+ * task's migration is over, always a step up or a move on the same level. The
+ * task does not open while its data moves, so `epic.changeChatRole` cannot run
+ * then. The computer they work with keeps one list of choices for this person
+ * and this task, and makes them at the end. Every answer is that list as it is
+ * now. Optional and off the released floor: a computer has it only when it can
+ * make every change a person may choose, and a client offers no choice on one
+ * without it.
  *
  * 1. A `save` sends the whole list as it shall be. To take a choice back is to
  *    leave it out. To undo a save is to send the list as it is now, with only
@@ -17,15 +18,15 @@
  * 3. It is kept whole or not at all. If not, nothing changes, and `refused`
  *    names the chats in the way. A chat goes only to one that is certainly a
  *    bot, a thread right under it. A choice that is in the list already, with
- *    the same place and `threadsTold`, is not judged again: if it has become
- *    impossible, it is refused at the end. But no chat of the whole list goes
- *    to one that is in the list itself: that is `not-a-bot`, for the chat that
- *    would go there.
+ *    the same place, is not judged again: if it has become impossible, it is
+ *    refused at the end.
  * 4. `open` ends for good when the data has moved. Then each choice is one
- *    ordinary change, a chat before the one it stands under. The list is in
- *    that order then, so undoing starts at its end.
- * 5. An ordinary change of a chat, or the undo of one, always wins: its choice
- *    leaves the list, made or not.
+ *    ordinary change, a chat before the one it stands under. A chat whose role
+ *    is not certain yet can be chosen as anything. If the migration puts it
+ *    higher than that, makes it a bot that was chosen as a worker for example,
+ *    it stays there and its choice ends `refused` with `would-go-down`.
+ * 5. An ordinary change of a chat always wins: its choice leaves the list, made
+ *    or not.
  * 6. A client has one request for a task on its way at a time, so that no older
  *    list replaces a newer one. It never turns a save that was not kept into
  *    an ordinary change by itself: somebody may have moved the chat since.
@@ -62,12 +63,6 @@ const choiceShape = {
   /** The id `epic.listChatsDuringMigration` uses for the chat. */
   chatId: lazySchema(() => z.string().min(1)),
   place: chatRolePlaceSchema,
-  /**
-   * Whether the person was told that the chat's threads become bots of their
-   * own and its archived threads archived bots. True only when both were said:
-   * a thread can be archived, or brought back, before the end.
-   */
-  threadsTold: lazySchema(() => z.boolean()),
 };
 
 export const chatChoicesRequestSchema = lazySchema(() =>
@@ -87,9 +82,8 @@ export const chatChoicesRequestSchema = lazySchema(() =>
 export type ChatChoicesRequest = z.infer<typeof chatChoicesRequestSchema>;
 
 /**
- * As in `epic.changeChatRole`, with one more reason, `needs-confirmation`: at
- * the end this bot has threads that would become bots, and `threadsTold` was
- * false. An ordinary change asks with the numbers.
+ * As in `epic.changeChatRole`, with one more reason, `would-go-down`: the chat
+ * has a higher role than the one chosen for it.
  */
 const refusalSchema = lazySchema(() =>
   changeChatRoleResponseSchema.shape.stopped.unwrap(),
@@ -99,21 +93,14 @@ const refusalSchema = lazySchema(() =>
  * One choice, and what became of it:
  *
  * - `waiting`: not made yet. The computer still makes it.
- * - `changed`: made. `undo` is what `epic.changeChatRole` takes to undo it,
- *   `null` when it cannot be undone.
- * - `already-there`: the migration gave the chat this place anyway.
+ * - `changed`: the chat has this place, also when the migration gave it.
  * - `refused`: it will not be made.
  */
 const chatChoiceSchema = lazySchema(() =>
   z.discriminatedUnion("status", [
     z.object({
       ...choiceShape,
-      status: z.enum(["waiting", "already-there"]),
-    }),
-    z.object({
-      ...choiceShape,
-      status: z.literal("changed"),
-      undo: changeChatRoleResponseSchema.shape.undo,
+      status: z.enum(["waiting", "changed"]),
     }),
     refusalSchema.extend({ ...choiceShape, status: z.literal("refused") }),
   ]),

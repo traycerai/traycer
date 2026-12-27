@@ -321,7 +321,6 @@ describe("host method poll policy table", () => {
           {
             chatId: "chat-1",
             place: { kind: "bot" },
-            threadsTold: true,
           },
         ],
       }),
