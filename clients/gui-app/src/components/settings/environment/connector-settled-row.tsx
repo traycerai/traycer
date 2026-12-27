@@ -69,6 +69,14 @@ import {
   type ConnectorTone,
 } from "./connector-list-row";
 import { connectorShownAccount, jiraBotsOf } from "./connector-selection";
+import { useProvidersAskedAgain } from "@/hooks/providers/use-providers-mcp-discover-mutation";
+import {
+  reachedServer,
+  serverReach,
+  type ServerReach,
+  type ToolListQuery,
+} from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import type {
@@ -79,12 +87,14 @@ import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
+import { providersUsing } from "./mcp-servers-model";
 import {
   useDisconnectLabel,
   useNewBotItem,
   UNLINK_MY_ACCOUNT,
 } from "./connector-row-actions";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
@@ -120,6 +130,8 @@ export interface ConnectorListPage extends ConnectorRowPage {
   ) => void;
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
+  /** Whose word on a server's reach the rows take: none until they are read. */
+  readonly reachProviders: readonly ProviderId[];
   readonly slack: SlackServiceResponse | null;
   readonly firstBotPicker: FirstBotPicker;
   /** The connector whose disconnect is on its way. */
@@ -406,12 +418,13 @@ function SettledServer(
     fence: renderedFence(listing.service, page.rows),
     onIssue: page.onIssue,
   };
-  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, toolsServer, setServerEnabled } =
+    useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
-  const savingTools = useSavingConnectorTools(server);
+  const savingTools = useSavingConnectorTools(toolsServer);
   const rowBusy =
     switching || removing || page.disconnectingKey === listing.key;
-  const effectiveServer = serverWithEnabled(server, shown);
+  const effectiveServer = serverWithEnabled(toolsServer, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
@@ -463,7 +476,7 @@ function SettledServer(
       <SettledRow
         {...props}
         listing={effectiveListing}
-        toolsServer={server}
+        toolsServer={toolsServer}
         rowBusy={rowBusy}
         turnOn={
           can.turnsOn
@@ -948,6 +961,69 @@ function rowLine(
   return standingLine(listing, slack, usedBy);
 }
 
+/**
+ * Nothing in the environment tells whether somebody's own server answers, so
+ * its row takes that from this computer's agents.
+ */
+function ReachedStanding(
+  props: ListingProps & {
+    readonly standing: StandingLine;
+    readonly children: (standing: StandingLine) => ReactNode;
+  },
+): ReactNode {
+  const { listing, page, standing, children } = props;
+  const { server } = listing;
+  if (server === undefined) return children(standing);
+  // One that is off asks nobody but keeps its place here: a new reader of the
+  // computers draws the whole list again.
+  const asks = reachedServer(listing) !== null && standing.tone === "plain";
+  const providers = asks ? providersUsing(server, page.reachProviders) : [];
+  return (
+    <TeamViewingHostBinding unavailable={children(standing)}>
+      <McpToolReads providers={providers} lists={[]} polls={false}>
+        {(lists) => (
+          <ReadStanding
+            server={server}
+            providers={providers}
+            lists={lists}
+            standing={standing}
+          >
+            {children}
+          </ReadStanding>
+        )}
+      </McpToolReads>
+    </TeamViewingHostBinding>
+  );
+}
+
+function ReadStanding(props: {
+  readonly server: ConfigurationConnectorServer;
+  readonly providers: readonly ProviderId[];
+  /** One for each of `providers`. */
+  readonly lists: readonly ToolListQuery[];
+  readonly standing: StandingLine;
+  readonly children: (standing: StandingLine) => ReactNode;
+}): ReactNode {
+  const { server, providers, lists, standing, children } = props;
+  const retried = useProvidersAskedAgain(server.item?.key);
+  const reads = lists.map((list, at) => ({
+    list,
+    retried: retried.includes(providers[at]),
+  }));
+  return children(reachedLine(serverReach(server, reads), standing));
+}
+
+function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
+  switch (reach.kind) {
+    case "connected":
+      return { tone: "done", line: COPY.connected(standing.line) };
+    case "failed":
+      return { tone: "failed", line: `${reach.reason} · ${standing.line}` };
+    case "unknown":
+      return standing;
+  }
+}
+
 function Standing(
   props: ListingProps & {
     /** What Switch on was just refused for, which says more than the standing. */
@@ -967,9 +1043,13 @@ function Standing(
   return (
     <>
       {standing === null ? null : (
-        <ConnectorStatus name={name} tone={standing.tone} line={standing.line}>
-          {null}
-        </ConnectorStatus>
+        <ReachedStanding listing={listing} page={page} standing={standing}>
+          {({ tone, line }) => (
+            <ConnectorStatus name={name} tone={tone} line={line}>
+              {null}
+            </ConnectorStatus>
+          )}
+        </ReachedStanding>
       )}
       {standing !== null && ended ? (
         <ConnectorLine tone="waiting">

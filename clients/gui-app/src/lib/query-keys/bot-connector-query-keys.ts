@@ -161,6 +161,7 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
     options: BotConnectorOptionsScope,
+    opening: string | undefined,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "options",
@@ -170,6 +171,7 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+    ...(opening === undefined ? [] : [opening]),
   ],
   counts: (
     scope: BotConnectorReadScope,

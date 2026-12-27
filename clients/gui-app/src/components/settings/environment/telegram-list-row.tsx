@@ -33,7 +33,10 @@ import {
   connectorAnchor,
   subscribeBotChoice,
 } from "@/stores/settings/connectors-page-store";
-import { AddToBotPicker, type PickableBots } from "./add-to-bot-picker";
+import type { PickableBots } from "./add-to-bot-picker";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { ServiceBotList } from "./service-bot-list";
+import { TeamReadFailed } from "./team-read-failed";
 import { BotCountButton, ConnectorBotList } from "./connector-bots";
 import { newBotMessage } from "@/lib/new-bot-message";
 import {
@@ -223,7 +226,7 @@ function TelegramBotPicker(
   const { environmentId, held, telegram } = props;
   const newBot = useNewBotWindow();
   const [asked, setAsked] = useState(false);
-  if (asked && held) setAsked(false);
+  if (asked && (held || newBot?.opened)) setAsked(false);
   const open = asked && !held;
   const editable = useEditableBots(environmentId, open);
   const openChoice = useEffectEvent((): void => {
@@ -239,30 +242,63 @@ function TelegramBotPicker(
     () => subscribeBotChoice(environmentId, TELEGRAM, () => openChoice()),
     [environmentId],
   );
+  const button = useRef<HTMLButtonElement>(null);
+  const choices = editableBots(editable, telegram.read, "not in Telegram");
+  const create = () => {
+    if (!open) return;
+    newBot?.open({
+      environmentId,
+      service: NAME,
+      message: newBotMessage(TELEGRAM, null),
+      opener: button.current,
+    });
+  };
+  const straightToNew =
+    open &&
+    newBot !== null &&
+    choices.kind === "ready" &&
+    choices.bots.length === 0;
+  const choosing = open && !straightToNew;
+  const goStraightToNew = useEffectEvent(create);
+  useEffect(() => {
+    if (straightToNew) goStraightToNew();
+  }, [straightToNew]);
   return (
-    <AddToBotPicker
-      title={`Add ${NAME} to a bot`}
-      open={open}
-      onOpenChange={(next) => setAsked(next && !held)}
-      bots={editableBots(editable, telegram.read, "not in Telegram")}
-      taken={null}
-      onPick={(bot) => {
-        props.onPicked?.();
-        telegram.pick(bot);
-      }}
-      onNewBot={
-        newBot === null
-          ? null
-          : (opener) =>
-              newBot.open({
-                environmentId,
-                message: newBotMessage(TELEGRAM, null),
-                opener,
-              })
-      }
-    >
-      {props.children}
-    </AddToBotPicker>
+    <Dialog open={choosing} onOpenChange={(next) => setAsked(next && !held)}>
+      <DialogTrigger asChild ref={button}>
+        {props.children}
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg" aria-describedby={undefined}>
+        <ServiceBotList
+          service={NAME}
+          bots={
+            choices.kind === "ready"
+              ? choices.bots.map((bot) => ({
+                  ...bot,
+                  onPick: () => {
+                    if (!open) return;
+                    setAsked(false);
+                    props.onPicked?.();
+                    telegram.pick(bot);
+                  },
+                }))
+              : []
+          }
+          onNewBot={newBot === null ? null : create}
+          notice={
+            <>
+              {choices.kind === "loading" ? <MutedAgentSpinner /> : null}
+              {choices.kind === "failed" ? (
+                <TeamReadFailed
+                  message="Couldn't load bots."
+                  onRetry={choices.retry}
+                />
+              ) : null}
+            </>
+          }
+        />
+      </DialogContent>
+    </Dialog>
   );
 }
 

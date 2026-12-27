@@ -173,7 +173,7 @@ function knownList(
   return list.length === 0 || complete ? null : list;
 }
 
-function sameChoices(
+export function sameChoices(
   left: readonly string[] | null,
   right: readonly string[] | null,
 ): boolean {

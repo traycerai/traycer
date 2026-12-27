@@ -770,9 +770,13 @@ import {
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
+  hostFileCopyStatusV11,
+  hostFileCopyStatusUpgradeV10ToV11,
   hostFileTransferCloseV10,
   hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
+  hostFileTransferEnumerateV11,
+  hostFileTransferEnumerateUpgradeV10ToV11,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
   hostFileTransferReadV10,
@@ -1045,6 +1049,7 @@ import {
   epicCreateUpgradeV11ToV12,
   epicCreateUpgradeV12ToV13,
   epicDeleteArtifactV10,
+  epicDeleteChatGroupV10,
   epicDeleteChatV10,
   epicDeleteChatV11,
   epicDeleteChatUpgradeV10ToV11,
@@ -10818,6 +10823,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Off the released floor, as every new method is: a host without it answers
+  // E_HOST_UNSUPPORTED for this call and deletes nothing.
+  "epic.deleteChatGroup": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeleteChatGroupV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.reparentChat": {
     degrade: { kind: "unsupported" },
     1: {
@@ -12769,11 +12789,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileCopy.status": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileCopyStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileCopyStatusV11,
+          upgradeFromPreviousVersion: hostFileCopyStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -12795,11 +12819,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileTransfer.enumerate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileTransferEnumerateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileTransferEnumerateV11,
+          upgradeFromPreviousVersion: hostFileTransferEnumerateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

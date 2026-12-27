@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 declare global {
@@ -290,6 +290,65 @@ for (const form of [
     });
   });
 }
+
+test("webhooks stays intact and the actions stack inside a 100px card", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await open(page, "c-ask");
+  const card = page.getByTestId("webhook-card");
+  const grant = card.getByRole("button", { name: WEBHOOK_STANDING_LABEL });
+  await expect(grant).toBeVisible();
+  // The side panels leave a 158px chat and about 100px for the card.
+  await card.evaluate((element) => {
+    element.style.width = "100px";
+  });
+  await nextFrames(page, 2);
+  const buttons = [
+    card.getByRole("button", { name: "Not now", exact: true }),
+    grant,
+    card.getByRole("button", { name: "Allow", exact: true }),
+  ];
+  const contentWidth = await card.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      element.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+  const boxes = await Promise.all(buttons.map((button) => boxOf(button)));
+  for (const [index, box] of boxes.entries()) {
+    expect(box.width).toBeCloseTo(contentWidth, 0);
+    expect(box.x).toBeCloseTo(boxes[0].x, 0);
+    if (index > 0)
+      expect(box.y).toBeGreaterThanOrEqual(
+        boxes[index - 1].y + boxes[index - 1].height,
+      );
+  }
+
+  const lines = await grant.evaluate((button) => {
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      const word = "webhooks";
+      const start = (node.textContent ?? "").indexOf(word);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + word.length);
+      return range.getClientRects().length;
+    }
+    return 0;
+  });
+  expect(lines).toBe(1);
+  expect(
+    await grant.evaluate((button) => button.scrollWidth - button.clientWidth),
+  ).toBe(0);
+});
 
 /** The words find is lighting now, or null where none are painted. */
 function litWords(page: Page): Promise<string | null> {

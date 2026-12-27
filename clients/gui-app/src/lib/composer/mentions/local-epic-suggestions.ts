@@ -1,8 +1,9 @@
 import type {
   EpicMentionEpicSuggestion,
-  TaskLight,
+  ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicLight } from "@traycer/protocol/host/epic/unary-schemas";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import { isSubsequence } from "@traycer/protocol/utils/text/fuzzy";
 import {
   isTaskMentionAliasQuery,
@@ -10,13 +11,16 @@ import {
 } from "./task-mention-helpers";
 
 export function buildEpicMentionSuggestionsFromTasks(
-  tasks: ReadonlyArray<TaskLight>,
+  tasks: ReadonlyArray<ListTaskLight>,
   query: string,
   limit: number,
 ): ReadonlyArray<EpicMentionEpicSuggestion> {
   const epics = tasks.flatMap((task) => {
     const light = task.epic?.light;
-    return light === null || light === undefined ? [] : [light];
+    if (light === null || light === undefined) return [];
+    return [
+      { ...light, updatedAt: taskActivityAt(light.updatedAt, task.recentAt) },
+    ];
   });
   return rankEpics(epics, query, limit).map(buildSuggestion);
 }

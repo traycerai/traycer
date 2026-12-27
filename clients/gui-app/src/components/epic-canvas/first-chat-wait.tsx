@@ -3,6 +3,9 @@ import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
 import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { DelayedPending } from "@/components/loading/route-pending-screen";
+import { cn } from "@/lib/utils";
+import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -139,6 +142,36 @@ export function FirstChatPane(props: {
       data-testid="first-chat-cover"
     >
       <ChatWaitLine />
+    </div>
+  );
+}
+
+// A hidden tile cannot finish measuring until it is selected. Only count
+// time on screen, and never delay a wait that was already being shown.
+export function ChatPreparation({
+  delay,
+  copy,
+}: {
+  readonly delay: boolean;
+  readonly copy: boolean;
+}) {
+  const visible = useTileBodyVisible();
+  const headline = (
+    <WaitHeadline>
+      {copy ? "Loading a copy of this chat…" : "Loading conversation…"}
+    </WaitHeadline>
+  );
+  return (
+    <div
+      className={cn(
+        "absolute inset-0 grid place-items-center",
+        delay && "pointer-events-none",
+      )}
+      data-testid="chat-tile-preparing"
+      role="status"
+    >
+      {!delay && headline}
+      {delay && visible ? <DelayedPending>{headline}</DelayedPending> : null}
     </div>
   );
 }

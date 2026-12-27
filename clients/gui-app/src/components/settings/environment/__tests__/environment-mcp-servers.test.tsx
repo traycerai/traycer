@@ -11,6 +11,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import { Profiler } from "react";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   BotConnectorSettingsClient,
@@ -24,7 +25,7 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { hostMcpServer, reachableHost } from "./mcp-skills-test-support";
 import {
@@ -38,7 +39,7 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
-import { press } from "./environment-connectors-plain-row-support";
+import { press, settled } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
   menuOf,
@@ -964,6 +965,367 @@ describe("The MCP servers page", () => {
     await waitFor(() =>
       expect(standingOf(connectorNamed("local"))).toBe('"npx serve"'),
     );
+  });
+
+  interface OwnServer {
+    readonly state: string;
+    readonly command: string | null;
+    readonly enabled: boolean;
+    readonly byAgent: Partial<Record<ProviderId, readonly ProviderMcpServer[]>>;
+    readonly line: string;
+  }
+  const mountOwnServer = (input: OwnServer) => {
+    negotiateMethods(ALL_METHODS);
+    const { command, byAgent } = input;
+    const declared = declaredServer({
+      serverId: "srv-1",
+      name: "docs",
+      ...(command === null
+        ? { url: "http://localhost:4321/mcp" }
+        : { transport: "stdio" as const, command, url: null }),
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [input.enabled ? declared : { ...declared, item: null }],
+        hostServers: [],
+        hostServersByProvider: byAgent,
+        providers: ["codex", "opencode"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    return harness;
+  };
+  const LOCAL = "localhost:4321";
+  const answering: ProviderMcpServer = {
+    ...hostMcpServer("docs", ["search"]),
+    transport: { type: "http", url: "http://localhost:4321/mcp", auth: null },
+  };
+  const refused: ProviderMcpServer = {
+    ...answering,
+    tools: [],
+    status: "error",
+    statusDetail: "connect ECONNREFUSED 127.0.0.1:4321",
+  };
+  const missing: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    transport: { type: "stdio", command: "npx-qa-missing", env: null },
+    status: "disconnected",
+    statusDetail: "spawn npx-qa-missing ENOENT",
+  };
+
+  it.each<OwnServer>([
+    {
+      state: "a server no agent reaches",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Couldn’t reach this address · ${LOCAL}`,
+    },
+    {
+      state: "a command that can't start",
+      command: "npx-qa-missing",
+      enabled: true,
+      byAgent: { codex: [missing], opencode: [] },
+      line: "Not connected · npx-qa-missing",
+    },
+    {
+      state: "a login one agent asks for",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...refused, status: "needs_auth" }] },
+      line: `Not connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent of two reaches",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [refused], opencode: [answering] },
+      line: `Connected · ${LOCAL}`,
+    },
+    {
+      state: "a server one agent still checks",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [refused],
+        opencode: [{ ...refused, discoveryPending: true }],
+      },
+      line: LOCAL,
+    },
+    {
+      state: "a server one agent reached and checks again",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [refused],
+        opencode: [{ ...answering, discoveryPending: true }],
+      },
+      line: LOCAL,
+    },
+    {
+      state: "a server the agents still hold at its earlier address",
+      command: null,
+      enabled: true,
+      byAgent: {
+        codex: [hostMcpServer("docs", ["search"])],
+        opencode: [missing],
+      },
+      line: LOCAL,
+    },
+    {
+      state: "a server the agents can't tell about",
+      command: null,
+      enabled: true,
+      byAgent: { codex: [{ ...answering, configOnly: true }], opencode: [] },
+      line: LOCAL,
+    },
+    {
+      state: "a server that is switched off",
+      command: null,
+      enabled: false,
+      byAgent: { codex: [refused], opencode: [refused] },
+      line: `Off · ${LOCAL}`,
+    },
+  ])("says how $state stands in its row", async (input) => {
+    const harness = mountOwnServer(input);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(input.line),
+    );
+    await settled(harness);
+    expect(standingOf(connectorNamed("docs"))).toBe(input.line);
+  });
+
+  it("forgets what an agent said once its list can't be read", async () => {
+    negotiateMethods(ALL_METHODS);
+    let later = false;
+    const base = handlers({
+      servers: () => [
+        declaredServer({
+          serverId: "srv-1",
+          name: "docs",
+          url: "http://localhost:4321/mcp",
+        }),
+      ],
+      hostServers: [answering],
+      providers: ["codex", "opencode"],
+    });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": (request) => {
+        const { native } = request;
+        if (!later || native?.kind !== "mcp") return providersList(request);
+        if (native.providerId === "codex") throw new Error("host unavailable");
+        return {
+          providers: [],
+          native: {
+            ok: true as const,
+            kind: "mcp" as const,
+            servers: [refused],
+          },
+        };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
+
+    later = true;
+    await act(() => harness.queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(
+        `Couldn’t reach this address · ${LOCAL}`,
+      ),
+    );
+  });
+
+  it("shows no failure while Retry asks the agent again", async () => {
+    negotiateMethods(ALL_METHODS);
+    const answer = Promise.withResolvers<ProviderMcpServer>();
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "docs",
+            url: "http://localhost:4321/mcp",
+          }),
+        ],
+        hostServers: [refused],
+        discoverServer: () => answer.promise,
+        providers: ["codex"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    const failed = `Couldn’t reach this address · ${LOCAL}`;
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(failed),
+    );
+    await press("docs", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Retry" }),
+    );
+    await waitFor(() => expect(standingOf(connectorNamed("docs"))).toBe(LOCAL));
+
+    answer.resolve(answering);
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
+  });
+
+  it("keeps an unread answer forgotten when Retry reads another server", async () => {
+    negotiateMethods(ALL_METHODS);
+    const answer = Promise.withResolvers<ProviderMcpServer>();
+    let later = false;
+    const named = (server: ProviderMcpServer) => [
+      { ...server, name: "docs" },
+      { ...refused, name: "wiki" },
+    ];
+    const base = handlers({
+      servers: () =>
+        ["docs", "wiki"].map((name) =>
+          declaredServer({
+            serverId: `srv-${name}`,
+            name,
+            url: "http://localhost:4321/mcp",
+          }),
+        ),
+      hostServers: named(answering),
+      discoverServer: () => answer.promise,
+      providers: ["codex", "opencode"],
+    });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": (request) => {
+        const { native } = request;
+        if (!later || native?.kind !== "mcp") return providersList(request);
+        if (native.providerId === "codex") throw new Error("host unavailable");
+        return {
+          providers: [],
+          native: {
+            ok: true as const,
+            kind: "mcp" as const,
+            servers: named(refused),
+          },
+        };
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    const line = (name: string) => standingOf(connectorNamed(name));
+    await waitFor(() => expect(line("docs")).toBe(`Connected · ${LOCAL}`));
+    await press("wiki", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "Retry" }),
+    );
+
+    later = true;
+    await act(() => harness.queryClient.invalidateQueries());
+    const failed = `Couldn’t reach this address · ${LOCAL}`;
+    await waitFor(() => expect(line("docs")).toBe(failed));
+
+    answer.resolve({ ...answering, name: "wiki" });
+    await waitFor(() => expect(line("wiki")).toBe(`Connected · ${LOCAL}`));
+    expect(line("docs")).toBe(failed);
+  });
+
+  it("asks no agent until it is known which take servers", async () => {
+    negotiateMethods(ALL_METHODS);
+    const catalogue = Promise.withResolvers<void>();
+    const base = handlers({
+      servers: () => [
+        declaredServer({
+          serverId: "srv-1",
+          name: "docs",
+          url: "http://localhost:4321/mcp",
+        }),
+      ],
+      hostServers: [answering],
+      providers: ["codex"],
+    });
+    const providersList = base["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...base,
+      "providers.list": async (request) => {
+        if (request.native === null) await catalogue.promise;
+        return providersList(request);
+      },
+    });
+    const asked = () =>
+      new Set(
+        harness.messenger.calls.flatMap(({ method, params }) => {
+          if (method !== "providers.list") return [];
+          const { native } = params as {
+            native: { providerId: string } | null;
+          };
+          return native === null ? [] : [native.providerId];
+        }),
+      );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() => expect(standingOf(connectorNamed("docs"))).toBe(LOCAL));
+    expect(asked()).toEqual(new Set());
+
+    catalogue.resolve();
+    await waitFor(() =>
+      expect(standingOf(connectorNamed("docs"))).toBe(`Connected · ${LOCAL}`),
+    );
+    expect(asked()).toEqual(new Set(["codex"]));
+  });
+
+  it("asks an agent again once for all rows while it checks", async () => {
+    const started = vi.spyOn(window, "setInterval");
+    const stopped = vi.spyOn(window, "clearInterval");
+    onTestFinished(() => {
+      started.mockRestore();
+      stopped.mockRestore();
+    });
+    const checking: ProviderMcpServer = {
+      ...answering,
+      discoveryPending: true,
+    };
+    const names = ["docs", "wiki", "notes"];
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () =>
+          names.map((name) =>
+            declaredServer({
+              serverId: `srv-${name}`,
+              name,
+              url: "http://localhost:4321/mcp",
+            }),
+          ),
+        hostServers: [],
+        hostServersByProvider: {
+          codex: names.map((name) => ({ ...checking, name })),
+        },
+        providers: ["codex"],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await waitFor(() => connectorNamed("notes"));
+    const running = () => {
+      const ended = new Set<unknown>(
+        stopped.mock.calls.map(([handle]) => handle),
+      );
+      return started.mock.results.filter(
+        ({ value }, at) =>
+          started.mock.calls[at][1] === 800 && !ended.has(value),
+      ).length;
+    };
+    await waitFor(() => expect(running()).toBe(1));
+    await settled(harness);
+    expect(running()).toBe(1);
   });
 
   it.each([

@@ -10,6 +10,7 @@ import {
   BASE,
   cancelForm,
   controlDisabled,
+  deferred,
   endTriggersTest,
   isChecked,
   mount,
@@ -60,23 +61,40 @@ function checkbox(name: string): HTMLElement {
 }
 
 describe("adding a trigger", () => {
-  it("makes one for every new incident at once, and only one for two presses", async () => {
+  it("asks which service and adds one incident trigger for the chosen service", async () => {
     const server = pagerDutyServer({});
     mountPagerDuty(server);
-    const add = within(await showServices()).getByRole("button", {
-      name: /^Add PagerDuty/,
-    });
+    const user = userEvent.setup();
+    const list = within(await showServices());
 
-    fireEvent.click(add);
-    fireEvent.click(add);
+    await user.click(list.getByRole("button", { name: /^PagerDuty/ }));
+
+    expect(await screen.findByText("Which service?")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Back" })).toBeDefined();
+    const options = screen.getAllByRole("option");
+    expect(document.activeElement).toBe(screen.getByRole("listbox"));
+    expect(
+      screen.queryByRole("combobox", { name: "Search services" }),
+    ).toBeNull();
+    expect(options.map((option) => option.textContent)).toEqual([
+      "checkout-api",
+      "payments",
+      "search",
+      "All services",
+    ]);
+    expect(
+      options.every((option) => option.getAttribute("aria-checked") !== "true"),
+    ).toBe(true);
+
+    await user.click(screen.getByRole("option", { name: "checkout-api" }));
 
     expect(await sentWrite(server, "bindings.create")).toStrictEqual({
       scopeKey: "all",
-      triggers: [{ kind: "incident.triggered", parameters: {} }],
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
     });
-    expect(
-      await screen.findByText("All services · Incident triggered"),
-    ).toBeDefined();
+    expect(screen.queryByText("All services · Incident triggered")).toBeNull();
     expect(screen.getByText("High and low urgency")).toBeDefined();
     expect(screen.queryByRole("list", { name: "Services" })).toBeNull();
     expect(document.activeElement).toBe(
@@ -85,19 +103,278 @@ describe("adding a trigger", () => {
     expect(only(server, "bindings.create")).toHaveLength(1);
   });
 
+  it("adds all services in one press, and disables every option while saving", async () => {
+    const gate = deferred();
+    const server = pagerDutyServer({ bindingCreateGate: gate.promise });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+    const all = await screen.findByRole("option", { name: "All services" });
+
+    await user.dblClick(all);
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [{ kind: "incident.triggered", parameters: {} }],
+    });
+    expect(
+      screen
+        .getAllByRole("option")
+        .every((option) => option.getAttribute("aria-disabled") === "true"),
+    ).toBe(true);
+    gate.resolve();
+    await screen.findByText("All services · Incident triggered");
+    expect(only(server, "bindings.create")).toHaveLength(1);
+  });
+
+  it("recognizes the service by the sent id when the add answer is lost", async () => {
+    const server = pagerDutyServer({ bindingCreateAnswerLost: true });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    await user.click(screen.getByRole("option", { name: "checkout-api" }));
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
+    expect(await screen.findByRole("button", { name: /^Edit / })).toBeDefined();
+    expect(screen.queryByText("Couldn't save")).toBeNull();
+    expect(only(server, "bindings.create")).toHaveLength(1);
+  });
+
+  it("returns to Services from Back without adding anything", async () => {
+    const server = pagerDutyServer({});
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(screen.getByRole("list", { name: "Services" })).toBeDefined();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("adds the only fully read service directly without opening a picker", async () => {
+    const server = pagerDutyServer({
+      options: [{ key: "service:PCHECK", label: "checkout-api" }],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
+    expect(screen.queryByText("Which service?")).toBeNull();
+  });
+
+  it("keeps the picker when the only service is on a later page", async () => {
+    const server = pagerDutyServer({
+      options: [{ key: "service:PCHECK", label: "checkout-api" }],
+      optionsCursor: "next",
+      laterOptions: [{ key: "service:PPAY", label: "payments" }],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    expect(await screen.findByText("Which service?")).toBeDefined();
+    await screen.findByRole("option", { name: "payments" });
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("ignores a cached single service and lets a bot watching All add one service", async () => {
+    const server = pagerDutyServer({
+      options: [{ key: "service:PCHECK", label: "checkout-api" }],
+      bindings: [
+        pagerDutyRow("p1", "all", [
+          { kind: "incident.triggered", parameters: {} },
+        ]),
+      ],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await openEdit(user, "All services");
+    await openServices(user);
+    await user.keyboard("{Escape}");
+    await cancelForm(user);
+    const read = deferred();
+    server.state.options = [
+      { key: "service:PCHECK", label: "checkout-api" },
+      { key: "service:PPAY", label: "payments" },
+    ];
+    server.state.optionsHold = read.promise;
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    expect(await screen.findByText("Loading services")).toBeDefined();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    read.resolve();
+    expect(
+      await screen.findByRole("option", { name: "payments" }),
+    ).toBeDefined();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+
+    await user.click(screen.getByRole("option", { name: "payments" }));
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PPAY"] } },
+      ],
+    });
+  });
+
+  it("keeps All services last and reachable when a search has no matches", async () => {
+    const options = Array.from({ length: 10 }, (_, index) => ({
+      key: `service:S${index}`,
+      label: `service ${index}`,
+    }));
+    const server = pagerDutyServer({ options });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+    const search = await screen.findByRole("combobox", {
+      name: "Search services",
+    });
+    await user.type(search, "service 1");
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["service 1", "All services"]);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    await user.clear(search);
+    await user.type(search, "not here");
+
+    expect(screen.getByText("No services match “not here”")).toBeDefined();
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: "All services" })).toBeDefined();
+    expect(screen.getByRole("option").textContent).toBe("All services");
+    await user.keyboard("{Enter}");
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    await user.keyboard("{ArrowDown}{Enter}");
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [{ kind: "incident.triggered", parameters: {} }],
+    });
+  });
+
+  it("does not select All when a held page adds the search match", async () => {
+    const page = deferred();
+    const unrelated = Array.from({ length: 10 }, (_, index) => ({
+      key: `service:S${index}`,
+      label: `unrelated ${index}`,
+    }));
+    const server = pagerDutyServer({
+      options: unrelated,
+      optionsCursor: "next",
+      laterOptions: [{ key: "service:PCHECK", label: "checkout" }],
+      optionsHolds: [page.promise],
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+    const search = await screen.findByRole("combobox", {
+      name: "Search services",
+    });
+    await screen.findByRole("option", { name: "unrelated 9" });
+    await user.type(search, "checkout");
+    await user.keyboard("{Enter}");
+    expect(only(server, "bindings.create")).toHaveLength(0);
+
+    page.resolve();
+    const checkout = await screen.findByRole("option", { name: "checkout" });
+    await user.keyboard("{Enter}");
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    await user.click(checkout);
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
+  });
+
+  it("returns to Services when Back is pressed during the services read", async () => {
+    const gate = deferred();
+    const server = pagerDutyServer({ optionsHold: gate.promise });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+    expect(await screen.findByText("Loading services")).toBeDefined();
+
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    gate.resolve();
+
+    expect(await screen.findByRole("list", { name: "Services" })).toBeDefined();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps All services available after a failed services read and retries", async () => {
+    const server = pagerDutyServer({
+      optionsFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mountPagerDuty(server);
+    await user.click(
+      within(await showServices()).getByRole("button", { name: /^PagerDuty/ }),
+    );
+
+    expect(await screen.findByText("Couldn't load services")).toBeDefined();
+    const all = screen.getByRole("option", { name: "All services" });
+    expect(all.getAttribute("aria-disabled")).not.toBe("true");
+    server.state.options = [{ key: "service:PCHECK", label: "checkout-api" }];
+    server.state.optionsFailure = null;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("option", { name: "checkout-api" });
+    await user.click(screen.getByRole("option", { name: "All services" }));
+
+    expect(await sentWrite(server, "bindings.create")).toStrictEqual({
+      scopeKey: "all",
+      triggers: [{ kind: "incident.triggered", parameters: {} }],
+    });
+  });
+
   it("opens the form when the server refuses, with what it would have added", async () => {
     const server = pagerDutyServer({ writeFailure: { kind: "unavailable" } });
     mountPagerDuty(server);
 
     fireEvent.click(
       within(await showServices()).getByRole("button", {
-        name: /^Add PagerDuty/,
+        name: /^PagerDuty/,
       }),
     );
 
+    expect(await screen.findByText("Which service?")).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: "checkout-api" }));
+
     expect(await screen.findByText("Couldn't save")).toBeDefined();
     expect(isChecked(checkbox("Incident triggered"))).toBe(true);
-    expect(serviceNames()).toBe("All services");
+    await waitFor(() => expect(serviceNames()).toBe("checkout-api"));
   });
 
   it("opens the form without a write when the bot has that trigger already", async () => {
@@ -112,9 +389,12 @@ describe("adding a trigger", () => {
 
     fireEvent.click(
       within(await showServices()).getByRole("button", {
-        name: /^Add PagerDuty/,
+        name: /^PagerDuty/,
       }),
     );
+
+    expect(await screen.findByText("Which service?")).toBeDefined();
+    fireEvent.click(screen.getByRole("option", { name: "All services" }));
 
     expect(await screen.findByRole("group", { name: /^New / })).toBeDefined();
     expect(screen.queryByText("Couldn't save")).toBeNull();
@@ -297,13 +577,13 @@ describe("the services", () => {
     });
     const user = userEvent.setup();
     mountPagerDuty(server);
-    await openEdit(user, "payments, Service PGONE");
+    await openEdit(user, "2 services");
     expect(
       screen.getByText("A chosen service is no longer in PagerDuty"),
     ).toBeDefined();
     await openServices(user);
 
-    await user.click(screen.getByRole("option", { name: "Service PGONE" }));
+    await user.click(screen.getByRole("option", { name: "1 service" }));
 
     expect(serviceNames()).toBe("payments");
     expect(screen.queryByText(/no longer in PagerDuty/)).toBeNull();
@@ -390,9 +670,10 @@ describe("the services", () => {
     mountPagerDuty(server);
     await user.click(
       within(await showServices()).getByRole("button", {
-        name: /^Add PagerDuty/,
+        name: /^PagerDuty/,
       }),
     );
+    await user.click(screen.getByRole("option", { name: "All services" }));
     await screen.findByText("Couldn't save");
     await openServices(user);
     await user.click(service("payments"));
