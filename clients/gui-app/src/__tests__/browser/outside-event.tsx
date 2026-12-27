@@ -85,9 +85,11 @@ function arrival(
 function answer(
   turnId: string,
   at: number,
-  eventId: string | null,
   message: string,
-  reading: "skippable" | undefined,
+  {
+    eventId,
+    reading,
+  }: { eventId: string | null; reading: "skippable" | undefined },
 ): Message {
   const turn = savedTurn(turnId, BOT_NAME, [
     savedToolCall(`reply-${turnId}`, "traycer_reply", at + 10, {
@@ -176,9 +178,8 @@ function issueAnswer(index: number, words: string): Message {
   return answer(
     `turn-${reference}`,
     BUSY_DAY_AT + index * 600_000 + 60_000,
-    reference,
     words,
-    "skippable",
+    { eventId: reference, reading: "skippable" },
   );
 }
 
@@ -234,9 +235,8 @@ function busyDay(): Message[] {
     answer(
       "turn-question",
       BUSY_DAY_AT + 3_660_000,
-      null,
       "CHECKOUT-42. 96 people couldn’t pay today.",
-      undefined,
+      { eventId: null, reading: undefined },
     ),
   ];
 }
@@ -348,13 +348,10 @@ function sceneMessages(scene: string | null): Message[] {
     case "visible-answer":
       return [
         issueArrival(1),
-        answer(
-          "turn-CHECKOUT-42",
-          BUSY_DAY_AT + 660_000,
-          "CHECKOUT-42",
-          longNote(1),
-          undefined,
-        ),
+        answer("turn-CHECKOUT-42", BUSY_DAY_AT + 660_000, longNote(1), {
+          eventId: "CHECKOUT-42",
+          reading: undefined,
+        }),
       ];
     case "busy-day":
       return busyDay();
@@ -364,9 +361,8 @@ function sceneMessages(scene: string | null): Message[] {
         answer(
           "turn-1",
           1_010,
-          EVENT_ID,
           "4 issues came in while Sentry was disconnected. 1 is fatal, so I’m starting with it.",
-          undefined,
+          { eventId: EVENT_ID, reading: undefined },
         ),
       ];
     case "missed-incidents":
@@ -382,9 +378,8 @@ function sceneMessages(scene: string | null): Message[] {
         answer(
           "turn-1",
           1_010,
-          EVENT_ID,
           "PagerDuty is working again, and I read the incidents I missed.",
-          undefined,
+          { eventId: EVENT_ID, reading: undefined },
         ),
       ];
     default:
@@ -393,9 +388,8 @@ function sceneMessages(scene: string | null): Message[] {
         answer(
           "turn-1",
           1_010,
-          EVENT_ID,
           `${ANSWER}\n\nI can open a pull request that handles the empty total.`,
-          undefined,
+          { eventId: EVENT_ID, reading: undefined },
         ),
       ];
   }

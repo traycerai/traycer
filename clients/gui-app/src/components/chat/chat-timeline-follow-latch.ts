@@ -2009,11 +2009,13 @@ function readingPointInRow(
   item: TranscriptListRow,
   rect: DOMRect,
   readingY: number,
-  reading: ChatTimelineReaderAnchorReading | null,
-  firstVisible: ChatTimelineReaderAnchorRow,
+  anchor: {
+    reading: ChatTimelineReaderAnchorReading | null;
+    firstVisible: ChatTimelineReaderAnchorRow;
+  },
 ): number | null {
   if (rect.top <= readingY && rect.bottom > readingY) return readingY;
-  const edge = reading?.row ?? firstVisible;
+  const edge = anchor.reading?.row ?? anchor.firstVisible;
   if (!edge.activity || item.kind !== "hydrated") return null;
   const activity = item.activity;
   if (activity?.content.kind !== "thread") return null;
@@ -2060,7 +2062,10 @@ function captureReaderAnchor(
     if (identity === null) continue;
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
-    const point = readingPointInRow(item, rect, readingY, reading, rows[0]);
+    const point = readingPointInRow(item, rect, readingY, {
+      reading,
+      firstVisible: rows[0],
+    });
     if (point !== null) {
       // A landing on a named placeholder targets the row itself. Its top
       // survives loading even when the placeholder and every block in it go
