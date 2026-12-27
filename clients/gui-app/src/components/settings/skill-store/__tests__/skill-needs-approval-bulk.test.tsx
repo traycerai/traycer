@@ -819,6 +819,63 @@ describe("Needs approval bulk Accept and Decline", () => {
     );
   });
 
+  it("asks before a bulk Decline takes back what counts already where it was made, and says of how many", async () => {
+    const counting = (skillId: string, minutes: number): ListedSkill => ({
+      ...ordinaryChangeSkill(
+        skillId,
+        `${skillId}-w1`,
+        "Changed.",
+        minutesAgo(minutes),
+      ),
+      mode: "self_evolving",
+    });
+    const shell = shellWithSettlement([
+      counting("greet", 10),
+      counting("reply", 20),
+      ordinaryChangeSkill("triage", "triage-w1", "Sort.", minutesAgo(30)),
+    ]);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+    const decline = async (): Promise<HTMLElement> => {
+      await user.click(
+        within(selectionBar()).getByRole("button", { name: "Decline" }),
+      );
+      return screen.findByRole("dialog", { name: "Decline selected changes?" });
+    };
+
+    await tickSkill(user, strip, "greet");
+    const ofOne = await decline();
+    expect(
+      within(ofOne).getByText(
+        "1 of these already counts in Acme. Declining takes it back there.",
+      ),
+    ).toBeTruthy();
+    expect(within(ofOne).getByRole("button", { name: "Decline" })).toBeTruthy();
+    await user.click(within(ofOne).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await tickSkill(user, strip, "reply");
+    await tickSkill(user, strip, "triage");
+    const ofThree = await decline();
+    expect(
+      within(ofThree).getByText(
+        "2 of these already count in Acme. Declining takes them back there.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(ofThree).getByText(
+        "Declining: greet (change), reply (change) and triage (change).",
+      ),
+    ).toBeTruthy();
+    expect(shell.writes()).toEqual([]);
+
+    await user.click(
+      within(ofThree).getByRole("button", { name: "Decline all 3" }),
+    );
+    await findNotice("Declined 3 changes.");
+  });
+
   it("confirms bulk Decline when a 2 changes row is included, offering Decline both alone or Decline all N with other rows", async () => {
     const shell = shellWithSettlement([
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(10)),
