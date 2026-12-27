@@ -12,6 +12,16 @@ const NAMES: readonly BotTriggerScopeOption[] = [
   { key: "service:P1", label: "Checkout" },
   { key: "service:P2", label: "Search" },
 ];
+const PROPOSAL = {
+  catalogueId: "pagerduty",
+  scopeKey: "all",
+  scopeLabel: "All services",
+  eventKind: "incident.triggered",
+  filters: {},
+  reason: "Watch for new incidents.",
+  installSnapshot: { state: "disconnected" as const },
+  dismissed: false,
+};
 
 function line(
   scopeKey: string,
@@ -57,6 +67,16 @@ describe("the words of a PagerDuty trigger's row", () => {
     expect(line("service:PZZ9", [INCIDENT])).toBe(
       "1 service · Incident triggered · High and low urgency",
     );
+  });
+
+  it("counts an id kept as the proposal's legacy place label", () => {
+    expect(
+      proposedRowWords({
+        ...PROPOSAL,
+        scopeKey: "service:PZZ9",
+        scopeLabel: "service:PZZ9",
+      })?.line,
+    ).toBe("1 service · Incident triggered · High and low urgency");
   });
 
   it("says every event of a trigger that has several", () => {
