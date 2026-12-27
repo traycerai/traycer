@@ -57,6 +57,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type {
   EpicArtifactSync,
@@ -838,6 +839,18 @@ export interface OpenEpicState {
   readonly refusedChanges: readonly RefusedChange[];
   /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
   readonly conversionLoss: EpicConversionLoss | null;
+  /**
+   * The host's last word on the migration lesson (`epic.status.subscribe@1.6`),
+   * or `null` for none. A surface reads it through `useMigrationLesson`.
+   */
+  readonly lesson: EpicMigrationLesson | null;
+  /**
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
