@@ -178,6 +178,12 @@ interface CacheEntry {
 }
 
 export interface ImageBlobCache {
+  /** Retry once when a matching read succeeds or the delay elapses. */
+  retryWhenResolved: (
+    identity: string,
+    delay: number | undefined,
+    retry: () => void,
+  ) => () => void;
   /**
    * Acquire (and ref) the shared blob URL for `hash`, fetching bytes once via
    * `fetcher`. The fetcher is passed per call because the byte source is the
@@ -249,6 +255,28 @@ export function createImageBlobCache(
   graceMs: number,
 ): ImageBlobCache {
   const entries = new Map<string, CacheEntry>();
+  // A failed entry is evicted, but a mounted thumbnail may still want to
+  // acquire the next successful read (for example, from the image viewer).
+  const listeners = new Map<string, Set<(shouldRetry: boolean) => void>>();
+  const retryWhenResolved: ImageBlobCache["retryWhenResolved"] = (
+    identity,
+    delay,
+    retry,
+  ) => {
+    const group =
+      listeners.get(identity) ?? new Set<(shouldRetry: boolean) => void>();
+    listeners.set(identity, group);
+    const finish = (shouldRetry: boolean) => {
+      if (!group.delete(finish)) return;
+      if (timer !== undefined) clearTimeout(timer);
+      if (group.size === 0) listeners.delete(identity);
+      if (shouldRetry) retry();
+    };
+    const timer =
+      delay === undefined ? undefined : setTimeout(() => finish(true), delay);
+    group.add(finish);
+    return () => finish(false);
+  };
 
   const scheduleRevoke = (identity: string, entry: CacheEntry): void => {
     // Session retention (immutable git object bytes) keeps a
@@ -370,6 +398,7 @@ export function createImageBlobCache(
           target.cancelRevoke = null;
           scheduleRevoke(identity, target);
         }
+        listeners.get(identity)?.forEach((finish) => finish(true));
         return resolved;
       },
       (error) => {
@@ -427,11 +456,14 @@ export function createImageBlobCache(
   };
 
   const clear = (): void => {
+    for (const group of listeners.values())
+      group.forEach((finish) => finish(false));
     for (const [hash, entry] of entries) dropEntry(hash, entry);
   };
 
   return {
     acquire,
+    retryWhenResolved,
     supersedePending,
     size: () => entries.size,
     discard,

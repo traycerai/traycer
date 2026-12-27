@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 
 import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry-context";
-import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
+import {
+  canImageStillCome,
+  ChatImageMissingError,
+} from "@/lib/attachments/can-image-still-come";
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
@@ -27,6 +30,7 @@ export type ImageBlobUrlState =
 export const IMAGE_FETCH_RETRY_BASE_MS = 250;
 export const IMAGE_FETCH_RETRY_MAX_MS = 2_000;
 export const IMAGE_FETCH_MAX_ATTEMPTS = 4;
+const CHAT_IMAGE_RECOVERY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
 const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
 
 /**
@@ -54,8 +58,8 @@ export function useImageBlobUrl(
  * Only an answer makes an image unavailable. A pending fetch reads as loading
  * however long it takes, and so does one that found nobody to ask: it is
  * repeated without end. Every other failure spends a finite retry budget, then
- * rests in unavailable until a dependency change or remount starts a fresh
- * acquisition.
+ * rests in unavailable. A missing chat picture gets a few more background
+ * attempts and can also recover when another reader finds it.
  */
 export function useImageBlobUrlState(
   hash: string | null,
@@ -144,7 +148,20 @@ function useImageBlobAcquisition(
               identity,
               state: { status: "unavailable", url: null },
             });
-            if (subscribeRetry === null) return;
+            if (subscribeRetry === null) {
+              if (!(error instanceof ChatImageMissingError)) return;
+              // The message can arrive before the image. Race a finite number
+              // of later checks with a successful read in this exact scope.
+              // Acquire our own lease so closing the viewer cannot revoke it.
+              unsubscribeRetry = imageBlobCache.retryWhenResolved(
+                identity,
+                CHAT_IMAGE_RECOVERY_DELAYS_MS.at(
+                  refusals - IMAGE_FETCH_MAX_ATTEMPTS,
+                ),
+                acquire,
+              );
+              return;
+            }
           }
           retryTimer = window.setTimeout(() => {
             retryTimer = null;

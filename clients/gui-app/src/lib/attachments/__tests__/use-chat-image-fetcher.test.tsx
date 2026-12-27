@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -21,7 +21,11 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
+import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
+import {
+  imageBlobCache,
+  type ImageBytesResult,
+} from "@/lib/attachments/image-blob-cache";
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
@@ -782,5 +786,95 @@ describe("useChatAttachmentByteReader", () => {
     });
 
     await expect(result.current(HASH)).resolves.toBeNull();
+  });
+});
+
+describe("a sent picture published after its message", () => {
+  const usePicture = () => useChatAttachmentBlobSrc(HASH, "image/png", null);
+  const mount = (host: string) =>
+    renderHook(usePicture, { wrapper: wrapperFor(scopeValue(host, true)) });
+  const advance = async (ms: number) =>
+    act(() => vi.advanceTimersByTimeAsync(ms));
+  const publish = () =>
+    request.mockResolvedValue({
+      ok: true,
+      bytesBase64: CHAT_PLANE_BASE64,
+      mediaType: "image/png",
+    });
+
+  beforeEach(() => {
+    // The host is the only source. Keep the handle stable across renders.
+    sessionMocks.present = false;
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static override createObjectURL() {
+          return "blob:sent";
+        }
+        static override revokeObjectURL() {}
+      },
+    );
+    request.mockResolvedValue({ ok: false, reason: "missing" });
+  });
+  afterEach(() => {
+    cleanup();
+    imageBlobCache.clear();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("recovers on its own after the first four reads miss", async () => {
+    const thumb = mount("late");
+    await advance(1800);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(thumb.result.current.status).toBe("unavailable");
+    publish();
+    await advance(2000);
+    expect(thumb.result.current.status).toBe("ready");
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("stops the timer and releases the listener when the thumbnail leaves", async () => {
+    const thumb = mount("unmounted");
+    await advance(1800);
+    thumb.unmount();
+    publish();
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops a pending retry when the outgoing account's image cache clears", async () => {
+    const thumb = mount("outgoing");
+    await advance(1800);
+    imageBlobCache.clear();
+    publish();
+    await advance(60_000);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(thumb.result.current.status).toBe("unavailable");
+  });
+
+  it("stops asking for a gone image, but wakes when the viewer finds it in the same chat", async () => {
+    const thumb = mount("first");
+    await advance(120_000);
+    const attempts = request.mock.calls.length;
+    expect(attempts).toBe(8);
+    expect(thumb.result.current.status).toBe("unavailable");
+    await advance(120_000);
+    expect(request).toHaveBeenCalledTimes(attempts);
+    publish();
+    const other = mount("other");
+    await advance(1);
+    expect(other.result.current.status).toBe("ready");
+    expect(thumb.result.current.status).toBe("unavailable");
+    const dialog = mount("first");
+    await advance(1);
+    expect(dialog.result.current.status).toBe("ready");
+    expect(thumb.result.current).toEqual(dialog.result.current);
+    dialog.unmount();
+    await advance(20_000);
+    expect(thumb.result.current.status).toBe("ready");
+    expect(request).toHaveBeenCalledTimes(attempts + 2);
   });
 });
