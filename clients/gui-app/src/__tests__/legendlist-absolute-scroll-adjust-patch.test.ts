@@ -6708,7 +6708,7 @@ recheckReaderAnchor(ctx);`,
       ).toBe(4680);
     });
 
-    it(`${file} extends stale positions through the final live range after compensation`, () => {
+    it(`${file} extends stale positions through the final range after live or MVCP compensation`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const layout = source.indexOf("const liveRangeAfterLayout =");
       const start = source.indexOf(
@@ -6721,30 +6721,179 @@ recheckReaderAnchor(ctx);`,
       );
       expect(start).toBeGreaterThan(layout);
       expect(end).toBeGreaterThan(start);
-      const updateItemPositions = vi.fn();
-      const ctx = {};
-      runInNewContext(source.slice(start, end), {
+      for (const scenario of [
+        {
+          liveRangeAfterLayout: 10000 as number | undefined,
+          didMVCPAdjustScroll: false,
+          scroll: 5000,
+        },
+        {
+          liveRangeAfterLayout: undefined,
+          didMVCPAdjustScroll: true,
+          scroll: 10000,
+        },
+      ]) {
+        const updateItemPositions = vi.fn();
+        const updateScroll2 = vi.fn();
+        const ctx = {};
+        runInNewContext(source.slice(start, end), {
+          ctx,
+          state: { positionsStaleFrom: 28, scroll: scenario.scroll },
+          positions: Array.from(
+            { length: 28 },
+            (_, index) => index * 100 + 5000,
+          ),
+          liveRangeAfterLayout: scenario.liveRangeAfterLayout,
+          didMVCPAdjustScroll: scenario.didMVCPAdjustScroll,
+          scrollBottomBuffered: 10550,
+          scrollAdjustPad: 0,
+          scrollLength: 400,
+          scrollBufferBottom: 150,
+          projectedBufferAdjustment: 0,
+          positionPass: { doMVCP: true },
+          updateItemPositions,
+          getContentSize: () => 20000,
+          updateScroll2,
+          updateScrollRange: vi.fn(),
+          totalSize: 15000,
+        });
+        expect(updateItemPositions).toHaveBeenCalledExactlyOnceWith(
+          ctx,
+          false,
+          {
+            doMVCP: true,
+            scrollBottomBuffered: 10550,
+            startIndex: 28,
+          },
+        );
+        expect(updateScroll2).toHaveBeenCalledExactlyOnceWith(10000);
+      }
+    });
+
+    it(`${file} parks unrecycled spare containers, viewability, and sticky lookups past positionsStaleFrom`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const bodies = [
+        "syncMountedContainer",
+        "areViewabilityAmountTokensEqual",
+        "computeViewability",
+        "findCurrentStickyIndex",
+      ]
+        .map((name) => sliceFunction(source, name))
+        .join("\n");
+      const signals = new Map<string, unknown>();
+      const state = {
+        columns: [] as number[],
+        columnSpans: [] as number[],
+        positions: Array.from({ length: 40 }, (_, index) =>
+          index < 28 ? 12000 + index * 100 : 12059 + (index - 28) * 100,
+        ),
+        idCache: Array.from({ length: 40 }, (_, index) => `r${String(index)}`),
+        sizes: new Map<string, number>(
+          Array.from({ length: 40 }, (_, index) => [`r${String(index)}`, 80]),
+        ),
+        positionsStaleFrom: 28 as number | undefined,
+        scroll: 12085,
+        props: {
+          data: Array.from({ length: 40 }, (_, index) => ({
+            id: `r${String(index)}`,
+          })),
+          itemsAreEqual: undefined,
+          keyExtractor: (item: { id: string }) => item.id,
+        },
+        pendingDataComparison: undefined,
+        previousData: undefined,
+      };
+      const ctx = {
+        state,
+        mapViewabilityAmountValues: new Map<number, unknown>(),
+        mapViewabilityAmountCallbacks: new Map<number, unknown>(),
+      };
+      signals.set("containerPosition7", 12759);
+      signals.set("containerItemIndex7", 35);
+      signals.set("containerItemKey7", "r35");
+      signals.set("containerItemData7", state.props.data[35]);
+      signals.set("containerPosition3", 9000);
+      signals.set("containerItemIndex3", 27);
+      signals.set("containerItemKey3", "r27");
+      signals.set("containerItemData3", state.props.data[27]);
+
+      const harness: unknown = runInNewContext(
+        `(function () {
+          ${moduleVar(source, "POSITION_OUT_OF_VIEW")}
+          const peek$ = (_ctx, key) => signals.get(key);
+          const set$ = (_ctx, key, value) => { signals.set(key, value); };
+          const getId = (_state, index) => _state.idCache[index];
+          const getItemSize = () => 80;
+          const toPhysicalHorizontalItemPosition = (_state, logical) => logical;
+          ${bodies}
+          return { syncMountedContainer, computeViewability, findCurrentStickyIndex, outOfView: POSITION_OUT_OF_VIEW };
+        })()`,
+        { signals },
+      );
+      if (!isRecord(harness)) throw new Error("missing staleFrom harness");
+      const {
+        syncMountedContainer,
+        computeViewability,
+        findCurrentStickyIndex,
+        outOfView,
+      } = harness;
+      if (
+        typeof syncMountedContainer !== "function" ||
+        typeof computeViewability !== "function" ||
+        typeof findCurrentStickyIndex !== "function" ||
+        typeof outOfView !== "number"
+      ) {
+        throw new Error("missing staleFrom functions");
+      }
+
+      // Row 35 >= positionsStaleFrom (28) holds a stale pre-growth coordinate
+      // (12759) inside the compensated [12085, 12785] viewport: it must be
+      // parked out of view, while row 27 (< 28) stays placed at 14700.
+      Reflect.apply(syncMountedContainer, undefined, [
         ctx,
-        state: { positionsStaleFrom: 28 },
-        positions: Array.from({ length: 28 }, (_, index) => index * 100 + 5000),
-        liveRangeAfterLayout: 10000,
-        scrollBottomBuffered: 10550,
-        scrollAdjustPad: 0,
-        scrollLength: 400,
-        scrollBufferBottom: 150,
-        projectedBufferAdjustment: 0,
-        positionPass: { doMVCP: true },
-        updateItemPositions,
-        getContentSize: () => 20000,
-        updateScroll2: vi.fn(),
-        updateScrollRange: vi.fn(),
-        totalSize: 15000,
-      });
-      expect(updateItemPositions).toHaveBeenCalledExactlyOnceWith(ctx, false, {
-        doMVCP: true,
-        scrollBottomBuffered: 10550,
-        startIndex: 28,
-      });
+        7,
+        35,
+        { scrollAdjustPending: 0, updateLayout: true },
+      ]);
+      Reflect.apply(syncMountedContainer, undefined, [
+        ctx,
+        3,
+        27,
+        { scrollAdjustPending: 0, updateLayout: true },
+      ]);
+      expect(signals.get("containerPosition7")).toBe(outOfView);
+      expect(signals.get("containerPosition3")).toBe(14700);
+
+      const viewToken: unknown = Reflect.apply(computeViewability, undefined, [
+        state,
+        ctx,
+        { itemVisiblePercentThreshold: 1 },
+        7,
+        "r35",
+        700,
+        state.props.data[35],
+        35,
+      ]);
+      expect(viewToken).toMatchObject({ isViewable: false, sizeVisible: -1 });
+      expect(
+        Reflect.apply(findCurrentStickyIndex, undefined, [
+          [10, 35],
+          14000,
+          state,
+        ]),
+      ).toBe(0);
+
+      // Once a later layout extends past row 35, the container returns to its
+      // current coordinate.
+      state.positions[35] = 15500;
+      state.positionsStaleFrom = undefined;
+      Reflect.apply(syncMountedContainer, undefined, [
+        ctx,
+        7,
+        35,
+        { scrollAdjustPending: 0, updateLayout: true },
+      ]);
+      expect(signals.get("containerPosition7")).toBe(15500);
     });
 
     it(`${file} does not repeat a sticky selection published during layout`, () => {
