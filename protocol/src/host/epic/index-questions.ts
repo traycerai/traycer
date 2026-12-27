@@ -591,38 +591,23 @@ export type EpicIndexSummarizeSubtreesRequest = z.infer<
  * changes one, and hands it back as it came. It grants nothing; the delete
  * still checks the caller's right to delete.
  *
- * The contract fixes what a token means; its digest and encoding are the
- * serving computer's own. A peer serving checked delete issues a token
- * naming the task, the selected artifact, the serving backend (a computer,
- * or Traycer cloud) and the HISTORY the view was
- * read at: the canonical task, its source or conversion history, the
- * namespace it was received into and its restore epoch, as of the serving
- * computer's last confirmed read. For the selected artifact and each live
- * descendant it binds:
+ * The writer and the confirmed reader agree on the token encoding. For
+ * explicit IDs, a Records-backed full list or paged list can summarize from
+ * the confirmed Records view. The token binds the canonical task, selected
+ * root, serving backend, receiver namespace and restore epoch.
  *
- * - What the records store that places it: its id, kind, `createdAt` and
- *   `parentId`, the selected artifact's own `parentId` included. A field a
- *   record does not store is bound as absent, distinct from `null` and from
- *   every value, never as a default a reader supplies. A record the index
- *   reads as malformed is not a live row, so it is in no subtree and no token.
- * - Evidence of its current lifetime, which changes whenever its id is
- *   created anew and whenever it is restored after a delete, and stays the
- *   same through everything else, rebuilds of the serving computer's own
- *   index included. Stored fields alone do not prove which lifetime is there.
+ * For each live member it binds the stored id, kind, `createdAt`, parent
+ * link and the sequence of the stored `deletedAt` field. Stored absence is
+ * distinct from a stored null, including for converted rows without a
+ * creation time. A restore writes a fresh sequence. The retained deletion
+ * fence prevents ID reuse within the same Records history. Before a
+ * replacement can reuse sequences, it rotates the restore epoch.
  *
- * A token stops matching exactly when an artifact joins or leaves the subtree,
- * a bound field or a member's lifetime changes, or the history changes; a
- * conversion of the task's records changes its history, and so does a
- * compaction of its source history: the writer holds a compacted history as a
- * new one, so every token minted before it stops matching. Nothing else ends
- * one: a write outside the subtree, a title, status or body edit inside it and
- * a rebuild of the serving computer's own index leave it matching. A token
- * minted by one serving computer is honoured by another only where both hold
- * an identical history and encoding.
- *
- * A peer without checked delete returns a marked fields-only token.
- * Counts still come from the complete confirmed index. The client sends
- * this token with no write, and every checked writer rejects it.
+ * A membership, parent, lifetime or history change invalidates the token.
+ * Ordinary marker expiry, unrelated edits and rebuilding the reader's index
+ * leave it valid. If a live member cannot be validated, the writer withholds
+ * the delete. A peer without checked delete issues only a fields-only token,
+ * which every checked writer rejects.
  *
  * A checked token is evidence for the delete's check, which the writer makes again in
  * the write, and never proof that the history it names is still current: a

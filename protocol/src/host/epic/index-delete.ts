@@ -26,9 +26,9 @@
  *
  * ## One action, one answer
  *
- * `actionId` names one confirmed delete. The serving computer keeps a receipt
- * for it, scoped to the caller and the task and bound to this method, the
- * `artifactId` and the `subtreeToken`:
+ * `actionId` names one confirmed delete. The writer keeps a receipt scoped to
+ * the caller, task and serving backend. It binds this method, the
+ * `artifactId` and the `subtreeToken`. The receipt and any deletion commit together:
  *
  * - It checks the caller's right to delete before it consults a receipt, and
  *   consults the receipt before it reads whether the artifact is live.
@@ -37,20 +37,17 @@
  * - A request that reuses an `actionId` with another `artifactId` or
  *   `subtreeToken` is refused with `E_INVALID_ARGUMENT`. Nothing is done, and
  *   the first request's answer is not disclosed.
- * - `pending` is not terminal. The app asks again with the same request until
- *   the answer is terminal.
- * - A receipt is kept while its action is pending and at least
- *   {@link EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS} after its terminal answer.
- *   The app sends an action again only within that time of first sending it.
+ * - While the action is pending, retries use the same request and key.
+ * - The writer keeps a receipt while its action is pending and at least
+ *   {@link EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS} after settlement.
  *
- * The retention buys a faithful answer, not safety. A request sent again after
- * its receipt is gone is checked afresh against the token, which binds the
- * history and each artifact's lifetime, so it can delete nothing the person
- * did not confirm: a subtree already deleted answers `notLive`, and a changed
- * one `changed`. What it loses is the first answer. Past that time the app
- * does not send the action again: it says it could not learn whether the
- * delete happened, and the tree shows what is live. Confirming again (after
- * `changed`, or then) takes a new summary and a new `actionId`.
+ * Both the app and a serving computer that sends on its behalf limit
+ * mutation retries to one day from their first send. The computer persists
+ * its first-send time with the request, so a restart keeps the deadline.
+ * After the deadline, it may read an existing receipt. With no receipt the
+ * outcome stays unknown and sending another delete requires a new summary,
+ * confirmation and `actionId`. Membership could have changed and returned
+ * to its original shape since the first attempt.
  *
  * ## An unknown outcome is not `changed`
  *
@@ -78,9 +75,8 @@ import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import { epicIndexSubtreeTokenSchema } from "@traycer/protocol/host/epic/index-questions";
 
 /**
- * The least time a serving computer keeps a terminal delete receipt: one day.
- * A product limit on how long an app keeps asking after one delete, not a
- * safety bound (see "One action, one answer").
+ * The minimum retention after settlement and the maximum time from the
+ * first send during which a sender can retry a checked delete.
  */
 export const EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
