@@ -70,13 +70,14 @@ export interface AgentSubtreeDeleteContext {
   readonly sessionHostId: string | null;
 }
 
+export const NESTED_AGENTS_LOADING = "Nested agents are still loading.";
+
 export function agentSubtreeDeleteBlockedReason(
   context: AgentSubtreeDeleteContext,
   ids: readonly string[],
 ): string | null {
   const { state, sessionHostId } = context;
-  if (!selectNestedAgentsKnown(state))
-    return "Nested agents are still loading.";
+  if (!selectNestedAgentsKnown(state)) return NESTED_AGENTS_LOADING;
   const bots = botDeleteBlock(state, ids);
   if (bots !== null) return describeBotDeleteBlock(state, bots);
   for (const target of agentSubtreeDeleteTargets(state, ids, sessionHostId)) {

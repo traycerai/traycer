@@ -303,6 +303,7 @@ function warmTask(extra: ChatProjection[]): void {
   act(() => {
     handle.store.setState({
       snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
       permissionRole: "owner",
       connectionStatus: "open",
     });

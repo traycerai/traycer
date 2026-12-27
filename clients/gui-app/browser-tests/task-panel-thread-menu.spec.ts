@@ -104,6 +104,16 @@ async function longPress(target: Locator): Promise<void> {
   await target.dispatchEvent("pointerup", init);
 }
 
+async function expectWorkerDeletion(dialog: Locator): Promise<void> {
+  await expect(dialog).toContainText(
+    'This will delete the thread and the worker "Release reviewer". This action cannot be undone.',
+  );
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  const action = dialog.getByRole("button", { name: "Delete both" });
+  await expect(action).toBeEnabled();
+  await expect(action).toBeInViewport();
+}
+
 test.describe("desktop, 1280 wide", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -123,7 +133,7 @@ test.describe("desktop, 1280 wide", () => {
     await picture(page, testInfo, "thread-menu-context-1280");
   });
 
-  test("Delete names the full thread and its kept worker while truncating the visible title", async ({
+  test("Delete names the full thread and its worker while truncating the visible title", async ({
     page,
   }) => {
     await openPanel(page, "&view=bots&longThreadTitle=1", false);
@@ -151,25 +161,7 @@ test.describe("desktop, 1280 wide", () => {
       )
       .toBe(true);
 
-    await expect(dialog).toContainText(
-      "This action cannot be undone. 1 worker will be kept and moved to the top level.",
-    );
-    await expect(
-      dialog.getByRole("button", { name: "Delete thread" }),
-    ).toBeVisible();
-    const deleteWorker = dialog.getByRole("checkbox", {
-      name: "Also delete 1 worker",
-    });
-    await expect(deleteWorker).toBeVisible();
-    await expect(deleteWorker).not.toBeChecked();
-    await deleteWorker.check();
-
-    await expect(dialog).toContainText(
-      'This will delete the thread and the worker "Release reviewer". This action cannot be undone.',
-    );
-    await expect(
-      dialog.getByRole("button", { name: "Delete both" }),
-    ).toBeVisible();
+    await expectWorkerDeletion(dialog);
   });
 
   test("the row's ... is drawn on hover and focus, and opens the same menu", async ({
@@ -251,7 +243,9 @@ test.describe("phone drawer, 390 wide", () => {
     await picture(page, testInfo, "thread-menu-390");
   });
 
-  test("a long press on the row opens the menu", async ({ page }) => {
+  test("a long press opens the menu and Delete shows both targets", async ({
+    page,
+  }) => {
     await openPanel(page, "&view=bots", true);
 
     await longPress(threadRow(page, THREAD));
@@ -261,6 +255,14 @@ test.describe("phone drawer, 390 wide", () => {
       "true",
     );
     await expectMenuNames(page, THREAD_ENTRIES);
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).tap();
+    const dialog = page.getByRole("dialog", {
+      name: 'Delete thread "Review thread"?',
+    });
+    await expectWorkerDeletion(dialog);
+    await dialog.getByRole("button", { name: "Cancel" }).tap();
+    await expect(dialog).toBeHidden();
+    await expect(threadRow(page, THREAD)).toBeVisible();
   });
 
   test("Show archived lists the archived thread, with its menu", async ({

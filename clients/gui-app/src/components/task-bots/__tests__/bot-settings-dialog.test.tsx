@@ -1091,6 +1091,92 @@ describe("closing a confirmation opened from a bot's row", () => {
   );
 });
 
+describe("deleting a thread with workers", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  async function openThreadDelete() {
+    const mounted = mountScenario(
+      scenarioOf(ownFamily, {
+        alongside: (
+          <AgentDeleteConfirmDialog
+            nodeId={THREAD_ID}
+            open
+            onOpenChange={() => undefined}
+            title='Delete thread "Changelog thread"?'
+            actionLabel="Delete thread"
+            isPending={false}
+            blockedReason={null}
+            onConfirm={() => undefined}
+          />
+        ),
+      }),
+    );
+    act(() => closeBotSettings());
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete thread "Changelog thread"?',
+    });
+    expect(within(confirm).getByText(/the worker "Notes worker"/)).toBeTruthy();
+    return { mounted, confirm };
+  }
+
+  it("rejects a stale press if a second worker arrived before the dialog redrew", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const button = within(confirm).getByRole("button", { name: "Delete both" });
+    act(() => {
+      seedTask(mounted.store, [...ownFamily, newChat(THREAD_ID)], []);
+      fireEvent.click(button);
+    });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "The nested agents changed. Review the updated count and try again.",
+    );
+    expect(mounted.deletes).toEqual([]);
+    expect(within(confirm).getByText(/1 thread and 2 workers/)).toBeTruthy();
+    expect(
+      within(confirm).getByRole("button", { name: "Delete all 3" }),
+    ).toBeTruthy();
+  });
+
+  it("restores the unchecked choice if a bot appears under a worker", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(mounted.store, [...ownFamily, nestedBot(WORKER_ID)], []),
+    );
+    const choice = within(confirm).getByRole("checkbox", {
+      name: "Also delete all 2 nested agents",
+    });
+    expect(choice.getAttribute("aria-checked")).toBe("false");
+    expect(
+      within(confirm).getByRole("button", { name: "Delete thread" }),
+    ).toBeTruthy();
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("stops before the thread and shows the new worker when one arrives during deletion", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const release = mounted.hold(WORKER_ID);
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete both" }),
+    );
+    await waitFor(() => expect(mounted.deletes).toEqual([WORKER_ID]));
+    const late = newChat(THREAD_ID);
+    act(() => seedTask(mounted.store, [...ownFamily, late], []));
+    release();
+    expect((await within(confirm).findByRole("alert")).textContent).toContain(
+      "Deleted 1 of 2 agents; stopped at “Changelog thread”",
+    );
+    expect(mounted.deletes).toEqual([WORKER_ID]);
+    act(() =>
+      seedTask(
+        mounted.store,
+        [...ownFamily.filter((chat) => chat.id !== WORKER_ID), late],
+        [],
+      ),
+    );
+    expect(within(confirm).getByText(/the worker "New helper"/)).toBeTruthy();
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+  });
+});
+
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
@@ -1635,8 +1721,6 @@ describe("a bot's Delete bot", () => {
               open
               onOpenChange={() => undefined}
               title='Delete agent "Changelog thread"?'
-              description="It is deleted for good."
-              cascadeSummary={null}
               actionLabel="Delete"
               isPending={false}
               blockedReason={null}
