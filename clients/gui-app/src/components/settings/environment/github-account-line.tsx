@@ -495,11 +495,7 @@ function AccountWindows(
       return (
         <GithubDisconnectQuestion
           account={pressed}
-          usage={
-            props.page.githubUsage === "loading"
-              ? undefined
-              : props.page.githubUsage
-          }
+          usage={props.page.usage === "loading" ? undefined : props.page.usage}
           returnFocusTo={opener}
           onClose={onClose}
           onConfirm={() => {

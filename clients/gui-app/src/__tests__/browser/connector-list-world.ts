@@ -471,10 +471,7 @@ export class ConnectorListWorld {
     if (!this.countsBots) return { kind: "unavailable" };
     switch (request.op) {
       case "usage.list":
-        return {
-          kind: "ok",
-          answer: { op: request.op, usage: this.usage(request.part) },
-        };
+        return { kind: "ok", answer: { op: request.op, usage: this.usage() } };
       case "bots.list":
         return {
           kind: "ok",
@@ -595,12 +592,12 @@ export class ConnectorListWorld {
     };
   }
 
-  usage(part: "github" | "others"): ConnectorUsageResponse {
+  usage(): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
       installs: [
         ...[...this.bots].flatMap(([id, count]) =>
-          id === "webhook" || (id === "github") !== (part === "github")
+          id === "webhook"
             ? []
             : [
                 {
@@ -613,7 +610,7 @@ export class ConnectorListWorld {
                 },
               ],
         ),
-        ...(part === "github" || this.teams === null
+        ...(this.teams === null
           ? []
           : [
               {
@@ -623,9 +620,7 @@ export class ConnectorListWorld {
               },
             ]),
       ],
-      ...(part === "others" && {
-        webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
-      }),
+      webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
     };
   }
 
