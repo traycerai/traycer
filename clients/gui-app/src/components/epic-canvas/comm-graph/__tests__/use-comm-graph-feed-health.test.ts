@@ -25,6 +25,10 @@ import type {
   CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import {
+  personComputer,
+  relaysThrough,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
   return { hostId, status, cursor: null, snapshotBoundary: null };
@@ -120,6 +124,9 @@ describe("useCommGraphFeedHealth", () => {
       return { close: () => undefined };
     };
     const claim = {};
+    getCommGraphCloudSubscriptionManager(epicId).reconcileRelays(
+      relaysThrough([personComputer("host-a")]),
+    );
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 

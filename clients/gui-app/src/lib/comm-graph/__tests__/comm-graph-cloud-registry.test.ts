@@ -7,16 +7,22 @@ import {
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
-  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionOpener,
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
-import { settledCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed-evidence";
 import { pairEvent } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
-import { personComputer, teamComputer } from "./listed-computers";
+import { personComputer, relaysThrough } from "./listed-computers";
+
+/** Makes the task's manager know its relays' feeds, so that it dials them. */
+function tellRelayFeeds(epicId: string): void {
+  getCommGraphCloudSubscriptionManager(epicId).reconcileRelays({
+    ...relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
+    hostIds: [],
+  });
+}
 
 describe("comm-graph cloud subscription registry", () => {
   beforeEach(() => {
@@ -40,7 +46,7 @@ describe("comm-graph cloud subscription registry", () => {
     };
     const claim = {};
 
-    getCommGraphCloudSubscriptionManager("epic-1");
+    tellRelayFeeds("epic-1");
 
     // React StrictMode's effect mount → cleanup → remount sequence. The same
     // stable claim is reacquired, and every physical transport is closed once.
@@ -116,7 +122,7 @@ describe("comm-graph cloud subscription registry", () => {
       return { close: () => undefined };
     };
     // As a surface does: made as it renders, observed once it is on screen.
-    getCommGraphCloudSubscriptionManager(epicId);
+    tellRelayFeeds(epicId);
     const observer = {};
     observeCommGraphCloudSubscription(epicId, observer);
     const claim = {};
@@ -154,7 +160,7 @@ describe("comm-graph cloud subscription registry", () => {
 
   it("tells the listener no longer once unsubscribed, of a manager that still publishes", () => {
     const opened: CommGraphCloudSubscriptionRequest[] = [];
-    getCommGraphCloudSubscriptionManager("epic-1");
+    tellRelayFeeds("epic-1");
     acquireCommGraphCloudSubscription(
       "epic-1",
       {},
@@ -308,29 +314,6 @@ describe("comm-graph cloud subscription registry", () => {
     await Promise.resolve();
 
     expect(watched.isDisposed()).toBe(true);
-  });
-
-  function settledFeedOf(epicId: string): string | null {
-    return settledCommGraphFeed(
-      commGraphCloudFeedWatch(epicId).getLog().evidence,
-    );
-  }
-
-  it("tells the directory to a feed that no surface reads", () => {
-    fillSharedFeed("epic-1")();
-
-    tellCommGraphCloudDirectory([personComputer("relay-a")]);
-
-    fillSharedFeed("epic-1");
-    expect(settledFeedOf("epic-1")).toBe("person");
-  });
-
-  it("tells the directory to a feed made afterwards", () => {
-    tellCommGraphCloudDirectory([teamComputer("relay-a", "launch")]);
-
-    fillSharedFeed("epic-1");
-
-    expect(settledFeedOf("epic-1")).toBe("team:launch");
   });
 
   it("makes no manager for a task it watches", () => {

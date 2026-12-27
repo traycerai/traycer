@@ -1055,6 +1055,78 @@ describe("HostDirectoryService", () => {
     expect(directory.hasSettledFleet()).toBe(false);
   });
 
+  it("lists no computers until the list is read, though this machine is there", async () => {
+    const { fetcher } = queuedFetcher([{ kind: "failed" }]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+
+    expect(await directory.list()).toHaveLength(1);
+    expect(directory.listedEntries()).toBeNull();
+  });
+
+  it("lists this machine without an owner after an answer with no row for it, and with the owner of its row after one that has it", async () => {
+    const owner: HostOwnerPrincipal = {
+      kind: "team",
+      id: "team-a",
+      name: "Alpha",
+    };
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [] },
+      {
+        kind: "hosts",
+        entries: [
+          { ...mockRemoteHostEntry, hostId: localSnapshot.hostId, owner },
+        ],
+      },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+
+    const unclaimed = directory.listedEntries();
+    expect(unclaimed).toMatchObject([
+      { hostId: localSnapshot.hostId, owner: null },
+    ]);
+    expect(directory.listedEntries()).toBe(unclaimed);
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toMatchObject([
+      { hostId: localSnapshot.hostId, owner },
+    ]);
+  });
+
+  it("lists no computers again once a fetch comes back signed-out", async () => {
+    const { fetcher } = queuedFetcher([
+      { kind: "hosts", entries: [mockRemoteHostEntry] },
+      { kind: "signed-out" },
+    ]);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(localSnapshot),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    expect(directory.listedEntries()).toHaveLength(2);
+
+    await directory.refresh();
+
+    expect(directory.listedEntries()).toBeNull();
+  });
+
   it("withdraws the settled fleet when a later fetch comes back signed-out", async () => {
     // Same rule as the cardinality arm below: a bearer rotating out is not the
     // registry saying those hosts are gone, so the fleet re-closes rather than

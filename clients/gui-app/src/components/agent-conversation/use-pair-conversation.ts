@@ -58,8 +58,6 @@ export interface ConversationTurn extends CommGraphRelayTurn {
  */
 export interface PairRelay {
   readonly turn: ConversationTurn;
-  /** The feed the host reads (`commGraphFeedOf`), or one that stands for it. */
-  readonly feed: string;
   /** `null` while no request can be made. */
   readonly client: HostClient<HostRpcRegistry> | null;
 }
@@ -170,17 +168,14 @@ function stopWithTurn(turn: ConversationTurn, stop: () => void): () => void {
 }
 
 /**
- * Acts on the cloud's refusal of `feed`, met in `turn`: what it brought goes. In
- * the person's own that is final. In any other, or one that is not known, it also
- * says that this host cannot help, and the next one is asked.
+ * Acts on the cloud's refusal of the feed of `turn`: what it brought goes. In
+ * the person's own that is final. In a team's it also says that this host cannot
+ * help, and the next one is asked.
  */
-function refuse(
-  { turn, feed }: Pick<PairRelay, "turn" | "feed">,
-  readers: PairReaders,
-): void {
+function refuse(turn: ConversationTurn, readers: PairReaders): void {
   if (!turn.isCurrent()) return;
-  readers.onDenied(feed);
-  if (!isPersonCommGraphFeed(feed)) turn.report("unreachable");
+  readers.onDenied(turn.feed);
+  if (!isPersonCommGraphFeed(turn.feed)) turn.report("unreachable");
 }
 
 /**
@@ -199,7 +194,7 @@ function usePages(args: {
   const { epicId, relay, asked, opening, readers } = args;
   useEffect(() => {
     if (relay === null || asked === null) return;
-    const { turn, feed, client } = relay;
+    const { turn, client } = relay;
     if (client === null || !turn.isCurrent()) return;
     const batch = new AbortController();
     let over = false;
@@ -207,7 +202,7 @@ function usePages(args: {
       if (over || !turn.isCurrent()) return;
       switch (answer.kind) {
         case "denied":
-          refuse(relay, readers);
+          refuse(turn, readers);
           return;
         case "unserved":
           readers.onUnserved();
@@ -218,7 +213,7 @@ function usePages(args: {
         case "pages": {
           const { pages } = answer;
           if (opening === null) {
-            readers.onStep({ type: "newest", feed, pages });
+            readers.onStep({ type: "newest", feed: turn.feed, pages });
             return;
           }
           const [page] = pages;
@@ -252,9 +247,8 @@ function useLiveTail(args: {
   const { epicId, sides, relay, opening, opener, readers } = args;
   const cursorsRef = useRef<LiveCursors>(new WeakMap());
   const turn = relay?.turn ?? null;
-  const feed = relay?.feed ?? null;
   useEffect(() => {
-    if (turn === null || feed === null || opening === null) return;
+    if (turn === null || opening === null) return;
     if (!turn.isCurrent()) return;
     const { onStep } = readers;
     const cursors = cursorsRef.current;
@@ -299,7 +293,7 @@ function useLiveTail(args: {
             onStep({ type: "caughtUp", opening, version: headVersion });
           },
           onStatus: (status) => {
-            if (status === "denied") refuse({ turn, feed }, readers);
+            if (status === "denied") refuse(turn, readers);
             else turn.report(status);
           },
         },
@@ -310,7 +304,7 @@ function useLiveTail(args: {
     return stopWithTurn(turn, () => {
       handle?.close();
     });
-  }, [epicId, feed, opener, opening, readers, sides, turn]);
+  }, [epicId, opener, opening, readers, sides, turn]);
 }
 
 interface NextRead {
@@ -331,7 +325,7 @@ function useNextRead(read: PairState, relay: PairRelay | null): NextRead {
   const { feeds, newest, olderAsked } = read;
   // With nobody to read from, the feed that was opened last stands.
   const current =
-    relay === null ? [...feeds.values()].at(-1) : feeds.get(relay.feed);
+    relay === null ? [...feeds.values()].at(-1) : feeds.get(relay.turn.feed);
   const reads = current?.reads ?? newest;
   const older = useMemo(() => leastFarBack(reads), [reads]);
   const isNewest = relay !== null && current === undefined;
@@ -372,7 +366,7 @@ export function usePairConversation(args: {
   readonly readers: PairReaders;
 }): PairConversation {
   const { epicId, sides, read, relay, opener, visible, readers } = args;
-  const { feeds, earlier, standIns } = read;
+  const { feeds, earlier } = read;
   const { current, older, olderOut, asked } = useNextRead(read, relay);
   const opening = current?.opening ?? null;
   usePages({ epicId, relay, asked, opening, readers });
@@ -386,8 +380,8 @@ export function usePairConversation(args: {
     readers,
   });
   const shown = useMemo(
-    () => shownPairMessages({ feeds, earlier, standIns }),
-    [earlier, feeds, standIns],
+    () => shownPairMessages({ feeds, earlier }),
+    [earlier, feeds],
   );
   const askOlder = useCallback(() => {
     if (relay !== null) readers.onStep({ type: "askOlder", of: relay });

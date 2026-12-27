@@ -249,9 +249,9 @@ describe("agent conversation history states", () => {
     expectBubble("Authorized pair page");
   });
 
-  it("keeps loading while the directory is pending, and reads once a host appears", async () => {
+  it("keeps loading while the list of computers is not in, and reads once a host appears", async () => {
     pairReadFixture.pages = [onlyPage("Directory-resolved pair row")];
-    configureFeed([], undefined, "host-a", false);
+    configureFeed([], null, "host-a", false);
     const { handle, view } = setup(true, true);
     expectNotice("Loading this task's messages…");
 
@@ -430,7 +430,7 @@ describe("agent conversation history states", () => {
     const { handle, view } = setup(true, true);
     await reads(2);
 
-    configureFeed([], undefined, "host-a", false);
+    configureFeed([], null, "host-a", false);
     pairReadFixture.clientAvailable = false;
     view.rerender(tile(handle));
     await act(async () => {

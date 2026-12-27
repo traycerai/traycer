@@ -30,9 +30,9 @@ import {
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
-  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -72,7 +72,7 @@ export const PROFILE = {
 
 export const AUTH_CONTEXT = { userId: "viewer", username: "Viewer" };
 
-const EPIC_ID = "conversation-history-states";
+export const EPIC_ID = "conversation-history-states";
 
 export const CHAT_A = "launch";
 
@@ -102,11 +102,12 @@ const armFixture = vi.hoisted(
 const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
-    directoryHosts: ReadonlyArray<string> | undefined;
+    /** The computers listed, `null` while the list has not been read. */
+    directoryHosts: ReadonlyArray<string> | null;
     tabHostId: string | null;
     openerThrows: boolean;
     teamHostIds: ReadonlyArray<string>;
-    /** Computers the directory names no owner for. */
+    /** Computers the list names no owner for. */
     unownedHostIds: ReadonlyArray<string>;
     /** A computer whose feed ends while it is still being opened. */
     endsAsOpened: string | null;
@@ -318,30 +319,38 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
 }));
 
 /** The rows of the computers `feedConfiguration` lists. */
-function directoryRows(): HostDirectoryEntry[] | undefined {
-  return feedConfiguration.directoryHosts?.map((hostId) => {
-    const offline = feedConfiguration.offlineHostIds.includes(hostId);
-    const address =
-      feedConfiguration.addresses[hostId] ?? "ws://first.invalid/rpc";
-    return {
-      ...mockLocalHostEntry,
-      hostId,
-      version: null,
-      owner: ownerOf(hostId),
-      websocketUrl: offline ? null : address,
-      transportDialability: offline ? "not-dialable" : "dialable",
-    };
-  });
+function directoryRows(): HostDirectoryEntry[] | null {
+  return feedConfiguration.directoryHosts?.map(rowOf) ?? null;
 }
 
-vi.mock("@/hooks/host/use-host-directory-list-query", () => {
-  let held: HostDirectoryEntry[] | undefined;
+function rowOf(hostId: string): HostDirectoryEntry {
+  const offline = feedConfiguration.offlineHostIds.includes(hostId);
+  const address =
+    feedConfiguration.addresses[hostId] ?? "ws://first.invalid/rpc";
   return {
-    useHostDirectoryList: () => {
-      // Rows that say the same are the same list, as the query hands them out.
+    ...mockLocalHostEntry,
+    hostId,
+    version: null,
+    owner: ownerOf(hostId),
+    websocketUrl: offline ? null : address,
+    transportDialability: offline ? "not-dialable" : "dialable",
+  };
+}
+
+vi.mock("@/hooks/host/use-listed-hosts", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/host/use-listed-hosts")>();
+  const { useHostBinding } = await import("@/lib/host");
+  let held: HostDirectoryEntry[] | null = null;
+  return {
+    useListedHosts: () => {
+      const listed = actual.useListedHosts();
+      // A case that gives the app a directory of its own reads the list there.
+      if (useHostBinding() !== null) return listed;
+      // Rows that say the same are the same list, as the directory hands it out.
       const rows = directoryRows();
       if (JSON.stringify(rows) !== JSON.stringify(held)) held = rows;
-      return { data: held };
+      return held;
     },
   };
 });
@@ -404,7 +413,7 @@ function meta(): EarlyMetaEpic {
 
 export function configureFeed(
   hostIds: ReadonlyArray<string>,
-  directoryHosts: ReadonlyArray<string> | undefined,
+  directoryHosts: ReadonlyArray<string> | null,
   tabHostId: string | null,
   openerThrows: boolean,
 ): void {
@@ -571,16 +580,21 @@ interface SharedFeed {
   readonly release: () => void;
 }
 
-/** The task's shared feed, holding `events`, until it is released. */
+/**
+ * The task's shared feed, holding `events`, until it is released. It is read
+ * through computer A, whether or not the tab is told of that one.
+ */
 export async function claimSharedFeed(
   events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
 ): Promise<SharedFeed> {
   const opened = deferred<CommGraphCloudSubscriptionRequest>();
   const claim = {};
-  // As a surface does: told the directory first, made as it renders, observed
-  // once it is on screen.
-  tellCommGraphCloudDirectory(directoryRows());
-  getCommGraphCloudSubscriptionManager(EPIC_ID);
+  // As a surface does: made as it renders, observed once it is on screen.
+  getCommGraphCloudSubscriptionManager(EPIC_ID).reconcileRelays({
+    hostIds: ["host-a"],
+    readinessKeys: new Map(),
+    feeds: commGraphFeedsOf([rowOf("host-a")]),
+  });
   observeCommGraphCloudSubscription(EPIC_ID, claim);
   acquireCommGraphCloudSubscription(
     EPIC_ID,

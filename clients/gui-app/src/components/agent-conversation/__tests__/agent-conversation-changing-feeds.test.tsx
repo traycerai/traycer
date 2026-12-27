@@ -5,7 +5,6 @@ import {
   AUTH_CONTEXT,
   chatMessagesFixture,
   feedConfiguration,
-  type PairReadPageFixture,
   type PairReadQueued,
   pairReadFixture,
   configureFeed,
@@ -23,28 +22,21 @@ import {
   catchUpWith,
   moveReadiness,
   onlyPage,
-  rowTop,
-  readUpFrom,
   expectNotice,
   expectUnavailable,
+  openerCalls,
 } from "./agent-conversation-tab-test-support";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
-import { deferred, pairCursor, pairPosition } from "./pair-read-fixtures";
+import { pairCursor } from "./pair-read-fixtures";
 
 const BOTH = ["host-a", "host-b"];
 
 function expectAbsent(text: string): void {
   expect(screen.queryByText(text)).toBeNull();
-}
-
-/** `count` messages, "Row <number>", numbered from `first`. */
-function rowsFrom(first: number, count: number) {
-  return Array.from({ length: count }, (_, index) =>
-    sent(first + index, `Row ${String(first + index)}`),
-  );
 }
 
 /** A frame of `feed` saying the cloud has deleted every message below `below`. */
@@ -63,64 +55,35 @@ async function loseSession(): Promise<void> {
   await settleLegendList();
 }
 
-describe("a message read before its computer's owner was known", () => {
-  /** B's page and feed, in a tab that only has the task's chats to go by. */
-  async function readFromB(secondPage: PairReadPageFixture) {
-    configureFeed(["host-b"], undefined, "host-a", false);
-    pairReadFixture.pages = [onlyPage("Row from B"), secondPage];
-    const rendered = setup(true, true);
+describe("a tab whose list of computers has not been read", () => {
+  it("asks nobody and says it is loading, and reads once the list is in", async () => {
+    configureFeed(["host-a"], null, "host-a", false);
+    pairReadFixture.pages = [onlyPage("Page row")];
+    const { handle, view } = setup(true, true);
+    await settleLegendList();
+    expect(pairReadFixture.askedHosts).toEqual([]);
+    expect(openerCalls.calls).toHaveLength(0);
+    expectNotice("Loading this task's messages…");
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
     await reads(1);
-    await openedFeed(0);
-    expect(screen.getByText("Row from B")).toBeTruthy();
-    return rendered;
-  }
 
-  function listDirectory(
-    handle: OpenEpicStoreHandle,
-    view: RenderResult,
-    listed: ReadonlyArray<string>,
-  ): void {
-    configureFeed(["host-b"], listed, "host-a", false);
-    view.rerender(tile(handle));
-  }
-
-  it("goes away when another of the person's computers says it was deleted", async () => {
-    const { handle, view } = await readFromB(pageAt([], 101));
-
-    listDirectory(handle, view, BOTH);
-    await settleLegendList();
-    await deleteBelow(await openedFeed(1), 102);
-
-    expectAbsent("Row from B");
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expectNotice("");
   });
 
-  it("stays through a deletion while its computer has no owner, and goes once the owner is named", async () => {
-    // A's page stops before the message arrived, so it says nothing of it.
-    const { handle, view } = await readFromB(pageAt([], 100));
-    configureFeed(["host-b"], BOTH, "host-a", false);
-    feedConfiguration.unownedHostIds = ["host-b"];
-    view.rerender(tile(handle));
-    await reads(2);
-    await deleteBelow(await openedFeed(1), 102);
-    expect(screen.getByText("Row from B")).toBeTruthy();
+  it("reads through the cloud at once when that serves the task", async () => {
+    configureFeed(["host-a"], null, POOL_HOST_ID, false);
+    pairReadFixture.pages = [onlyPage("Page row")];
+    setup(true, true);
+    await reads(1);
 
-    listDirectory(handle, view, BOTH);
-    await settleLegendList();
-
-    expectAbsent("Row from B");
+    expect(pairReadFixture.askedHosts).toEqual([POOL_HOST_ID]);
+    expect(screen.getByText("Page row")).toBeTruthy();
   });
 
-  it("goes away when the computers turn out not to include the one it came from", async () => {
-    const { handle, view } = await readFromB(pageAt([], 100));
-
-    listDirectory(handle, view, ["host-a"]);
-    await reads(2);
-    await settleLegendList();
-
-    expectAbsent("Row from B");
-  });
-
-  it("is not asked for through a computer that the list, once known, does not have", async () => {
+  it("does not ask a computer of the task that the list, once in, does not have", async () => {
     configureFeed(["host-b"], [], "host-a", false);
     setup(true, true);
     await settleLegendList();
@@ -270,201 +233,62 @@ describe("a computer that changes owners", () => {
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
     expect(screen.getByText("Page row")).toBeTruthy();
   });
-
-  it("is asked once more when its owner is named the person's, and its refusal then is final", async () => {
-    feedConfiguration.unownedHostIds = ["host-a"];
-    pairReadFixture.pages = [
-      onlyPage("Page row"),
-      "denied",
-      onlyPage("Row from B"),
-    ];
-    const { handle, view } = setup(true, true);
-    await reads(1);
-    const feed = await openedFeed(0);
-    act(() => feed.handlers.onStatus("denied"));
-    await openedFeed(1);
-
-    configureFeed(BOTH, BOTH, "host-a", false);
-    view.rerender(tile(handle));
-    await settleLegendList();
-
-    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
-    expectUnavailable();
-    expectAbsent("Page row");
-  });
 });
 
-describe("a computer that is read before its owner is known", () => {
-  /** A's pages, read before the app knew its computers, down to the oldest. */
-  async function readEarly(
-    early: ReadonlyArray<PairReadPageFixture>,
-    onceNamed: ReadonlyArray<PairReadQueued>,
-  ) {
-    configureFeed(["host-a"], undefined, "host-a", false);
-    pairReadFixture.pages = [...early, ...onceNamed];
+describe("a computer without an owner that a team takes over", () => {
+  /** A brought a message while it had no owner. It is the team's from then on. */
+  async function takenOver(pages: ReadonlyArray<PairReadQueued>) {
+    feedConfiguration.unownedHostIds = ["host-a"];
+    pairReadFixture.pages = [onlyPage("Row from before"), ...pages];
     const rendered = setup(true, true);
     await reads(1);
-    return { ...rendered, feed: await openedFeed(0) };
+    await openedFeed(0);
+    feedConfiguration.unownedHostIds = [];
+    feedConfiguration.teamHostIds = ["host-a"];
+    return rendered;
   }
 
-  /** The app now knows that A is the person's, or the team's. */
-  function nameOwner(
-    handle: OpenEpicStoreHandle,
-    view: RenderResult,
-    owner: "person" | "team",
-  ): void {
-    configureFeed(["host-a"], ["host-a"], "host-a", false);
-    feedConfiguration.teamHostIds = owner === "team" ? ["host-a"] : [];
+  it("brings the team's own messages beside those it had brought as the person's", async () => {
+    const { handle, view } = await takenOver([
+      pageAt([sent(80, "Team row")], 80),
+    ]);
+
     view.rerender(tile(handle));
-  }
-
-  it("shows what it brought until its newest page has come again, asked for once", async () => {
-    const again = deferred<PairReadPageFixture>();
-    const { handle, view, feed } = await readEarly(
-      [onlyPage("Page row")],
-      [again.promise],
-    );
-    act(() => feed.handlers.onEvent(sent(102, "Live row")));
-    await settleLegendList();
-
-    nameOwner(handle, view, "person");
     await reads(2);
-    expect(screen.getByText("Page row")).toBeTruthy();
-    expect(screen.getByText("Live row")).toBeTruthy();
-    expectNotice("");
 
-    await act(async () => {
-      again.resolve(
-        pageAt([sent(101, "Page row"), sent(102, "Live row")], 102),
-      );
-      await again.promise;
-    });
-    const named = await openedFeed(1);
-    await settleLegendList();
-
-    expect(screen.getByText("Page row")).toBeTruthy();
-    expect(screen.getByText("Live row")).toBeTruthy();
-    expect(named.readSinceCursor()).toEqual(pairCursor(102));
-    expect(pairReadFixture.requests).toHaveLength(2);
-  });
-
-  it.each(["person", "team"] as const)(
-    "does not pass off what it brought, or said was deleted, as its owner's, a %s",
-    async (owner) => {
-      const { handle, view, feed } = await readEarly(
-        [onlyPage("Row from before")],
-        [pageAt([sent(80, "Owner's row")], 80)],
-      );
-      await deleteBelow(feed, 90);
-
-      nameOwner(handle, view, owner);
-      await reads(2);
-      const named = await openedFeed(1);
-      await settleLegendList();
-
-      expect(pairReadFixture.requests[1]?.before).toBeNull();
-      expect(named.readSinceCursor()).toEqual(pairCursor(80));
-      expect(screen.getByText("Owner's row")).toBeTruthy();
-      expectAbsent("Row from before");
-    },
-  );
-
-  describe("with a reader who is further back than its newest page", () => {
-    const NEWEST = { ...pageAt(rowsFrom(60, 40), 99), next: pairPosition(60) };
-
-    /** The owner is named, and has brought its newest page again. */
-    async function readBackThenNamed(
-      onceNamed: ReadonlyArray<PairReadPageFixture>,
-    ) {
-      const { handle, view } = await readEarly(
-        [NEWEST, pageAt(rowsFrom(20, 40), 99)],
-        [NEWEST, ...onceNamed],
-      );
-      // To the top, which asks for the older page, then on into its rows.
-      readUpFrom("Row 99", 3000);
-      await settleLegendList();
-      await reads(2);
-      readUpFrom("Row 60", 900);
-      await settleLegendList();
-      const top = rowTop("Row 50");
-
-      nameOwner(handle, view, "person");
-      await reads(3);
-      await openedFeed(1);
-      await settleLegendList();
-      expect(rowTop("Row 50")).toBe(top);
-      return { handle, top };
-    }
-
-    function askedBefore() {
-      return pairReadFixture.requests.map((request) => request.before);
-    }
-
-    it("keeps the message in place, until the pages have come back to it", async () => {
-      await readBackThenNamed([pageAt(rowsFrom(21, 39), 99)]);
-      expect(askedBefore()).toEqual([null, pairPosition(60), null]);
-
-      readUpFrom("Row 50", 3000);
-      await settleLegendList();
-      await reads(4);
-      await settleLegendList();
-
-      expect(askedBefore().at(3)).toEqual(pairPosition(60));
-      expect(screen.getByText("Row 21")).toBeTruthy();
-      expectAbsent("Row 20");
-    });
-
-    it("keeps the message in place when a thread joins, and reads back to it", async () => {
-      const { handle, top } = await readBackThenNamed([
-        NEWEST,
-        pageAt(rowsFrom(20, 40), 99),
-      ]);
-
-      act(() => addThreads(handle, 1));
-      await reads(5);
-      await settleLegendList();
-
-      expect(askedBefore().slice(3)).toEqual([null, pairPosition(60)]);
-      expect(rowTop("Row 50")).toBe(top);
-    });
+    expect(pairReadFixture.requests[1]?.before).toBeNull();
+    expect(screen.getByText("Row from before")).toBeTruthy();
+    expect(screen.getByText("Team row")).toBeTruthy();
   });
 
   it("leaves nothing it had brought on screen once the person is refused", async () => {
-    const { handle, view } = await readEarly(
-      [onlyPage("Row from before")],
-      ["denied"],
-    );
-
-    configureFeed(BOTH, BOTH, "host-a", false);
-    feedConfiguration.teamHostIds = ["host-a"];
-    feedConfiguration.offlineHostIds = ["host-a"];
+    const { handle, view } = await takenOver([]);
+    configureFeed(BOTH, ["host-b"], "host-a", false);
     view.rerender(tile(handle));
+    const feed = await openedFeed(1);
+    expect(screen.getByText("Row from before")).toBeTruthy();
+
+    act(() => feed.handlers.onStatus("denied"));
     await settleLegendList();
 
     expectUnavailable();
     expectAbsent("Row from before");
   });
 
-  it("keeps the owner's messages when the whole feed was read through it too, which is read again", async () => {
-    feedConfiguration.unownedHostIds = ["host-a"];
+  it("keeps the team's messages when the whole feed was read through it before that", async () => {
     await holdInSharedFeed([sent(800, "Row from before")]);
-    feedConfiguration.unownedHostIds = [];
-    pairReadFixture.pages = [pageAt([sent(100, "Owner's row")], 100)];
+    feedConfiguration.teamHostIds = ["host-a"];
+    pairReadFixture.pages = [pageAt([sent(100, "Team row")], 100)];
     setup(true, true);
     await reads(1);
     const feed = await openedFeed(0);
 
     act(() => feed.handlers.onStatus("unreachable"));
-    const whole = await wholeFeed(1);
+    await wholeFeed(1);
     await publish();
-    expect(whole.readSinceCursor()).toBeNull();
+
     expect(screen.getByText("Row from before")).toBeTruthy();
-    expect(screen.getByText("Owner's row")).toBeTruthy();
-
-    await catchUpWith(whole, [sent(100, "Owner's row")], 900);
-
-    expectAbsent("Row from before");
-    expect(screen.getByText("Owner's row")).toBeTruthy();
+    expect(screen.getByText("Team row")).toBeTruthy();
   });
 });
 

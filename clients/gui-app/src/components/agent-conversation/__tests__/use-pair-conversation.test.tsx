@@ -205,7 +205,7 @@ function report(tail: RecordedOpener, status: "live" | "reconnecting"): void {
 }
 
 /** One host's turn. The same object for as long as the turn lasts. */
-interface Turn extends ConversationTurn {
+interface Turn extends Omit<ConversationTurn, "feed"> {
   readonly report: Mock<(status: CommGraphHostStatus) => void>;
   /** What the relay does in the call that gives the turn up. */
   readonly end: () => void;
@@ -280,10 +280,14 @@ function PairBody(props: {
     [dispatch],
   );
   const { client, turn: held, feed: heldFeed, ...rest } = current;
-  // The same object while nothing in it is another, as the tile keeps it.
+  // Each the same object while nothing in it is another, as the tile keeps it.
+  const fed = useMemo(
+    () => (held === null ? null : { ...held, feed: heldFeed }),
+    [held, heldFeed],
+  );
   const relay = useMemo(
-    () => (held === null ? null : { turn: held, feed: heldFeed, client }),
-    [client, held, heldFeed],
+    () => (fed === null ? null : { turn: fed, client }),
+    [client, fed],
   );
   const pair = usePairConversation({
     epicId: EPIC_ID,

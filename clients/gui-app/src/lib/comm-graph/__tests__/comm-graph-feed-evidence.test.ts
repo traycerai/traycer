@@ -15,7 +15,7 @@ const PERSON = "person";
 const TEAM = "team:launch";
 
 /** Evidence whose runs are of `feeds` in turn, one for each ten versions. */
-function readFrom(feeds: ReadonlyArray<string | null>): CommGraphFeedEvidence {
+function readFrom(feeds: ReadonlyArray<string>): CommGraphFeedEvidence {
   return feeds.reduce<CommGraphFeedEvidence>(
     (evidence, feed, index) =>
       withCommGraphProgress(evidence, {
@@ -54,25 +54,14 @@ describe("settledCommGraphFeed", () => {
     expect(settledCommGraphFeed(readFrom([TEAM]))).toBe(TEAM);
   });
 
-  it.each([
-    { read: "from two feeds", feeds: [PERSON, TEAM] },
-    { read: "from a feed not known", feeds: [null] },
-  ])("counts in none once read $read", ({ feeds }) => {
-    expect(settledCommGraphFeed(readFrom(feeds))).toBeNull();
+  it("counts in none once read from two feeds", () => {
+    expect(settledCommGraphFeed(readFrom([PERSON, TEAM]))).toBeNull();
   });
 
   it("counts in none once another feed has said what is deleted there", () => {
     const evidence = withCommGraphDeletion(readFrom([PERSON]), TEAM, 5);
 
     expect(settledCommGraphFeed(evidence)).toBeNull();
-  });
-});
-
-describe("withCommGraphDeletion", () => {
-  it("keeps the highest boundary of a feed when a computer that lags says a lower one", () => {
-    const evidence = withCommGraphDeletion(EMPTY, PERSON, 9);
-
-    expect(withCommGraphDeletion(evidence, PERSON, 5)).toBe(evidence);
   });
 });
 

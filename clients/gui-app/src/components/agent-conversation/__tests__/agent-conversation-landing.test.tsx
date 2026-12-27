@@ -110,29 +110,29 @@ vi.mock(
       graph.feedListeners.add(listener);
       return () => graph.feedListeners.delete(listener);
     };
-    const { personComputer } =
+    const { personComputer, relaysThrough } =
       await import("@/lib/comm-graph/__tests__/listed-computers");
-    const directory = [personComputer("host-a")];
     const { EMPTY_COMM_GRAPH_LOG } =
       await import("@/lib/comm-graph/comm-graph-feed-evidence");
-    const relayHosts = {
-      relayHostIds: ["host-a"],
-      relayReadinessKeys: new Map<string, string>(),
-      directory,
+    const relays = {
+      relays: relaysThrough([personComputer("host-a")]),
+      awaitsList: false,
       noneDialable: false,
     };
     return {
       UNDELIVERABLE_STATUSES: new Set<string>(),
-      useCommGraphDirectory: () => directory,
-      useCommGraphRelayHostIds: () => relayHosts,
+      useCommGraphRelays: () => relays,
       useHeldCommGraphLog: () => EMPTY_COMM_GRAPH_LOG,
       useCommGraphComposition: () => {
         graph.fed = true;
         const rows = useSyncExternalStore(subscribe, () => graph.events);
         const log = useMemo(
           () => ({
-            ...EMPTY_COMM_GRAPH_LOG,
             events: rows.map(normalize),
+            evidence: {
+              ...EMPTY_COMM_GRAPH_LOG.evidence,
+              runs: [{ feed: "person", after: null }],
+            },
           }),
           [rows],
         );

@@ -3,7 +3,6 @@ import {
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
-import type { CommGraphDirectory } from "@/lib/comm-graph/comm-graph-feed";
 import {
   EMPTY_COMM_GRAPH_LOG,
   type CommGraphCloudLog,
@@ -32,24 +31,6 @@ const watchersByEpicId = new Map<
   string,
   Set<(manager: CommGraphCloudSubscriptionManager) => void>
 >();
-
-/** Whose each computer is, as the surface that last heard of it said. */
-let knownDirectory: CommGraphDirectory = undefined;
-
-/**
- * Tells the feed of every task whose each computer is
- * (`CommGraphCloudSubscriptionManager.setDirectory`), also of those no surface
- * reads now: the next to open one goes by it.
- */
-export function tellCommGraphCloudDirectory(
-  directory: CommGraphDirectory,
-): void {
-  if (directory === knownDirectory) return;
-  knownDirectory = directory;
-  for (const { manager } of entriesByEpicId.values()) {
-    manager.setDirectory(directory);
-  }
-}
 
 function newestLiveClaim(
   epicId: string,
@@ -90,7 +71,6 @@ export function getCommGraphCloudSubscriptionManager(
     claimByRelayHostId: new Map(),
     observers: new Set(),
   };
-  entry.manager.setDirectory(knownDirectory);
   entriesByEpicId.set(epicId, entry);
   return entry.manager;
 }
@@ -237,5 +217,4 @@ export function __resetCommGraphCloudRegistryForTests(): void {
   entriesByEpicId.clear();
   detachedEpicIds.length = 0;
   pendingEvictionsByEpicId.clear();
-  knownDirectory = undefined;
 }

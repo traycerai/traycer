@@ -8,6 +8,18 @@ import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  personComputer,
+  relaysThrough,
+  teamComputer,
+} from "./listed-computers";
+
+/** The person's computers that these cases ask, none of them listed to be yet. */
+const KNOWN_RELAYS = {
+  ...relaysThrough(["relay-a", "relay-b", "relay-c"].map(personComputer)),
+  hostIds: [],
+};
 
 interface RecordedRelay {
   readonly relay: CommGraphCloudRelay;
@@ -39,6 +51,7 @@ function recordedRelay(): RecordedRelay {
       exhaustedAtChange.push(relay.isExhausted());
     },
   );
+  relay.reconcileRelays(KNOWN_RELAYS);
   return {
     relay,
     turns,
@@ -127,6 +140,7 @@ describe("CommGraphCloudRelay", () => {
         ["relay-a", "dialed"],
         ["relay-b", "dialed"],
       ]),
+      feeds: KNOWN_RELAYS.feeds,
     });
     relay.attach();
 
@@ -136,12 +150,119 @@ describe("CommGraphCloudRelay", () => {
         ["relay-c", "unknown"],
         ["relay-a", "unknown"],
       ]),
+      feeds: KNOWN_RELAYS.feeds,
     });
     expect(closedHostIds).toEqual([]);
     turns[0].report("unreachable");
 
     expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a", "relay-c"]);
   });
+
+  it("passes over a host whose feed is not known and asks the next one", () => {
+    const { relay, turns } = recordedRelay();
+    relay.setRelayHostIds(["unlisted", "relay-a"]);
+
+    relay.attach();
+
+    expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a"]);
+  });
+
+  it("says on each turn the feed its host reads", () => {
+    const { relay, turns } = recordedRelay();
+    relay.reconcileRelays(
+      relaysThrough([
+        personComputer("relay-a"),
+        teamComputer("relay-b", "launch"),
+      ]),
+    );
+    relay.attach();
+
+    turns[0].report("unreachable");
+
+    expect(turns.map((turn) => turn.feed)).toEqual(["person", "team:launch"]);
+  });
+
+  it("begins a new turn with the new feed when the feed of the host in use changes", () => {
+    const { relay, turns, closedHostIds } = recordedRelay();
+    relay.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    relay.attach();
+
+    relay.reconcileRelays(relaysThrough([teamComputer("relay-a", "launch")]));
+
+    expect(closedHostIds).toEqual(["relay-a"]);
+    expect(turns[0].isCurrent()).toBe(false);
+    expect(turns.map((turn) => turn.feed)).toEqual(["person", "team:launch"]);
+  });
+
+  it("asks a refused host again once its feed changes", () => {
+    const { relay, turns } = recordedRelay();
+    relay.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    relay.attach();
+    turns[0].report("unsupported");
+
+    relay.reconcileRelays(relaysThrough([teamComputer("relay-a", "launch")]));
+
+    expect(turns.map((turn) => turn.feed)).toEqual(["person", "team:launch"]);
+    expect(turns[1].isCurrent()).toBe(true);
+  });
+
+  it("leaves the turn alone when another host's feed changes", () => {
+    const { relay, turns, closedHostIds } = recordedRelay();
+    relay.reconcileRelays(
+      relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
+    );
+    relay.attach();
+
+    relay.reconcileRelays(
+      relaysThrough([
+        personComputer("relay-a"),
+        teamComputer("relay-b", "launch"),
+      ]),
+    );
+
+    expect(closedHostIds).toEqual([]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].isCurrent()).toBe(true);
+  });
+
+  it("keeps a host in use that is not among the successors while its feed is the same", () => {
+    const { relay, turns, closedHostIds } = recordedRelay();
+    relay.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+    relay.attach();
+
+    relay.reconcileSuccessors({
+      hostIds: ["relay-c"],
+      readinessKeys: new Map(),
+      feeds: KNOWN_RELAYS.feeds,
+    });
+
+    expect(closedHostIds).toEqual([]);
+    expect(turns[0].isCurrent()).toBe(true);
+  });
+
+  it.each([
+    {
+      now: "reads another feed",
+      computers: [teamComputer("relay-a", "launch")],
+    },
+    { now: "has no feed any more", computers: [] },
+  ])(
+    "gives way to the successors when the host in use $now",
+    ({ computers }) => {
+      const { relay, turns, closedHostIds } = recordedRelay();
+      relay.reconcileRelays(relaysThrough([personComputer("relay-a")]));
+      relay.attach();
+
+      relay.reconcileSuccessors({
+        hostIds: ["relay-c"],
+        readinessKeys: new Map(),
+        feeds: commGraphFeedsOf([...computers, personComputer("relay-c")]),
+      });
+
+      expect(closedHostIds).toEqual(["relay-a"]);
+      expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a", "relay-c"]);
+    },
+  );
 
   it("is not exhausted while a redialled host's stream is closing", () => {
     const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
@@ -189,6 +310,7 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
       () => undefined,
       0,
     );
+    manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a", "relay-b"]);
     manager.attach();
     const stale = requests[0].handlers;
@@ -235,6 +357,7 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
         () => undefined,
         0,
       );
+    manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a"]);
     manager.attach();
     const { handlers } = requests[0];

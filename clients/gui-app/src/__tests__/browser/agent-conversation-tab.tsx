@@ -358,11 +358,11 @@ function fixtureContent(): ReactNode {
 const PAIR_RELAY = {
   turn: {
     hostId: HOST_ID,
+    feed: "person",
     isCurrent: () => true,
     report: () => undefined,
     ended: new AbortController().signal,
   },
-  feed: "person",
   client: pairBrowserClient,
 };
 const PAIR_FEED = () => ({ close: () => undefined });

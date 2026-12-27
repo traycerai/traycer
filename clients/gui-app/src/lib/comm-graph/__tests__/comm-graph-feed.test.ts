@@ -4,11 +4,9 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  commGraphFeedOf,
+  commGraphFeedsOf,
   isListedTeamCommGraphFeed,
   isPersonCommGraphFeed,
-  ownCommGraphFeed,
-  verifiedCommGraphFeed,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
   listedComputer,
@@ -27,14 +25,18 @@ const DIRECTORY: ReadonlyArray<HostDirectoryEntry> = [
 
 /** The feed `hostId` reads, which the test expects to be known. */
 function knownFeed(hostId: string): string {
-  const feed = commGraphFeedOf(hostId, DIRECTORY);
-  if (feed === null) throw new Error(`no feed is known for ${hostId}`);
+  const feed = commGraphFeedsOf(DIRECTORY).get(hostId);
+  if (feed === undefined) throw new Error(`no feed is known for ${hostId}`);
   return feed;
 }
 
-describe("commGraphFeedOf", () => {
-  it("reads one feed with the pool and a person's computer", () => {
-    expect(knownFeed("mine")).toBe(knownFeed(POOL_HOST_ID));
+describe("commGraphFeedsOf", () => {
+  it.each([
+    { of: "a person's computer", hostId: "mine" },
+    { of: "a computer with no owner", hostId: "unclaimed" },
+    { of: "a computer whose owner is not said", hostId: "unsaid" },
+  ])("reads the pool's feed with $of", ({ hostId }) => {
+    expect(knownFeed(hostId)).toBe(knownFeed(POOL_HOST_ID));
   });
 
   it("reads one feed with the computers of a team, and another for each team", () => {
@@ -43,18 +45,13 @@ describe("commGraphFeedOf", () => {
     expect(knownFeed("launch-1")).not.toBe(knownFeed("mine"));
   });
 
-  it.each([
-    { of: "a computer the directory does not list", hostId: "elsewhere" },
-    { of: "a computer with no owner", hostId: "unclaimed" },
-    { of: "a computer whose owner is not said", hostId: "unsaid" },
-  ])("knows no feed for $of", ({ hostId }) => {
-    expect(commGraphFeedOf(hostId, DIRECTORY)).toBeNull();
+  it("has no feed for a computer the directory does not list", () => {
+    expect(commGraphFeedsOf(DIRECTORY).has("elsewhere")).toBe(false);
   });
 
-  it("knows only the pool's feed with no directory yet", () => {
-    expect(commGraphFeedOf("mine", undefined)).toBeNull();
-    expect(commGraphFeedOf(POOL_HOST_ID, undefined)).toBe(
-      knownFeed(POOL_HOST_ID),
+  it("knows only the pool's feed until the list of computers is read", () => {
+    expect(commGraphFeedsOf(null)).toEqual(
+      new Map([[POOL_HOST_ID, knownFeed(POOL_HOST_ID)]]),
     );
   });
 });
@@ -64,11 +61,6 @@ describe("isPersonCommGraphFeed", () => {
     { of: "the pool", feed: knownFeed(POOL_HOST_ID), own: true },
     { of: "a person's computer", feed: knownFeed("mine"), own: true },
     { of: "a team's computer", feed: knownFeed("launch-1"), own: false },
-    {
-      of: "a computer whose feed is not known",
-      feed: ownCommGraphFeed("unclaimed"),
-      own: false,
-    },
   ])("answers $own for the feed of $of", ({ feed, own }) => {
     expect(isPersonCommGraphFeed(feed)).toBe(own);
   });
@@ -89,55 +81,18 @@ describe("isListedTeamCommGraphFeed", () => {
       listed: false,
     },
     {
-      of: "a team while there is no directory yet",
+      of: "a team while the list of computers is not read",
       feed: knownFeed("docs"),
-      directory: undefined,
+      directory: null,
       listed: true,
     },
     {
       of: "the person",
       feed: knownFeed("mine"),
-      directory: undefined,
+      directory: null,
       listed: false,
     },
   ])("answers $listed for the feed of $of", ({ feed, directory, listed }) => {
     expect(isListedTeamCommGraphFeed(feed, directory)).toBe(listed);
-  });
-});
-
-describe("verifiedCommGraphFeed", () => {
-  it("keeps the name of a known feed, whoever its computer belongs to", () => {
-    const feed = knownFeed("launch-1");
-
-    expect(verifiedCommGraphFeed(feed, [personComputer("launch-1")])).toBe(
-      feed,
-    );
-  });
-
-  it.each([
-    { whose: "the person's", hostId: "mine" },
-    { whose: "a team's", hostId: "launch-1" },
-  ])("names the feed of a computer listed as $whose", ({ hostId }) => {
-    expect(verifiedCommGraphFeed(ownCommGraphFeed(hostId), DIRECTORY)).toBe(
-      knownFeed(hostId),
-    );
-  });
-
-  it.each([
-    { while: "there is no directory yet", directory: undefined },
-    {
-      while: "the computer is listed with no owner",
-      directory: [listedComputer("mine", null)],
-    },
-  ])("leaves a computer's feed as it is while $while", ({ directory }) => {
-    const feed = ownCommGraphFeed("mine");
-
-    expect(verifiedCommGraphFeed(feed, directory)).toBe(feed);
-  });
-
-  it("has no feed for a computer that a known directory does not list", () => {
-    expect(
-      verifiedCommGraphFeed(ownCommGraphFeed("elsewhere"), DIRECTORY),
-    ).toBeNull();
   });
 });

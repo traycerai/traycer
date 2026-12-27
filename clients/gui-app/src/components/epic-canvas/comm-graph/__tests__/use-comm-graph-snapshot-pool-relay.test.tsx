@@ -1,7 +1,8 @@
 // The agent graph of a task Traycer cloud serves: the host directory resolves
-// the pool by id and never lists it, so the relay list must lead with it, and
-// the REAL hook then delivers a viewer event the cloud relays. The seam is the
-// subscription opener: what it is asked to dial, and what it hands back.
+// the pool by id and never lists it, so the relay list must lead with it, also
+// while the list of computers has not been read, and the REAL hook then
+// delivers a viewer event the cloud relays. The seam is the subscription
+// opener: what it is asked to dial, and what it hands back.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -18,9 +19,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
 
-// The host directory lists computers only, and this task has none.
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => null,
 }));
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),

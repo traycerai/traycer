@@ -12,7 +12,12 @@ import {
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import {
+  useCommGraphComposition,
+  useCommGraphSnapshot,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
+import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
   __resetCommGraphCloudRegistryForTests,
@@ -37,7 +42,7 @@ const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
 
 const directoryEntries = vi.hoisted(() => ({
-  current: [] as ReadonlyArray<HostDirectoryEntry>,
+  current: [] as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 
 // ONE hoisted spy, not `() => vi.fn()`.
@@ -53,10 +58,8 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({
-    data: directoryEntries.current,
-  }),
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => directoryEntries.current,
 }));
 
 function cloudEvent(
@@ -90,7 +93,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     // Frames publish as they are applied: these cases read the snapshot in
     // the tick they push in.
     __setCommGraphDataCommitWindowMsForTests(0);
-    directoryEntries.current = [];
+    directoryEntries.current = [directoryEntry("origin-a", undefined)];
     // The cloud claim is held only under a cloud verdict; every case here
     // models a verified session unless it says otherwise.
     useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
@@ -586,6 +589,49 @@ describe("useCommGraphSnapshot cloud authority", () => {
     expect(cloudRequests[0].hostId).toBe("zzz-available-relay");
   });
 
+  it("does not ask a task's own computer that is not listed while no listed one can be dialed", () => {
+    directoryEntries.current = [
+      directoryEntry("listed-b", { websocketUrl: null }),
+    ];
+    const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
+    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      cloudRequests.push(request);
+      return { close: vi.fn() };
+    });
+
+    const { result } = renderHook(() =>
+      useCommGraphComposition("epic-1", ["unlisted-origin"], null),
+    );
+
+    expect(cloudRequests).toEqual([]);
+    expect(result.current.history).toBe("unavailable");
+  });
+
+  it("asks this machine while it names no owner, and reads the person's messages from it", async () => {
+    directoryEntries.current = [listedComputer("this-machine", null)];
+    const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
+    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      cloudRequests.push(request);
+      return { close: vi.fn() };
+    });
+
+    const { result } = renderHook(() =>
+      useCommGraphComposition("epic-1", [], null),
+    );
+    await waitFor(() => expect(cloudRequests).toHaveLength(1));
+    expect(cloudRequests[0].hostId).toBe("this-machine");
+    act(() => {
+      cloudRequests[0].handlers.onAvailability("available");
+      cloudRequests[0].handlers.onSnapshot([cloudEvent({})], 20, null);
+    });
+
+    expect(
+      result.current.log.evidence.runs.map((run) =>
+        isPersonCommGraphFeed(run.feed),
+      ),
+    ).toEqual([true]);
+  });
+
   it("retries a rejected fallback relay when that same host publishes its endpoint", async () => {
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     let endpointPublished = false;
@@ -595,6 +641,9 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
+    directoryEntries.current = [
+      directoryEntry("relay-a", { websocketUrl: null }),
+    ];
     const { rerender } = renderHook(() =>
       useCommGraphSnapshot("epic-1", ["relay-a"], null),
     );
@@ -780,26 +829,26 @@ describe("useCommGraphSnapshot cloud authority", () => {
       expect(cloudRequests).toHaveLength(1);
     });
 
-    it("resolves a late directory arrival to exactly the origin then the tab host, and nothing else", async () => {
+    it("moves from the origin that stood in to exactly the tab host, and nothing else, once the directory lists that instead", async () => {
       const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
       __setCommGraphCloudSubscriptionOpenerForTests((request) => {
         cloudRequests.push(request);
         return { close: vi.fn() };
       });
 
-      // No directory entries yet: the memo falls back to the epic's origin
-      // hostIds, dialed under a "directory-pending" readiness key.
-      directoryEntries.current = [];
+      // No listed host can be dialed yet: the memo falls back to the epic's
+      // origin hostIds.
+      directoryEntries.current = [
+        directoryEntry("aaa-origin", { websocketUrl: null }),
+      ];
       const { rerender } = renderHook(() =>
         useCommGraphSnapshot("epic-1", ["aaa-origin"], "zzz-tab"),
       );
       await waitFor(() => expect(cloudRequests).toHaveLength(1));
       expect(cloudRequests[0].hostId).toBe("aaa-origin");
 
-      // The directory arrives carrying the tab's host. "aaa-origin" is not a
-      // directory entry, so it leaves the candidate set and the incumbent's
-      // own readiness key changes ("directory-pending" -> gone), reopening
-      // onto the new order.
+      // "aaa-origin" is no directory entry any more, so it leaves the candidate
+      // set and its readiness key goes, reopening onto the new order.
       directoryEntries.current = [directoryEntry("zzz-tab", undefined)];
       rerender();
 
@@ -809,14 +858,37 @@ describe("useCommGraphSnapshot cloud authority", () => {
       // to run them (readiness keys, then host ids), and this reddens with
       // `["aaa-origin", "aaa-origin", "zzz-tab"]`. The readiness effect runs
       // while the host list is still the fallback `["aaa-origin"]`, sees the
-      // incumbent's own key change ("directory-pending" -> absent), and
-      // closes and REDIALS aaa-origin before the list effect has replaced it.
-      // That intermediate open against half-installed state is what the
-      // exact-array assertion below refuses.
+      // incumbent's own key go, and closes and REDIALS aaa-origin before the
+      // list effect has replaced it. That intermediate open against
+      // half-installed state is what the exact-array assertion below refuses.
       expect(cloudRequests.map((request) => request.hostId)).toEqual([
         "aaa-origin",
         "zzz-tab",
       ]);
+    });
+
+    it("asks nobody until the list of computers is read, then the tab's host first", async () => {
+      const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
+      __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+        cloudRequests.push(request);
+        return { close: vi.fn() };
+      });
+      directoryEntries.current = null;
+
+      const { result, rerender } = renderHook(() =>
+        useCommGraphComposition("epic-1", ["aaa-origin"], "zzz-tab"),
+      );
+      expect(cloudRequests).toEqual([]);
+      expect(result.current.history).toBe("loading");
+
+      directoryEntries.current = [
+        directoryEntry("aaa-origin", undefined),
+        directoryEntry("zzz-tab", undefined),
+      ];
+      rerender();
+
+      await waitFor(() => expect(cloudRequests).toHaveLength(1));
+      expect(cloudRequests[0].hostId).toBe("zzz-tab");
     });
   });
 });

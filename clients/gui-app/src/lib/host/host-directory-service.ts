@@ -1033,13 +1033,18 @@ export class HostDirectoryService implements IHostDirectoryService {
   /**
    * Every host the account is known to have, or `null` while
    * {@link hasSettledFleet} is false: before the registry has answered, the
-   * rows are a local-only snapshot that cannot say which other machines exist.
-   * The flag and the rows are read together here, so a caller asking "is every
-   * machine accounted for" never pairs one listing with another's flag.
+   * rows are a local-only snapshot that cannot say which other machines exist,
+   * nor who owns this one. The flag and the rows are read together here, so a
+   * caller asking "is every machine accounted for" never pairs one listing with
+   * another's flag. The same array until a row changes.
    */
+  listedEntries(): readonly HostDirectoryEntry[] | null {
+    return this.hasObservedRemoteListing ? this.snapshot() : null;
+  }
+
+  /** The ids of {@link listedEntries}. */
   knownHostIds(): readonly string[] | null {
-    if (!this.hasObservedRemoteListing) return null;
-    return this.snapshot().map((entry) => entry.hostId);
+    return this.listedEntries()?.map((entry) => entry.hostId) ?? null;
   }
 
   /**

@@ -11,7 +11,6 @@
  */
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,8 +23,12 @@ import {
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
-import type { CommGraphDirectory } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  commGraphFeedsOf,
+  type CommGraphDirectory,
+} from "@/lib/comm-graph/comm-graph-feed";
 import {
   EMPTY_COMM_GRAPH_LOG,
   type CommGraphCloudLog,
@@ -37,7 +40,6 @@ import {
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
-  tellCommGraphCloudDirectory,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   authorizesCloudCapability,
@@ -52,11 +54,8 @@ import {
   hostUnavailability,
   isRemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  POOL_HOST_ID,
-  type HostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useListedHosts } from "@/hooks/host/use-listed-hosts";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import {
   readCommGraphTimelineEpicState,
@@ -104,16 +103,20 @@ export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
   ["reconnecting", "unreachable", "failed", "unsupported"],
 );
 
-/**
- * The computers the app knows. Whoever reads them here has the feeds of every
- * task told, before anything is drawn from one.
- */
-export function useCommGraphDirectory(): CommGraphDirectory {
-  const directory = useHostDirectoryList().data;
-  useLayoutEffect(() => {
-    tellCommGraphCloudDirectory(directory);
-  }, [directory]);
-  return directory;
+/** Who can relay a task's cloud graph feed. */
+export interface CommGraphRelays {
+  /** In the order they are asked, each with the feed it reads. */
+  readonly relays: CommGraphRelayReconciliation;
+  /**
+   * The list of computers has not been read yet, so nobody can say whose
+   * messages any of them would bring. Only the pool is asked before that.
+   */
+  readonly awaitsList: boolean;
+  /**
+   * Nobody is known to be there to dial. The task's own hosts then stand in, if
+   * it has any that are listed.
+   */
+  readonly noneDialable: boolean;
 }
 
 /**
@@ -122,26 +125,14 @@ export function useCommGraphDirectory(): CommGraphDirectory {
  * the pool ahead of all when the session is the pool's.
  *
  * They do not all serve the same history: which feed each one reads is
- * `commGraphFeedOf`'s to say.
+ * `commGraphFeedsOf`'s to say.
  */
-export function useCommGraphRelayHostIds(
+export function useCommGraphRelays(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): {
-  readonly relayHostIds: ReadonlyArray<string>;
-  readonly directory: CommGraphDirectory;
-  /**
-   * What each relay is dialed by. A relay that failed is worth asking again
-   * once its key has changed.
-   */
-  readonly relayReadinessKeys: ReadonlyMap<string, string>;
-  /**
-   * Nobody is known to be there to dial: the directory is still loading, or
-   * lists none. The task's own hosts then stand in, if it has any.
-   */
-  readonly noneDialable: boolean;
-} {
-  const directory = useCommGraphDirectory();
+): CommGraphRelays {
+  const directory = useListedHosts();
+  const feeds = useMemo(() => commGraphFeedsOf(directory), [directory]);
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
@@ -186,29 +177,24 @@ export function useCommGraphRelayHostIds(
       dialableHostIds,
       hostIds,
       tabHostId,
-    );
+    ).filter((hostId) => feeds.has(hostId));
     return tabHostId === POOL_HOST_ID
       ? [POOL_HOST_ID, ...computerHostIds]
       : computerHostIds;
-  }, [dialableHostIds, hostIds, tabHostId]);
-  // The cloud needs no row to be there.
-  const noneDialable =
-    directory === undefined ||
-    (dialableHostIds.length === 0 && tabHostId !== POOL_HOST_ID);
+  }, [dialableHostIds, feeds, hostIds, tabHostId]);
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
   // cloud manager can retry a prior dial/compatibility failure for the same
   // host ID, without reopening on an equivalent directory re-emit.
-  const relayReadinessKeys = useMemo(() => {
+  const readinessKeys = useMemo(() => {
     const entriesByHostId = new Map(
       directory?.map((entry) => [entry.hostId, entry]),
     );
     return new Map(
       relayHostIds.map((hostId) => {
         const entry = entriesByHostId.get(hostId);
-        if (entry === undefined) {
-          return [hostId, "directory-pending"] as const;
-        }
+        // The pool, which is no row.
+        if (entry === undefined) return [hostId, ""] as const;
         return [
           hostId,
           [
@@ -240,7 +226,16 @@ export function useCommGraphRelayHostIds(
       }),
     );
   }, [directory, hasReadySessionFor, relayHostIds]);
-  return { relayHostIds, relayReadinessKeys, directory, noneDialable };
+  const relays = useMemo(
+    () => ({ hostIds: relayHostIds, readinessKeys, feeds }),
+    [feeds, readinessKeys, relayHostIds],
+  );
+  return {
+    relays,
+    awaitsList: directory === null,
+    // The cloud needs no row to be there.
+    noneDialable: dialableHostIds.length === 0 && tabHostId !== POOL_HOST_ID,
+  };
 }
 
 /**
@@ -293,28 +288,24 @@ export function useCommGraphComposition(
     [epicId],
   );
 
-  const { relayHostIds, relayReadinessKeys, directory } =
-    useCommGraphRelayHostIds(hostIds, tabHostId);
+  const { relays, awaitsList } = useCommGraphRelays(hostIds, tabHostId);
 
   // Read through a ref so acquiring does not re-run (and re-claim) every time
   // the host set changes - the claim only needs the set that is current at the
   // moment it attaches.
-  const relayHostIdsRef = useRef(relayHostIds);
+  const relayHostIdsRef = useRef(relays.hostIds);
   useEffect(() => {
-    relayHostIdsRef.current = relayHostIds;
-  }, [relayHostIds]);
+    relayHostIdsRef.current = relays.hostIds;
+  }, [relays]);
 
-  // ONE effect for both halves of a directory update, and BEFORE the claim
-  // below, so a manager never opens against half-installed state. The two
-  // memos are recomputed by the same render and describe the same directory;
-  // pushing them through separate setters let each one dial on the other
-  // half's stale value.
+  // ONE effect for every part of a directory update, and BEFORE the claim
+  // below, so a manager never opens against half-installed state. The parts
+  // are recomputed by the same render and describe the same directory; pushing
+  // them through separate setters let each one dial on another part's stale
+  // value.
   useEffect(() => {
-    cloudManager.reconcileRelays({
-      hostIds: relayHostIds,
-      readinessKeys: relayReadinessKeys,
-    });
-  }, [cloudManager, relayHostIds, relayReadinessKeys]);
+    cloudManager.reconcileRelays(relays);
+  }, [cloudManager, relays]);
 
   // `host.communicationGraph.subscribe` is a Traycer Cloud-sourced feed, read
   // through whichever host relays it on a bearer the cloud must still vouch
@@ -413,8 +404,8 @@ export function useCommGraphComposition(
     if (readCommGraphTimelineEpicState(epicId).cursor !== cursor) return;
     returnCommGraphToLive(epicId);
   }, [cursor, epicId, lost]);
-  // A directory still loading has not yet said which hosts can relay.
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
+  // A list still loading has not yet said which hosts can relay.
+  const noRelay = !awaitsList && relays.hostIds.length === 0;
   const history = commGraphHistoryState(
     caughtUp,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
@@ -451,7 +442,7 @@ function commGraphHistoryState(
 }
 
 function dialableHostIdsOf(
-  directory: readonly HostDirectoryEntry[] | undefined,
+  directory: CommGraphDirectory,
   hasReadySessionFor: (hostId: string) => boolean,
 ): string[] {
   return (directory ?? [])

@@ -1,20 +1,18 @@
 /**
  * What the feed a task's surfaces share has brought, by the feed of the cloud
- * (`commGraphFeedOf`) that each frame was read from.
+ * (`commGraphFeedsOf`) that each frame was read from.
  *
  * The shared one keeps a single cursor whoever relays it, and its relays need
  * not all read one feed. What a frame says holds in the feed its computer read
  * as it came, also after that computer has changed owners. So the feed is noted
- * with the frame, and one that was not known then is not named later: a computer
- * can have changed owners before the app first heard of one.
+ * with the frame.
  */
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
 /** Frames of one feed, up to where the next run begins. */
 interface FeedRun {
-  /** `null` when it was not known which feed they were read from. */
-  readonly feed: string | null;
+  readonly feed: string;
   /** Where the shared cursor stood before the first of them. */
   readonly after: HostCommunicationGraphCloudFeedCursor | null;
 }
@@ -34,19 +32,12 @@ export interface CommGraphFeedEvidence {
 
 /** The rows the shared feed holds from the cloud, and what is known of them. */
 export interface CommGraphCloudLog {
-  /** The rows that the frames in `evidence` brought. */
   readonly events: ReadonlyArray<CommGraphEvent>;
-  /**
-   * Rows from before the history was read again from its start, that have not
-   * come again. They are drawn until that has come to its end, and tell nothing.
-   */
-  readonly standIns: ReadonlyArray<CommGraphEvent>;
   readonly evidence: CommGraphFeedEvidence;
 }
 
 export const EMPTY_COMM_GRAPH_LOG: CommGraphCloudLog = {
   events: [],
-  standIns: [],
   evidence: { runs: [], version: 0, deletedBelow: new Map() },
 };
 
@@ -81,12 +72,10 @@ export function withCommGraphProgress(
 /** `evidence` once the cloud has deleted every row of `feed` below `below`. */
 export function withCommGraphDeletion(
   evidence: CommGraphFeedEvidence,
-  feed: string | null,
+  feed: string,
   below: number,
 ): CommGraphFeedEvidence {
-  if (feed === null || below <= (evidence.deletedBelow.get(feed) ?? 0)) {
-    return evidence;
-  }
+  if (below <= (evidence.deletedBelow.get(feed) ?? 0)) return evidence;
   return {
     ...evidence,
     deletedBelow: new Map(evidence.deletedBelow).set(feed, below),
@@ -95,7 +84,7 @@ export function withCommGraphDeletion(
 
 /**
  * The one feed that `evidence.version` counts in, or `null` when the shared feed
- * has read more than one, if only of a deletion there, or one that was not known.
+ * has read more than one, if only of a deletion there.
  */
 export function settledCommGraphFeed({
   runs,
@@ -109,7 +98,7 @@ export function settledCommGraphFeed({
   return feeds.size === 1 ? feed : null;
 }
 
-/** The feed that `event`, a row of `events` in the log, was read from. */
+/** The feed that `event`, a row of the shared one, was read from. */
 export function commGraphFeedOfRow(
   { runs }: CommGraphFeedEvidence,
   event: CommGraphEvent,

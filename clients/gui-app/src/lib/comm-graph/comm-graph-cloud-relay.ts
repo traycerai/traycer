@@ -9,15 +9,22 @@ import { appLogger } from "@/lib/logger";
 
 const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
 
-/** The two halves of one directory update, installed together. */
+/** What one directory update says of the hosts, installed together. */
 export interface CommGraphRelayReconciliation {
   readonly hostIds: ReadonlyArray<string>;
   readonly readinessKeys: ReadonlyMap<string, string>;
+  /**
+   * By host, the feed it reads (`commGraphFeedsOf`), of those not listed in
+   * `hostIds` too. A host without one is not asked.
+   */
+  readonly feeds: ReadonlyMap<string, string>;
 }
 
 /** One host's turn as the relay, over once it is closed or another begins. */
 export interface CommGraphRelayTurn {
   readonly hostId: string;
+  /** The feed its host reads. One that is said to read another is dialed anew. */
+  readonly feed: string;
   readonly isCurrent: () => boolean;
   /** What the host's stream says of itself. A turn that is over is not heard. */
   readonly report: (status: CommGraphHostStatus) => void;
@@ -31,6 +38,7 @@ export class CommGraphCloudRelay {
   private readonly onChange: () => void;
   private relayHostIds: ReadonlyArray<string> = [];
   private relayReadinessKeys = new Map<string, string>();
+  private feeds: ReadonlyMap<string, string> = new Map();
   private rejectedRelayHostIds = new Set<string>();
   private unsupportedRelayHostIds = new Set<string>();
   private relayHostId: string | null = null;
@@ -72,10 +80,7 @@ export class CommGraphCloudRelay {
    * published late, restarted, or upgraded get another cloud-feed attempt.
    */
   setRelayReadinessKeys(readinessKeys: ReadonlyMap<string, string>): void {
-    const changedHostIds = changedReadinessHostIds(
-      this.relayReadinessKeys,
-      readinessKeys,
-    );
+    const changedHostIds = changedKeys(this.relayReadinessKeys, readinessKeys);
     if (changedHostIds.size === 0) return;
     this.relayReadinessKeys = new Map(readinessKeys);
     if (!this.attached) return;
@@ -98,8 +103,9 @@ export class CommGraphCloudRelay {
   }
 
   /**
-   * Installs a relay list and its readiness keys as ONE update, with every
-   * dial-affecting side effect deferred until both are installed.
+   * Installs a relay list, its readiness keys and its hosts' feeds as ONE
+   * update, with every dial-affecting side effect deferred until all are
+   * installed.
    *
    * The two setters above are each a complete update on their own - they close
    * and reopen synchronously - so pushing the two halves of a single directory
@@ -118,10 +124,10 @@ export class CommGraphCloudRelay {
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     const nextHostIds = Array.from(new Set(reconciliation.hostIds));
     const hostIdsUnchanged = sameOrderedHostIds(nextHostIds, this.relayHostIds);
-    const changedHostIds = changedReadinessHostIds(
-      this.relayReadinessKeys,
-      reconciliation.readinessKeys,
-    );
+    const changedHostIds = new Set([
+      ...changedKeys(this.relayReadinessKeys, reconciliation.readinessKeys),
+      ...changedKeys(this.feeds, reconciliation.feeds),
+    ]);
     // The conjunction of the two setters' own no-op guards. The hook rebuilds
     // both memos by identity on every directory re-emit, and an update that
     // moves neither value is one neither setter would have acted on.
@@ -129,6 +135,7 @@ export class CommGraphCloudRelay {
 
     this.relayHostIds = nextHostIds;
     this.relayReadinessKeys = new Map(reconciliation.readinessKeys);
+    this.feeds = reconciliation.feeds;
     // Retry the hosts whose transport identity moved, then drop the verdicts
     // of hosts that are no longer candidates at all. Clearing while detached
     // is inert rather than a widening: `attach` discards both sets wholesale.
@@ -138,8 +145,8 @@ export class CommGraphCloudRelay {
     // One decision for the incumbent. Relay preference applies at SELECTION:
     // a healthy relay is not torn down because a higher-priority candidate
     // appeared ahead of it, nor because an unrelated host's readiness moved.
-    // Only its OWN transport identity changing, or its removal from the list,
-    // reopens - and the reopen then picks up the new order. `openNextRelay`
+    // Only its OWN transport identity or feed changing, or its removal from the
+    // list, reopens - and the reopen then picks up the new order. `openNextRelay`
     // no-ops while a handle is held, so the single call below is the whole
     // decision: reopen after a close, open when nothing is held, keep
     // otherwise.
@@ -166,21 +173,25 @@ export class CommGraphCloudRelay {
 
   /**
    * Installs a list made while nobody is known to be there to dial. It says who
-   * is asked next, and the host in use keeps its turn as it was dialed.
+   * is asked next. The host in use can be restarting, so it keeps its turn as it
+   * was dialed, as long as it reads the feed that turn is for.
    */
   reconcileSuccessors(reconciliation: CommGraphRelayReconciliation): void {
+    const { hostIds, readinessKeys, feeds } = reconciliation;
     const current = this.relayHostId;
+    if (current === null || feeds.get(current) !== this.feeds.get(current)) {
+      this.reconcileRelays(reconciliation);
+      return;
+    }
     this.reconcileRelays({
-      hostIds: [
-        ...(current === null ? [] : [current]),
-        ...reconciliation.hostIds,
-      ],
+      hostIds: [current, ...hostIds],
       readinessKeys: new Map([
-        ...reconciliation.readinessKeys,
+        ...readinessKeys,
         ...[...this.relayReadinessKeys].filter(
           ([hostId]) => hostId === current,
         ),
       ]),
+      feeds,
     });
   }
 
@@ -275,14 +286,13 @@ export class CommGraphCloudRelay {
 
   private openNextRelay(): void {
     if (!this.attached || this.handle !== null) return;
-    const hostId = this.relayHostIds.find(
-      (candidate) => !this.rejectedRelayHostIds.has(candidate),
-    );
-    this.noneLeft = hostId === undefined && this.relayHostIds.length > 0;
-    if (hostId === undefined) {
+    const next = this.nextCandidate();
+    this.noneLeft = next === null && this.relayHostIds.length > 0;
+    if (next === null) {
       this.onChange();
       return;
     }
+    const { hostId, feed } = next;
     this.relayHostId = hostId;
     this.relayStatus = "connecting";
     this.generation += 1;
@@ -292,6 +302,7 @@ export class CommGraphCloudRelay {
     try {
       const handle = this.openTurn({
         hostId,
+        feed,
         isCurrent,
         report: (status) => {
           if (isCurrent()) this.applyStatus(hostId, status);
@@ -321,6 +332,16 @@ export class CommGraphCloudRelay {
       this.openNextRelay();
       this.onChange();
     }
+  }
+
+  /** The first host that has not been refused, of those whose feed is known. */
+  private nextCandidate(): Pick<CommGraphRelayTurn, "hostId" | "feed"> | null {
+    for (const hostId of this.relayHostIds) {
+      const feed = this.feeds.get(hostId);
+      if (feed === undefined || this.rejectedRelayHostIds.has(hostId)) continue;
+      return { hostId, feed };
+    }
+    return null;
   }
 
   private applyStatus(hostId: string, status: CommGraphHostStatus): void {
@@ -435,11 +456,11 @@ export function sameOrderedHostIds(
 }
 
 /**
- * The hosts whose readiness key moved, taken over the UNION of both maps - so
- * a host that appears and one that disappears each count as changed, not just
- * the ones present in both.
+ * The hosts whose value moved, taken over the UNION of both maps - so a host
+ * that appears and one that disappears each count as changed, not just the ones
+ * present in both.
  */
-function changedReadinessHostIds(
+function changedKeys(
   previous: ReadonlyMap<string, string>,
   next: ReadonlyMap<string, string>,
 ): Set<string> {

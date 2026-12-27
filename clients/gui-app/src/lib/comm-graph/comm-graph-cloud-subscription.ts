@@ -15,10 +15,6 @@ import {
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import {
-  commGraphFeedOf,
-  type CommGraphDirectory,
-} from "@/lib/comm-graph/comm-graph-feed";
-import {
   EMPTY_COMM_GRAPH_LOG,
   commGraphFeedOfRow,
   isCommGraphCursorAfter,
@@ -97,19 +93,10 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
   private historyRead = false;
-  private directory: CommGraphDirectory = undefined;
-  /**
-   * The feed that the frames of the turn there is are read from, `null` when that
-   * was not known as it began.
-   */
-  private turnFeed: string | null = null;
   private evidence = EMPTY_COMM_GRAPH_LOG.evidence;
   private log = EMPTY_COMM_GRAPH_LOG;
   private availability: CommGraphCloudAvailability = "pending";
-  /** The rows that the frames in `evidence` brought. */
   private events: CommGraphEvent[] = [];
-  /** See `CommGraphCloudLog`. Those that have come again go as it publishes. */
-  private standIns: ReadonlyArray<CommGraphEvent> = [];
   private lastArrival: CommGraphEvent | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
@@ -161,22 +148,6 @@ export class CommGraphCloudSubscriptionManager {
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
     this.relay.reconcileRelays(reconciliation);
-  }
-
-  /**
-   * Whose each computer is, as the app now knows. A turn is read under one feed:
-   * once its host is said to read another, or to have one at all, that turn is
-   * over and the next begins.
-   */
-  setDirectory(directory: CommGraphDirectory): void {
-    if (this.disposed) return;
-    this.directory = directory;
-    const hostId = this.relay.getRelayHostId();
-    if (hostId === null) return;
-    const said = commGraphFeedOf(hostId, directory);
-    if (said !== null && said !== this.turnFeed) {
-      this.relay.redialHosts([hostId]);
-    }
   }
 
   setOriginHostIds(hostIds: ReadonlyArray<string>): void {
@@ -272,21 +243,10 @@ export class CommGraphCloudSubscriptionManager {
     return this.disposed;
   }
 
-  /**
-   * One relay's stream of the feed, from the last row applied. The first of a
-   * feed that is known reads from the start again when some of what is held came
-   * before one was.
-   */
+  /** One relay's stream of the feed, from the last row applied. */
   private openStream(
     turn: CommGraphRelayTurn,
   ): CommGraphCloudSubscriptionHandle {
-    this.turnFeed = commGraphFeedOf(turn.hostId, this.directory);
-    if (
-      this.turnFeed !== null &&
-      this.evidence.runs.some(({ feed }) => feed === null)
-    ) {
-      this.startOver();
-    }
     return this.opener({
       hostId: turn.hostId,
       epicId: this.epicId,
@@ -298,15 +258,18 @@ export class CommGraphCloudSubscriptionManager {
         },
         onSnapshot: (events, headVersion, frontier) => {
           if (!turn.isCurrent()) return;
-          this.apply({ events, headVersion, frontier });
+          this.apply({ events, headVersion, frontier }, turn.feed);
         },
         onEvent: (event) => {
           if (!turn.isCurrent()) return;
-          this.apply({ events: [event], headVersion: null, frontier: null });
+          this.apply(
+            { events: [event], headVersion: null, frontier: null },
+            turn.feed,
+          );
         },
         onCaughtUp: (cursor, headVersion) => {
           if (!turn.isCurrent()) return;
-          this.applyCaughtUp(cursor, headVersion);
+          this.applyCaughtUp(cursor, headVersion, turn.feed);
         },
         onStatus: (status) => {
           // The graph draws a denied feed as it draws any that ended.
@@ -314,20 +277,6 @@ export class CommGraphCloudSubscriptionManager {
         },
       },
     });
-  }
-
-  /**
-   * Lets the history be read again from its start. Nothing can ever say whose
-   * feed the rows from before an owner was known are of, so no deletion would
-   * reach them, and nothing would settle. They stay on screen until then.
-   */
-  private startOver(): void {
-    this.standIns = drawnRows(this.events, this.standIns);
-    this.events = [];
-    this.cursor = null;
-    this.evidence = EMPTY_COMM_GRAPH_LOG.evidence;
-    // As after `detach`: what comes again is no news.
-    this.historyBoundaryInitialized = false;
   }
 
   private applyAvailability(): void {
@@ -342,19 +291,13 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   /** Snapshot and incremental frames share this cursor-aware apply path. */
-  private apply(frame: CloudRowsFrame): void {
+  private apply(frame: CloudRowsFrame, feed: string): void {
     const { events: wireEvents, headVersion, frontier } = frame;
     let pruned = false;
     if (frontier !== null) {
-      const { turnFeed } = this;
-      this.evidence = withCommGraphDeletion(this.evidence, turnFeed, frontier);
-      this.advance(null, frontier - 1);
-      // Another feed's rows have versions of their own.
-      pruned = this.prune(
-        (row) =>
-          (row.ingestVersion ?? 0) < frontier &&
-          commGraphFeedOfRow(this.evidence, row) === turnFeed,
-      );
+      this.evidence = withCommGraphDeletion(this.evidence, feed, frontier);
+      this.advance(null, frontier - 1, feed);
+      pruned = this.prune(feed, frontier);
     }
     const accepted: CommGraphEvent[] = [];
     for (const wireEvent of wireEvents) {
@@ -362,7 +305,7 @@ export class CommGraphCloudSubscriptionManager {
       // Rows come in order, so whatever is older than this one has come. More
       // rows of its own version may still follow.
       const { ingestVersion, eventId } = wireEvent;
-      this.advance({ ingestVersion, eventId }, ingestVersion - 1);
+      this.advance({ ingestVersion, eventId }, ingestVersion - 1, feed);
       const row = normalizeCloudEvent(wireEvent);
       this.noteArrival(row);
       accepted.push(row);
@@ -389,50 +332,35 @@ export class CommGraphCloudSubscriptionManager {
     }
   }
 
-  /** Takes out the rows that are deleted. Whether any was. */
-  private prune(isDeleted: (row: CommGraphEvent) => boolean): boolean {
-    const deleted = new Set(this.events.filter(isDeleted));
+  /**
+   * Takes out the rows of `feed` below `below`, open ones too. Another feed's
+   * have versions of their own. Whether any was taken out.
+   */
+  private prune(feed: string, below: number): boolean {
+    const deleted = new Set(
+      this.events.filter(
+        (row) =>
+          (row.ingestVersion ?? 0) < below &&
+          commGraphFeedOfRow(this.evidence, row) === feed,
+      ),
+    );
     if (deleted.size === 0) return false;
     this.events = this.events.filter((row) => !deleted.has(row));
-    this.forget([...deleted]);
+    if (this.lastArrival !== null && deleted.has(this.lastArrival)) {
+      this.lastArrival = null;
+    }
+    this.onRowsPruned(new Set([...deleted].map(commGraphEventKey)));
     return true;
   }
 
-  /** Rows are gone: an open one is closed, and none of them is the news. */
-  private forget(rows: ReadonlyArray<CommGraphEvent>): void {
-    const rowKeys = new Set(rows.map(commGraphEventKey));
-    if (
-      this.lastArrival !== null &&
-      rowKeys.has(commGraphEventKey(this.lastArrival))
-    ) {
-      this.lastArrival = null;
-    }
-    this.onRowsPruned(rowKeys);
-  }
-
   /**
-   * The history is in to its end. What has not come again is deleted, or was
-   * never of this feed, unless part of it was read from another.
-   */
-  private dropStandIns(): void {
-    const { turnFeed } = this;
-    if (
-      turnFeed === null ||
-      this.evidence.runs.some(({ feed }) => feed !== turnFeed)
-    ) {
-      return;
-    }
-    this.forget(notAmong(this.standIns, this.events));
-    this.standIns = [];
-  }
-
-  /**
-   * What a frame brings the feed to: the one place its cursor and its settled
-   * version move, and the feed the frame was read from is noted with either.
+   * What a frame of `feed` brings the shared one to: the one place its cursor
+   * and its settled version move, and `feed` is noted with either.
    */
   private advance(
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     version: number,
+    feed: string,
   ): void {
     const after = this.cursor;
     const movesCursor =
@@ -440,7 +368,7 @@ export class CommGraphCloudSubscriptionManager {
     if (movesCursor) this.cursor = cursor;
     if (!movesCursor && version <= this.evidence.version) return;
     this.evidence = withCommGraphProgress(this.evidence, {
-      feed: this.turnFeed,
+      feed,
       after,
       version,
     });
@@ -449,13 +377,13 @@ export class CommGraphCloudSubscriptionManager {
   private applyCaughtUp(
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
+    feed: string,
   ): void {
-    this.advance(cursor, headVersion);
+    this.advance(cursor, headVersion, feed);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
       this.historyRead = true;
-      if (this.standIns.length > 0) this.dropStandIns();
     }
     this.commit();
   }
@@ -582,15 +510,11 @@ export class CommGraphCloudSubscriptionManager {
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relay.getRelayStatus();
     const { events, evidence } = this;
-    this.standIns = notAmong(this.standIns, events);
-    const { standIns } = this;
-    const movesRows =
-      events !== this.log.events || standIns !== this.log.standIns;
-    if (movesRows || evidence !== this.log.evidence) {
-      this.log = { events, standIns, evidence };
+    if (events !== this.log.events || evidence !== this.log.evidence) {
+      this.log = { events, evidence };
     }
     this.snapshot = {
-      events: movesRows ? drawnRows(events, standIns) : this.snapshot.events,
+      events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({
         hostId,
         status: this.publishedRelayStatus,
@@ -602,34 +526,8 @@ export class CommGraphCloudSubscriptionManager {
       initialHistoryCaughtUp: this.historyCaughtUp,
       lastArrival: this.lastArrival,
     };
-    this.notify();
-  }
-
-  private notify(): void {
     for (const listener of Array.from(this.listeners)) listener();
   }
-}
-
-/** Those of `rows` that `others` do not have, `rows` itself when it has none. */
-function notAmong(
-  rows: ReadonlyArray<CommGraphEvent>,
-  others: ReadonlyArray<CommGraphEvent>,
-): ReadonlyArray<CommGraphEvent> {
-  if (rows.length === 0) return rows;
-  const keys = new Set(others.map(commGraphEventKey));
-  const left = rows.filter((row) => !keys.has(commGraphEventKey(row)));
-  return left.length === rows.length ? rows : left;
-}
-
-/** `events` and the stand-ins they do not have, in display order. */
-function drawnRows(
-  events: ReadonlyArray<CommGraphEvent>,
-  standIns: ReadonlyArray<CommGraphEvent>,
-): ReadonlyArray<CommGraphEvent> {
-  const left = notAmong(standIns, events);
-  return left.length === 0
-    ? events
-    : [...events, ...left].sort(compareCommGraphEvents);
 }
 
 /** A cloud feed event as the graph's row; shared by every cloud source. */

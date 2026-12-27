@@ -347,42 +347,12 @@ describe("a conversation read through changing computers", () => {
       return rendered;
     }
 
-    /** The computers of the task's chats are all there is to go by. */
-    function forgetDirectory(
-      handle: OpenEpicStoreHandle,
-      view: RenderResult,
-    ): void {
-      configureFeed(["host-b"], undefined, "host-a", false);
-      view.rerender(tile(handle));
-    }
-
     function expectReadThroughAOnly(): void {
       expect(screen.getByText("Row from A")).toBeTruthy();
       expect(openerCalls.closes[0]).not.toHaveBeenCalled();
       expect(openerCalls.calls.map((call) => call.hostId)).toEqual(["host-a"]);
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
     }
-
-    it.each([
-      { others: "B's chats", hostIds: ["host-b"], servedBy: "host-a" },
-      { others: "no chats", hostIds: [], servedBy: "host-a" },
-      { others: "the cloud", hostIds: [], servedBy: POOL_HOST_ID },
-    ])(
-      "leaves A its feed while the directory is unknown and $others are there to go by, and once it is back",
-      async ({ hostIds, servedBy }) => {
-        const { handle, view } = await readThroughA([onlyPage("Row from A")]);
-
-        configureFeed(hostIds, undefined, servedBy, false);
-        view.rerender(tile(handle));
-        await settleLegendList();
-        expectReadThroughAOnly();
-
-        configureFeed(hostIds, ["host-a", "host-b"], servedBy, false);
-        view.rerender(tile(handle));
-        await settleLegendList();
-        expectReadThroughAOnly();
-      },
-    );
 
     /** Nobody listed can be dialled, and the task's chats name no computer. */
     function restartAll(handle: OpenEpicStoreHandle, view: RenderResult): void {
@@ -423,17 +393,14 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
     });
 
-    it.each([
-      { when: "the directory is unknown", lose: forgetDirectory },
-      { when: "A restarts", lose: restartAll },
-    ])("lets A finish an older read while $when", async ({ lose }) => {
+    it("lets A finish an older read while it restarts", async () => {
       const older = deferred<PairReadPageFixture>();
       const { handle, view } = await readThroughA([
         emptyPageBefore(100),
         older.promise,
       ]);
 
-      lose(handle, view);
+      restartAll(handle, view);
       await settleLegendList();
       expect(pairReadFixture.signals[1]?.aborted).toBe(false);
       await act(async () => {
@@ -446,9 +413,46 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
     });
 
-    it("goes on through B, from where A left off, once the directory lists it without A", async () => {
+    it("ends A's turn when A belongs to a team once it restarts, and reads the team's newest page then", async () => {
       const { handle, view } = await readThroughA([onlyPage("Row from A")]);
-      forgetDirectory(handle, view);
+      pairReadFixture.pages = [pageAt([sent(80, "Team row")], 80)];
+
+      feedConfiguration.teamHostIds = ["host-a"];
+      restartAll(handle, view);
+      await settleLegendList();
+      expect(openerCalls.closes[0]).toHaveBeenCalledOnce();
+      expectUnavailable();
+
+      feedConfiguration.offlineHostIds = ["host-b"];
+      view.rerender(tile(handle));
+      await reads(2);
+
+      expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
+      expect(pairReadFixture.requests[1]?.before).toBeNull();
+      expect(screen.getByText("Team row")).toBeTruthy();
+      expect(screen.getByText("Row from A")).toBeTruthy();
+    });
+
+    it("ends A's turn once the list of computers is withdrawn, and goes on from there once it is back", async () => {
+      const { handle, view } = await readThroughA([onlyPage("Row from A")]);
+
+      feedConfiguration.directoryHosts = null;
+      view.rerender(tile(handle));
+      await settleLegendList();
+      expect(openerCalls.closes[0]).toHaveBeenCalledOnce();
+      expect(screen.getByText("Row from A")).toBeTruthy();
+
+      feedConfiguration.directoryHosts = ["host-a", "host-b"];
+      view.rerender(tile(handle));
+      const feed = await openedFeed(1);
+      expect(feed.hostId).toBe("host-a");
+      expect(feed.readSinceCursor()).toEqual(pairCursor(101));
+      expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
+    });
+
+    it("goes on through B, from where A left off, once it is listed without A", async () => {
+      const { handle, view } = await readThroughA([onlyPage("Row from A")]);
+      restartAll(handle, view);
 
       configureFeed(["host-b"], ["host-b"], "host-a", false);
       view.rerender(tile(handle));
@@ -458,55 +462,6 @@ describe("a conversation read through changing computers", () => {
       expect(feed.readSinceCursor()).toEqual(pairCursor(101));
       expect(screen.getByText("Row from A")).toBeTruthy();
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
-    });
-
-    /**
-     * B's page, drawn while the directory is unknown, and then A is listed first.
-     * Its page is out.
-     */
-    async function listedAfterB(teamHostIds: ReadonlyArray<string>) {
-      const fromA = deferred<PairReadPageFixture>();
-      configureFeed(["host-b"], undefined, "host-a", false);
-      pairReadFixture.pages = [onlyPage("Row from B"), fromA.promise];
-      const { handle, view } = setup(true, true);
-      await reads(1);
-      await openedFeed(0);
-      expect(pairReadFixture.askedHosts).toEqual(["host-b"]);
-
-      configureFeed(["host-b"], ["host-a", "host-b"], "host-a", false);
-      feedConfiguration.teamHostIds = teamHostIds;
-      view.rerender(tile(handle));
-      await reads(2);
-      expect(pairReadFixture.askedHosts).toEqual(["host-b", "host-a"]);
-      expect(pairReadFixture.requests[1]?.before).toBeNull();
-      expect(screen.getByText("Row from B")).toBeTruthy();
-      return async (page: PairReadPageFixture) => {
-        await act(async () => {
-          fromA.resolve(page);
-          await fromA.promise;
-        });
-        const feed = await openedFeed(1);
-        await settleLegendList();
-        return feed;
-      };
-    }
-
-    it("begins with B from the task's chats, the person's own, and shows its row until A, listed first, has brought its newest page", async () => {
-      const answerFromA = await listedAfterB([]);
-      const feed = await answerFromA(pageAt([sent(102, "Row from A")], 102));
-
-      expect(feed.readSinceCursor()).toEqual(pairCursor(102));
-      expect(screen.getByText("Row from A")).toBeTruthy();
-      expect(screen.queryByText("Row from B")).toBeNull();
-    });
-
-    it("begins with B from the task's chats, a team's, and keeps its row beside the newest page of A, listed first", async () => {
-      const answerFromA = await listedAfterB(["host-b"]);
-      const feed = await answerFromA(pageAt([sent(80, "Row from A")], 80));
-
-      expect(feed.readSinceCursor()).toEqual(pairCursor(80));
-      expect(screen.getByText("Row from A")).toBeTruthy();
-      expect(screen.getByText("Row from B")).toBeTruthy();
     });
 
     it("asks a computer that failed again once it has been offline and is back", async () => {
@@ -956,18 +911,6 @@ describe("a conversation read through changing computers", () => {
       expect(screen.queryByText("Team row")).toBeNull();
       expectNotice("Loading this task's messages…");
     });
-
-    it("passes over a computer whose owner is not known", async () => {
-      twoComputers();
-      feedConfiguration.unownedHostIds = ["host-a"];
-      pairReadFixture.pages = ["denied", onlyPage("Page row")];
-      setup(true, true);
-      await reads(2);
-
-      expect(screen.getByText("Page row")).toBeTruthy();
-      expectNotice("");
-      expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
-    });
   });
 
   describe("an older page on its way when its computer fails", () => {
@@ -1087,35 +1030,15 @@ describe("a conversation read through changing computers", () => {
       expect(screen.queryByText("Handed row")).toBeNull();
     });
 
-    it("stays when a computer without an owner says it was deleted, and goes once its owner is named and says so", async () => {
-      feedConfiguration.unownedHostIds = ["host-a"];
-      const { whole, handle, view } = await handedOver(8, []);
+    it("goes once the shared feed has brought it and then deleted it", async () => {
+      const { whole } = await handedOver(8, []);
       act(() => whole.handlers.onSnapshot([sent(8, "Handed row")], 8, null));
       await publish();
-      act(() => whole.handlers.onSnapshot([], 20, 9));
-      await publish();
-      expect(screen.getByText("Handed row")).toBeTruthy();
 
-      feedConfiguration.unownedHostIds = [];
-      view.rerender(tile(handle));
-      const again = await wholeFeed(2);
-      expect(again.readSinceCursor()).toBeNull();
-      expect(screen.getByText("Handed row")).toBeTruthy();
-      act(() => again.handlers.onSnapshot([], 20, 9));
+      act(() => whole.handlers.onSnapshot([], 20, 9));
       await publish();
 
       expect(screen.queryByText("Handed row")).toBeNull();
-    });
-
-    it("stays once a computer whose feed is not known has relayed", async () => {
-      twoComputers();
-      feedConfiguration.unownedHostIds = ["host-b"];
-      const { whole } = await handedOver(30, []);
-      await catchUp(whole, 10);
-
-      await relayedByB(whole, 40);
-
-      expect(screen.getByText("Handed row")).toBeTruthy();
     });
   });
 });

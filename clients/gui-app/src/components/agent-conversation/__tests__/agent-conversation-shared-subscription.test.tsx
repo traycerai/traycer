@@ -58,9 +58,12 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
       Promise.resolve({ result: "unavailable", reason: "server-unsupported" }),
   }),
 }));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: [] }),
-}));
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = [personComputer("host-a")];
+  return { useListedHosts: () => listed };
+});
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));

@@ -3,38 +3,46 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 
-/** The computers the app knows, `undefined` while that is not known yet. */
-export type CommGraphDirectory = ReadonlyArray<HostDirectoryEntry> | undefined;
+/**
+ * The account's computers, or `null` until their list has been read
+ * (`useListedHosts`).
+ */
+export type CommGraphDirectory = ReadonlyArray<HostDirectoryEntry> | null;
 
 const PERSON_FEED = "person";
 const TEAM_FEED = "team:";
-const COMPUTER_FEED = "computer:";
 
 /**
- * Which feed of a task's messages the computer `hostId` reads: the person's
- * own, or one for each team, whose computers all read its environment's.
- * `null` while that is not known: the directory does not list the computer, or
- * names no owner for it, as for this machine's own until the registry answers.
+ * By computer, which feed of a task's messages it reads: the person's own, or
+ * one for each team, whose computers all read its environment's. The pool reads
+ * the person's. A computer that is not listed has none: nobody can say whose
+ * messages it would bring, so it is not asked.
+ *
+ * A listed computer that names no owner is the person's, as in the host list.
+ * This machine is one while it is not enrolled: its host then reads with the
+ * sign-in of the person at it.
  *
  * Each feed numbers its messages for itself. A version, a cursor and a deletion
  * boundary are good with every computer of the feed they came from, and mean
  * nothing in another.
  *
- * It is what the computer reads now. What was read earlier keeps the feed it was
+ * It is what the computers read now. What was read earlier keeps the feed it was
  * read from: a computer can change owners.
  */
-export function commGraphFeedOf(
-  hostId: string,
+export function commGraphFeedsOf(
   directory: CommGraphDirectory,
-): string | null {
-  if (hostId === POOL_HOST_ID) return PERSON_FEED;
-  const owner = directory?.find((entry) => entry.hostId === hostId)?.owner;
-  if (owner === undefined || owner === null) return null;
-  return owner.kind === "team" ? teamFeed(owner.id) : PERSON_FEED;
+): ReadonlyMap<string, string> {
+  return new Map([
+    [POOL_HOST_ID, PERSON_FEED],
+    ...(directory ?? []).map((entry): [string, string] => [
+      entry.hostId,
+      feedOfListed(entry),
+    ]),
+  ]);
 }
 
-function teamFeed(teamId: string): string {
-  return `${TEAM_FEED}${teamId}`;
+function feedOfListed({ owner }: HostDirectoryEntry): string {
+  return owner?.kind === "team" ? `${TEAM_FEED}${owner.id}` : PERSON_FEED;
 }
 
 /**
@@ -47,47 +55,14 @@ export function isPersonCommGraphFeed(feed: string): boolean {
   return feed === PERSON_FEED;
 }
 
-export function isTeamCommGraphFeed(feed: string): boolean {
-  return feed.startsWith(TEAM_FEED);
-}
-
 /** Whether `feed` is a team's that `directory`, once known, has a computer of. */
 export function isListedTeamCommGraphFeed(
   feed: string,
   directory: CommGraphDirectory,
 ): boolean {
-  if (!isTeamCommGraphFeed(feed)) return false;
   return (
-    directory === undefined ||
-    directory.some(
-      ({ owner }) => owner?.kind === "team" && teamFeed(owner.id) === feed,
-    )
+    !isPersonCommGraphFeed(feed) &&
+    (directory === null ||
+      directory.some((entry) => feedOfListed(entry) === feed))
   );
-}
-
-/**
- * What stands for the feed of a computer whose feed is not known: one that no
- * other computer shares.
- */
-export function ownCommGraphFeed(hostId: string): string {
-  return `${COMPUTER_FEED}${hostId}`;
-}
-
-/** Whether `feed` only stands for a computer's (`ownCommGraphFeed`). */
-export function isUnverifiedCommGraphFeed(feed: string): boolean {
-  return feed.startsWith(COMPUTER_FEED);
-}
-
-/**
- * `feed`, or the one that the computer it stands for reads, once `directory`
- * names its owner. `null` when a known directory does not list the computer.
- */
-export function verifiedCommGraphFeed(
-  feed: string,
-  directory: CommGraphDirectory,
-): string | null {
-  if (!isUnverifiedCommGraphFeed(feed) || directory === undefined) return feed;
-  const hostId = feed.slice(COMPUTER_FEED.length);
-  if (!directory.some((entry) => entry.hostId === hostId)) return null;
-  return commGraphFeedOf(hostId, directory) ?? feed;
 }
