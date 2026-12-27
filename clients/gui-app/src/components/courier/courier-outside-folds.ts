@@ -54,6 +54,7 @@ import type {
   SubagentSegment,
 } from "@/stores/composer/chat-store";
 import {
+  hasNoOutsideFacts,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -862,7 +863,7 @@ type IndexEvidence = "absent" | "ends" | "activity";
 function indexEvidence(input: Inputs): IndexEvidence {
   let evidence: IndexEvidence = "absent";
   for (const entries of [input.skeleton, input.carried]) {
-    if (!entries) continue;
+    if (!entries || hasNoOutsideFacts(entries)) continue;
     for (const entry of entries) {
       if (!entry?.outside) continue;
       if (entry.outside.kind !== "end") return "activity";

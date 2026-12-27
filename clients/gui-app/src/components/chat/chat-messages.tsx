@@ -108,6 +108,7 @@ import {
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
 import {
+  hasNoOutsideFacts,
   historyPageStart,
   MAX_HISTORY_READ_ROWS,
   planTranscriptHydration,
@@ -4329,7 +4330,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ? sharedReaderSession
       : props.readerSession;
   useEffect(() => {
-    if (!outsideIndex) return;
+    if (!outsideIndex || hasNoOutsideFacts(outsideIndex)) return;
     const required = outsideIndex.flatMap((entry, i) =>
       entry?.outside?.kind === "mixed" ? [i] : [],
     );

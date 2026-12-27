@@ -5835,6 +5835,14 @@ function reconcileUnavailableRowsWithSkeleton(
   return retainUnavailableRows(window, keptIndexes);
 }
 
+// Only a checked index can prove this. A partial or replaced index may
+// name the same rows with different activity, even at the same revision.
+const withoutOutsideFacts = new WeakSet<Skeleton>();
+
+export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
+  return withoutOutsideFacts.has(skeleton);
+}
+
 /**
  * Whether every ordinal below `rowCount` has an entry.
  *
@@ -5846,9 +5854,13 @@ function coversEveryOrdinal(
   rowCount: number,
 ): boolean {
   if (skeleton.length !== rowCount) return false;
+  let ordinary = true;
   for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
-    if (skeleton[ordinal] === undefined) return false;
+    const entry = skeleton[ordinal];
+    if (entry === undefined) return false;
+    ordinary &&= entry.outside === undefined;
   }
+  if (ordinary) withoutOutsideFacts.add(skeleton);
   return true;
 }
 
