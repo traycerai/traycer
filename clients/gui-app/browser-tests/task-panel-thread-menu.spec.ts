@@ -165,7 +165,7 @@ test.describe("desktop, 1280 wide", () => {
     await deleteWorker.check();
 
     await expect(dialog).toContainText(
-      "This will delete 1 thread and 1 worker. This action cannot be undone.",
+      'This will delete the thread and the worker "Release reviewer". This action cannot be undone.',
     );
     await expect(
       dialog.getByRole("button", { name: "Delete both" }),
