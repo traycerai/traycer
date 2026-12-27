@@ -10,6 +10,10 @@ type ActivityTarget = Omit<
   "type" | "id" | "instanceId"
 >;
 
+function isId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function activityTile(
   input: ActivityTarget,
   instanceId: string,
@@ -45,20 +49,13 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       filter,
     } = value;
     if (
-      typeof epicId !== "string" ||
-      !epicId ||
-      typeof hostId !== "string" ||
-      !hostId ||
-      typeof chatId !== "string" ||
-      !chatId ||
-      typeof lineId !== "string" ||
-      !lineId ||
+      !isId(epicId) ||
+      !isId(hostId) ||
+      !isId(chatId) ||
+      !isId(lineId) ||
       typeof courier !== "boolean" ||
       typeof name !== "string" ||
-      !(
-        ownerUserId === null ||
-        (typeof ownerUserId === "string" && ownerUserId)
-      ) ||
+      (ownerUserId !== null && !isId(ownerUserId)) ||
       !(filter === "all" || filter === "answered" || filter === "unanswered")
     )
       return null;

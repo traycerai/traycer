@@ -2,16 +2,34 @@ import { use } from "react";
 import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  tileIntent,
+  type ExplicitTilePlacement,
+} from "@/lib/canvas/tile-open/intent";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import type { OutsideActivityFilter } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasState,
+  OutsideActivityFilter,
+} from "@/stores/epics/canvas/types";
 import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
 import { conversationId } from "./outside-fold-open";
 import { useCourierSkin } from "./courier-skin-context";
 import type { ActivityLine } from "./outside-activity";
 import { ActivityTabContext } from "./outside-activity-context";
+
+function besideChat(
+  canvas: EpicCanvasState,
+  instanceId: string,
+): ExplicitTilePlacement | null {
+  const pane = collectPanes(canvas.root).find((p) =>
+    p.tabInstanceIds.includes(instanceId),
+  );
+  return pane && !pane.fixed
+    ? { kind: "split", paneId: pane.id, edge: "right" }
+    : null;
+}
 
 export function useOpenActivityTab(): (
   line: ActivityLine,
@@ -33,7 +51,8 @@ export function useOpenActivityTab(): (
       source === null ||
       source.hostId === null ||
       tabId === null ||
-      canvas?.tilesByInstanceId[source.instanceId]?.type === "published-chat"
+      !canvas ||
+      canvas.tilesByInstanceId[source.instanceId]?.type === "published-chat"
     ) {
       for (const group of line.conversations) {
         if (filter === "all" || group[filter] > 0)
@@ -52,16 +71,10 @@ export function useOpenActivityTab(): (
       name: line.name,
       filter,
     });
-    const pane = collectPanes(canvas?.root ?? null).find((p) =>
-      p.tabInstanceIds.includes(instanceId),
-    );
     const { placement } = openTileReportingPlacement(
       {
         ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
-        placement:
-          pane && !pane.fixed
-            ? { kind: "split", paneId: pane.id, edge: "right" }
-            : null,
+        placement: besideChat(canvas, instanceId),
       },
       "user",
     );

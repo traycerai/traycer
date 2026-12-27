@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useSyncExternalStore,
@@ -21,7 +22,6 @@ import {
 import { useChatTileAttachmentScope } from "@/hooks/chats/use-chat-tile-attachment-scope";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
-import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
 import { useChatPeer } from "@/lib/chats/chat-peer-state";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -94,7 +94,12 @@ function ActivityLoading(): ReactNode {
   );
 }
 
-function selectTranscript(s: ChatSessionState) {
+function selectTranscript(
+  s: ChatSessionState,
+): Omit<
+  RenderedMessagesInput,
+  "epicId" | "ownerId" | "ownerKind" | "viewTabId"
+> {
   return {
     messages: s.messages,
     events: s.events,
@@ -127,7 +132,11 @@ function ActivitySession(
   // This reader holds its own rows without moving the chat's viewport or switching its view.
   useEffect(() => views?.openHeld(index), [views, index]);
   const store = useSyncExternalStore(
-    views?.subscribe ?? handle.store.subscribe,
+    useCallback(
+      (listener: () => void) =>
+        views?.subscribe(listener) ?? handle.store.subscribe(listener),
+      [views, handle],
+    ),
     () => views?.storeOf(index) ?? handle.store,
   );
   const loaded = useStore(store, (s) => s.snapshotLoaded);
@@ -201,17 +210,27 @@ function ActivitySession(
       }),
     [window, messages, courier, exchangePeers],
   );
-  const mixed = useStableValue(
-    rows.flatMap((row) =>
-      row.kind === "placeholder" &&
-      !row.unavailable &&
-      row.entry?.outside?.kind === "mixed"
-        ? [row.ordinal]
-        : [],
-    ),
-    (a, b) => a.length === b.length && a.every((value, i) => value === b[i]),
+  // Keep mixed rows held even after hydration. Evicting one could move a line boundary.
+  const skeleton = window?.skeleton;
+  const mixed = useMemo(
+    () =>
+      skeleton?.flatMap((entry, ordinal) =>
+        entry?.outside?.kind === "mixed" ? [ordinal] : [],
+      ) ?? [],
+    [skeleton, window?.skeletonRevision],
   );
   useEffect(() => (mixed.length ? hold(mixed) : undefined), [hold, mixed]);
+  const waitingForMixed = useMemo(
+    () =>
+      mixed.length > 0 &&
+      rows.some(
+        (row) =>
+          row.kind === "placeholder" &&
+          !row.unavailable &&
+          row.entry?.outside?.kind === "mixed",
+      ),
+    [rows, mixed],
+  );
   const line = useMemo(
     () =>
       foldOutsideActivity({
@@ -228,7 +247,7 @@ function ActivitySession(
   if (gone) return <ActivityGone />;
   if (
     !loaded ||
-    (!line && (mixed.length || (window && !window.skeletonComplete)))
+    (!line && (waitingForMixed || (window && !window.skeletonComplete)))
   )
     return <ActivityLoading />;
   return (
