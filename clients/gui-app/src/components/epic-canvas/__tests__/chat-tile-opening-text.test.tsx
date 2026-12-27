@@ -7,10 +7,19 @@
 import "./chat-tile-queue-edit-stubs";
 import "./chat-tile-opening-text-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { typeInto } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
-import { mountedRow, scrollTop, wheelTo } from "./chat-tile-focused-jump-scene";
+import {
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  mountedRow,
+  scrollTop,
+  skeletonOf,
+  wheelTo,
+} from "./chat-tile-focused-jump-scene";
 import {
   answerAll,
   cleanUpPagedTileTest,
@@ -29,6 +38,8 @@ import {
   TYPED,
   VIEWS,
   box,
+  open,
+  sendText,
   openOnText,
   sayNo,
   sayYes,
@@ -52,9 +63,54 @@ function sendSays(): string | null {
 
 beforeEach(resetPagedTileTest);
 afterEach(() => {
-  vi.restoreAllMocks();
   cleanUpPagedTileTest();
+  vi.restoreAllMocks();
 });
+
+it.each(["ordinary", "outside"])(
+  "draws the %s Focused opening tail before the first index chunk",
+  async (history) => {
+    const { stream, chat } = await open(VIEWS[0], Promise.resolve());
+    const outside = history === "outside";
+    const messages = chat.messages.map((message, at) =>
+      outside && (at === NEWEST - 1 || at === NEWEST - 2)
+        ? outsideRow(priya(rowId(at), message.timestamp))
+        : message,
+    );
+    const skeleton: typeof chat.skeleton = skeletonOf(messages).map(
+      (entry) => ({ ...entry, focusedClass: "drawn" }),
+    );
+    const { onSkeletonChunk } = stream.callbacks;
+    const chunks = vi.fn<typeof onSkeletonChunk>();
+    sendText(
+      {
+        ...stream,
+        callbacks: { ...stream.callbacks, onSkeletonChunk: chunks },
+      },
+      { ...chat, messages, skeleton },
+    );
+    await settleLegendList();
+    expect(loadingState()).toBeNull();
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+    expect(placeholdersOnScreen()).toBe(0);
+    const newest = mountedRow(rowId(NEWEST));
+    const line = screen.queryByTestId("outside-fold");
+    if (outside) {
+      expect(line).not.toBeNull();
+      expect(line?.textContent).not.toContain("2 messages");
+    }
+    const top = scrollTop();
+    const [chunk] = chunks.mock.calls[0];
+    act(() => onSkeletonChunk(chunk));
+    await settleLegendList();
+    expect(mountedRow(rowId(NEWEST))).toBe(newest);
+    expect(scrollTop()).toBe(top);
+    if (outside) {
+      expect(screen.getByTestId("outside-fold")).toBe(line);
+      expect(line?.textContent).toContain("2 messages");
+    }
+  },
+);
 
 describe.each(VIEWS)(
   "a chat's text ahead of its first snapshot, $view on $on",

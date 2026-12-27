@@ -282,8 +282,8 @@ describe("the text and the message box", () => {
     expect(scrollTop()).toBe(top);
   });
 
-  it("wait for the chat's whole index", async () => {
-    const { stream, chat } = await open(VIEWS[0], Promise.resolve());
+  it("wait for the chat's whole index in Detailed", async () => {
+    const { stream, chat } = await open(VIEWS[2], Promise.resolve());
     const { callbacks } = stream;
     const sendIndex = vi.fn<() => void>();
     const onSkeletonChunk: typeof callbacks.onSkeletonChunk = (frame) =>

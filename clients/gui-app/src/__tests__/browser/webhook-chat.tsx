@@ -463,9 +463,25 @@ function arrival(nth: number): ReadonlyArray<ChatMessage> {
 }
 
 const sceneName = PARAMS.get("scene") ?? "";
-const conversation = Object.hasOwn(CONVERSATIONS, sceneName)
+// The fourth request is beyond the three previews in the chat.
+const history = sceneName === "long-field" && PARAMS.has("history");
+const rows = Object.hasOwn(CONVERSATIONS, sceneName)
   ? CONVERSATIONS[sceneName]
   : null;
+const conversation =
+  history && rows
+    ? [
+        ...rows,
+        ...[41, 42, 43].map((minute) =>
+          request(today(18, minute), {
+            name: "Alerts",
+            title: "Latency recovered",
+            fields: [],
+            raw: "OK",
+          }),
+        ),
+      ]
+    : rows;
 const scene = CARDS[conversation === null ? sceneName : "c-used"];
 
 window.__webhookCalls = [];
@@ -622,6 +638,8 @@ export function Fixture(): ReactElement {
                             chatId={PARAMS.has("worker") ? WORKER_ID : BOT_ID}
                             hostId={HOST_ID}
                             bot={!PARAMS.has("worker")}
+                            history={history}
+                            userId={PERSON_ID}
                             messages={conversation}
                             arrival={arrival}
                           />

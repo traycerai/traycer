@@ -1,4 +1,5 @@
-import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type {
   ChatLocateRowArgs,
@@ -57,31 +58,26 @@ export interface UnreadAnswer {
 // accept a press but must not take it to a provisional row.
 export type UnreadResult = UnreadAnswer | "pending" | "unknown" | null;
 
-/** The loaded row that draws the reply. A closed fold can cover several
- * events, and only the first event's row carries the shared divider. */
+/** Split turns can place each send in a different conversation. */
 export function loadedUnreadKey(
   rowId: string,
   blockId: string | null,
   rows: readonly TranscriptListRow[],
   closedOver: ReadonlyMap<string, string> | undefined,
 ): string | null {
-  const event = closedOver?.get(rowId);
-  if (event !== undefined) {
-    const header = rows.find(
-      (row) =>
-        row.kind === "hydrated" &&
-        row.outsideFold?.head?.events.includes(event),
-    );
-    return header?.key ?? null;
-  }
-  const row = rows.find((candidate) => candidate.key === rowId);
-  if (row?.kind !== "hydrated") return null;
-  return chatTimelineRowKeyForBlock(
-    [row.model],
-    row.model.id,
-    blockId,
-    row.part !== null,
+  const closed = blockId === null ? undefined : closedOver?.get(blockId);
+  if (closed !== undefined) return closed;
+  const row = rows.find(
+    (candidate) =>
+      candidate.kind === "hydrated" &&
+      candidate.model.id === rowId &&
+      (blockId === null ||
+        assistantTurnPartSegments(
+          candidate.model.segments,
+          candidate.part,
+        ).some((segment) => segmentContainsBlockId(segment, blockId))),
   );
+  return row?.key ?? closedOver?.get(rowId) ?? null;
 }
 
 export function unreadMarks(

@@ -230,22 +230,57 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
-test("a press lands on the closed issue over the first unread reply, then New follows the reply when opened", async ({
+test("New moves from a closed outside line to its first unread reply on a chip press", async ({
   page,
 }) => {
   await open(page, TALL + "&foldFirstUnread=1");
   await expect(chip(page)).toHaveText("5 new");
+  const header = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") })
+    .first();
+  const outsideFold = header.getByTestId("outside-fold");
+  await expect(outsideFold).toBeVisible();
+  await expect(outsideFold.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(header.locator("[data-unread-divider]")).toBeVisible();
   await chip(page).click();
   await expectLandedOnNewLine(page);
-  const header = page.locator('[data-row-key="issue-2"]');
-  await expect(header.locator("[data-unread-divider]")).toBeVisible();
-  await header.getByTestId("outside-fold").getByRole("button").click();
+  await expect(outsideFold.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(
+    page
+      .getByTestId("outside-activity-cards")
+      .locator('button[aria-expanded="true"]'),
+  ).toHaveCount(1);
   await expect(
     page.locator(
       '[data-row-key="assistant:turn-bot-send-3"] [data-unread-divider]',
     ),
   ).toBeVisible();
   await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+});
+
+test("New stays on an unmarked reply beneath a closed outside line", async ({
+  page,
+}) => {
+  await open(page, TALL + "&foldFirstUnread=plain");
+  await expect(chip(page)).toHaveText("5 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  expect(await unreadDividerRowKey(page)).toBe("assistant:turn-bot-send-3");
+  const outsideHeader = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") });
+  await expect(outsideHeader.last().getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(outsideHeader.locator("[data-unread-divider]")).toHaveCount(0);
 });
 
 test("new replies that fit on one screen leave the view at the end", async ({
@@ -612,6 +647,17 @@ test("a reply seen in Detailed stays seen under the closed issue Focused draws f
   await page.evaluate(() => window.__burstProbe.setView("bots"));
   await settle(page, 12);
   await expect(chip(page)).toHaveCount(0);
+  await expect(
+    page.locator('[data-row-key="assistant:turn-bot-send-3"]'),
+  ).toHaveCount(0);
+  const foldedIssue = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") })
+    .first();
+  await expect(foldedIssue.getByTestId("outside-fold")).toBeVisible();
+  await expect(
+    foldedIssue.getByTestId("outside-fold").getByRole("button"),
+  ).toHaveAttribute("aria-expanded", "false");
   await answerUnread(page);
   await expect(chip(page)).toHaveCount(0);
 });

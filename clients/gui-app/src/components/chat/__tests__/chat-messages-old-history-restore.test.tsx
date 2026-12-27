@@ -1,6 +1,17 @@
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
+import * as chatSessionRegistry from "@/lib/registries/chat-session-registry";
+import { openRequestSession } from "@/stores/chats/__tests__/request-test-support";
+import { HYDRATION_REQUEST_TIMEOUT_MS } from "@/stores/chats/chat-session-store";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   skeletonEntry,
@@ -9,11 +20,16 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
   peekSavedChatTabState,
+  savedPlaceNamesRow,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { activityId } from "@/components/courier/outside-fold-open";
+import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { screenFor } from "@/stores/chats/drawn-screen";
+import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
   CUT_AT,
   HOST,
@@ -57,6 +73,7 @@ vi.mock("@/components/chat/chat-message", () => ({
  */
 const firstRender = vi.hoisted(() => ({
   seen: false,
+  currentRowCount: 0,
   parkAtEnd: null as boolean | null,
   firstRowKind: null as string | null,
 }));
@@ -69,6 +86,7 @@ vi.mock("@/components/chat/chat-timeline", async (importOriginal) => {
     ChatTimeline: function RecordingChatTimeline(
       props: ComponentProps<typeof actual.ChatTimeline>,
     ): ReactElement {
+      firstRender.currentRowCount = props.rows.length;
       if (!firstRender.seen) {
         firstRender.seen = true;
         firstRender.parkAtEnd = props.initialParkAtEnd ?? false;
@@ -273,6 +291,195 @@ function completeIndex(
     invalidated: false,
   };
 }
+
+function replacementWindow(
+  rows: readonly ChatMessage[],
+  complete: boolean,
+): TranscriptWindow {
+  return windowOf({
+    ...completeIndex(rows),
+    skeletonComplete: complete,
+    invalidated: !complete,
+    spans: [
+      span(
+        0,
+        rows.map((row) => row.id),
+      ),
+    ],
+  });
+}
+
+it.each([
+  { kind: "line", late: true, fresh: true },
+  { kind: "line", late: false, fresh: false },
+  { kind: "line", late: false, fresh: true },
+  { kind: "plain message", late: true, fresh: false },
+])(
+  "restores the same offset in a $kind after a tab switch and a reload during ten arrivals (late=$late, fresh=$fresh)",
+  async ({ kind, late, fresh }) => {
+    const prefix = [userRow(1, "Start", 1), userRow(2, "Before", 2)];
+    const target =
+      kind === "line" ? activityArrival(3) : userRow(3, "Read here", 103);
+    const tail = Array.from({ length: 14 }, (_, i) =>
+      userRow(i + 4, "Later", 104 + i),
+    );
+    const rows = [...prefix, target, ...tail];
+    const key =
+      kind === "line"
+        ? activityId(courierLocalDay(target.createdAt), prefix[1].id)
+        : target.id;
+    const identity = sceneIdentity(null);
+    savePositionOn(key, prefix.length, null);
+    const view = mount({
+      ...scene(null, rows),
+      transcriptWindow: replacementWindow(rows, true),
+    });
+    await letTheRestoreRun();
+    const read = () =>
+      kind === "line"
+        ? screen.getAllByTestId("outside-fold")[0].closest("[data-row-key]")
+        : rowOf(target.id);
+    const top = () => {
+      const row = read();
+      if (!row) throw new Error("Missing the reading row");
+      return (
+        row.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+      );
+    };
+    const before = top();
+    expect(Math.abs(before + 12)).toBeLessThanOrEqual(2);
+    view.update({ visible: false });
+    await settle();
+    view.update({ visible: true });
+    await letTheRestoreRun();
+    expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+    cleanup();
+    const saved = peekSavedChatTabState(identity);
+    expect(saved?.anchorMessageId).toBe(key);
+    expect(savedPlaceNamesRow(saved, target.id)).toBe(true);
+
+    const partial = late ? prefix : rows;
+    const screenScope = fresh ? {} : undefined;
+    const reopened = mount({
+      ...scene(null, partial),
+      transcriptWindow: { ...replacementWindow(partial, false), screenScope },
+    });
+    await letTheRestoreRun();
+    if (!late) {
+      expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+      expect(pendingHydrationRestore(identity)).toBeNull();
+    } else expect(pendingHydrationRestore(identity)?.anchorMessageId).toBe(key);
+    const burst = Array.from({ length: 10 }, (_, i) => activityArrival(i + 40));
+    const complete = [
+      ...prefix,
+      userRow(30, "Loaded boundary", 3),
+      target,
+      ...tail,
+      ...burst,
+    ];
+    reopened.update({
+      messages: complete,
+      transcriptWindow: { ...replacementWindow(complete, true), screenScope },
+    });
+    await letTheRestoreRun();
+    expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+    expect(pendingHydrationRestore(identity)).toBeNull();
+  },
+);
+
+it.each(["complete", "deleted", "stalled", "disconnected", "moved"])(
+  "starts at the saved neighbour while the activity row is missing (%s)",
+  async (outcome) => {
+    const session = openRequestSession(true);
+    session.callbacks().onConnectionStatus("open", null, null, null);
+    vi.spyOn(
+      chatSessionRegistry,
+      "useExistingChatSessionHandle",
+    ).mockReturnValue(session.handle);
+    onTestFinished(() => session.handle.dispose());
+    const before = [userRow(1, "Start", 1), userRow(2, "Before", 2)];
+    const target = activityArrival(3);
+    const tail = Array.from({ length: 14 }, (_, index) =>
+      userRow(index + 4, "Later", index + 110),
+    );
+    const rows = [...before, ...tail];
+    const identity = sceneIdentity(null);
+    const key = activityId(courierLocalDay(target.createdAt), before[1].id);
+    saveChatTabState({
+      identity,
+      mode: "free-scrolling",
+      anchorMessageId: key,
+      anchorIndex: 2,
+      offset: -12,
+      activityAnchor: { rowId: target.id, part: target.id, cards: false },
+      readerAnchorFallbacks: [{ key: tail[0].id, offset: 35 }],
+    });
+    const view = mount({
+      ...scene(null, rows),
+      transcriptWindow: replacementWindow(rows, false),
+    });
+    await letTheRestoreRun();
+    const checkNeighbour = () => {
+      const neighbour = rowOf(tail[0].id);
+      if (!neighbour) throw new Error("Missing neighbour");
+      expect(
+        Math.abs(
+          neighbour.getBoundingClientRect().top -
+            scroller().getBoundingClientRect().top -
+            35,
+        ),
+      ).toBeLessThanOrEqual(2);
+    };
+    checkNeighbour();
+    expect(pendingHydrationRestore(identity)?.anchorMessageId).toBe(key);
+    if (
+      outcome === "disconnected" ||
+      outcome === "stalled" ||
+      outcome === "deleted"
+    ) {
+      if (outcome === "disconnected") {
+        act(() =>
+          session.callbacks().onConnectionStatus("closed", null, null, null),
+        );
+      } else if (outcome === "deleted") {
+        view.update({ transcriptWindow: replacementWindow(rows, true) });
+        await letTheRestoreRun();
+      } else await advanceLegendListTime(HYDRATION_REQUEST_TIMEOUT_MS);
+      checkNeighbour();
+      expect(pendingHydrationRestore(identity)).toBeNull();
+      return;
+    }
+    if (outcome === "moved") {
+      const node = scroller();
+      await act(async () => {
+        fireEvent.wheel(node, { deltaY: -200 });
+        node.scrollTop = 0;
+        fireEvent.scroll(node);
+        await advanceLegendListTime(100);
+      });
+    }
+    const complete = [...before, target, ...tail];
+    view.update({
+      messages: complete,
+      transcriptWindow: replacementWindow(complete, true),
+    });
+    await letTheRestoreRun();
+    if (outcome === "moved")
+      expect(scroller().scrollTop).toBeLessThanOrEqual(2);
+    else {
+      const line = screen.getByTestId("outside-fold").closest("[data-row-key]");
+      if (!line) throw new Error("Missing line");
+      expect(
+        Math.abs(
+          line.getBoundingClientRect().top -
+            scroller().getBoundingClientRect().top +
+            12,
+        ),
+      ).toBeLessThanOrEqual(2);
+    }
+    expect(pendingHydrationRestore(identity)).toBeNull();
+  },
+);
 
 it.each(["primary", "fallback"])(
   "restores a bot reader inside a delayed %s reply after a replacement index",
@@ -739,3 +946,85 @@ describe("the first render of a chat whose saved place is in the closed fold", (
     expect(firstRender.parkAtEnd).toBe(true);
   });
 });
+
+it("shows the first arrivals as one line while the original ordinary screen has a gap", async () => {
+  const screenScope = {};
+  const first = userRow(0, "First", 1);
+  const last = userRow(1, "Last", 2);
+  const prior = [first, last];
+  const view = mount({
+    ...scene(null, prior),
+    transcriptWindow: { ...replacementWindow(prior, true), screenScope },
+  });
+  await letTheRestoreRun();
+  expect(screenFor(screenScope, sceneIdentity(null))?.hasActivity).toBe(false);
+  const arrivals = [activityArrival(2), activityArrival(3)];
+  const next = [last, ...arrivals];
+  view.update({
+    messages: next,
+    transcriptWindow: {
+      ...windowOf({
+        rowCount: 4,
+        skeleton: [],
+        spans: [
+          span(
+            1,
+            next.map((row) => row.id),
+          ),
+        ],
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+      screenScope,
+    },
+  });
+  await letTheRestoreRun();
+  expect(screen.queryAllByTestId("outside-fold")).toHaveLength(1);
+  for (const arrival of arrivals) expect(rowOf(arrival.id)).toBeNull();
+});
+
+it.each([1, 10])(
+  "keeps the timeline slice and fold position through %i arrivals under a height cap",
+  async (count) => {
+    const screenScope = {};
+    const prefix = Array.from({ length: 200 }, (_, i) =>
+      userRow(i, "Earlier", i),
+    );
+    const tail = userRow(222, "Last", 400);
+    const first = activityArrival(201);
+    const prior = [...prefix, first, tail];
+    const burst = Array.from({ length: count }, (_, i) =>
+      activityArrival(i + 202),
+    );
+    const next = [...prefix, first, ...burst, tail];
+    const view = mount({
+      ...scene(null, prior),
+      heightCap: SLICING_HEIGHT_CAP,
+      transcriptWindow: { ...replacementWindow(prior, true), screenScope },
+    });
+    await letTheRestoreRun();
+    const saved = screenFor(screenScope, sceneIdentity(null));
+    expect(saved?.hasActivity).toBe(true);
+    const before = firstRender.currentRowCount;
+    expect(before).toBeLessThan(prior.length);
+    const top = () => {
+      const row = screen.getByTestId("outside-fold").closest("[data-row-key]");
+      if (!row) throw new Error("Missing activity line");
+      return (
+        row.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+      );
+    };
+    const y = top();
+    for (const complete of [false, true]) {
+      view.update({
+        messages: next,
+        transcriptWindow: { ...replacementWindow(next, complete), screenScope },
+      });
+      await letTheRestoreRun();
+      const current = screenFor(screenScope, sceneIdentity(null));
+      expect(current?.token === saved?.token).toBe(!complete);
+      expect(firstRender.currentRowCount).toBe(before);
+      expect(Math.abs(top() - y)).toBeLessThanOrEqual(2);
+    }
+  },
+);
