@@ -10,6 +10,7 @@ import {
   changeRemoteOwner,
   answer,
   panel,
+  queryClient,
   requests,
   messageMatch,
   enterQuery,
@@ -33,6 +34,7 @@ import { expect, it, vi } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { authQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { TaskSearchCloudChatsContext } from "../use-teammate-task-bots";
@@ -89,6 +91,49 @@ async function search() {
   render(<SearchPanel />);
   await enterQuery(userEvent.setup(), "beacon");
 }
+
+it("searches the open computer and opens its hit when the ownership read fails offline", async () => {
+  const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
+  queryClient.removeQueries({ queryKey });
+  await expect(
+    queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => Promise.reject(new Error("offline")),
+    }),
+  ).rejects.toThrow("offline");
+  panel.searchHandler = () => answer([local]);
+  render(
+    <BotListStatusContext value="pending">
+      <SearchPanel />
+    </BotListStatusContext>,
+  );
+  await enterQuery(userEvent.setup(), "beacon");
+  fireEvent.click(await screen.findByText(local.best.snippet.text));
+  expect(requests).toHaveLength(1);
+  expect(
+    useChatTranscriptJumpStore.getState().requestsByChatId[
+      chatTranscriptJumpKey(HOST_ID, BOT_ID)
+    ]?.target,
+  ).toEqual({ kind: "message", messageId: local.best.messageId });
+});
+
+it("sends nothing through the previous viewer's session when another person signs in", async () => {
+  const userId = "next-viewer";
+  useAuthStore.setState({ contextMetadata: { userId, username: userId } });
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (!handle) throw new Error("Expected a warm task");
+  const bot = chatProjection(BOT_ID, {
+    hostId: HOST_ID,
+    userId,
+    chatKind: "bot",
+  });
+  handle.store.setState({
+    chats: { byId: { [BOT_ID]: bot }, allIds: [BOT_ID] },
+  });
+  await search();
+  await screen.findByText("Message search isn't available right now.");
+  expect(requests).toEqual([]);
+});
 
 it("shows the fast answer immediately, and retries just the failed computer once for both of its bots", async () => {
   addRemoteBots();
