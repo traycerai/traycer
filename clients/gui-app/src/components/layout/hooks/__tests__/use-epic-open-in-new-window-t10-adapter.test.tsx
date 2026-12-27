@@ -89,7 +89,7 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
-import { useTabsStore } from "@/stores/tabs/store";
+import { migrateTabsPersistedState, useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   registerTabStructuralLockPredicate,
@@ -159,15 +159,17 @@ function emptySnapshot(): DesktopPerWindowSnapshot {
 }
 
 interface DeferredWrite {
+  readonly layouts: readonly string[];
   readonly resolve: (ack: DesktopPerWindowStateUpdateAcknowledgement) => void;
   readonly reject: (error: Error) => void;
 }
 
-/** A real, controllable persistence bridge - `update()` stays pending
+/** A controllable persistence bridge. Only the separated layout stays pending
  * until the test explicitly resolves or rejects it, so ordering against the
  * move IPC - and genuine write-failure handling - can be observed directly
  * instead of inferred from timing. */
 function installControllableDesktopTabsPersistence(): DeferredWrite {
+  const layouts: string[] = [];
   let resolveLatest:
     | ((ack: DesktopPerWindowStateUpdateAcknowledgement) => void)
     | null = null;
@@ -177,13 +179,20 @@ function installControllableDesktopTabsPersistence(): DeferredWrite {
       perWindowState: {
         get: () => Promise.resolve(emptySnapshot()),
         capabilities: () => Promise.resolve(CAPABILITIES),
-        update: () =>
-          new Promise<DesktopPerWindowStateUpdateAcknowledgement>(
+        update: ({ tabStripLayout }) => {
+          const layout =
+            migrateTabsPersistedState(tabStripLayout).items[0]?.kind ?? "empty";
+          layouts.push(layout);
+          // The initial paired layout can finish its debounce before the move.
+          if (layout === "split")
+            return Promise.resolve({ capabilities: CAPABILITIES, revision: 0 });
+          return new Promise<DesktopPerWindowStateUpdateAcknowledgement>(
             (resolve, reject) => {
               resolveLatest = resolve;
               rejectLatest = reject;
             },
-          ),
+          );
+        },
         onChange: () => ({ dispose: () => undefined }),
       },
     },
@@ -196,6 +205,7 @@ function installControllableDesktopTabsPersistence(): DeferredWrite {
   // no-opping.
   updateDesktopTabsActiveRoute(MOVING_ROUTE);
   return {
+    layouts,
     resolve: (ack) => resolveLatest?.(ack),
     reject: (error) => rejectLatest?.(error),
   };
@@ -701,7 +711,15 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     seedPairedSplit();
     const windows = createControllableWindowsBridge();
     setDesktopEpicOwnershipBridge(windows.bridge);
-    const persistence = installControllableDesktopTabsPersistence();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let persistence: DeferredWrite;
+    try {
+      persistence = installControllableDesktopTabsPersistence();
+      await vi.advanceTimersByTimeAsync(101);
+      expect(persistence.layouts).toEqual(["split"]);
+    } finally {
+      vi.useRealTimers();
+    }
 
     renderFlow(MOVING_ROUTE);
     await flush();
@@ -726,6 +744,7 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     await flush();
     expect(windows.openInNewWindowCalls).toEqual([]);
 
+    expect(persistence.layouts).toEqual(["split", "tab"]);
     // Acknowledge the flush - only now should the move IPC fire.
     act(() => {
       persistence.resolve({ capabilities: CAPABILITIES, revision: 1 });
