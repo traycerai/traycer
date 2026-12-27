@@ -12,21 +12,31 @@ import {
   useBotSetPlacesQuery,
   useBotServicePause,
   type PlacesProvider,
+  type ServicePause,
 } from "@/hooks/bot-connectors/use-bot-places";
 
+interface ServiceListeningArgs {
+  readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
+  /** One of the Discord servers a bot is in. Null: all of the service. */
+  readonly installKey: string | null;
+  /** Whether the bot is in the service; null while that loads. */
+  readonly connected: boolean | null;
+  /** The levels show, and cannot be changed. */
+  readonly locked: boolean;
+}
+
 /** Also used by services whose listening panel has a layout of its own. */
-export function useServiceListening(
-  bot: ConnectorBotKey,
-  provider: PlacesProvider,
-  installKey: string | null,
-  connected: boolean,
-  locked: boolean,
-) {
+export function useServiceListening(args: ServiceListeningArgs) {
+  const { bot, provider, installKey, locked } = args;
+  const connected = args.connected === true;
   const places = useBotSetPlacesQuery(bot, provider, installKey, connected);
   const pause = useBotServicePause(
     bot,
     provider,
-    connected ? places.data : null,
+    connected && botConnectorRefusal(places.error) === null
+      ? places.data
+      : null,
     locked,
   );
   return { places, pause };
@@ -37,28 +47,25 @@ export function useServiceListening(
  * the row open it, `panel` is what is open. Both are null where there is
  * nothing to hear, or on a server without the list.
  */
-export function useBotListening(args: {
-  readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
-  /** One of the Discord servers a bot is in. Null: all of the service. */
-  readonly installKey: string | null;
-  /** Discord keeps messages that mention no bot from Traycer. */
-  readonly mentionsOnly: boolean;
-  /** Opens when somebody asks for the service, where it has several rows. */
-  readonly first: boolean;
-  /** Whether the bot is in the service; null while that loads. */
-  readonly connected: boolean | null;
-  /** How many teams the bot is in. Null for a service without teams. */
-  readonly teams: number | null;
-  readonly disabled: boolean;
-  /** The levels show, and cannot be changed. */
-  readonly locked: boolean;
-  /** What else the panel sets there. With it the row opens on any server. */
-  readonly settings?: ReactNode;
-  /** Closes the editor's other panels, then runs `then`. */
-  readonly leaveOthers: (then: () => void) => void;
-}): {
+export function useBotListening(
+  args: ServiceListeningArgs & {
+    /** Discord keeps messages that mention no bot from Traycer. */
+    readonly mentionsOnly: boolean;
+    /** Opens when somebody asks for the service, where it has several rows. */
+    readonly first: boolean;
+    /** How many teams the bot is in. Null for a service without teams. */
+    readonly teams: number | null;
+    readonly disabled: boolean;
+    /** The service still has a pause setting while the list cannot open. */
+    readonly pauseOnly?: boolean;
+    /** What else the panel sets there. With it the row opens on any server. */
+    readonly settings?: ReactNode;
+    /** Closes the editor's other panels, then runs `then`. */
+    readonly leaveOthers: (then: () => void) => void;
+  },
+): {
   readonly menu: ChannelRowMenu | null;
+  readonly pause: ServicePause | null;
   readonly panel: BotListeningPanelProps | null;
   /** Places where the bot hears everything, in the order the server gave them. */
   readonly everythingIn: readonly string[];
@@ -73,16 +80,11 @@ export function useBotListening(args: {
   useEffect(() => {
     if (requested) settleBotListening();
   }, [requested]);
-  const { places, pause } = useServiceListening(
-    bot,
-    provider,
-    installKey,
-    connected === true,
-    args.locked,
-  );
+  const { places, pause } = useServiceListening(args);
   // Jira's panel holds who can message and where, list or no list. Somebody
   // who may not edit the bot is refused all of it, so there is none to open.
   const absent =
+    args.pauseOnly === true ||
     connected === false ||
     (provider === "jira"
       ? botConnectorRefusal(places.error) !== null
@@ -95,11 +97,12 @@ export function useBotListening(args: {
   // Until the first answer nobody knows whether there is a list to open. A
   // read that failed has one, with its Retry.
   if (absent || connected === null || !places.isFetched)
-    return { menu: null, panel: null, everythingIn: [], close };
+    return { menu: null, pause, panel: null, everythingIn: [], close };
   const everythingIn = (places.data?.places ?? [])
     .filter((row) => row.level === "everything")
     .map((row) => fullRowName(row, provider));
   return {
+    pause,
     menu: {
       pause,
       expanded: open,

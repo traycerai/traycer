@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import { GITHUB_BOT_COPY as COPY } from "@traycer/protocol/environment/connector-github-bot";
@@ -8,6 +9,7 @@ import { CopyMessageButton } from "@/components/settings/environment/connector-a
 import { Button } from "@/components/ui/button";
 import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import { useServiceListening } from "../listening/use-bot-listening";
 import type { ChannelRowMenu } from "../channel-row";
 import {
   ServiceRow,
@@ -80,7 +82,7 @@ export function GithubStatusRow(props: {
 /** GitHub's row for a bot that is there, while nothing is being connected. */
 export function GithubBotRow(props: {
   readonly view: GithubDrawnRow;
-  readonly pause: ServicePause | null;
+  readonly bot: ConnectorBotKey;
   readonly addresses: readonly string[];
   readonly menu: ChannelRowMenu | null;
   readonly acts: GithubBotRowActs;
@@ -97,13 +99,20 @@ export function GithubBotRow(props: {
 }): ReactNode {
   const { view, addresses, acts, canEdit, removalsOnly, busy } = props;
   const answers = rowOpens(view);
+  const { pause } = useServiceListening({
+    bot: props.bot,
+    provider: "github",
+    installKey: null,
+    connected: answers,
+    locked: busy || !canEdit || removalsOnly,
+  });
   const presses = props.canConnect;
   const { giveUp } = acts;
   const exit = giveUp === null ? null : rowExit(view);
   return (
     <GithubStatusRow
       status={view.status}
-      pause={props.pause}
+      pause={pause}
       menu={answers ? props.menu : null}
       notice={presses ? reasonBeside(view, exit, props.failure) : null}
       form={null}

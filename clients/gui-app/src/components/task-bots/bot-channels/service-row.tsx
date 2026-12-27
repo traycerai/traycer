@@ -17,6 +17,7 @@ import {
   Clock,
   MoreHorizontal,
   Pause,
+  Play,
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -24,7 +25,10 @@ import {
   ConnectorMarkBox,
   ConnectorMarkImage,
 } from "@/components/settings/environment/connector-mark";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -81,6 +85,64 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
 
 const PauseAction = createContext<ServiceRowAction | null>(null);
 
+function pauseAction(
+  name: string,
+  pause: ServicePause | null,
+  showPaused: boolean,
+): ServiceRowAction | null {
+  if (showPaused || !pause?.toggle) return null;
+  return {
+    icon: pause.paused ? Play : Pause,
+    label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
+    external: false,
+    destructive: false,
+    disabled: pause.pending,
+    onSelect: pause.toggle,
+  };
+}
+
+function pausedStatus(connection: string | null | undefined): ServiceRowStatus {
+  return {
+    text: connection ? `Paused · ${connection}` : "Paused",
+    tone: "plain",
+  };
+}
+
+function PauseControls(props: {
+  readonly pause: ServicePause | null;
+  readonly showPaused: boolean;
+}): ReactNode {
+  const { pause, showPaused } = props;
+  if (!pause) return null;
+  if (!showPaused || !pause.toggle)
+    return pause.pending ? <MutedAgentSpinner /> : null;
+  return (
+    <ServiceRowButton
+      quiet={false}
+      disabled={pause.pending}
+      onClick={pause.toggle}
+    >
+      Resume
+      {pause.pending ? <MutedAgentSpinner /> : null}
+    </ServiceRowButton>
+  );
+}
+
+function PauseFailure({
+  pause,
+}: {
+  readonly pause: ServicePause | null;
+}): ReactNode {
+  if (!pause?.failed) return null;
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {pause.paused
+        ? "Couldn't resume it. Try again."
+        : "Couldn't pause it. Try again."}
+    </p>
+  );
+}
+
 /**
  * One service in a bot's Channels: its mark, its name over one status line,
  * then the controls in `children`. The name's button covers the row and the
@@ -94,31 +156,23 @@ export function ServiceRow(props: {
   readonly menu: ChannelRowMenu | null;
   /** Some rows show the status even when their settings cannot be opened. */
   readonly pause?: ServicePause | null;
+  /** Identifies this row even when the service is paused. */
+  readonly connection?: string | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider } = props;
-  const pause = props.pause ?? menu?.pause;
+  const pause = props.pause ?? menu?.pause ?? null;
   const showPaused =
-    pause?.paused &&
+    pause?.paused === true &&
     (props.status.tone === "plain" || props.status.tone === "done");
   const status: ServiceRowStatus = showPaused
-    ? { text: "Paused", tone: "plain" }
+    ? pausedStatus(props.connection)
     : props.status;
   const statusId = useId();
   const name = connectorProviderLabel(provider);
-  const action: ServiceRowAction | null =
-    pause && !pause.paused && pause.toggle
-      ? {
-          icon: Pause,
-          label: `Pause in ${name}`,
-          external: false,
-          destructive: false,
-          disabled: pause.pending,
-          onSelect: pause.toggle,
-        }
-      : null;
+  const action = pauseAction(name, pause, showPaused);
   const line = useStatusLine(status);
   const [said, setSaid] = useState(false);
   // A label asked for on a whole line, or one that fits again, would come up
@@ -176,39 +230,11 @@ export function ServiceRow(props: {
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
-        {showPaused && pause.toggle ? (
-          <ServiceRowButton
-            quiet={false}
-            disabled={pause.pending}
-            onClick={pause.toggle}
-          >
-            Resume
-            {pause.pending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-          </ServiceRowButton>
-        ) : null}
-        {pause?.pending && !pause.paused ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
+        <PauseControls pause={pause} showPaused={showPaused} />
         <PauseAction value={action}>{props.children}</PauseAction>
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
-        {pause?.failed ? (
-          <p role="alert" className="text-ui-xs text-destructive">
-            {pause.paused
-              ? "Couldn't resume it. Try again."
-              : "Couldn't pause it. Try again."}
-          </p>
-        ) : null}
+        <PauseFailure pause={pause} />
         {props.below}
       </div>
     </div>

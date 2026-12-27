@@ -69,6 +69,11 @@ export function JiraAppChannel(props: {
     <div className="min-w-0">
       <ServiceRow
         provider="jira"
+        connection={
+          data?.state === "connected" && siteShown
+            ? jiraSiteAddress(data.siteUrl)
+            : null
+        }
         status={{ text: line, tone: JIRA_ROW_TONE[tone] }}
         menu={props.menu}
       >

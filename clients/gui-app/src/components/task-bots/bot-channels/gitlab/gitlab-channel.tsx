@@ -381,13 +381,13 @@ function BotRow(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const triggers = useGitlabTriggers(channel.bot, connection);
-  const { pause } = useServiceListening(
-    channel.bot,
-    "gitlab",
-    null,
-    true,
-    !channel.editable || channel.writes.holder !== null,
-  );
+  const { pause } = useServiceListening({
+    bot: channel.bot,
+    provider: "gitlab",
+    installKey: null,
+    connected: true,
+    locked: !channel.editable || channel.writes.holder !== null,
+  });
   return (
     <>
       <ServiceRow

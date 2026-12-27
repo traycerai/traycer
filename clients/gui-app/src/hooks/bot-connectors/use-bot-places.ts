@@ -97,6 +97,7 @@ export function useBotAllPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
   installKey: string | null,
+  enabled: boolean,
 ): UseInfiniteQueryResult<BotPlacesPages> {
   const viewer = useBotConnectorViewer();
   return useInfiniteQuery(
@@ -127,7 +128,7 @@ export function useBotAllPlacesQuery(
       },
       initialPageParam: null,
       getNextPageParam: (page) => page.nextCursor,
-      enabled: viewer.ready,
+      enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,
     }),
