@@ -396,7 +396,7 @@ function AcceptChange(props: {
         settle.mutate({ choice: "accept", change, mode: null });
       }}
     >
-      Accept
+      Approve
     </button>
   );
 }
@@ -729,7 +729,7 @@ describe("the bell's skill requests", () => {
     readGeneration += 1;
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-    expect(await waitFor(() => screen.getByText("Accepted"))).toBeTruthy();
+    expect(await waitFor(() => screen.getByText("Approved"))).toBeTruthy();
     // The reads sent after the write answer first; the two from before it
     // answer last.
     await waitFor(() => expect(heldCalls).toHaveLength(2));

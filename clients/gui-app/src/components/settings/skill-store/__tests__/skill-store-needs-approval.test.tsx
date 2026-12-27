@@ -148,7 +148,7 @@ describe("the Needs approval table", () => {
     const moved = needsApprovalRowOf(strip, "gamma");
 
     expect(rowsIn(strip)).toEqual([
-      ["beta", "Deletion", "Dana", "All of traycerai", "15m"],
+      ["beta", "Deletion", "Dana", "Every agent in traycerai.", "15m"],
       ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
       ["gamma", "Who gets it", "Dana", "Task · Release 2.1", "3m"],
     ]);
@@ -229,7 +229,13 @@ describe("the Needs approval table", () => {
 
     const strip = await openNeedsApproval();
     expect(rowsIn(strip)).toEqual([
-      ["brand-new", "2 changes", "Scribe, Scribe", "All of traycerai", "10m"],
+      [
+        "brand-new",
+        "2 changes",
+        "Scribe, Scribe",
+        "Every agent in traycerai.",
+        "10m",
+      ],
     ]);
     await user.click(needsApprovalRowButton(strip, "brand-new", false));
 
@@ -326,7 +332,7 @@ describe("the Needs approval table", () => {
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });
     expect(
-      within(review).getByText("Waiting for an admin of Acme."),
+      within(review).getByText("Waiting for an admin of traycerai."),
     ).toBeTruthy();
   });
 

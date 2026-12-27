@@ -267,7 +267,11 @@ describe("the Installed tab", () => {
       RELEASE_NOTES,
     ]);
     expect(screen.getByText("3 skills")).toBeTruthy();
-    expect(screen.getByText(/from folders on Laptop, outside/)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Skills in folders on this computer. Only agents on it use them.",
+      ),
+    ).toBeTruthy();
   });
 
   it("puts what fewer providers share before what more of them do", async () => {
@@ -382,9 +386,7 @@ describe("the Installed tab", () => {
     });
     show();
     expect(
-      await screen.findByText(
-        "Your providers have no skills on this computer.",
-      ),
+      await screen.findByText("Your providers have no skills here."),
     ).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(
@@ -636,7 +638,9 @@ describe("the Installed tab", () => {
     show();
     expect(await screen.findByTestId("host-scope-empty")).toBeTruthy();
     expect(
-      screen.getByText(/from folders on a computer, outside/),
+      screen.getByText(
+        "Skills in folders on a computer. Only agents on it use them.",
+      ),
     ).toBeTruthy();
   });
 });

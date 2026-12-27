@@ -234,7 +234,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     expect(
       await findNotice(
-        "Accepted 1 of 2. The rest changed or couldn't be saved.",
+        "Approved 1 of 2. The rest changed or couldn't be saved.",
       ),
     ).toBeTruthy();
     await waitFor(() =>
@@ -584,7 +584,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     );
   });
 
-  it("emits an error notice rather than Accepted 0 of N when every bulk write answers with a non-live outcome", async () => {
+  it("emits an error notice rather than Approved 0 of N when every bulk write answers with a non-live outcome", async () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(90)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(60)),
@@ -608,7 +608,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       await findNotice("Couldn't approve the selected changes."),
     ).toBeTruthy();
     expect(
-      noticeIsShown("Accepted 0 of 2. The rest changed or couldn't be saved."),
+      noticeIsShown("Approved 0 of 2. The rest changed or couldn't be saved."),
     ).toBe(false);
     expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });

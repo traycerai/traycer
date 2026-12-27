@@ -12,10 +12,8 @@ import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
-  SkillStoreShell,
   answered,
   chooseSkillMode,
-  deletedSkill,
   findListRow,
   findNotice,
   historyVersion,
@@ -71,7 +69,7 @@ describe("a click that comes too late", () => {
     await waitFor(() => {
       expect(screen.getByText("Nothing to approve.")).toBeTruthy();
     });
-    expect(noticeIsShown("Accepted")).toBe(false);
+    expect(noticeIsShown("Approved")).toBe(false);
   });
 });
 
@@ -114,7 +112,7 @@ describe("while a write is on its way", () => {
     expect(shell.writes()).toHaveLength(1);
 
     release();
-    await findNotice("Accepted");
+    await findNotice("Approved");
   });
 
   it("closes only the dialog that started the write, and says nothing of a change under the person", async () => {
@@ -138,7 +136,7 @@ describe("while a write is on its way", () => {
     await screen.findByRole("dialog", { name: "other" });
 
     release();
-    await findNotice("Accepted");
+    await findNotice("Approved");
     // Nothing waits any more, so its tab has lost its number.
     await waitFor(() => {
       expect(
@@ -244,34 +242,6 @@ describe("the page keeps itself true", () => {
     expect(await findListRow("notes")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
-
-  it.each(["list", "deleted"] as const)(
-    "drops what Deleted listed when the %s read is refused, and shows it again after Retry",
-    async (route) => {
-      const shell = new SkillStoreShell();
-      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-      await user.click(await screen.findByRole("tab", { name: /^History/ }));
-      const panel = within(screen.getByRole("tabpanel", { name: /^History/ }));
-      expect(await panel.findByText("notes")).toBeTruthy();
-
-      shell.failing.set(route, {
-        kind: "answered",
-        status: 403,
-        text: JSON.stringify({ code: "environment_action_forbidden" }),
-      });
-      refocus();
-
-      expect(
-        await panel.findByText("Couldn't read Acme's skills."),
-      ).toBeTruthy();
-      expect(panel.queryByText("notes")).toBeNull();
-      shell.failing.delete(route);
-      await user.click(panel.getByRole("button", { name: "Retry" }));
-      expect(await panel.findByText("notes")).toBeTruthy();
-    },
-  );
 
   it("reads a refused Deleted list again on Retry from the Skills tab", async () => {
     const shell = shellWith(notes({}));

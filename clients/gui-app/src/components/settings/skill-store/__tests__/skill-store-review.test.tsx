@@ -550,7 +550,7 @@ describe("deciding", () => {
 
     await user.click(accept);
 
-    await findNotice("Accepted");
+    await findNotice("Approved");
     expect(shell.writes()).toEqual([
       {
         kind: "reconcile",
@@ -653,11 +653,21 @@ describe("deciding", () => {
   });
 
   it.each([
-    { decision: "Approve", result: "w1", reason: "Accepted" },
-    { decision: "Decline", result: "v1", reason: "Declined" },
+    {
+      decision: "Approve",
+      result: "w1",
+      reason: "Accepted",
+      notice: "Approved",
+    },
+    {
+      decision: "Decline",
+      result: "v1",
+      reason: "Declined",
+      notice: "Declined",
+    },
   ] as const)(
     "still lets an admin $decision a change that was waiting when the skill was set to Frozen",
-    async ({ decision, result, reason }) => {
+    async ({ decision, result, reason, notice }) => {
       const shell = shellWaiting([CHANGE], { mode: "frozen" });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
@@ -666,7 +676,7 @@ describe("deciding", () => {
       await expectDecidable(review);
       await user.click(within(review).getByRole("button", { name: decision }));
 
-      await findNotice(reason);
+      await findNotice(notice);
       expect(shell.writes()).toEqual([
         {
           kind: "reconcile",
@@ -1060,7 +1070,7 @@ describe("an update from the repository a skill was imported from", () => {
       "notes",
       "Update",
       "acme/skills",
-      "All of Acme",
+      "Every agent in Acme.",
       "30m",
     ]);
 

@@ -9,11 +9,13 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   SkillStoreShell,
   byBot,
+  byPerson,
   closeModeSelect,
-  deletedSkill,
   findListRow,
   historyVersion,
   listedSkill,
+  minutesAgo,
+  logEntry,
   mountSidebarCount,
   mountSkillsPage,
   needsApprovalRowButton,
@@ -24,6 +26,7 @@ import {
   openNeedsApproval,
   openSourcesTab,
 } from "./skill-store-test-support";
+import { deletion, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -180,7 +183,22 @@ describe("every word on the page", () => {
         waiting: [waitingChange({ version: "w-new", name: "fresh" })],
       },
     ];
-    shell.deleted = [deletedSkill({ skillId: "gone", restore: "g-v1" })];
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byPerson("Dana"),
+        lines: [
+          skillLine(
+            "gone",
+            deletion("g-v1", {
+              state: "open",
+              base: "g-gone",
+              version: "g-v1",
+            }),
+          ),
+        ],
+      }),
+    ];
     for (const version of ["notes-v1", "w1", "w2", "w-new"])
       shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     shell.histories.set("notes", [historyVersion({ version: "notes-v1" })]);

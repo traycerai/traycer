@@ -337,7 +337,7 @@ describe("every failure is said with what failed and why", () => {
       } else {
         expect(within(notice).getByText(line)).toBeTruthy();
       }
-      expect(noticeIsShown("Accepted")).toBe(false);
+      expect(noticeIsShown("Approved")).toBe(false);
       expect(screen.getByRole("dialog")).toBeTruthy();
       expect(
         screen.getByRole("table", { name: "Needs approval", hidden: true }),

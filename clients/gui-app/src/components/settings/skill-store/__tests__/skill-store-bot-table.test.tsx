@@ -148,12 +148,12 @@ describe("a bot's table", () => {
       "Release 2.1Task · Release 2.1",
     );
     const environments = await findListRow("gamma");
-    expect(environments.textContent).toContain("AcmeAll of Acme");
+    expect(environments.textContent).toContain("AcmeEvery agent in Acme.");
     expect((await findListRow("beta")).textContent).toContain(
-      "Acme and PersonalEvery agent in Acme, and each member's own agents.",
+      "Acme and everyone's PersonalEvery agent in Acme, and each member's own agents.",
     );
     expect(await tooltipOf(within(environments).getByText("Acme"))).toBe(
-      "All of Acme",
+      "Every agent in Acme.",
     );
 
     await user.click(columnHead("Inherited from"));
@@ -185,7 +185,7 @@ describe("a bot's table", () => {
       "Own1",
       "Release 2.11",
       "Acme1",
-      "Acme and Personal1",
+      "Acme and everyone's Personal1",
     ]);
     await user.keyboard("{Escape}");
 
@@ -303,7 +303,7 @@ describe("a bot's table", () => {
     await browseReleaseBot(user, "Acme");
 
     const marked = await screen.findByText("not in use");
-    expect(rowAround(marked).textContent).toContain("All of Acme");
+    expect(rowAround(marked).textContent).toContain("Every agent in Acme.");
     expect(await tooltipOf(marked)).toBe(
       "Another skill with this name is used instead.",
     );
@@ -326,9 +326,11 @@ describe("a bot's table", () => {
       kind: "personal",
     });
     const row = await findListRow("gamma");
-    expect(row.textContent).toContain("PersonalAll of Personal");
+    expect(row.textContent).toContain(
+      "PersonalEvery agent in Personal, your own environment.",
+    );
     expect(await tooltipOf(within(row).getByText("Personal"))).toBe(
-      "All your agents",
+      "Every agent in Personal, your own environment.",
     );
     expect(inheritedFrom(await openFilter(user))).toEqual(["Personal1"]);
   });

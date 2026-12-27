@@ -9,12 +9,13 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
+  byPerson,
   chooseSkillMode,
-  deletedSkill,
   environmentRow,
   findListRow,
   historyVersion,
   listedSkill,
+  logEntry,
   minutesAgo,
   mountSkillsPage,
   needsApprovalRowButtons,
@@ -28,6 +29,7 @@ import {
   type Place,
   openNeedsApproval,
 } from "./skill-store-test-support";
+import { deletion, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -395,7 +397,22 @@ describe("the search", () => {
       skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
       skillAt("scribe-skill", [BOT("Scribe", "chat-scribe")], "For Scribe"),
     ];
-    shell.deleted = [deletedSkill({ skillId: "retired" })];
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byPerson("Dana"),
+        lines: [
+          skillLine(
+            "retired",
+            deletion("r-v1", {
+              state: "open",
+              base: "r-gone",
+              version: "r-v1",
+            }),
+          ),
+        ],
+      }),
+    ];
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await findListRow("notes");
