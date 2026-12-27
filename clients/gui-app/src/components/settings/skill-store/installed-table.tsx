@@ -179,12 +179,12 @@ export function ProvidersWithoutSkills(props: {
         <PopoverTrigger asChild>
           <Button type="button" variant="quiet-link" size="inline-xs-wrap">
             {providers.length === 1
-              ? "1 other provider has no skills on this computer"
-              : `${String(providers.length)} other providers have no skills on this computer`}
+              ? "1 other provider has no skills here"
+              : `${String(providers.length)} other providers have no skills here`}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-[min(90vw,18rem)]">
-          <PopoverTitle>No skills on this computer</PopoverTitle>
+          <PopoverTitle>No skills here</PopoverTitle>
           <ul className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-ui-sm">
             {providers.map((providerId) => (
               <li

@@ -332,20 +332,28 @@ describe("a row under a task's heading", () => {
 
 describe("pressing a row", () => {
   it.each(["admin", "editor"] as const)(
-    "opens its skill for an %s and reads the list again, so it opens on the newest there is",
+    "opens its skill for an %s at a press beside the name, reads the list again, and leaves the keyboard on the name as that closes",
     async (role) => {
       const shell = new SkillStoreShell();
       shell.skills = [skillOn(TEAM_OWNER, "notes", [WHOLE_ENVIRONMENT])];
       mountSkillsPage(shell, "team", role);
       const row = await findListRow("notes");
       const reads = shell.callsTo("list").length;
+      const user = userEvent.setup();
 
-      await userEvent.setup().click(row);
+      await user.click(drawnIn(row, "All of Acme"));
 
       expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
       await waitFor(() => {
         expect(shell.callsTo("list")).toHaveLength(reads + 1);
       });
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          within(row).getByRole("button", { name: "notes" }),
+        ),
+      );
     },
   );
 });

@@ -174,7 +174,7 @@ const MADE_HERE: ColumnValue = {
 
 const TRAYCER: ColumnValue = {
   key: TRAYCER_SOURCE,
-  label: "Traycer",
+  label: "Traycer built-in",
   mark: { kind: "traycer" },
 };
 

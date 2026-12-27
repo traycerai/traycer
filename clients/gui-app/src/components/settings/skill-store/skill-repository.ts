@@ -1,4 +1,7 @@
-import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
+import type {
+  ListedSkillSource,
+  SkillRepository,
+} from "@/lib/skill-store/skill-store-answers";
 
 /** Where in GitHub skills are: also for a repository just found, which the environment has nothing from yet. */
 type SkillRepositoryPlace = Pick<
@@ -122,4 +125,19 @@ export function takesPullRequests(repository: SkillRepository): boolean {
     repositoryRead(repository) !== "no_access" &&
     repository.failure?.kind !== "ref_not_found"
   );
+}
+
+/**
+ * Where a file of a followed skill is edited: on GitHub, on the branch that is
+ * followed. The repository itself while no check has seen where the skill is.
+ */
+export function gitHubEditUrl(
+  { label, ref, file }: ListedSkillSource,
+  path: string,
+): string {
+  const repository = `https://github.com/${label}`;
+  if (ref === null || file === null) return repository;
+  // `file` is the skill's `SKILL.md`, which the other paths are beside.
+  const at = [ref, ...file.split("/").slice(0, -1), path].join("/");
+  return `${repository}/edit/${at.split("/").map(encodeURIComponent).join("/")}`;
 }
