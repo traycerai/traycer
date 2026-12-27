@@ -7,7 +7,6 @@ import {
   FolderGit2,
   GitBranch,
   GitPullRequest,
-  Layers,
   LayoutDashboard,
   Monitor,
 } from "lucide-react";
@@ -16,6 +15,7 @@ import type {
   BrowserTabMentionAttachment,
   MentionAttachment,
 } from "@/lib/composer/types";
+import { TaskIcon } from "@/components/epics/task-icon";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
@@ -86,7 +86,11 @@ function DecoratorIcon({
   }
   if (mention.contextType === "epic") {
     return (
-      <Layers className={cn(className, "text-muted-foreground")} aria-hidden />
+      <TaskIcon
+        taskId={mention.epicId}
+        unknown="task"
+        className={cn(className, "text-muted-foreground")}
+      />
     );
   }
   if (mention.contextType === "chat" && mention.chatId !== null) {

@@ -20,6 +20,7 @@ import {
   notifyManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 import {
   afterEach,
@@ -36,6 +37,7 @@ import type {
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR } from "@traycer/protocol/host/agent/gui/subscribe";
 import { TextSegment } from "@/components/chat/segments/text-segment";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -882,6 +884,101 @@ describe("a task id in a message", () => {
 
     expect(mocks.activateTabIntent).toHaveBeenCalledTimes(1);
     expect(mocks.openEpicInBackground).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("a task's icon in its chip", () => {
+  const TITLE = "Ship the release";
+
+  /** A lookup answer that finds `TASK_ID` and names its kind. */
+  function answerNaming(kind: "task" | "factory"): GetTaskContextsResponse {
+    return {
+      ...lookupAnswer({ [TASK_ID]: TITLE }, { taskIds: [TASK_ID] }),
+      taskKindByTaskId: { [TASK_ID]: { kind } },
+    };
+  }
+
+  /** Every svg in the chip, by its test id or else its classes. */
+  function iconsOf(chip: HTMLElement): ReadonlyArray<string | null> {
+    return Array.from(
+      chip.querySelectorAll("svg"),
+      (svg) => svg.getAttribute("data-testid") ?? svg.getAttribute("class"),
+    );
+  }
+
+  it.each([
+    ["task", "lucide-layers"],
+    ["factory", "lucide-factory"],
+  ] as const)(
+    "is the sidebar's for a listed %s, with no read",
+    async (kind, icon) => {
+      holdTasksInList([{ ...listTaskLight(TASK_ID, TITLE), kind }]);
+      renderMarkdown(`In flight: ${TASK_ID}.`);
+
+      const chip = screen.getByRole("button", { name: TITLE });
+      expect(iconsOf(chip)).toEqual([expect.stringContaining(icon)]);
+      await lookupsCompleted();
+      expect(lookedUpIds()).toEqual([]);
+    },
+  );
+
+  it("is the kind the chip's own lookup names, in that one read", async () => {
+    mocks.request.mockResolvedValue(answerNaming("factory"));
+    renderMarkdown(`In flight: ${TASK_ID}.`);
+
+    const chip = await screen.findByRole("button", { name: TITLE });
+    await lookupsCompleted();
+    expect(iconsOf(chip)).toEqual([expect.stringContaining("lucide-factory")]);
+    expect(lookedUpIds()).toEqual([TASK_ID]);
+  });
+
+  it("is Tracy's mark for the person's assistant task, with no kind named", async () => {
+    const assistantTaskId = assistantTaskIdFor(USER_ID);
+    answerLookups({ [assistantTaskId]: "Tracy" });
+    renderMarkdown(`In flight: ${assistantTaskId}.`);
+
+    const chip = await screen.findByRole("button", { name: "Tracy" });
+    expect(iconsOf(chip)).toEqual(["tracy-glyph"]);
+  });
+
+  it("is absent until an answer the window holds names the kind", async () => {
+    holdTasksInList([listTaskLight(TASK_ID, TITLE)]);
+    renderMarkdown(`In flight: ${TASK_ID}.`);
+    const chip = screen.getByRole("button", { name: TITLE });
+    expect(chip.textContent).toBe(TITLE);
+    expect(iconsOf(chip)).toEqual([]);
+
+    await act(async () => {
+      queryClient.setQueryData(OTHER_LOOKUP_KEY, answerNaming("task"));
+      await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+    });
+
+    expect(iconsOf(chip)).toEqual([expect.stringContaining("lucide-layers")]);
+  });
+
+  it("takes a watched answer over a newer one nobody watches", () => {
+    queryClient.setQueryData(OTHER_LOOKUP_KEY, answerNaming("factory"), {
+      updatedAt: 1,
+    });
+    const observer = new QueryObserver(queryClient, {
+      queryKey: OTHER_LOOKUP_KEY,
+      queryFn: () => answerNaming("factory"),
+      staleTime: Infinity,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    queryClient.setQueryData<ListTasksResponse>(
+      LIST_KEY,
+      {
+        tasks: [{ ...listTaskLight(TASK_ID, TITLE), kind: "task" }],
+        hasMore: false,
+        facets: { repos: [], workspaces: [], ownershipScopes: [] },
+      },
+      { updatedAt: 2 },
+    );
+    renderMarkdown(`In flight: ${TASK_ID}.`);
+
+    const chip = screen.getByRole("button", { name: TITLE });
+    expect(iconsOf(chip)).toEqual([expect.stringContaining("lucide-factory")]);
   });
 });
 
