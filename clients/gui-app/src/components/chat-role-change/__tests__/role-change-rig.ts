@@ -31,6 +31,7 @@ import { unsupportedHostMethodError } from "@traycer-clients/shared/host-transpo
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   changeChatRoleResponseSchema,
   previewChatRoleChangeResponseSchema,
@@ -156,6 +157,7 @@ export interface RoleChangeHostDouble {
 
 export interface RoleChangeRig {
   readonly epicId: string;
+  readonly chatRecord: (chatId: string) => ChatProjection | undefined;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
@@ -570,14 +572,7 @@ export async function makeRoleChangeRig(
     return { double, entry, messenger };
   }
   const studio = makeComputer(ROLE_CHANGE_HOST_ID, "Studio Mac", initialChats);
-  const office = makeComputer(
-    ROLE_CHANGE_OFFICE_HOST_ID,
-    "Office PC",
-    initialChats.map((chat) => ({
-      ...chat,
-      originHostId: ROLE_CHANGE_OFFICE_HOST_ID,
-    })),
-  );
+  const office = makeComputer(ROLE_CHANGE_OFFICE_HOST_ID, "Office PC", []);
   globalThis.__roleChangeAvailability = availabilityBindings;
   const computers = new Map([
     [ROLE_CHANGE_HOST_ID, studio],
@@ -698,6 +693,8 @@ export async function makeRoleChangeRig(
   await opened.handle.flush();
   const roleChangeRig: RoleChangeRig = {
     epicId,
+    chatRecord: (chatId) =>
+      opened.handle.store.getState().chatRecords.byId[chatId],
     queryClient,
     host: studio.double,
     office: office.double,
@@ -898,7 +895,9 @@ export async function chooseFor(chat: string, place: string): Promise<void> {
 /** Opens the line the workers of a bot are folded under. */
 export async function openWorkers(count: number): Promise<void> {
   const name = count === 1 ? "1 worker" : `${String(count)} workers`;
-  fireEvent.click(await screen.findByRole("button", { name }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: new RegExp(name) }),
+  );
 }
 
 /** The heading's sentence, whose names and words are elements of their own. */

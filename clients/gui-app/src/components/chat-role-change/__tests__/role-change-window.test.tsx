@@ -43,6 +43,10 @@ const second = roleChangeChat("second", {
   parentKind: "chat",
 });
 
+function undoButton(): HTMLElement | null {
+  return screen.queryByRole("button", { name: "Undo" });
+}
+
 async function changeWorkerToBot(
   undo: ChangeChatRoleResponse["undo"] | undefined,
 ): Promise<{
@@ -99,6 +103,53 @@ describe("the role change in the migration window", () => {
       beforeCopy,
     );
     expect(rig.host.asked).toHaveLength(1);
+  });
+
+  it("removes a completed heading after a later move and does not restore it", async () => {
+    const otherParent = roleChangeChat("other-parent", {
+      createdAt: 3,
+      chatKind: "bot",
+    });
+    const rig = await openRoleChangeWindow([bot, worker, otherParent]);
+    await openWorkers(1);
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([bot, asBot(worker), otherParent]);
+    rig.host.respondNext(
+      changedAnswer(["worker"], { statuses: undefined, undo: undefined }),
+    );
+    await findSentence("worker is a bot now");
+    expect(undoButton()).not.toBeNull();
+
+    rig.host.setListChats([
+      bot,
+      otherParent,
+      asWorkerOf(asBot(worker), "other-parent"),
+    ]);
+    let reads = rig.host.listRequests;
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() => expect(rig.host.listRequests).toBeGreaterThan(reads));
+    await waitFor(() =>
+      expect(rig.chatRecord("worker")?.parentId).toBe("other-parent"),
+    );
+    await waitFor(() =>
+      expect(querySentence("worker is a bot now")).toBeNull(),
+    );
+    expect(undoButton()).toBeNull();
+
+    rig.host.setListChats([
+      bot,
+      otherParent,
+      asBot(asWorkerOf(asBot(worker), "other-parent")),
+    ]);
+    reads = rig.host.listRequests;
+    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
+    await waitFor(() => expect(rig.host.listRequests).toBeGreaterThan(reads));
+    await waitFor(() => expect(rig.chatRecord("worker")?.chatKind).toBe("bot"));
+    expect(querySentence("worker is a bot now")).toBeNull();
+    expect(undoButton()).toBeNull();
   });
 
   it("moves a worker under another bot and shows the new parent in the sentence", async () => {
@@ -177,8 +228,8 @@ describe("the role change in the migration window", () => {
       parentKind: "chat",
     });
     const rig = await openRoleChangeWindow([bot, worker, thread, nestedWorker]);
-    await openWorkers(2);
     const now = within(screen.getByRole("group", { name: "Now" }));
+    fireEvent.click(await now.findByRole("button", { name: /2 workers/ }));
     expect(now.getByRole("button", { name: "worker" })).not.toBeNull();
     expect(now.getByRole("button", { name: "nested-worker" })).not.toBeNull();
     expect(now.getAllByRole("button", { name: "thread" })).toHaveLength(1);
@@ -324,6 +375,252 @@ describe("the role change in the migration window", () => {
     );
     await screen.findByText("Couldn't change: it was changed somewhere else");
     expect(rig.host.changeRequests).toHaveLength(1);
+  });
+
+  it("refuses an automatic second preview when a worker would bring threads", async () => {
+    const rig = await openRoleChangeWindow([bot, worker]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await openWorkers(1);
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    rig.host.setListChats([bot, worker]);
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: "worker",
+          status: "refused",
+          reason: "changed-since-asked",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+      ).toHaveLength(2),
+    );
+    rig.host.respondNext(
+      previewChange(rig.epicId, ["worker"], {
+        workers: 0,
+        threadsToBots: 1,
+        archivedThreadsToBots: 0,
+      }),
+    );
+    await screen.findByText("Couldn't change: it was changed somewhere else");
+    expect(rig.host.changeRequests).toHaveLength(1);
+  });
+
+  it("keeps a second request waiting against its own starting place", async () => {
+    const otherParent = roleChangeChat("other-parent", {
+      createdAt: 3,
+      chatKind: "bot",
+    });
+    const rig = await openRoleChangeWindow([bot, worker, otherParent]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await openWorkers(1);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const moved = asWorkerOf(worker, "other-parent");
+    rig.host.setListChats([bot, otherParent, moved]);
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: "worker",
+          status: "refused",
+          reason: "changed-since-asked",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await waitFor(() =>
+      expect(
+        rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+      ).toHaveLength(2),
+    );
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    rig.host.respondNext(
+      changedAnswer(["worker"], { statuses: undefined, undo: undefined }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(querySentence("worker is a bot now")).toBeNull();
+    expect(undoButton()).toBeNull();
+    rig.host.setListChats([bot, otherParent, asBot(moved)]);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await findSentence("worker is a bot now");
+    expect(undoButton()).not.toBeNull();
+  });
+
+  it("keeps the same change request after an unrelated changed-since-asked result", async () => {
+    const rig = await openRoleChangeWindow([bot, worker, second]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await openWorkers(2);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const request = rig.host.changeRequests[0];
+    rig.host.respondNext({
+      results: [
+        { chatId: "worker", status: "not-known" },
+        {
+          chatId: "second",
+          status: "refused",
+          reason: "changed-since-asked",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    expect(rig.host.changeRequests[1]).toEqual(request);
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+    ).toHaveLength(1);
+    expect(screen.queryByRole("dialog", { name: /connected/ })).toBeNull();
+    rig.host.setListChats([bot, asBot(worker), second]);
+    rig.host.respondNext(
+      changedAnswer(["worker"], { statuses: ["changed"], undo: null }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() =>
+      expect(querySentence("worker is a bot now")).not.toBeNull(),
+    );
+    expect(rig.host.changeRequests[1]).toEqual(request);
+  });
+
+  it("keeps the request after an unrelated connected stop without asking a question", async () => {
+    const rig = await openRoleChangeWindow([bot, worker, second]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await openWorkers(2);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const request = rig.host.changeRequests[0];
+    rig.host.respondNext({
+      results: [
+        { chatId: "worker", status: "not-known" },
+        {
+          chatId: "second",
+          status: "refused",
+          reason: "connected",
+          connections: [{ provider: "github", kind: "channel" }],
+        },
+      ],
+      stopped: {
+        reason: "connected",
+        connections: [{ provider: "github", kind: "channel" }],
+      },
+      undo: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    expect(rig.host.changeRequests[1]).toEqual(request);
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+    ).toHaveLength(1);
+    expect(screen.queryByText(/connected to GitHub/)).toBeNull();
+    rig.host.setListChats([bot, asBot(worker), second]);
+    rig.host.respondNext(
+      changedAnswer(["worker"], { statuses: ["changed"], undo: null }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() =>
+      expect(querySentence("worker is a bot now")).not.toBeNull(),
+    );
+    expect(rig.host.changeRequests[1]).toEqual(request);
+  });
+
+  it("asks about a connection when the same request reports it after reconnect", async () => {
+    const rig = await openRoleChangeWindow([bot, worker]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.failNext("arrived");
+    await openWorkers(1);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const request = rig.host.changeRequests[0];
+    rig.reconnect(ROLE_CHANGE_HOST_ID);
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: "worker",
+          status: "refused",
+          reason: "connected",
+          connections: [{ provider: "github", kind: "channel" }],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    const connectedQuestion = await screen.findByRole("dialog", {
+      name: "“worker” is connected to GitHub.",
+    });
+    expect(connectedQuestion.textContent).toContain(
+      "Only a bot can be connected to GitHub.",
+    );
+    expect(rig.host.changeRequests[1]).toEqual(request);
+  });
+
+  it("stops a repeated request after a changed-since-asked result", async () => {
+    const otherParent = roleChangeChat("other-parent", {
+      createdAt: 3,
+      chatKind: "bot",
+    });
+    const rig = await openRoleChangeWindow([bot, worker, otherParent]);
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.failNext("arrived");
+    await openWorkers(1);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await chooseFor("worker", own);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const firstRequest = rig.host.changeRequests[0];
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
+    expect(rig.host.changeRequests[1]).toEqual(firstRequest);
+    rig.host.setListChats([
+      bot,
+      otherParent,
+      asWorkerOf(worker, "other-parent"),
+    ]);
+    rig.host.respondNext({
+      results: [
+        {
+          chatId: "worker",
+          status: "refused",
+          reason: "changed-since-asked",
+          connections: [],
+        },
+      ],
+      stopped: null,
+      undo: null,
+    });
+    await screen.findByText("Couldn't change: it was changed somewhere else");
+    await openWorkers(1);
+    expect(
+      screen.getByRole("button", { name: "Try again: worker" }),
+    ).not.toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(rig.host.changeRequests).toHaveLength(2);
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+    ).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again: worker" }));
+    await waitFor(() => expect(rig.host.asked).toHaveLength(2));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(3));
+    expect(rig.host.changeRequests[2].requestId).not.toBe(
+      firstRequest.requestId,
+    );
   });
 
   it("does not show Undo when its time has passed", async () => {
@@ -479,6 +776,14 @@ describe("the role change in the migration window", () => {
       expect(querySentence("worker is a bot now")).not.toBeNull(),
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(
+      useRoleChangeStore
+        .getState()
+        .onTheirWay.some(
+          (change) =>
+            change.epicId === rig.epicId && change.chatIds.includes("second"),
+        ),
+    ).toBe(true);
     const beforeExtraRetry = rig.host.changeRequests.length;
     await rig.startUndo(done);
     expect(rig.host.changeRequests).toHaveLength(beforeExtraRetry);

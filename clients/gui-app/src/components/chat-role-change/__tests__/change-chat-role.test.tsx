@@ -6,7 +6,6 @@ import {
   changedAnswer,
   chooseFor,
   findSentence,
-  makeRoleChangeRig,
   openRoleChangeWindow,
   openWorkers,
   previewChange,
@@ -14,9 +13,14 @@ import {
   roleChangeChat,
   ROLE_CHANGE_OFFICE_HOST_ID,
   ROLE_CHANGE_HOST_ID,
+  ROLE_CHANGE_VIEWER,
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  roleChangeKey,
+  useRoleChangeStore,
+} from "@/lib/chat-role-change/role-change-store";
 import type { ChangeChatRoleRequest } from "@traycer/protocol/host/epic/chat-role-change";
 
 const OWN = "A bot of its own";
@@ -118,15 +122,15 @@ describe("the role change sender", () => {
         chatKind: "bot",
       }),
     );
-    const rig = await makeRoleChangeRig(many);
+    const rig = await openRoleChangeWindow([parent, worker]);
     await rig.startChange({
       epicId: rig.epicId,
       hostId: ROLE_CHANGE_HOST_ID,
       chats: many.map(({ chatId }) => ({ id: chatId, kind: "bot" })),
       place: { kind: "agent", botChatId: "chat-0" },
     });
-    expect(rig.host.previewRequests).toHaveLength(0);
-    expect(rig.office.previewRequests).toHaveLength(0);
+    expect(rig.host.asked).toHaveLength(0);
+    expect(rig.office.asked).toHaveLength(0);
     expect(rig.host.changeRequests).toHaveLength(0);
   });
 
@@ -220,6 +224,7 @@ describe("the role change sender", () => {
     };
     const rig = await openRoleChangeWindow([parent, worker]);
     rig.host.setListChats([officeParent, officeBot]);
+    rig.office.setListChats([officeParent, officeBot]);
     const previousReads = rig.host.listRequests;
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await waitFor(() =>
@@ -536,14 +541,11 @@ describe("the role change sender", () => {
   });
 
   it("does not send when a reconnect stops naming this change", async () => {
-    const rig = await openRoleChangeWindow([parent, worker]);
-    await openWorkers(1);
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    await chooseFor("worker", OWN);
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    const target = roleChangeChat("target", { createdAt: 3, chatKind: "bot" });
+    const rig = await openRoleChangeWindow([parent, worker, target]);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
-      changes: [{ from: "bot", to: "agent" }],
+      changes: [{ from: "agent", to: "bot" }],
       undo: true,
     });
     rig.reconnect(ROLE_CHANGE_HOST_ID);
@@ -552,8 +554,16 @@ describe("the role change sender", () => {
         rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
       ).toHaveLength(2),
     );
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await rig.startChange({
+      epicId: rig.epicId,
+      hostId: ROLE_CHANGE_HOST_ID,
+      chats: [{ id: "parent", kind: "bot" }],
+      place: { kind: "agent", botChatId: "target" },
+    });
     await screen.findByText("Couldn't change");
+    expect(
+      rig.host.previewRequests.filter(({ kind }) => kind === "change"),
+    ).toHaveLength(0);
     expect(rig.host.changeRequests).toHaveLength(0);
     expect(
       screen.queryByRole("button", { name: "Try again: worker" }),
@@ -607,21 +617,25 @@ describe("the role change sender", () => {
     rig.host.respondNext({
       kind: "change",
       epicId: rig.epicId,
-      mark: null,
+      mark: "role-change-mark",
       maxChats: 1,
-      stopped: { reason: "too-many", connections: [] },
+      stopped: null,
       chats: [
         {
           chatId: "worker",
-          status: "refused",
-          reason: "too-many",
-          connections: [],
+          status: "can-change",
+          workers: 0,
+          threadsToBots: 0,
+          archivedThreadsToBots: 0,
+          threadsMovedUp: 0,
         },
         {
           chatId: "second",
-          status: "refused",
-          reason: "too-many",
-          connections: [],
+          status: "can-change",
+          workers: 0,
+          threadsToBots: 0,
+          archivedThreadsToBots: 0,
+          threadsMovedUp: 0,
         },
       ],
     });
@@ -696,7 +710,6 @@ describe("the role change sender", () => {
     await screen.findByRole("button", { name: "Change to… worker" });
     await screen.findByRole("button", { name: "Change to… second" });
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const timersBeforePress = vi.getTimerCount();
     await chooseFor("worker", OWN);
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["second"], undefined));
@@ -710,18 +723,18 @@ describe("the role change sender", () => {
     await waitFor(() =>
       expect(rig.host.listRequests).toBeGreaterThan(readsBeforeHeldList),
     );
+    const timers = vi.getTimerCount();
     useAuthStore.setState({
       ...useAuthStore.getInitialState(),
       status: "signed-out",
       signedOutCause: "retired",
       contextMetadata: null,
     });
+    expect(vi.getTimerCount()).toBe(timers - 2);
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(rig.host.changeRequests).toHaveLength(2);
     expect(screen.queryByText(/Couldn't change/)).toBeNull();
     expect(screen.queryByText("This chat is being changed")).toBeNull();
-    act(() => rig.queryClient.clear());
-    expect(vi.getTimerCount()).toBe(timersBeforePress);
   });
 
   it("lets the row go without a heading when another computer already put it elsewhere", async () => {
@@ -750,6 +763,15 @@ describe("the role change sender", () => {
     );
     expect(querySentence("worker is a bot now")).toBeNull();
     expect(undoButton()).toBeNull();
+    const heading = useRoleChangeStore
+      .getState()
+      .headings.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId));
+    expect(heading?.done ?? null).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "worker" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("releases a late row after sixty seconds without inventing a heading", async () => {
@@ -792,10 +814,8 @@ describe("the role change sender", () => {
     expect(querySentence("worker is a bot now")).toBeNull();
     const readsBeforeMove = rig.host.listRequests;
     rig.host.setListChats([parent, asBot(worker)]);
-    act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
-    await waitFor(() =>
-      expect(rig.host.listRequests).toBeGreaterThan(readsBeforeMove),
-    );
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(rig.host.listRequests).toBeGreaterThan(readsBeforeMove);
     await findSentence("worker is a bot now");
     expect(undoButton()).not.toBeNull();
   });
