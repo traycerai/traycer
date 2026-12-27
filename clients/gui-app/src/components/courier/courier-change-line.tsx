@@ -41,7 +41,7 @@ export function CourierChangeLine(props: {
             variant="muted"
             size="activity-row"
             aria-label={opens === null ? `${line}, open` : `${line} · ${opens}`}
-            onClick={(event) => void openLink(url, "markdown", event)}
+            onClick={(event) => void openLink(url, "service", event)}
             className="absolute inset-0"
           />
         )}

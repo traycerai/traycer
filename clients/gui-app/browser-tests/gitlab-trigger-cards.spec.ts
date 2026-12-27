@@ -4,19 +4,20 @@ import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 // What a bot proposes to watch in GitLab, one picture per board, as wide as the
 // app's window and as a phone: the card names the service, the place and the
-// event, and its answers share a row.
+// event, and its answers stay contained at desktop and phone widths.
 
 const FORMS = [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ] as const;
+const GITLAB_STANDING_LABEL = "Allow this bot to set up future GitLab alerts";
 
 const CARDS = [
   {
     board: "c-allow",
     place: "acme/web",
     event: "New merge requests",
-    answers: ["Not now", "Always allow", "Allow"],
+    answers: ["Not now", GITLAB_STANDING_LABEL, "Allow"],
     kind: "Trigger",
     person: "Review every new merge request in acme/web.",
     after: "Trigger added",
@@ -25,7 +26,7 @@ const CARDS = [
     board: "c-hello",
     place: "All connected projects",
     event: "New merge requests",
-    answers: ["Not now", "Always allow", "Allow"],
+    answers: ["Not now", GITLAB_STANDING_LABEL, "Allow"],
     kind: "Trigger",
     person: "Connect GitLab.",
     after: "Trigger added",
@@ -69,9 +70,24 @@ for (const { width, height } of FORMS) {
           ),
         );
         for (const box of boxes) {
-          expect(box.y).toBe(boxes[0].y);
           expect(box.x).toBeGreaterThanOrEqual(outer.x);
           expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+        }
+        if (width > 390) {
+          for (const box of boxes)
+            expect(
+              Math.abs(
+                box.y + box.height / 2 - (boxes[0].y + boxes[0].height / 2),
+              ),
+            ).toBeLessThanOrEqual(1);
+        } else if (answers.length === 3) {
+          for (const [index, box] of boxes.entries()) {
+            expect(box.height).toBeGreaterThanOrEqual(44);
+            if (index > 0) {
+              const before = boxes[index - 1];
+              expect(box.y).toBeGreaterThanOrEqual(before.y + before.height);
+            }
+          }
         }
         await nextFrames(page, 2);
         await page.screenshot({
@@ -87,19 +103,19 @@ for (const { width, height } of FORMS) {
       {
         board: "c-allow",
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", GITLAB_STANDING_LABEL],
         right: "may",
       },
       {
         board: "c-allow",
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", GITLAB_STANDING_LABEL],
         right: "may_not",
       },
       {
         board: "c-allow",
         op: "standing.list",
-        adding: ["Always allow", "Allow"],
+        adding: [GITLAB_STANDING_LABEL, "Allow"],
         right: "may",
       },
       {

@@ -556,7 +556,7 @@ async function justConnected(
   await waitFor(() => connectorNamed("PagerDuty"));
   await settled(harness);
   await press("PagerDuty", action);
-  const waiting = await pagerDutyRow("Waiting for PagerDuty");
+  const waiting = await pagerDutyRow("Finish connecting in your browser");
   await waitFor(() =>
     expect(
       within(waiting).getByRole("button", { name: "Having trouble?" }),
@@ -659,6 +659,42 @@ describe("PagerDuty's row right after a finished Connect", () => {
     await settled(harness);
     expect(document.activeElement).toBe(bots);
   });
+});
+
+it("shows the teammate who connected PagerDuty while this row was waiting", async () => {
+  const { harness, change } = mountPagerDuty("editor", NEVER_CONNECTED);
+  await mountConnectorReturns(harness, {});
+  const client = new OneBotUsageClient("pagerduty");
+  const send = client.send.bind(client);
+  client.send = async (request) => {
+    const result = await send(request);
+    if (result.kind === "ok" && result.answer.op === "usage.list") {
+      result.answer.usage.installs = result.answer.usage.installs.map(
+        (install) => ({
+          ...install,
+          connectedBy: "user-sam",
+        }),
+      );
+    }
+    return result;
+  };
+  await renderPageWithBots(harness, client);
+  await waitFor(() => connectorNamed("PagerDuty"));
+  await settled(harness);
+  await press("PagerDuty", "Connect");
+
+  const waiting = await pagerDutyRow("Finish connecting in your browser");
+  expect(
+    within(waiting).getByRole("button", { name: "Open the page again" }),
+  ).toBeTruthy();
+
+  change(connectedRow(null));
+  await rereadServices(harness);
+  await settled(harness);
+
+  const row = await pagerDutyRow(CONNECTED);
+  expect(row).not.toBe(waiting);
+  expect(row.textContent).toContain("Connected by a teammate just now.");
 });
 
 describe("Adding PagerDuty to a bot from its row", () => {

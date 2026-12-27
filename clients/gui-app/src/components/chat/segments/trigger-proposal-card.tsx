@@ -12,9 +12,9 @@ import { ConnectorMark } from "@/components/settings/environment/connector-mark"
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  isEventFound,
   proposalFindUnitId,
   triggerProposalText,
+  type TriggerCardText,
 } from "./proposal-card-text";
 import { REQUEST_END_TARGET } from "./request-look";
 import { resumesTrigger } from "./trigger-proposal-policy";
@@ -61,14 +61,15 @@ function NotConnected(): ReactNode {
  */
 function TriggerDetails(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
-  readonly eventLabel: string;
+  readonly text: TriggerCardText;
   readonly disconnected: boolean;
   readonly retry: ReactNode;
 }): ReactNode {
-  const { proposal, eventLabel, disconnected } = props;
-  const { filters, name, scope } = triggerProposalText(proposal);
+  const { proposal, text, disconnected } = props;
+  const { chips, name, scope } = text;
+  const [eventLabel, ...rest] = chips;
   const resumes = resumesTrigger(proposal);
-  const eventSkipped = isEventFound(proposal) ? undefined : "";
+  const eventSkipped = text.findEvent ? undefined : "";
   return (
     <>
       <div className="flex min-w-0 items-center gap-2.5">
@@ -82,9 +83,12 @@ function TriggerDetails(props: {
             ) : null}
           </div>
           {resumes
-            ? filters.map((filter) => (
-                <div key={filter} className="text-ui-xs text-muted-foreground">
-                  {filter}
+            ? rest.map((chip, index) => (
+                <div
+                  key={`${String(index)}:${chip}`}
+                  className="text-ui-xs text-muted-foreground"
+                >
+                  {chip}
                 </div>
               ))
             : null}
@@ -104,12 +108,12 @@ function TriggerDetails(props: {
           >
             {eventLabel}
           </span>
-          {filters.map((filter) => (
+          {rest.map((chip, index) => (
             <span
-              key={filter}
+              key={`${String(index)}:${chip}`}
               className="min-w-0 rounded bg-foreground/6 px-2 py-1"
             >
-              {filter}
+              {chip}
             </span>
           ))}
         </div>
@@ -120,7 +124,7 @@ function TriggerDetails(props: {
 
 function ProposedTrigger(props: {
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
-  readonly eventLabel: string;
+  readonly text: TriggerCardText;
   readonly disconnected: boolean;
   readonly retry: ReactNode;
   /** `null` for a service whose triggers read as an event with its filters. */
@@ -128,8 +132,7 @@ function ProposedTrigger(props: {
   readonly findUnitId: string;
   readonly focused: boolean;
 }): ReactNode {
-  const { proposal, eventLabel, disconnected, retry, words, findUnitId } =
-    props;
+  const { proposal, text, disconnected, retry, words, findUnitId } = props;
   if (words === null)
     return (
       <div
@@ -141,13 +144,13 @@ function ProposedTrigger(props: {
       >
         <TriggerDetails
           proposal={proposal}
-          eventLabel={eventLabel}
+          text={text}
           disconnected={disconnected}
           retry={retry}
         />
       </div>
     );
-  const { name } = triggerProposalText(proposal);
+  const { name } = text;
   return (
     <TriggerRow
       catalogueId={proposal.catalogueId}
@@ -204,18 +207,20 @@ export interface TriggerProposalCardProps {
   readonly actions: ReactNode;
   /** The names and the number a read has for a service that reads as one row. */
   readonly words?: ProposedRowWords | null;
+  readonly edited?: TriggerCardText | null;
 }
 
 export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
-  const { filters, name, scope } = triggerProposalText(proposal);
+  const text = triggerProposalText(proposal, eventLabel, props.edited);
+  const { chips, name, scope } = text;
   const resumes = resumesTrigger(proposal);
   const words = props.words ?? proposedRowWords(proposal);
   const details = (
     <ProposedTrigger
       proposal={proposal}
-      eventLabel={eventLabel}
+      text={text}
       disconnected={disconnected}
       retry={props.retry ?? null}
       words={words}
@@ -241,7 +246,7 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
       readOnly,
       subject: words
         ? `${name} · ${words.line}`
-        : [name, scope, eventLabel, ...filters].join(" · "),
+        : [name, scope, ...chips].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (

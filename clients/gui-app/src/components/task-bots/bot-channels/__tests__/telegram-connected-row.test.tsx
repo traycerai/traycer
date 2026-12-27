@@ -166,6 +166,87 @@ describe("a connected bot's row", () => {
     ]);
   });
 
+  it("shows Telegram's saved name without changing its username actions", async () => {
+    const server = createServer({
+      telegram: CONNECTED,
+      places: placesPage({}),
+    });
+    server.state.serviceNameByInstall[`telegram:${TELEGRAM_INSTALL_KEY}`] = {
+      name: "Alert helper",
+      followsDisplayName: false,
+      version: "telegram-name-v1",
+      workspaceLabel: "",
+      maxLength: 64,
+      username: "triage_bot",
+    };
+    const user = userEvent.setup();
+    const view = {
+      server,
+      user,
+      ...mountTelegram(server, { ...DESKTOP_EDITOR }),
+    };
+    await drawn(view);
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "Alert helper · @triage_bot",
+    );
+    await openMore(user);
+    expect(named(screen.getAllByRole("menuitem"))).toEqual([
+      "Copy @triage_bot",
+      "Copy bot link",
+      "Add to a group",
+      "Change name",
+      "Remove",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "Change name" }));
+
+    const field = await screen.findByRole("textbox", {
+      name: "Name in Telegram",
+    });
+    expect(field).toHaveProperty("value", "Alert helper");
+    expect(field.getAttribute("aria-label")).toBe("Name in Telegram");
+  });
+
+  it("keeps Telegram's username actions when the service-name read is refused", async () => {
+    const server = createServer({
+      telegram: CONNECTED,
+      places: placesPage({}),
+      serviceNameByInstall: {
+        [`telegram:${TELEGRAM_INSTALL_KEY}`]: {
+          name: "Alert helper",
+          followsDisplayName: false,
+          version: "telegram-name-v1",
+          workspaceLabel: "",
+          maxLength: 64,
+          username: "triage_bot",
+          refusal: "INVALID",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    const view = {
+      server,
+      user,
+      ...mountTelegram(server, { ...DESKTOP_EDITOR }),
+    };
+    await drawn(view);
+
+    expect(screen.getByRole("status").textContent).toBe(
+      "Alert helper · @triage_bot",
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Telegram doesn't allow this name.",
+    );
+    await openMore(user);
+    expect(named(screen.getAllByRole("menuitem"))).toEqual([
+      "Copy @triage_bot",
+      "Copy bot link",
+      "Add to a group",
+      "Change name",
+      "Remove",
+    ]);
+  });
+
   it("moves Open in Telegram into the actions on a narrow screen", async () => {
     setWidth(390);
     const view = mountConnected(CONNECTED, {});

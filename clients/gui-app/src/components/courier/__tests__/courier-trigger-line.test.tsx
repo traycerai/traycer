@@ -195,6 +195,9 @@ describe("the line about a PagerDuty trigger", () => {
     endTriggersTest();
   });
 
+  const WATCHING_ALL =
+    "Watching all PagerDuty services. New incidents appear here.";
+
   it("is the card of the running trigger, with Edit and Pause", async () => {
     drawCards(createServer({ bindings: [PAGERDUTY_TRIGGER] }), {
       first: PAGERDUTY,
@@ -202,9 +205,7 @@ describe("the line about a PagerDuty trigger", () => {
 
     await screen.findByRole("button", { name: "Pause" });
     screen.getByText("PagerDuty");
-    screen.getByText(
-      "All services · Incident triggered · High and low urgency",
-    );
+    screen.getByText(WATCHING_ALL);
     screen.getByRole("button", { name: "Edit" });
     expect(connectorLineText(PAGERDUTY, "Incident triage")).toBe("PagerDuty");
   });
@@ -225,7 +226,6 @@ describe("the line about a PagerDuty trigger", () => {
     origin: "chat" as const,
     originRef: "call-2",
   };
-  const NARROWER_WORDS = "All services · Incident triggered · High urgency";
 
   it("leaves the words of one that another took the place of, with nothing to press", async () => {
     drawCards(createServer({ bindings: [NARROWER] }), {
@@ -240,9 +240,9 @@ describe("the line about a PagerDuty trigger", () => {
       "Pause",
     ]);
     expect(
-      screen.getAllByText(/^All services/).map((w) => w.textContent),
-    ).toEqual([PAGERDUTY.line, NARROWER_WORDS]);
-    expect(screen.getAllByText(/^I only answer while/)).toHaveLength(1);
+      screen.getAllByText(/^(All services|Watching)/).map((w) => w.textContent),
+    ).toEqual([PAGERDUTY.line, WATCHING_ALL]);
+    expect(screen.queryByText(/^I only answer while/)).toBeNull();
   });
 
   it("leaves them too where a person's Allow of a card did that", async () => {
@@ -265,7 +265,7 @@ describe("the line about a PagerDuty trigger", () => {
     );
 
     await screen.findByRole("button", { name: "Pause" });
-    screen.getByText(NARROWER_WORDS);
+    screen.getByText(WATCHING_ALL);
   });
 
   /** The trigger as the bot's `call` set it, and that call's line. */
@@ -288,34 +288,24 @@ describe("the line about a PagerDuty trigger", () => {
   /** What each card says, with its buttons. */
   function cards(): (string | null)[] {
     return screen
-      .getAllByText(/^(All services|Set by|Edit$|Pause$)/)
+      .getAllByText(/^(Watching|Set by|Edit$|Pause$)/)
       .map((part) => part.textContent);
   }
-  const running = (urgency: string) => [
-    `All services · Incident triggered · ${urgency} urgency`,
-    "Edit",
-    "Pause",
-  ];
+  const running = [WATCHING_ALL, "Edit", "Pause"];
 
   it("moves the buttons to the newest card each time the bot changes its trigger", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     server.state.bindings = [TWO.trigger];
     drawNext({ one: ONE.line, two: TWO.line });
-    await waitFor(() =>
-      expect(cards()).toEqual(["Set by call-1", ...running("High")]),
-    );
+    await waitFor(() => expect(cards()).toEqual(["Set by call-1", ...running]));
 
     server.state.bindings = [THREE.trigger];
     drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(3);
   });
@@ -323,17 +313,13 @@ describe("the line about a PagerDuty trigger", () => {
   it("reads the list once for two changes that are drawn together", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     server.state.bindings = [THREE.trigger];
     drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
 
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(2);
   });
@@ -341,7 +327,7 @@ describe("the line about a PagerDuty trigger", () => {
   it("reads it again for a change made while it was being read", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     const answer = Promise.withResolvers<void>();
     server.state.bindings = [TWO.trigger];
@@ -354,11 +340,7 @@ describe("the line about a PagerDuty trigger", () => {
     answer.resolve();
 
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(3);
   });
@@ -371,7 +353,7 @@ describe("the line about a PagerDuty trigger", () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
     await settled();
-    expect(cards()).toEqual(running("Low"));
+    expect(cards()).toEqual(running);
 
     server.state.bindings = [];
     drawNext({ two: TWO.line });
@@ -391,7 +373,7 @@ describe("the line about a PagerDuty trigger", () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
     await settled();
-    expect(cards()).toEqual(running("Low"));
+    expect(cards()).toEqual(running);
 
     const answer = Promise.withResolvers<void>();
     server.state.listAnswerHold = answer.promise;
@@ -401,6 +383,6 @@ describe("the line about a PagerDuty trigger", () => {
     answer.resolve();
     await settled();
     expect(only(server, "bindings.list")).toHaveLength(2);
-    expect(cards()).toEqual([...running("Low"), "Set by call-2"]);
+    expect(cards()).toEqual([...running, "Set by call-2"]);
   });
 });

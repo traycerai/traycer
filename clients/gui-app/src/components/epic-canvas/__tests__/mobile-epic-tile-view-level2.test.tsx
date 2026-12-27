@@ -131,6 +131,7 @@ const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
     chatRetractions: Record<string, never>;
+    readonly chatsAhead: readonly [];
     readonly chatRecordRefs: ChatRecordRefs;
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
@@ -138,6 +139,7 @@ const taskState = vi.hoisted(
   } => ({
     chats: { allIds: [], byId: {} },
     chatRetractions: {},
+    chatsAhead: [],
     get chatRecordRefs() {
       return EMPTY_CHAT_RECORD_REFS;
     },
