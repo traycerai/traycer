@@ -294,17 +294,6 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
     const reposition = (): void => {
       const edges = readComposerMenuReservedEdges();
       const caret = pickerStore.getState().clientRect?.() ?? null;
-      const clipRect = pickerStore.getState().caretRect?.() ?? caret;
-      if (
-        anchorElement !== null &&
-        clipRect !== null &&
-        isCaretClippedByScroller(clipRect, anchorElement)
-      ) {
-        const state = pickerStore.getState();
-        if (state.dismiss !== null) state.dismiss();
-        else state.close();
-        return;
-      }
       const placement = initialComposerMenuPlacement(
         caret,
         window.innerHeight,
@@ -332,15 +321,39 @@ function ComposerMenuPortal(props: ComposerMenuPortalProps) {
       });
     };
 
+    // Only a scroll may close the menu. The first placement and layout changes
+    // can read rects from a box that is still being laid out.
+    const scrollers =
+      anchorElement === null
+        ? []
+        : [anchorElement, ...getOverflowAncestors(anchorElement)];
+    const dismissIfScrolledAway = (): void => {
+      if (anchorElement === null) return;
+      const state = pickerStore.getState();
+      const caret = state.caretRect?.() ?? state.clientRect?.() ?? null;
+      if (caret === null || !isCaretClippedByScroller(caret, anchorElement)) {
+        return;
+      }
+      if (state.dismiss !== null) state.dismiss();
+      else state.close();
+    };
     reposition();
     const stopAutoUpdate = autoUpdate(virtualReference, floating, reposition);
     const unsubscribeKeyboard = subscribeNativeKeyboardState(reposition);
     // `autoUpdate` observes ancestors of `contextElement`, not `anchorElement`
     // itself; multiline answer editors scroll on the root node itself.
     anchorElement?.addEventListener("scroll", reposition, { passive: true });
+    for (const scroller of scrollers) {
+      scroller.addEventListener("scroll", dismissIfScrolledAway, {
+        passive: true,
+      });
+    }
     return () => {
       registerComposerMenuElement(pickerStore, null);
       anchorElement?.removeEventListener("scroll", reposition);
+      for (const scroller of scrollers) {
+        scroller.removeEventListener("scroll", dismissIfScrolledAway);
+      }
       stopAutoUpdate();
       unsubscribeKeyboard();
     };

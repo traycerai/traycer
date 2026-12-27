@@ -297,9 +297,7 @@ export function buildArtifactExtensions(
       user: { name: user.name, color: user.color },
     }),
     EditorPresence,
-    // Promotion plugin watches for `codeBlock(language=mermaid|wireframe)`
-    // (from live typing, paste, or streamed content) and swaps each into
-    // the corresponding rich atom after a ~400ms idle window.
+    // Finish pasted diagrams before their text can become shared.
     FencePromotionExtension,
     // Inline-decoration plugin painting active / hover / resolved / draft
     // visual state over `threadAnchor` ranges. Driven by the React layer via
