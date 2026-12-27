@@ -1,6 +1,9 @@
+import { useChatDrawing } from "@/components/chat/use-chat-drawing";
+import { NO_EXCHANGE_PEERS } from "../courier-bot-exchanges";
 import { useMemo } from "react";
 import { renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as outsideActivity from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import {
@@ -13,8 +16,11 @@ import {
   outsideRow,
   post,
   priya,
+  reply,
   turn,
+  type ContentBlock,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
 import {
   DISPLAY,
@@ -22,13 +28,21 @@ import {
 } from "@/components/courier/__tests__/courier-send-fixtures";
 import type { LiveAssistantMessage } from "@/stores/chats/chat-session-store";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
-import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import {
+  transcriptListRows,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+import {
+  useRenderedMessages,
+  type RenderedMessagesInput,
+} from "@/stores/chats/rendered-messages";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 const AT = new Date(2026, 11, 11, 9, 30).getTime();
+const EMPTY_ROW_CONTEXT: RenderedMessagesInput["rowContext"] = {};
+const NO_EVENTS: RenderedMessagesInput["events"] = [];
 
-function liveAssistantMessage(
+function liveMessage(
   blocks: ReadonlyArray<OpenContentBlock>,
 ): LiveAssistantMessage {
   return {
@@ -45,14 +59,31 @@ function liveAssistantMessage(
   };
 }
 
-function streamToken(text: string): OpenContentBlock {
+function textBlock(
+  blockId: string,
+  text: string,
+  messageId: string,
+): ContentBlock {
   return {
     type: "text",
-    blockId: "streaming-text",
+    blockId,
+    status: "completed",
+    timestamp: AT,
+    text,
+    providerNotice: null,
+    answersEvent: { messageId },
+  };
+}
+
+function streamBlock(text: string, messageId: string | null): OpenContentBlock {
+  return {
+    type: "text",
+    blockId: "tail-text",
     status: "streaming",
     timestamp: AT + text.length,
     text,
     providerNotice: null,
+    ...(messageId === null ? {} : { answersEvent: { messageId } }),
   };
 }
 
@@ -65,6 +96,8 @@ function trackedArray<T>(
       if (
         property === Symbol.iterator ||
         property === "length" ||
+        property === "some" ||
+        property === "map" ||
         (typeof property === "string" && /^\d+$/.test(property))
       )
         walked();
@@ -76,39 +109,49 @@ function trackedArray<T>(
 
 interface ProjectionHarnessInput {
   readonly messages: ReadonlyArray<Message>;
-  readonly live: LiveAssistantMessage;
+  readonly events: RenderedMessagesInput["events"];
+  readonly live: LiveAssistantMessage | null;
   readonly focused: boolean;
   readonly skeleton: TranscriptWindow["skeleton"];
 }
 
-function useProjection(input: ProjectionHarnessInput): {
+interface ProjectionResult {
   readonly folded: FoldedOutsideRows;
   readonly focusedLive: LiveAssistantMessage | null;
   readonly rendered: ReadonlyArray<ChatMessageModel>;
-} {
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+}
+
+function useProjection(input: ProjectionHarnessInput): ProjectionResult {
+  const display = useMemo(() => ({ ...DISPLAY }), []);
   const focusedLive = useFocusedLiveMessage(input.live, input.focused);
   const baseInput = useMemo(
-    () => renderedInput(input.messages),
+    () => ({ ...renderedInput(input.messages), rowContext: EMPTY_ROW_CONTEXT }),
     [input.messages],
   );
   const rendered = useRenderedMessages(
-    {
-      ...baseInput,
-      liveAssistantMessage: focusedLive,
-    },
-    DISPLAY,
+    { ...baseInput, events: input.events, liveAssistantMessage: focusedLive },
+    display,
   );
-  const events = useMemo(() => outsideTurnEvents(rendered), [rendered]);
+  const { outsideEvents: events, renderedMessages } = useChatDrawing({
+    messages: rendered,
+    transcriptWindow: null,
+    courierSkin: input.focused,
+    exchangePeers: NO_EXCHANGE_PEERS,
+    oldHistoryCutNow: null,
+    judgingApprovalIds: useMemo(() => new Set<string>(), []),
+    workerChanges: useMemo(() => new Map(), []),
+  });
   const rows = useMemo(
     () =>
       transcriptListRows({
         window: null,
-        rendered,
+        rendered: renderedMessages,
         projected: rendered,
         splitLongTurns: true,
         oldHistory: null,
       }),
-    [rendered],
+    [renderedMessages, rendered],
   );
   const project = useMemo(() => createActivityProjection(), []);
   const folded = useMemo(
@@ -121,25 +164,72 @@ function useProjection(input: ProjectionHarnessInput): {
       }),
     [events, input.skeleton, project, rows],
   );
-  return { folded, focusedLive, rendered };
+  return { folded, focusedLive, rendered, rows };
+}
+
+function assistantTexts(result: ProjectionResult, turnId: string): string[] {
+  return result.rendered.flatMap((message) =>
+    message.turnId === turnId
+      ? message.segments.flatMap((segment) =>
+          segment.kind === "text" ? [segment.markdown] : [],
+        )
+      : [],
+  );
 }
 
 function lines(result: FoldedOutsideRows) {
   return [...result.lines.values()];
 }
 
+function lineFor(result: FoldedOutsideRows, messageId: string) {
+  const line = lines(result).find((candidate) =>
+    candidate.conversations.some((conversation) =>
+      conversation.parts.some((part) => part.arrival?.messageId === messageId),
+    ),
+  );
+  if (!line) throw new Error(`missing line for ${messageId}`);
+  return line;
+}
+
+function freshProjection(
+  result: ProjectionResult,
+  skeleton: TranscriptWindow["skeleton"],
+): FoldedOutsideRows {
+  return createActivityProjection()({
+    rows: result.rows,
+    turnEvents: outsideTurnEvents(result.rendered),
+    skeleton,
+    opened: new Set(),
+  });
+}
+
+function outsideIntervals(): ReadonlyArray<Message> {
+  return [
+    outsideRow(priya("first", AT - 8)),
+    turn("first-turn", AT - 7, [
+      textBlock("first-text", "first text", "first"),
+    ]),
+    ownerRow("boundary-1", AT - 6),
+    outsideRow(priya("second", AT - 5)),
+    turn("middle-turn", AT - 4, [
+      textBlock("middle-first", "old middle text", "second"),
+      textBlock("middle-second", "middle sibling text", "second"),
+    ]),
+    ownerRow("boundary-2", AT - 3),
+    outsideRow(priya("third", AT - 2)),
+  ];
+}
+
 describe("focused streaming and outside activity projection", () => {
-  it("does no transcript or index walk for a focused text token and reuses unaffected lines for a post", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does no transcript or index walk for a focused token and updates only its post interval", () => {
     let settledWalks = 0;
     let skeletonWalks = 0;
     const settled = trackedArray(
-      [
-        outsideRow(priya("first", AT - 5)),
-        ownerRow("boundary-1", AT - 4),
-        outsideRow(priya("second", AT - 3)),
-        ownerRow("boundary-2", AT - 2),
-        outsideRow(priya("third", AT - 1)),
-      ],
+      outsideIntervals().filter((row) => row.role === "user"),
       () => {
         settledWalks += 1;
       },
@@ -150,68 +240,237 @@ describe("focused streaming and outside activity projection", () => {
         skeletonWalks += 1;
       },
     );
-    let live = liveAssistantMessage([streamToken("a")]);
-    const driver = renderHook(
-      ({ state }: { readonly state: ProjectionHarnessInput }) =>
-        useProjection(state),
-      {
-        initialProps: {
-          state: { messages: settled, live, focused: true, skeleton },
-        },
-      },
-    );
-
-    const initialFocusedLive = driver.result.current.focusedLive;
+    let live = liveMessage([streamBlock("a", null)]);
+    const initialProps: ProjectionHarnessInput = {
+      messages: settled,
+      events: NO_EVENTS,
+      live,
+      focused: true,
+      skeleton,
+    };
+    const driver = renderHook(useProjection, { initialProps });
+    const initialLive = driver.result.current.focusedLive;
     const initialRendered = driver.result.current.rendered;
     settledWalks = 0;
     skeletonWalks = 0;
     live = {
       ...live,
-      blocks: [streamToken("a new token")],
+      blocks: [streamBlock("a new token", null)],
       blocksVersion: 2,
-      timestamp: AT + 2,
     };
-    driver.rerender({
-      state: { messages: settled, live, focused: true, skeleton },
-    });
-
-    expect(driver.result.current.focusedLive).toBe(initialFocusedLive);
+    driver.rerender({ ...initialProps, live });
+    expect(driver.result.current.focusedLive).toBe(initialLive);
     expect(driver.result.current.rendered).toBe(initialRendered);
     expect(settledWalks).toBe(0);
     expect(skeletonWalks).toBe(0);
-    const beforePostLines = lines(driver.result.current.folded);
-    const connectorPostBlock = post("post-third", AT + 5, "third", {
-      status: "posted",
-      cause: null,
-      dismissed: false,
-    });
+
+    const before = driver.result.current.folded;
     live = {
       ...live,
-      blocks: [streamToken("a new token"), connectorPostBlock],
+      blocks: [
+        streamBlock("a new token", "third"),
+        post("post-third", AT + 5, "third", {
+          status: "posted",
+          cause: null,
+          dismissed: false,
+        }),
+      ],
       blocksVersion: 3,
-      timestamp: AT + 5,
     };
-    driver.rerender({
-      state: { messages: settled, live, focused: true, skeleton },
-    });
-
-    const afterPostLines = lines(driver.result.current.folded);
-    expect(afterPostLines).toHaveLength(beforePostLines.length);
-    const isThirdLine = (line: (typeof beforePostLines)[number]): boolean =>
-      line.conversations.some((conversation) =>
-        conversation.parts.some((part) => part.arrival?.messageId === "third"),
-      );
-    const unaffectedLines = beforePostLines.filter(
-      (line) => !isThirdLine(line),
+    driver.rerender({ ...initialProps, live });
+    expect(lines(driver.result.current.folded)).toHaveLength(
+      lines(before).length,
     );
-    expect(unaffectedLines).toHaveLength(2);
-    for (const line of unaffectedLines) {
-      expect(afterPostLines.find((candidate) => candidate.id === line.id)).toBe(
-        line,
-      );
-    }
-    const changedLine = afterPostLines.find(isThirdLine);
-    expect(changedLine).not.toBe(beforePostLines.find(isThirdLine));
-    expect(changedLine?.answered).toBe(1);
+    expect(lineFor(driver.result.current.folded, "first")).toBe(
+      lineFor(before, "first"),
+    );
+    expect(lineFor(driver.result.current.folded, "second")).toBe(
+      lineFor(before, "second"),
+    );
+    expect(lineFor(driver.result.current.folded, "third").answered).toBe(1);
+  });
+
+  it("keeps worker tail and middle updates local across source replacement and new wrappers", () => {
+    let skeletonWalks = 0;
+    const skeleton = trackedArray(
+      Array.from({ length: 300 }, () => undefined),
+      () => {
+        skeletonWalks += 1;
+      },
+    );
+    const settled = outsideIntervals();
+    let live = liveMessage([streamBlock("old tail text", "third")]);
+    const classify = vi.spyOn(outsideActivity, "outsideBlockDisposition");
+    const initialProps: ProjectionHarnessInput = {
+      messages: settled,
+      events: NO_EVENTS,
+      live,
+      focused: false,
+      skeleton,
+    };
+    const driver = renderHook(useProjection, { initialProps });
+    const firstLine = lineFor(driver.result.current.folded, "first");
+    const secondLine = lineFor(driver.result.current.folded, "second");
+    classify.mockClear();
+    skeletonWalks = 0;
+    live = {
+      ...live,
+      blocks: [streamBlock("tail text updated exactly", "third")],
+      blocksVersion: 2,
+    };
+    driver.rerender({ ...initialProps, live });
+    expect(assistantTexts(driver.result.current, "live-turn")).toContain(
+      "tail text updated exactly",
+    );
+    expect(skeletonWalks).toBe(0);
+    expect(classify.mock.calls.map(([block]) => block.answersEvent)).toEqual([
+      "third",
+    ]);
+    expect(lineFor(driver.result.current.folded, "first")).toBe(firstLine);
+    expect(lineFor(driver.result.current.folded, "second")).toBe(secondLine);
+
+    const keysBeforeReplace = driver.result.current.rows.map((row) => row.key);
+    const persistedTail = turn("live-turn", AT + 5, [
+      textBlock("tail-text", "persisted tail exact", "third"),
+    ]);
+    classify.mockClear();
+    skeletonWalks = 0;
+    let persisted: ReadonlyArray<Message> = [
+      ...settled.map((row) => ({ ...row })),
+      persistedTail,
+    ];
+    driver.rerender({ ...initialProps, messages: persisted, live: null });
+    expect(assistantTexts(driver.result.current, "live-turn")).toContain(
+      "persisted tail exact",
+    );
+    expect(driver.result.current.rows.map((row) => row.key)).toEqual(
+      keysBeforeReplace,
+    );
+    expect(skeletonWalks).toBe(0);
+    expect(classify.mock.calls.map(([block]) => block.answersEvent)).toEqual([
+      "third",
+    ]);
+    expect(driver.result.current.folded).toEqual(
+      freshProjection(driver.result.current, skeleton),
+    );
+
+    const firstBeforeMiddle = lineFor(driver.result.current.folded, "first");
+    const thirdBeforeMiddle = lineFor(driver.result.current.folded, "third");
+    const keysBeforeMiddle = driver.result.current.rows.map((row) => row.key);
+    classify.mockClear();
+    skeletonWalks = 0;
+    persisted = persisted.map((record): Message => {
+      if (record.role !== "assistant" || record.turnId !== "middle-turn")
+        return record;
+      return {
+        ...record,
+        blocks: record.blocks.map((block) =>
+          block.type === "text" && block.blockId === "middle-first"
+            ? { ...block, text: "new exact middle text" }
+            : block,
+        ),
+      };
+    });
+    driver.rerender({ ...initialProps, messages: persisted, live: null });
+    expect(assistantTexts(driver.result.current, "middle-turn")).toContain(
+      "new exact middle text",
+    );
+    expect(driver.result.current.rows.map((row) => row.key)).toEqual(
+      keysBeforeMiddle,
+    );
+    expect(skeletonWalks).toBe(0);
+    expect(classify.mock.calls.map(([block]) => block.answersEvent)).toEqual([
+      "second",
+      "second",
+    ]);
+    expect(lineFor(driver.result.current.folded, "first")).toBe(
+      firstBeforeMiddle,
+    );
+    expect(lineFor(driver.result.current.folded, "third")).toBe(
+      thirdBeforeMiddle,
+    );
+    expect(driver.result.current.folded).toEqual(
+      freshProjection(driver.result.current, skeleton),
+    );
+  });
+
+  it("keeps a plain worker token on the no-outside fast path", () => {
+    let skeletonWalks = 0;
+    const skeleton = trackedArray(
+      Array.from({ length: 300 }, () => undefined),
+      () => {
+        skeletonWalks += 1;
+      },
+    );
+    const messages = Array.from({ length: 300 }, (_, i) =>
+      ownerRow("local-" + String(i), AT - 400 + i),
+    );
+    let live = liveMessage([streamBlock("plain old text", null)]);
+    const initialProps: ProjectionHarnessInput = {
+      messages,
+      events: NO_EVENTS,
+      live,
+      focused: false,
+      skeleton,
+    };
+    const driver = renderHook(useProjection, { initialProps });
+    skeletonWalks = 0;
+    live = {
+      ...live,
+      blocks: [streamBlock("plain exact token", null)],
+      blocksVersion: 2,
+    };
+    driver.rerender({ ...initialProps, live });
+    expect(assistantTexts(driver.result.current, "live-turn")).toContain(
+      "plain exact token",
+    );
+    expect(driver.result.current.folded.rows).toBe(driver.result.current.rows);
+    expect(skeletonWalks).toBe(0);
+  });
+
+  it("shows a skippable send when the Focused starter loses provider history", () => {
+    const starter = outsideRow(priya("starter", AT - 1));
+    const skippable: ContentBlock = {
+      ...reply("skippable-send", AT, null),
+      reading: "skippable",
+    };
+    const started = event("turn.started", "outside-only", "starter", AT);
+    const allowed: ReadonlyArray<Message> = [
+      starter,
+      turn("outside-only", AT, [skippable]),
+    ];
+    const excludedStarter: Message = {
+      ...starter,
+      providerHistory: "excluded",
+    };
+    const excluded: ReadonlyArray<Message> = [excludedStarter, allowed[1]];
+    const skeleton: TranscriptWindow["skeleton"] = [];
+    const initialProps: ProjectionHarnessInput = {
+      messages: allowed,
+      events: [started],
+      live: null,
+      focused: true,
+      skeleton,
+    };
+    const driver = renderHook(useProjection, { initialProps });
+    expect(
+      driver.result.current.folded.closedOver.has("assistant:outside-only"),
+    ).toBe(true);
+    const changed = { ...initialProps, messages: excluded };
+    driver.rerender(changed);
+    expect(
+      driver.result.current.folded.closedOver.has("assistant:outside-only"),
+    ).toBe(false);
+    expect(
+      driver.result.current.folded.rows.some(
+        (row) =>
+          row.kind === "hydrated" && row.model.id === "assistant:outside-only",
+      ),
+    ).toBe(true);
+    const fresh = renderHook(useProjection, { initialProps: changed });
+    expect(driver.result.current.rendered).toEqual(
+      fresh.result.current.rendered,
+    );
+    expect(driver.result.current.folded).toEqual(fresh.result.current.folded);
   });
 });
