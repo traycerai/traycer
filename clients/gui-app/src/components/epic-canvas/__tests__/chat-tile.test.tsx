@@ -18065,7 +18065,7 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
+  async function openChatBeforeComputerLoss() {
     poolChatRoutingTestState.enabled = true;
     poolChatRoutingTestState.directoryEnabled = true;
     poolChatRoutingTestState.directoryConcluded = true;
@@ -18103,6 +18103,11 @@ describe("<ChatTile />", () => {
         getData: (type: string) => (type === "text/plain" ? "kept words" : ""),
       },
     });
+    return { authority, content };
+  }
+
+  it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss();
     const connect = () =>
       screen.getByRole("button", { name: "Connect a computer" });
 
@@ -18120,7 +18125,92 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Cloud copy")).toBeTruthy();
     expect(screen.queryByText("Computer copy")).toBeNull();
     expect(connect()).toBeTruthy();
+    expect(
+      screen.getByText("Reconnecting to your computer. Sending is paused."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
     expect(chatDraftPlainText()).toBe("kept words");
+  });
+
+  function closeComputerStream(
+    owner: ChatStreamCallbacks,
+    code: "UNAUTHORIZED" | "TEAM_MEMBER_REMOVED" | null,
+  ) {
+    owner.onConnectionStatus(
+      "closed",
+      code !== null
+        ? {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              retryable: false,
+              reason: "The computer restarted",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          }
+        : null,
+      null,
+      null,
+    );
+  }
+
+  async function holdCopyAcrossComputerRestart(
+    code: "UNAUTHORIZED" | "TEAM_MEMBER_REMOVED" | null,
+  ) {
+    const { authority, content } = await openChatBeforeComputerLoss();
+    const owner = chatHarness.callbacks();
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(87);
+    act(() => closeComputerStream(owner, code));
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    const before = chatHarness.streamCreations();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    return { before, content };
+  }
+
+  it("shows the returning computer's owner a reconnect notice without Clone until the live snapshot", async () => {
+    await holdCopyAcrossComputerRestart("UNAUTHORIZED");
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(screen.getByText(/Reconnecting to/u)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it.each(["UNAUTHORIZED", "TEAM_MEMBER_REMOVED"] as const)(
+    "opens a fresh stream for the returning computer after a %s close and restores the draft",
+    async (code) => {
+      const { before, content } = await holdCopyAcrossComputerRestart(code);
+      expect(chatHarness.streamCreations()).toBe(before + 1);
+      await content("After restart", true);
+      expect(screen.getByText("After restart")).toBeTruthy();
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("tries a closed stream only once per returning computer even if refused again", async () => {
+    const { before } = await holdCopyAcrossComputerRestart(null);
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await settleLegendList();
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
   });
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {

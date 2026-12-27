@@ -994,6 +994,7 @@ function useChatSessionHandleInContainer(
   const ownerCandidate = ownerBinding.binding;
   const ownerHandle =
     ownerCandidate?.servingHostId === hostId ? ownerCandidate.handle : null;
+  useReturningOwnerRead(phase, owner, input.ownerUserId, ownerHandle);
   const ownerVerdict = useOwnerStreamVerdict(
     owner === "legacy" && input.ownerProbe !== true ? null : ownerHandle,
     runtime.userId,
@@ -1121,6 +1122,52 @@ function useRememberChatReader(
     verdict,
     usePool,
   ]);
+}
+
+function useReturningOwnerRead(
+  phase: ChatRoutePhase,
+  owner: ChatPeerState,
+  ownerUserId: string | undefined,
+  ownerHandle: ChatSessionStoreHandle | null,
+): void {
+  // The returning lease can reacquire a warm stream that has stopped for
+  // good. Key this attempt to the binding, never to a subsequent refusal.
+  const returningOwner =
+    phase === "pool" && owner === "ready" && ownerUserId === ownerHandle?.userId
+      ? ownerHandle
+      : null;
+  useEffect(() => {
+    if (returningOwner !== null) reopenClosedOwnerRead(returningOwner);
+  }, [returningOwner]);
+}
+
+function reopenClosedOwnerRead(handle: ChatSessionStoreHandle): void {
+  const state = handle.store.getState();
+  const code = state.fatalClose?.code;
+  if (
+    state.connectionStatus !== "closed" ||
+    handle.userId !== useAuthStore.getState().profile?.userId ||
+    code === "CHAT_NOT_VISIBLE" ||
+    code === "EPIC_ACCESS_DENIED" ||
+    code === CHAT_MOVE_FAILED ||
+    code === HOST_OLDER_THAN_DATA_FATAL_CODE ||
+    code === "CHAT_INDEX_UNAVAILABLE" ||
+    !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||
+    !canRestartOwnerRead(state)
+  )
+    return;
+  try {
+    state.retryKeepingTranscript();
+  } catch (cause) {
+    appLogger.warn(
+      "[chat-session] reopening a returning computer's chat failed",
+      {
+        epicId: handle.epicId,
+        chatId: handle.chatId,
+        error: describeLogError(cause),
+      },
+    );
+  }
 }
 
 /** Start a missing or stalled owner read while preserving writes on the live connection. */
