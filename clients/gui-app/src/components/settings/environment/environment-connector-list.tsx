@@ -25,6 +25,8 @@ import {
   connectorAddress,
   connectorShortName,
 } from "@traycer/protocol/environment/connector-list";
+import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
+import { RecentConnection, type ConnectedInstall } from "./recent-connection";
 import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
 import {
   webhookUsageBots,
@@ -134,6 +136,8 @@ export interface GithubListing {
 }
 
 interface EntryRowState {
+  readonly waitingIn?: string | null;
+  readonly install?: ConnectedInstall | null;
   /** What needs the person comes first. */
   readonly rank: number;
   /** Null while it is not being connected. */
@@ -475,6 +479,10 @@ function EntryRow(props: {
       onLit={row.onLit}
     >
       {row.content}
+      <RecentConnection
+        waitingIn={row.waitingIn ?? null}
+        install={row.install ?? null}
+      />
     </ConnectorRow>
   );
 }
@@ -740,6 +748,18 @@ function nothingToConnect(
     : worksWithoutSignIn(own.connection);
 }
 
+function firstAttemptIn(
+  listing: ConnectorListing,
+  shown: ReturnView,
+  environmentId: string | null,
+): string | null {
+  return shown.bots.length === 0 &&
+    !shown.cancelling &&
+    listing.service?.actionSnapshot.install === null
+    ? environmentId
+    : null;
+}
+
 function listingEntry(
   listing: ConnectorListing,
   page: ConnectorListPage,
@@ -798,6 +818,7 @@ function listingEntry(
       row: {
         rank: NEEDS_THE_PERSON,
         attempt: attemptPhase(shown),
+        waitingIn: firstAttemptIn(listing, shown, page.environmentId),
         awaitsAdmin: false,
         connected,
         onLit: null,
@@ -860,7 +881,16 @@ function settledRow(
       ),
     };
   }
+  const install = listing.service?.actionSnapshot.install;
+  const provider =
+    listing.catalogueId === null
+      ? null
+      : connectorCatalogueProvider(listing.catalogueId);
   return {
+    install:
+      now.connected && install && provider && page.environmentId
+        ? { ...install, environmentId: page.environmentId, provider }
+        : null,
     rank: standingRank(listing, slack),
     attempt: null,
     awaitsAdmin: false,
@@ -1068,6 +1098,27 @@ function githubLitUp({
   return githubChoiceMatches(row, justConnected) ? onLit : null;
 }
 
+function githubAttribution(
+  connection: GithubConnection,
+  accounts: readonly GithubConnectorAccount[],
+  holds: boolean,
+  attempt: ListAttempt | null,
+): Pick<EntryRowState, "waitingIn" | "install"> {
+  const environmentId = connection.scope?.environmentId;
+  if (!environmentId) return {};
+  if (!holds && attempt !== null && attempt !== "accounts")
+    return { waitingIn: environmentId };
+  const account = accounts.length === 1 ? accounts[0] : undefined;
+  if (account?.status !== "connected" || !account.installKey) return {};
+  return {
+    install: {
+      environmentId,
+      installKey: account.installKey,
+      provider: GITHUB,
+    },
+  };
+}
+
 function githubEntry(
   github: GithubListing,
   page: ConnectorRowPage,
@@ -1101,6 +1152,7 @@ function githubEntry(
             awaitsAdmin: false,
             connected: false,
             onLit: githubLitUp(github),
+            ...githubAttribution(connection, accounts, holds, attempt),
             content: (
               <GithubListRow
                 page={page}

@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "../attempt-tones";
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Pencil, Trash2, X } from "lucide-react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
@@ -341,7 +342,7 @@ function AttemptRow(props: {
     phase === "cancelling" || (phase === "checking" && !canCancelReturn(view));
   return (
     <PlainRow
-      tone={status.tone === "busy" ? "waiting" : "attention"}
+      tone={status.tone === "failed" ? "attention" : ATTEMPT_TONES[status.tone]}
       text={status.line}
       actions={
         code.view === null ? (

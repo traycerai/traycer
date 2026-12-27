@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "../attempt-tones";
 import {
   discordRefusedSenderWord,
   type DiscordBot,
@@ -215,7 +216,7 @@ function browserTrip(view: ReturnView): DiscordRowState {
     );
     return {
       ...NOTHING,
-      status: tone === "failed" ? failed(line) : waiting(line),
+      status: { tone: ATTEMPT_TONES[tone], text: line },
       attempt: view,
       leaves: true,
     };
