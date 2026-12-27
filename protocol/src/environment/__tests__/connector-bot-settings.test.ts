@@ -562,6 +562,7 @@ describe("connector binding wire", () => {
       scopeKey: "project:checkout-web",
       eventKind: "issue.created",
       filters: { levels: ["fatal"] },
+      instruction: "Label it.",
     };
 
     expect(connectorBindingAllowRequestSchema.parse(request)).toEqual(request);
@@ -909,7 +910,7 @@ const SENTRY_BINDING = {
   updatedAt: "2026-12-12T08:30:00.000Z",
 };
 
-describe("the saved name of a trigger's place", () => {
+describe("what a saved trigger reads back", () => {
   it.each([
     ["checkout-web", "checkout-web"],
     [null, null],
@@ -924,6 +925,18 @@ describe("the saved name of a trigger's place", () => {
 
     expect(trigger.id).toBe(SENTRY_BINDING.id);
     expect(trigger.scopeName).toBe(read);
+  });
+
+  it("gives its instruction, and reads a bad one as absent", () => {
+    const read = (instruction: string | null) =>
+      connectorBindingDetailsReaderSchema.parse({
+        ...SENTRY_BINDING,
+        instruction,
+      }).instruction;
+
+    expect(read("Label it.")).toBe("Label it.");
+    expect(read("i".repeat(2_001))).toBeUndefined();
+    expect(read(null)).toBeUndefined();
   });
 });
 

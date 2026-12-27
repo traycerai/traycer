@@ -6418,6 +6418,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "maxLength": 300,
                                                   "pattern": "^[^\\r\\n\\u2028\\u2029]+$"
                                                 },
+                                                "instruction": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 2000
+                                                },
                                                 "installSnapshot": {
                                                   "oneOf": [
                                                     {

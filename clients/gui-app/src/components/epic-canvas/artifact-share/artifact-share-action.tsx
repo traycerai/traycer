@@ -5,17 +5,20 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useArtifactShareOffer } from "@/hooks/epic/use-epic-artifact-share-query";
 import { ArtifactShareDialog } from "./artifact-share-dialog";
 
+export type ArtifactShareAppearance = "icon" | "tool" | "text";
+
 /**
  * An open artifact's share action. `children` places its button, which is
  * absent until the task's host answers that the person has something to share.
  * The dialog stays out here, so it outlasts whatever holds the button. `icon`
- * sits in a Markdown artifact's corner. `text` sits among a file's actions,
- * where a phone already has a "Share" that sends the file itself.
+ * sits in a Markdown artifact's corner. `tool` sits among a canvas's tools.
+ * `text` sits among a file's actions, where a phone already has a "Share" that
+ * sends the file itself.
  */
 export function ArtifactShareAction(props: {
   readonly epicId: string;
   readonly artifactId: string;
-  readonly appearance: "icon" | "text";
+  readonly appearance: ArtifactShareAppearance;
   readonly children: (button: ReactNode) => ReactNode;
 }): ReactNode {
   const { epicId, artifactId, appearance, children } = props;
@@ -52,7 +55,7 @@ export function ArtifactShareAction(props: {
 }
 
 function ShareButton(props: {
-  readonly appearance: "icon" | "text";
+  readonly appearance: ArtifactShareAppearance;
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const { appearance, onClick } = props;
@@ -71,7 +74,7 @@ function ShareButton(props: {
     >
       <Button
         type="button"
-        variant="muted"
+        variant={appearance === "tool" ? "ghost" : "muted"}
         size="icon-sm"
         aria-label="Share"
         onClick={onClick}

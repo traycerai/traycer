@@ -9,7 +9,12 @@ import {
   readNavDrawerOpenDrag,
   type NavDrawerOpenDrag,
 } from "@/components/layout/shell/nav-drawer-open-drag";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  useMobileSidebarButton,
+  useMobileStripForm,
+  useSetMobileSidebarDocked,
+} from "@/components/layout/tabs/mobile-strip-form-context";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
@@ -38,6 +43,11 @@ export function useMobileEdgeSwipes(): void {
   const drawerDrag = useRef<NavDrawerOpenDrag | null>(null);
   // Docked, the sidebar is already on screen and only its button moves it.
   const sidebarDocked = useMobileStripForm() === "expanded";
+  // The open Duo's swipe does what its button does: slid over the content, the
+  // sidebar would blur the rail's buttons beside it.
+  const docks = useMobileSidebarButton() === "dock";
+  const swipeDocks = useStatusColumn() === "open" && docks;
+  const setSidebarDocked = useSetMobileSidebarDocked();
   useEdgeNavSwipe({
     canStart: (direction) => {
       if (direction === "back") return !sidebarDocked;
@@ -50,6 +60,7 @@ export function useMobileEdgeSwipes(): void {
     },
     onDragStart: (direction) => {
       if (direction === "back") {
+        if (swipeDocks) return "instant";
         drawerDrag.current = readNavDrawerOpenDrag();
         if (drawerDrag.current === null) return "instant";
         drawerDrag.current.begin();
@@ -66,8 +77,9 @@ export function useMobileEdgeSwipes(): void {
       drawer?.end(release);
     },
     onNavigate: (direction) => {
-      if (direction === "back") useMobileNavStore.getState().setOpen(true);
-      else swipeTarget.current?.();
+      if (direction === "forward") swipeTarget.current?.();
+      else if (swipeDocks) setSidebarDocked(true);
+      else useMobileNavStore.getState().setOpen(true);
     },
     edgesClaimed: () =>
       useMobileNavStore.getState().open || modalLayerCoversApp(),
