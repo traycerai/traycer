@@ -99,7 +99,7 @@ describe("the list's rows", () => {
     expect(await tooltipOf(mode)).toBe("Updates with the app.");
   });
 
-  it("name at most two places and then …, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
+  it("name the first of several places and how many more, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
     mountListOf([
       skillOn(TEAM_OWNER, "on-three", [
         FACTORY,
@@ -107,6 +107,7 @@ describe("the list's rows", () => {
         RELEASE_BOT_IN_TASK,
       ]),
       skillOn(TEAM_OWNER, "on-a-bot", [RELEASE_BOT_IN_TASK]),
+      skillOn(TEAM_OWNER, "bot-first", [RELEASE_BOT_IN_TASK, FACTORY]),
       skillOn(TEAM_OWNER, "on-all", [WHOLE_ENVIRONMENT]),
       skillOn(TEAM_OWNER, "on-everywhere", [EVERYWHERE]),
     ]);
@@ -115,8 +116,8 @@ describe("the list's rows", () => {
     const bot = await findListRow("on-a-bot");
 
     expect(within(three).getByText("Launch")).toBeTruthy();
-    expect(within(three).getByText("Release 2.1")).toBeTruthy();
-    expect(within(three).getByText("…")).toBeTruthy();
+    expect(within(three).getByText("+2")).toBeTruthy();
+    expect(within(three).queryByText("Release 2.1")).toBeNull();
     expect(within(three).queryByText("Release bot")).toBeNull();
     const everyPlace = [
       "Factory · Launch",
@@ -128,8 +129,13 @@ describe("the list's rows", () => {
     );
     expect(within(three).getByText(everyPlace.join(", "))).toBeTruthy();
     expect(within(bot).getByText("Release bot")).toBeTruthy();
-    expect(within(bot).queryByText("…")).toBeNull();
+    expect(within(bot).queryByText(/^\+/)).toBeNull();
     expect(botPictureIn(bot, RELEASE_BOT.chatId)).not.toBeNull();
+    const botFirst = await findListRow("bot-first");
+    expect(drawnIn(botFirst, "Release bot")).toBeTruthy();
+    expect(drawnIn(botFirst, "+1")).toBeTruthy();
+    expect(botPictureIn(botFirst, RELEASE_BOT.chatId)).not.toBeNull();
+    expect(within(botFirst).queryByText("Launch")).toBeNull();
     expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
     expect(
       drawnIn(
@@ -140,33 +146,35 @@ describe("the list's rows", () => {
   });
 
   it("show a task or a bot the person may not open as A task and A bot, never a name, in the cell, on hover, in the filter and as a heading", async () => {
+    const task: Place = {
+      kind: "factory",
+      taskId: "task-x",
+      name: null,
+      taskKind: "factory",
+      appearance: null,
+    };
+    const hidden: Place = {
+      kind: "bot",
+      taskId: "task-y",
+      chatId: "chat-x",
+      name: null,
+    };
     mountListOf([
-      skillOn(TEAM_OWNER, "private-notes", [
-        {
-          kind: "factory",
-          taskId: "task-x",
-          name: null,
-          taskKind: "factory",
-          appearance: null,
-        },
-        {
-          kind: "bot",
-          taskId: "task-y",
-          chatId: "chat-x",
-          name: null,
-        },
-      ]),
+      skillOn(TEAM_OWNER, "private-notes", [task, hidden]),
+      skillOn(TEAM_OWNER, "bot-notes", [hidden]),
     ]);
     const user = userEvent.setup();
     const row = await findListRow("private-notes");
 
-    expect(within(row).getByText("A task")).toBeTruthy();
-    // A bot the person may not open has the plain sign, and no picture.
-    expect(row.querySelector(".lucide-bot")).not.toBeNull();
-    expect(botPictureIn(row, "chat-x")).toBeNull();
-    expect(await tooltipOf(within(row).getByText("A bot"))).toBe(
+    expect(within(row).getByText("+1")).toBeTruthy();
+    expect(await tooltipOf(within(row).getByText("A task"))).toBe(
       "A task\nA bot",
     );
+    const alone = await findListRow("bot-notes");
+    expect(within(alone).getByText("A bot")).toBeTruthy();
+    // A bot the person may not open has the plain sign, and no picture.
+    expect(alone.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(alone, "chat-x")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Filter" }));
     const filter = await screen.findByRole("dialog", { name: "Filter" });
     await user.click(within(filter).getByRole("button", { name: "Its bots" }));
@@ -215,12 +223,14 @@ describe("the list's rows", () => {
     expect(
       drawnIn(await findListRow("my-notes"), "All your agents"),
     ).toBeTruthy();
-    expect(
-      within(await findListRow("followed")).getByText("acme/followed"),
-    ).toBeTruthy();
-    expect(
-      within(await findListRow("imported")).getByText("acme/imported"),
-    ).toBeTruthy();
+    for (const [name, repository] of [
+      ["followed", "acme/followed"],
+      ["imported", "acme/imported"],
+    ]) {
+      const source = within(await findListRow(name)).getByText(repository);
+      // It may be cut in its column, so the whole name is on hover.
+      expect(await tooltipOf(source)).toBe(repository);
+    }
     const teams = await findListRow("from-the-team");
     expect(within(teams).getByText("traycerai")).toBeTruthy();
     expect(within(teams).queryByText("acme/team")).toBeNull();
@@ -334,7 +344,7 @@ describe("a row under a task's heading", () => {
     // Both of its places are under the one heading, which cannot say them all.
     const both = await findListRow("for-both");
     expect(drawnIn(both, "Release 2.1")).toBeTruthy();
-    expect(drawnIn(both, "Release bot")).toBeTruthy();
+    expect(drawnIn(both, "+1")).toBeTruthy();
     expect(within(both).queryByText(/^Whole /)).toBeNull();
   });
 });

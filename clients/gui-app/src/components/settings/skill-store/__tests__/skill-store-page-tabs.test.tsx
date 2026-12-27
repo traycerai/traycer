@@ -169,9 +169,12 @@ describe("the page's frame", () => {
 
       await findListRow("quiet");
 
+      expect(
+        screen.getByRole("tab", { name: "Needs approval, 2 waiting" }),
+      ).toBeTruthy();
       expect(tabTexts()).toEqual([
         "Shared",
-        "Needs approval2",
+        "Needs approval2, 2 waiting",
         "History",
         "Sources",
         "Installed",
