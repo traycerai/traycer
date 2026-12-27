@@ -123,6 +123,7 @@ export interface LiveChatSend {
   readonly journal: z.infer<typeof sendJournalSchema> | null;
   readonly deadlineAt: number;
   readonly retryConsumed: boolean;
+  readonly memoryHeld: boolean;
   readonly version: number;
 }
 
@@ -541,7 +542,12 @@ export type LandingSendsResponse =
       readonly returnedTo: ChatDraftReturnDestination | null;
       readonly holdsReturn: boolean;
     }
-  | { readonly kind: "chat-draft-send-tracked"; readonly version?: number }
+  | {
+      readonly kind: "chat-draft-send-tracked";
+      readonly version?: number;
+      readonly memoryHeld?: boolean;
+    }
+  | { readonly kind: "chat-send-retrying"; readonly retryAfterMs: number }
   /** A committed press is never another grant to dispatch. */
   | { readonly kind: "chat-send-taken" }
   | { readonly kind: "chat-send-blocked" }
