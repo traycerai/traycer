@@ -63,7 +63,7 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import { chatMoveClient } from "./chat-move-hosts-fixture";
+import { chatMoveClient, MOVED_STAY } from "./chat-move-hosts-fixture";
 
 /**
  * One press of Move, end to end through the real mutation: what the answer or
@@ -232,6 +232,7 @@ describe("a move in flight", () => {
     kind: "accepted",
     operationId: OPERATION_ID,
     ownerHostId: TARGET_HOST_ID,
+    ...MOVED_STAY,
   };
 
   it("holds the destination from the press, and once accepted names it in the cached chat list", async () => {
@@ -302,6 +303,7 @@ describe("a move in flight", () => {
       kind: "ready",
       operationId: OPERATION_ID,
       ownerHostId: MOVED_TO_HOST_ID,
+      ...MOVED_STAY,
     });
     await waitFor(() => {
       expect(holdsCachedChatSession(onNamedOwner)).toBe(false);
@@ -510,6 +512,7 @@ describe("a move's answer", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
     const [intent] = harness.openTile.mock.calls[0];
     expect(intent.node.hostId).toBe(TARGET_HOST_ID);
@@ -523,6 +526,7 @@ describe("a move's answer", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
@@ -542,6 +546,7 @@ describe("a move's answer", () => {
       kind: "refused",
       reason: "already-moved",
       ownerHostId: MOVED_TO_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.toast).not.toHaveBeenCalled();
@@ -601,6 +606,7 @@ describe("the task lists after a move", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(invalidated(cloudChatsKey("epic-1"))).toBe(true);
@@ -657,6 +663,7 @@ describe("the task lists after a move", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
     releaseFirstRead({ chats: [cloudChatOwnedBy(SOURCE_HOST_ID)] });
 
@@ -676,6 +683,7 @@ describe("the task lists after a move", () => {
       kind: "refused",
       reason: "already-moved",
       ownerHostId: MOVED_TO_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(invalidated(cloudChatsKey("epic-1"))).toBe(true);
@@ -880,6 +888,7 @@ describe("in-place tab replacement", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.openTile).not.toHaveBeenCalled();
@@ -912,6 +921,7 @@ describe("in-place tab replacement", () => {
       kind: "ready",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.openTile).not.toHaveBeenCalled();
@@ -953,6 +963,7 @@ describe("in-place tab replacement", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.openTile).not.toHaveBeenCalled();
@@ -980,6 +991,7 @@ describe("in-place tab replacement", () => {
       kind: "accepted",
       operationId: OPERATION_ID,
       ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.openTile).toHaveBeenCalledTimes(1);
@@ -1001,6 +1013,7 @@ describe("in-place tab replacement", () => {
       kind: "refused",
       reason: "already-moved",
       ownerHostId: SOURCE_HOST_ID,
+      ...MOVED_STAY,
     });
 
     expect(harness.openTile).toHaveBeenCalledTimes(1);
