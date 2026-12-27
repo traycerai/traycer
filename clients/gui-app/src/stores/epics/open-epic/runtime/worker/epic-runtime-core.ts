@@ -90,6 +90,7 @@ interface SettledDemote {
 }
 
 export interface EpicRuntimeCorePorts {
+  readonly refreshArtifactMembership: () => Promise<boolean>;
   /** The cold-byte tier: encoded bodies in, encoded bodies out. */
   readonly bodies: {
     readTakeoverSeed?(
@@ -394,6 +395,11 @@ export function createEpicRuntimeWorkerCore(
     },
     adoptReplacementWrites(request) {
       return serving && ports.commands.adoptReplacement(request);
+    },
+    refreshArtifactMembership() {
+      return serving
+        ? ports.refreshArtifactMembership()
+        : Promise.resolve(false);
     },
     enqueueWriteCommand(intent) {
       // Refused while shutting down, for the same reason a demote is: the

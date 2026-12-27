@@ -164,6 +164,7 @@ export interface EpicRuntimeWorkerCore {
    * Enqueue one write command. The QUEUE mints the id and may refuse from its
    * own state, which is why this is a call and not a push.
    */
+  refreshArtifactMembership(): Promise<boolean>;
   enqueueWriteCommand(intent: unknown): Promise<EnqueuedWriteCommand>;
   adoptReplacementWrites(request: RuntimeWriteAdoptionRequest): boolean;
   /** The chat creations held open now, for a session swap to carry. */
@@ -540,6 +541,10 @@ export function startEpicRuntimeWorkerHost(
         value: { accepted: core?.adoptReplacementWrites(request) ?? false },
         transfer: NO_TRANSFER,
       }),
+    "artifact-membership/refresh": async () => ({
+      value: { applied: await (core?.refreshArtifactMembership() ?? false) },
+      transfer: NO_TRANSFER,
+    }),
     "command/enqueue": async (request) => {
       // REFUSED without a core, never a minted id: an id handed back for a
       // command nothing queued is a caller waiting on a record that will never

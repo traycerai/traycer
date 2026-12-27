@@ -14,6 +14,7 @@ export function stubCore(
   overrides: Partial<EpicRuntimeWorkerCore>,
 ): EpicRuntimeWorkerCore {
   const base: EpicRuntimeWorkerCore = {
+    refreshArtifactMembership: () => Promise.resolve(false),
     materializeBody: () => Promise.resolve(null),
     applyBodyAwareness: () => {},
     releaseBody: () => ({ released: true, reason: null }),
