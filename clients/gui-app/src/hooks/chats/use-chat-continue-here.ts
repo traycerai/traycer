@@ -20,11 +20,12 @@ import {
   completeChatLiveMoveRequest,
   failChatLiveMove,
   isChatLiveMoveSuperseded,
-  recordNumberedChatStay,
+  recordNumberedChatAnswer,
 } from "@/lib/chats/chat-live-move-state";
 import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
+  resolveCurrentChatOwnerHostId,
 } from "@/lib/chats/chat-tab-ownership";
 import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -258,7 +259,10 @@ export function useChatMove(args: {
   const mutation = useHostMutation({
     client: targetClient,
     method: "chat.continueHere",
-    mapVariables: (variables: { readonly operationId: string }) => ({
+    mapVariables: (variables: {
+      readonly operationId: string;
+      readonly press: number;
+    }) => ({
       epicId,
       chatId,
       operationId: variables.operationId,
@@ -269,7 +273,14 @@ export function useChatMove(args: {
       // A Give can close the source session before the reply arrives.
       // Mutation-level callbacks survive the source tile unmounting.
       onSuccess: (answer, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+        if (
+          isChatLiveMoveSuperseded(
+            epicId,
+            chatId,
+            variables.operationId,
+            variables.press,
+          )
+        ) {
           return;
         }
         if (answer.kind === "refused" && answer.reason !== "already-moved") {
@@ -290,12 +301,22 @@ export function useChatMove(args: {
         // Accepted, ready, or already moved by another press: open the
         // chat where it now belongs.
         const { ownerHostId, ownerUserId, ownerEpoch } = answer;
+        // A held record can already have settled this chat while the RPC was out.
+        resolveCurrentChatOwnerHostId({
+          queryClient,
+          epicId,
+          chatId,
+          staleHostId: sourceHostId,
+          ownerUserId,
+        });
         if (
-          !recordNumberedChatStay(epicId, chatId, {
-            ownerHostId,
-            ownerUserId,
-            ownerEpoch,
-            landed: answer.kind !== "accepted",
+          !recordNumberedChatAnswer({
+            epicId,
+            chatId,
+            operationId: variables.operationId,
+            press: variables.press,
+            stay: { ownerHostId, ownerUserId, ownerEpoch },
+            confirmed: answer.kind !== "accepted",
           })
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
@@ -354,7 +375,14 @@ export function useChatMove(args: {
         );
       },
       onError: (error, variables) => {
-        if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
+        if (
+          isChatLiveMoveSuperseded(
+            epicId,
+            chatId,
+            variables.operationId,
+            variables.press,
+          )
+        ) {
           return;
         }
         if (isUnservedMethodCode(error.code)) {
@@ -415,7 +443,7 @@ export function useChatMove(args: {
       shownState?.snapshotLoaded === true
         ? shownState
         : (sourceHandle?.store.getState() ?? null);
-    beginChatLiveMove({
+    const press = beginChatLiveMove({
       epicId,
       chatId,
       operationId,
@@ -431,8 +459,23 @@ export function useChatMove(args: {
           : null,
       retry: () => startRef.current?.(),
     });
-    mutate({ operationId });
-  }, [chatId, epicId, mutate, sourceHostId, targetHostId, targetLabel]);
+    resolveCurrentChatOwnerHostId({
+      queryClient,
+      epicId,
+      chatId,
+      staleHostId: sourceHostId,
+      ownerUserId: undefined,
+    });
+    mutate({ operationId, press });
+  }, [
+    chatId,
+    epicId,
+    mutate,
+    queryClient,
+    sourceHostId,
+    targetHostId,
+    targetLabel,
+  ]);
   useLayoutEffect(() => {
     startRef.current = start;
   }, [start]);

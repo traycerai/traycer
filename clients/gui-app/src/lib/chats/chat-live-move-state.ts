@@ -72,21 +72,36 @@ interface StoredLiveMoveEntry {
 }
 
 const entries = new Map<string, StoredLiveMoveEntry>();
-/**
- * Most recent confirmed destination host for `(epicId, chatId)` in this
- * window, kept after `clearChatLiveMove` so a late `CHAT_NOT_VISIBLE` close
- * from the fenced source host stays silent even if the cloud list is mid-fetch.
- */
-const settledOwners = new Map<string, string>();
 export interface NumberedChatStay {
   readonly ownerHostId: string;
   readonly ownerUserId: string;
   readonly ownerEpoch: number;
-  readonly landed: boolean;
 }
 
-/** Kept after the move UI and its temporary host hold have cleared. */
-const numberedStays = new Map<string, NumberedChatStay>();
+interface NumberedChatMove {
+  readonly press: number;
+  readonly operationId: string | null;
+  readonly confirmed: NumberedChatStay | null;
+  readonly pending: (NumberedChatStay & { readonly press: number }) | null;
+}
+
+interface TaskChatMoves {
+  readonly numbered: Map<string, NumberedChatMove>;
+  /** For moves and redirects with no numbered answer or record yet. */
+  readonly settled: Map<string, string>;
+}
+
+const taskMoves = new Map<string, TaskChatMoves>();
+
+function chatMovesForTask(epicId: string): TaskChatMoves {
+  const moves = taskMoves.get(epicId) ?? {
+    numbered: new Map(),
+    settled: new Map(),
+  };
+  taskMoves.set(epicId, moves);
+  return moves;
+}
+
 const listeners = new Set<() => void>();
 
 function keyOf(epicId: string, chatId: string): string {
@@ -122,8 +137,21 @@ export function beginChatLiveMove(input: {
   readonly carriedMessages: ReadonlyArray<OpenMessage> | null;
   readonly carriedTranscriptWindow: TranscriptWindow | null;
   readonly retry: (() => void) | null;
-}): void {
+}): number {
   const key = keyOf(input.epicId, input.chatId);
+  const operationId = input.operationId ?? null;
+  let press = 0;
+  if (operationId !== null) {
+    const numbered = chatMovesForTask(input.epicId).numbered;
+    const previous = numbered.get(input.chatId);
+    press = (previous?.press ?? 0) + 1;
+    numbered.set(input.chatId, {
+      press,
+      operationId,
+      confirmed: previous?.confirmed ?? null,
+      pending: null,
+    });
+  }
   const prior = entries.get(key);
   prior?.releaseHostHold?.();
   clearMovedChatStreamFailures({
@@ -141,7 +169,7 @@ export function beginChatLiveMove(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
-      operationId: input.operationId ?? null,
+      operationId,
       sourceHostId: input.sourceHostId,
       targetHostId: input.targetHostId,
       targetLabel: input.targetLabel,
@@ -155,6 +183,7 @@ export function beginChatLiveMove(input: {
     releaseHostHold,
   });
   notify();
+  return press;
 }
 
 function acquireOrReuseHostHold(
@@ -199,7 +228,7 @@ export function completeChatLiveMoveRequest(input: {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
   if (!matchesOperation(existing, input.operationId)) return;
-  settledOwners.set(key, input.ownerHostId);
+  recordChatMovedOwner(input.epicId, input.chatId, input.ownerHostId);
   clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
@@ -256,6 +285,7 @@ export function failChatLiveMove(input: {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
   if (!matchesOperation(existing, input.operationId)) return;
+  endPendingChatMove(input.epicId, input.chatId, input.operationId);
   existing?.releaseHostHold?.();
   entries.set(key, {
     state: {
@@ -293,6 +323,7 @@ export function clearChatLiveMoveForOperation(
   chatId: string,
   operationId: string,
 ): void {
+  endPendingChatMove(epicId, chatId, operationId);
   const key = keyOf(epicId, chatId);
   const existing = entries.get(key);
   if (existing === undefined || existing.state.operationId !== operationId) {
@@ -303,21 +334,41 @@ export function clearChatLiveMoveForOperation(
   notify();
 }
 
-/**
- * Whether a newer live move with a different `operationId` has superseded
- * `operationId` for `(epicId, chatId)`.
- */
+/** The press order survives the move surface and resets with the task session. */
 export function isChatLiveMoveSuperseded(
   epicId: string,
   chatId: string,
   operationId: string,
+  press: number,
 ): boolean {
-  const existing = entries.get(keyOf(epicId, chatId));
-  return (
-    existing !== undefined &&
-    existing.state.operationId !== null &&
-    existing.state.operationId !== operationId
-  );
+  const move = readNumberedChatMove(epicId, chatId);
+  return move?.press !== press || move.operationId !== operationId;
+}
+
+/** Terminal evidence ends the pending stay without erasing confirmed records. */
+export function endPendingChatMove(
+  epicId: string,
+  chatId: string,
+  operationId: string | null | undefined,
+): void {
+  const numbered = taskMoves.get(epicId)?.numbered;
+  const move = numbered?.get(chatId);
+  if (move === undefined || move.operationId !== operationId) return;
+  numbered?.set(chatId, { ...move, operationId: null, pending: null });
+}
+
+/** The numbered wait can outlive the destination's move banner. */
+export function endPendingChatMoveOnHost(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): void {
+  const move = readNumberedChatMove(epicId, chatId);
+  if (
+    move?.pending?.ownerHostId === hostId &&
+    move.pending.press === move.press
+  )
+    endPendingChatMove(epicId, chatId, move.operationId);
 }
 
 export function getChatLiveMove(
@@ -368,41 +419,87 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
-export function readNumberedChatStay(
+export function readNumberedChatMove(
   epicId: string,
   chatId: string,
-): NumberedChatStay | undefined {
-  return numberedStays.get(keyOf(epicId, chatId));
+): NumberedChatMove | undefined {
+  return taskMoves.get(epicId)?.numbered.get(chatId);
 }
 
-/** Returns false when the answer has already been overtaken. */
-export function recordNumberedChatStay(
-  epicId: string,
-  chatId: string,
-  stay: NumberedChatStay,
-): boolean {
-  const key = keyOf(epicId, chatId);
-  const previous = numberedStays.get(key);
-  if (previous?.ownerUserId === stay.ownerUserId) {
-    if (previous.ownerEpoch > stay.ownerEpoch) return false;
-    if (previous.ownerEpoch === stay.ownerEpoch && previous.landed) {
-      return previous.ownerHostId === stay.ownerHostId;
-    }
+/** A successful reply can promise a future stay or state an existing one. */
+export function recordNumberedChatAnswer(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly operationId: string;
+  readonly press: number;
+  readonly stay: NumberedChatStay;
+  readonly confirmed: boolean;
+}): boolean {
+  const { epicId, chatId, operationId, press, stay, confirmed } = input;
+  const numbered = taskMoves.get(epicId)?.numbered;
+  const move = numbered?.get(chatId);
+  if (
+    numbered === undefined ||
+    move?.press !== press ||
+    move.operationId !== operationId
+  )
+    return false;
+  const prior = move.confirmed;
+  if (prior !== null && prior.ownerEpoch >= stay.ownerEpoch) {
+    return (
+      prior.ownerEpoch === stay.ownerEpoch &&
+      prior.ownerHostId === stay.ownerHostId
+    );
   }
-  numberedStays.set(key, stay);
-  settledOwners.set(key, stay.ownerHostId);
+  numbered.set(
+    chatId,
+    confirmed
+      ? { ...move, confirmed: stay, pending: null }
+      : { ...move, pending: { ...stay, press } },
+  );
   return true;
 }
 
-/** Records a confirmed owner host after a move or redirect settles. */
+/** Called by ownership resolution, including when a closed tab is reopened. */
+export function observeNumberedChatRecord(
+  epicId: string,
+  chatId: string,
+  stay: NumberedChatStay,
+): void {
+  const numbered = taskMoves.get(epicId)?.numbered;
+  const move = numbered?.get(chatId);
+  if (numbered === undefined || move === undefined) return;
+  const { confirmed, pending } = move;
+  if (confirmed !== null && confirmed.ownerEpoch >= stay.ownerEpoch) return;
+  numbered.set(chatId, {
+    ...move,
+    confirmed: stay,
+    pending:
+      pending !== null && pending.ownerEpoch > stay.ownerEpoch ? pending : null,
+  });
+}
+
+/** Records an unnumbered owner host for ordinary redirects and legacy moves. */
 export function recordChatMovedOwner(
   epicId: string,
   chatId: string,
   ownerHostId: string,
 ): void {
-  const key = keyOf(epicId, chatId);
-  if (ownerHostId.length === 0 || numberedStays.has(key)) return;
-  settledOwners.set(key, ownerHostId);
+  if (ownerHostId.length === 0) return;
+  const move = readNumberedChatMove(epicId, chatId);
+  const stay = move?.pending ?? move?.confirmed;
+  if (stay === null || stay === undefined) {
+    chatMovesForTask(epicId).settled.set(chatId, ownerHostId);
+    return;
+  }
+  const liveMove = getChatLiveMove(epicId, chatId);
+  if (
+    stay.ownerHostId === ownerHostId &&
+    liveMove?.accepted &&
+    liveMove.targetHostId !== ownerHostId
+  ) {
+    clearChatLiveMove(epicId, chatId);
+  }
 }
 
 /**
@@ -420,16 +517,29 @@ export function isChatMovingOrMovedAwayFromHost(
   if (liveMove?.phase === "moving") {
     return liveMove.sourceHostId === hostId || liveMove.targetHostId !== hostId;
   }
-  const settledOwner = settledOwners.get(key);
+  const move = readNumberedChatMove(epicId, chatId);
+  const settledOwner =
+    (move?.pending ?? move?.confirmed)?.ownerHostId ??
+    taskMoves.get(epicId)?.settled.get(chatId);
   return settledOwner !== undefined && settledOwner !== hostId;
 }
 
-export function resetChatLiveMovesForTests(): void {
+/** Drops the viewer's move state when the task session is discarded. */
+export function discardChatMovesForTask(epicId: string): void {
+  taskMoves.delete(epicId);
   for (const entry of entries.values()) {
-    entry.releaseHostHold?.();
+    if (entry.state.epicId === epicId)
+      clearChatLiveMove(epicId, entry.state.chatId);
   }
+}
+
+export function discardAllChatMoves(): void {
+  for (const entry of entries.values()) entry.releaseHostHold?.();
   entries.clear();
-  settledOwners.clear();
-  numberedStays.clear();
+  taskMoves.clear();
   notify();
+}
+
+export function resetChatLiveMovesForTests(): void {
+  discardAllChatMoves();
 }

@@ -32,11 +32,16 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   clearChatLiveMove,
+  endPendingChatMoveOnHost,
+  failChatLiveMove,
   getChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
-import { resolveMovedChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
+import {
+  relocateMovedChatsInCanvas,
+  resolveMovedChatOwnerHostId,
+} from "@/lib/chats/chat-tab-ownership";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   cacheChatSession,
@@ -47,7 +52,13 @@ import {
   __getChatSessionRegistryForTests,
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  releaseOpenEpicSession,
+} from "@/lib/registries/epic-session-registry";
+import { createSingleTileCanvas } from "@/stores/epics/canvas/actions";
+import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
@@ -278,7 +289,7 @@ describe("a move in flight", () => {
     });
   });
 
-  it("does not follow the numbered reply to a superseded press", async () => {
+  it("ignores an earlier numbered reply even after the later press cleared its move UI", async () => {
     const earlier = Promise.withResolvers<ChatContinueHereResponse>();
     const later = Promise.withResolvers<ChatContinueHereResponse>();
     const request = vi
@@ -293,6 +304,10 @@ describe("a move in flight", () => {
     act(() => view.result.current.move());
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
 
+    later.resolve(accepted);
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    act(() => clearChatLiveMove("epic-1", "chat-1"));
+
     await act(async () => {
       earlier.resolve({
         ...accepted,
@@ -301,10 +316,7 @@ describe("a move in flight", () => {
       });
       await earlier.promise;
     });
-    expect(harness.openTile).not.toHaveBeenCalled();
-
-    later.resolve(accepted);
-    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(harness.openTile).toHaveBeenCalledTimes(1);
     expect(harness.openTile.mock.calls[0][0].node.hostId).toBe(TARGET_HOST_ID);
   });
 
@@ -625,6 +637,137 @@ describe("a move's answer", () => {
       type: "chat",
       hostId: MOVED_TO_HOST_ID,
     });
+  });
+});
+
+describe("reopening a numbered move", () => {
+  const epicId = "epic-1";
+  const chatId = "chat-1";
+  const ownerUserId = MOVED_STAY.ownerUserId;
+  const host3 = "host-third";
+  const source = { hostId: SOURCE_HOST_ID, ownerEpoch: 3 };
+  const destination = { hostId: TARGET_HOST_ID, ownerEpoch: 4 };
+  const later = { hostId: host3, ownerEpoch: 5 };
+
+  beforeEach(() => {
+    getOpenEpicRegistry().acquire(epicId, () =>
+      openStoreForTest({
+        epicId,
+        userId: ownerUserId,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      }),
+    );
+  });
+  afterEach(() => releaseOpenEpicSession(epicId));
+
+  function hold(...rows: Pick<ChatRecordRef, "hostId" | "ownerEpoch">[]): void {
+    const task = getOpenEpicRegistry().peek(epicId);
+    if (task === null) throw new Error("expected an open task");
+    act(() =>
+      task.store.setState({
+        chatRecordRefs: {
+          ...task.store.getState().chatRecordRefs,
+          byKey: Object.fromEntries(
+            rows.map((row) => [
+              row.hostId,
+              {
+                ...row,
+                chatId,
+                ownerUserId,
+                title: "Agent",
+                publicId: null,
+                pendingMove: false,
+                deltaSeq: null,
+                listedHarnessId: null,
+                runSettingsSummary: null,
+              },
+            ]),
+          ),
+        },
+      }),
+    );
+  }
+
+  async function acceptMove(): Promise<void> {
+    hold(source);
+    await pressContinue({
+      kind: "accepted",
+      ownerHostId: TARGET_HOST_ID,
+      ownerUserId,
+      ownerEpoch: 4,
+      operationId: OPERATION_ID,
+    });
+  }
+
+  function reopenedHost(hostId: string): string | undefined {
+    const restored = relocateMovedChatsInCanvas(
+      createSingleTileCanvas({
+        id: chatId,
+        type: "chat",
+        instanceId: "reopened-chat",
+        name: "Agent",
+        hostId,
+        ownerUserId,
+      }),
+      epicId,
+      queryClient,
+    );
+    return Object.values(restored.tilesByInstanceId).find(
+      (tile) => tile?.type === "chat",
+    )?.hostId;
+  }
+
+  it("stays on the source after an accepted Give fails and its banner is dismissed", async () => {
+    await acceptMove();
+    expect(reopenedHost(SOURCE_HOST_ID)).toBe(TARGET_HOST_ID);
+
+    const move = getChatLiveMove(epicId, chatId);
+    if (move === null) throw new Error("expected a live move");
+    act(() => {
+      failChatLiveMove({ ...move, errorMessage: "Give failed" });
+      clearChatLiveMove(epicId, chatId);
+    });
+    expect(reopenedHost(SOURCE_HOST_ID)).toBe(SOURCE_HOST_ID);
+  });
+
+  it("keeps the newer record that a reopen saw when the next list is partial", async () => {
+    await acceptMove();
+    hold(later);
+    expect(reopenedHost(TARGET_HOST_ID)).toBe(host3);
+
+    hold(destination);
+    expect(reopenedHost(host3)).toBe(host3);
+  });
+
+  it("keeps confirmed and pending across a cleared banner, and follows a move that lands after destination loss", async () => {
+    await acceptMove();
+    act(() => clearChatLiveMove(epicId, chatId));
+    hold({ hostId: host3, ownerEpoch: 2 });
+    expect(reopenedHost(SOURCE_HOST_ID)).toBe(TARGET_HOST_ID);
+
+    act(() => endPendingChatMoveOnHost(epicId, chatId, TARGET_HOST_ID));
+    expect(reopenedHost(host3)).toBe(SOURCE_HOST_ID);
+
+    hold(destination);
+    expect(reopenedHost(SOURCE_HOST_ID)).toBe(TARGET_HOST_ID);
+  });
+
+  it("discards the numbered stay when the task session is discarded", async () => {
+    await acceptMove();
+    expect(reopenedHost(SOURCE_HOST_ID)).toBe(TARGET_HOST_ID);
+    act(() => releaseOpenEpicSession(epicId));
+    getOpenEpicRegistry().acquire(epicId, () =>
+      openStoreForTest({
+        epicId,
+        userId: ownerUserId,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      }),
+    );
+
+    hold({ hostId: host3, ownerEpoch: 2 });
+    expect(reopenedHost(host3)).toBe(host3);
   });
 });
 

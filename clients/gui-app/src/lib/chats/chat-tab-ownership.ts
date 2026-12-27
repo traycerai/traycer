@@ -7,12 +7,11 @@ import type {
   ListCloudChatsResponseV16,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
-  clearChatLiveMove,
   clearMovedChatStreamFailures,
   getChatLiveMove,
-  readNumberedChatStay,
+  observeNumberedChatRecord,
+  readNumberedChatMove,
   recordChatMovedOwner,
-  recordNumberedChatStay,
   type NumberedChatStay,
 } from "@/lib/chats/chat-live-move-state";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
@@ -293,67 +292,62 @@ function tileOwnedByViewerForLiveMove(
   );
 }
 
-function numberedStayForTile(
+function latestNumberedChatRecord(
   input: ResolveMovedChatOwnerInput,
-): NumberedChatStay | undefined {
-  const stay = readNumberedChatStay(input.epicId, input.chatId);
-  if (
-    input.tileOwnerUserId !== undefined &&
-    stay?.ownerUserId !== input.tileOwnerUserId
-  ) {
-    return undefined;
-  }
-  return stay;
-}
-
-function stayFromRecords(
-  input: ResolveMovedChatOwnerInput,
-  stay: NumberedChatStay,
-): NumberedChatStay {
-  let ownerEpoch = stay.ownerEpoch;
-  const hosts = new Set<string>();
+  ownerUserId: string | undefined,
+  floor: number,
+  preferredHostId: string,
+): NumberedChatStay | null {
+  let newest: NumberedChatStay | null = null;
   for (const ref of Object.values(input.chatRecordRefs ?? {})) {
     if (
       ref.chatId !== input.chatId ||
-      ref.ownerUserId !== stay.ownerUserId ||
       ref.pendingMove ||
       !isConcreteChatHostId(ref.hostId) ||
       ref.ownerEpoch === "unstated" ||
-      ref.ownerEpoch < ownerEpoch
+      ref.ownerEpoch <= floor
     ) {
       continue;
     }
-    if (ref.ownerEpoch > ownerEpoch) {
-      ownerEpoch = ref.ownerEpoch;
-      hosts.clear();
+    const matchesOwner =
+      ownerUserId === undefined
+        ? ownerMatchesRecordRef(ref, input.tileOwnerUserId, input.viewerUserId)
+        : ref.ownerUserId === ownerUserId;
+    if (!matchesOwner) continue;
+    if (
+      newest === null ||
+      ref.ownerEpoch > newest.ownerEpoch ||
+      (ref.ownerEpoch === newest.ownerEpoch && ref.hostId === preferredHostId)
+    ) {
+      newest = {
+        ownerEpoch: ref.ownerEpoch,
+        ownerHostId: ref.hostId,
+        ownerUserId: ref.ownerUserId,
+      };
     }
-    hosts.add(ref.hostId);
   }
-  // A settled epoch survives partial lists. While it is still only promised,
-  // a row at that epoch says where it landed.
-  if (ownerEpoch === stay.ownerEpoch) {
-    if (stay.landed) return stay;
-    if (hosts.has(stay.ownerHostId)) return { ...stay, landed: true };
-  }
-  if (hosts.size !== 1) return stay;
-  const ownerHostId = hosts.values().next().value;
-  if (ownerHostId === undefined) return stay;
-  return { ...stay, ownerEpoch, ownerHostId, landed: true };
+  return newest;
 }
 
-/** Remembers records from reconciliation, even when the tab stays put. */
-export function reconcileNumberedChatStay(
+function numberedOwnerFromRecords(
   input: ResolveMovedChatOwnerInput,
-): void {
-  const stay = numberedStayForTile(input);
-  if (stay === undefined) return;
-  const resolved = stayFromRecords(input, stay);
-  if (resolved === stay) return;
-  recordNumberedChatStay(input.epicId, input.chatId, resolved);
-  const liveMove = getChatLiveMove(input.epicId, input.chatId);
-  if (liveMove?.accepted && liveMove.targetHostId !== resolved.ownerHostId) {
-    clearChatLiveMove(input.epicId, input.chatId);
-  }
+): string | undefined {
+  const { epicId, chatId, tileOwnerUserId, tileHostId } = input;
+  const move = readNumberedChatMove(epicId, chatId);
+  if (move === undefined) return undefined;
+  const owner =
+    (move.pending ?? move.confirmed)?.ownerUserId ?? tileOwnerUserId;
+  if (tileOwnerUserId !== undefined && owner !== tileOwnerUserId)
+    return undefined;
+  const newest = latestNumberedChatRecord(
+    input,
+    owner,
+    move.confirmed?.ownerEpoch ?? -1,
+    move.pending?.ownerHostId ?? tileHostId,
+  );
+  if (newest !== null) observeNumberedChatRecord(epicId, chatId, newest);
+  const current = readNumberedChatMove(epicId, chatId);
+  return (current?.pending ?? current?.confirmed)?.ownerHostId;
 }
 
 /**
@@ -373,22 +367,20 @@ export function resolveMovedChatOwnerHostId(
   const { epicId, chatId, tileHostId, tileOwnerUserId, viewerUserId } = input;
   if (!isConcreteChatHostId(tileHostId)) return null;
 
-  const stay = numberedStayForTile(input);
+  const numberedHostId = numberedOwnerFromRecords(input);
+  if (numberedHostId !== undefined) {
+    return numberedHostId === tileHostId ? null : numberedHostId;
+  }
   if (tileOwnedByViewerForLiveMove(tileOwnerUserId, viewerUserId)) {
     const liveMove = getChatLiveMove(epicId, chatId);
     if (
       liveMove?.phase === "moving" &&
-      (stay === undefined || !liveMove.accepted) &&
       isConcreteChatHostId(liveMove.targetHostId)
     ) {
       return liveMove.targetHostId === tileHostId
         ? null
         : liveMove.targetHostId;
     }
-  }
-  if (stay !== undefined) {
-    const { ownerHostId } = stayFromRecords(input, stay);
-    return ownerHostId === tileHostId ? null : ownerHostId;
   }
   if (isConcreteChatHostId(input.witnessOwnerHostId)) {
     return input.witnessOwnerHostId === tileHostId

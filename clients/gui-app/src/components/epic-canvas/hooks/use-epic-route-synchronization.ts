@@ -98,10 +98,8 @@ import {
   takeRestoredOwnDeletions,
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
-  reconcileNumberedChatStay,
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
-  type ResolveMovedChatOwnerInput,
   unseenTransferDeltaRefetchKey,
 } from "@/lib/chats/chat-tab-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -1686,7 +1684,7 @@ function reconcileMovedChatTabsInCanvas(input: {
       const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
         ? epicState.chats.byId[tile.id]
         : null;
-      const moveInput: ResolveMovedChatOwnerInput = {
+      const movedHostId = resolveMovedChatOwnerHostId({
         epicId,
         chatId: tile.id,
         tileHostId: tile.hostId,
@@ -1698,9 +1696,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         cloudChatsFetching,
         armChats,
         witnessOwnerHostId: undefined,
-      };
-      reconcileNumberedChatStay(moveInput);
-      const movedHostId = resolveMovedChatOwnerHostId(moveInput);
+      });
       if (movedHostId !== null) {
         replaceMovedChatTabsInEpic({
           epicId,

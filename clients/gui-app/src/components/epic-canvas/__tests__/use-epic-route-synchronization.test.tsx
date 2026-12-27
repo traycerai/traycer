@@ -47,7 +47,7 @@ import {
   beginChatLiveMove,
   clearChatLiveMove,
   completeChatLiveMoveRequest,
-  recordNumberedChatStay,
+  recordNumberedChatAnswer,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { chatLinkMissingToast } from "@/lib/toast/channels";
@@ -5793,18 +5793,21 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
   function answerMove(): void {
     const chat = { epicId: EPIC_ID, chatId: MOVED_CHAT_ID };
     const source = { ...chat, sourceHostId: OLD_TAB.hostId, targetLabel: null };
-    beginChatLiveMove({
+    const operationId = "move-to-new-host";
+    const press = beginChatLiveMove({
       ...source,
+      operationId,
       targetHostId: NEW_HOST,
       carriedMessages: null,
       carriedTranscriptWindow: null,
       retry: null,
     });
-    recordNumberedChatStay(EPIC_ID, MOVED_CHAT_ID, {
-      ownerHostId: NEW_HOST,
-      ownerUserId: "user-1",
-      ownerEpoch: 4,
-      landed: false,
+    recordNumberedChatAnswer({
+      ...chat,
+      operationId,
+      press,
+      stay: { ownerHostId: NEW_HOST, ownerUserId: "user-1", ownerEpoch: 4 },
+      confirmed: false,
     });
     completeChatLiveMoveRequest({ ...source, ownerHostId: NEW_HOST });
   }
