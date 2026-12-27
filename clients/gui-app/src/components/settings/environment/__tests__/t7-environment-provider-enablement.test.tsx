@@ -668,7 +668,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         "Model Providers",
         "Connectors",
         "Plugins",
-        "Skills",
       ]);
     });
     await userEvent.click(screen.getByTestId("host-provider-menu-trigger"));
