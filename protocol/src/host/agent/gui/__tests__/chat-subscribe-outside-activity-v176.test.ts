@@ -1,3 +1,8 @@
+import { z } from "zod";
+import {
+  EXTERNAL_MESSAGE,
+  externalRow,
+} from "./outside-conversations-fixtures";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { openMessageSchema } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { describe, expect, it } from "vitest";
@@ -207,6 +212,43 @@ describe("chat.subscribe outside activity", () => {
     },
   );
 });
+
+it.each([75, 76, 77, 78])(
+  "reuses a credited arrival from a 1.%i range while charging the full worker answer",
+  (minor) => {
+    const workerAnswer = { chatId: "jo", sendId: "reply" };
+    const message = openMessageSchema.parse(
+      externalRow({
+        ...EXTERNAL_MESSAGE,
+        note: undefined,
+        event: undefined,
+        workerAnswer,
+      }),
+    );
+    const version = { major: 1, minor };
+    const projected = projectChatServerFrameForVersion(
+      rangeFrame(message),
+      version,
+    );
+    const { messages } = z
+      .object({ messages: z.array(openMessageSchema) })
+      .parse(projected.range);
+    const entry = (rows: typeof messages) =>
+      buildRowSkeleton(
+        { chatId: "chat-1", messages: rows, events: [], activeTurnId: null },
+        () => "",
+        null,
+      )[0];
+    const full = entry([message]);
+    const [index] = rowSkeletonEntriesForLine([full], version);
+    const received = entry(messages);
+    expect(received.bodyDigest).toBe(index.bodyDigest);
+    expect(full.byteLength - received.byteLength).toBe(
+      minor < 78 ? `,"workerAnswer":${JSON.stringify(workerAnswer)}`.length : 0,
+    );
+    if (minor >= 76) expect(received.outside).toEqual(index.outside);
+  },
+);
 
 it.each([chatSubscribeV176, chatSubscribeV177])(
   "replaces a retained block on a worker answer change across 1.$schemaVersion.minor and 1.78",
