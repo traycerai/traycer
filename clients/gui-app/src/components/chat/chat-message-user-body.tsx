@@ -244,6 +244,7 @@ import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
 import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
+import { webhookBotOf } from "./segments/webhook/use-thread-bot";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
@@ -844,7 +845,10 @@ function WebhookMessageDisplayView(props: {
         data-courier-bubble-group=""
       >
         {session === null ? null : (
-          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+          <WebhookRequestArrival
+            bot={webhookBotOf(session).key}
+            receivedAt={shownSentAt}
+          />
         )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
