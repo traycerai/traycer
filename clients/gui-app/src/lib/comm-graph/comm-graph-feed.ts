@@ -79,9 +79,11 @@ export function isUnverifiedCommGraphFeed(feed: string): boolean {
 }
 
 /**
- * `feed`, or the one it stood for once `directory` names that computer's owner.
- * `null` when the directory is known and does not list the computer: nothing
- * then says what was read through it.
+ * `feed`, or the person's when it stood for one that `directory` names to be so.
+ * `null` when nothing can say any more what was read through that computer: a
+ * known directory does not list it, or names a team for its owner. Until it has
+ * a credential of its own a computer reads with the person's sign-in, and it can
+ * have done so before the team had it.
  */
 export function verifiedCommGraphFeed(
   feed: string,
@@ -90,5 +92,7 @@ export function verifiedCommGraphFeed(
   if (!isUnverifiedCommGraphFeed(feed) || directory === undefined) return feed;
   const hostId = feed.slice(COMPUTER_FEED.length);
   if (!directory.some((entry) => entry.hostId === hostId)) return null;
-  return commGraphFeedOf(hostId, directory) ?? feed;
+  const named = commGraphFeedOf(hostId, directory);
+  if (named === null) return feed;
+  return isPersonCommGraphFeed(named) ? named : null;
 }

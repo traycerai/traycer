@@ -115,17 +115,25 @@ interface ShareOfPage {
 }
 
 /** The newest pages of `feed`, one for each share of the sides. */
-function newestOfShares(
+function newestPages(
   feed: string,
   shares: ReadonlyArray<ShareOfPage>,
-): ConversationAction {
+): PairStep {
   const pages = shares.map((share): PairPage => ({
     result: "page",
     events: share.ids.map(message),
     next: share.next,
     resumeCursor: share.cursor,
   }));
-  return { type: "read", key: "sides", step: { type: "newest", feed, pages } };
+  return { type: "newest", feed, pages };
+}
+
+/** The same, for the sides the tab opened with. */
+function newestOfShares(
+  feed: string,
+  shares: ReadonlyArray<ShareOfPage>,
+): ConversationAction {
+  return { type: "read", key: "sides", step: newestPages(feed, shares) };
 }
 
 /** The newest page of `feed`, holding the messages numbered `page.ids`. */
@@ -316,36 +324,39 @@ describe("conversationSource", () => {
       expect(
         conversationSource(reached, { type: "leave", key: "sides" }),
       ).toEqual(conversationSource(read, { type: "leave", key: "sides" }));
-      expect(
-        conversationSource(reached, { type: "denied", feed: "person" }),
-      ).toEqual(DENIED);
+      const denied = conversationSource(reached, {
+        type: "denied",
+        feed: "person",
+      });
+      expect(denied.kind).toBe("denied");
+      expect(heldMessages(denied.read)).toEqual([]);
     },
   );
 });
 
 describe("conversationSource, told whose the computers are", () => {
-  const TEAMS_COMPUTER: ConversationAction = {
+  const OWN_COMPUTER: ConversationAction = {
     type: "directory",
-    directory: [teamComputer("host-a", "launch")],
+    directory: [personComputer("host-a")],
   };
 
   it.each([
-    { had: "the team's feed", feed: TEAM },
+    { had: "the person's feed", feed: PERSON },
     { had: "the computer's", feed: COMPUTER },
   ])(
-    "joins a computer's rows to its team's, under a boundary that $had had",
+    "joins the rows of the person's computer to their others, under a boundary that $had had",
     ({ feed }) => {
       const read = after(
         PAIR,
-        brought(TEAM, [5, 8]),
+        brought(PERSON, [5, 8]),
         brought(COMPUTER, [6, 9]),
       );
       const cut = after(read, deleted(read, feed, 7));
 
-      const named = after(cut, TEAMS_COMPUTER);
+      const named = after(cut, OWN_COMPUTER);
 
       expect(shownIds(named.read)).toEqual([8, 9]);
-      expect([...named.read.feeds.keys()]).toEqual([TEAM]);
+      expect([...named.read.feeds.keys()]).toEqual([PERSON]);
     },
   );
 
@@ -355,6 +366,18 @@ describe("conversationSource, told whose the computers are", () => {
     const named = after(read, {
       type: "directory",
       directory: [personComputer("host-b")],
+    });
+
+    expect(shownIds(named.read)).toEqual([5]);
+  });
+
+  it("drops the rows of a computer that turns out to be a team's, and none of that team's", () => {
+    const read = after(PAIR, brought(TEAM, [5]), brought(COMPUTER, [6]));
+    const cut = after(read, deleted(read, COMPUTER, 6));
+
+    const named = after(cut, {
+      type: "directory",
+      directory: [teamComputer("host-a", "launch")],
     });
 
     expect(shownIds(named.read)).toEqual([5]);
@@ -395,7 +418,7 @@ describe("conversationSource, told whose the computers are", () => {
         ],
         [
           "near",
-          newest(TEAM, { ids: [8, 10], next: pairPosition(7), cursor: null }),
+          newest(PERSON, { ids: [8, 10], next: pairPosition(7), cursor: null }),
         ],
       ]);
       const read = after(
@@ -403,11 +426,11 @@ describe("conversationSource, told whose the computers are", () => {
         ...order.flatMap((name) => pages.get(name) ?? []),
       );
 
-      const named = after(read, TEAMS_COMPUTER);
+      const named = after(read, OWN_COMPUTER);
 
       expect(shownIds(named.read)).toEqual([4, 10]);
       expect(
-        named.read.feeds.get(TEAM)?.reads.map((share) => share.before),
+        named.read.feeds.get(PERSON)?.reads.map((share) => share.before),
       ).toEqual([pairPosition(3)]);
     },
   );
@@ -420,14 +443,14 @@ describe("conversationSource, told whose the computers are", () => {
         next: pairPosition(3),
         cursor: pairCursor(10),
       }),
-      newest(TEAM, {
+      newest(PERSON, {
         ids: [10],
         next: pairPosition(7),
         cursor: pairCursor(20),
       }),
     );
 
-    const named = after(read, TEAMS_COMPUTER);
+    const named = after(read, OWN_COMPUTER);
 
     expect(shownIds(named.read)).toEqual([4, 10]);
   });
@@ -438,29 +461,42 @@ describe("conversationSource, told whose the computers are", () => {
       { ids: [9], next: pairPosition(8), cursor: pairCursor(10) },
       { ids: [12], next: pairPosition(8), cursor: pairCursor(12) },
     ]);
-    const far = newestOfShares(TEAM, [
+    const far = newestOfShares(PERSON, [
       { ids: [9], next: pairPosition(3), cursor: pairCursor(9) },
       { ids: [], next: pairPosition(3), cursor: pairCursor(9) },
     ]);
     const read = after(TWO_SHARES, near, far);
     expect(shownIds(read.read)).toEqual([9]);
 
-    const named = after(read, TEAMS_COMPUTER);
+    const named = after(read, OWN_COMPUTER);
 
     expect(shownIds(named.read)).toEqual([9]);
   });
 
-  it("joins what a computer and its team had shown for other sides", () => {
-    const shown = after(PAIR, brought(TEAM, [5]), brought(COMPUTER, [6]), {
+  it("joins what a computer and the person's others had shown for other sides", () => {
+    const shown = after(PAIR, brought(PERSON, [5]), brought(COMPUTER, [6]), {
       type: "sides",
       key: "others",
       sides: OTHER_SIDES,
     });
 
-    const named = after(shown, TEAMS_COMPUTER);
+    const named = after(shown, OWN_COMPUTER);
 
     expect(shownIds(named.read)).toEqual([5, 6]);
-    expect([...named.read.earlier.keys()]).toEqual([TEAM]);
+    expect([...named.read.earlier.keys()]).toEqual([PERSON]);
+  });
+
+  it("drops what a computer had shown for other sides and the person's pages said was deleted", () => {
+    const shown = after(
+      PAIR,
+      brought(COMPUTER, [6, 7]),
+      newest(PERSON, { ids: [7], next: null, cursor: pairCursor(9) }),
+      { type: "sides", key: "others", sides: OTHER_SIDES },
+    );
+
+    const named = after(shown, OWN_COMPUTER);
+
+    expect(shownIds(named.read)).toEqual([7]);
   });
 
   it("takes an older page asked for before its feed was named", () => {
@@ -469,9 +505,9 @@ describe("conversationSource, told whose the computers are", () => {
       newest(COMPUTER, { ids: [9], next: pairPosition(8), cursor: null }),
     );
     const opening = openingOf(read, COMPUTER);
-    const named = after(read, TEAMS_COMPUTER);
-    const asked = named.read.feeds.get(TEAM)?.reads[0];
-    if (asked === undefined) throw new Error("expected a read of the team");
+    const named = after(read, OWN_COMPUTER);
+    const asked = named.read.feeds.get(PERSON)?.reads[0];
+    if (asked === undefined) throw new Error("expected a read of the person's");
     const step: PairStep = {
       type: "older",
       opening,
@@ -577,6 +613,89 @@ describe("conversationSource, told what the task's log says", () => {
 });
 
 describe("messagesInLog", () => {
+  /** A log of the person's from before message 5 was deleted. */
+  const LOG = logOf({
+    ids: [5, 8],
+    runs: [{ feed: PERSON, after: null }],
+    version: 0,
+    deletedBelow: new Map(),
+  });
+  /** Pages of the person's, read after 5 had come, over its time without it. */
+  const WITHOUT = newest(PERSON, {
+    ids: [8],
+    next: null,
+    cursor: pairCursor(9),
+  });
+  /** Newest pages that do not come back to the time of 5. */
+  const LATER: ShareOfPage = {
+    ids: [8],
+    next: pairPosition(7),
+    cursor: pairCursor(9),
+  };
+
+  it("draws no logged row that pages for other sides said was deleted", () => {
+    const changed = after(PAIR, WITHOUT, {
+      type: "sides",
+      key: "others",
+      sides: OTHER_SIDES,
+    });
+    expect(ids(messagesInLog(changed.read, LOG, OTHER_SIDES))).toEqual([8]);
+
+    const read = after(changed, {
+      type: "read",
+      key: "others",
+      step: newestPages(PERSON, [LATER]),
+    });
+    expect(ids(messagesInLog(read.read, LOG, OTHER_SIDES))).toEqual([8]);
+
+    const changedAgain = after(read, {
+      type: "sides",
+      key: "sides",
+      sides: SIDES,
+    });
+    expect(ids(messagesInLog(changedAgain.read, LOG, SIDES))).toEqual([8]);
+  });
+
+  it("draws no logged row of a team that its pages said was deleted before it was refused", () => {
+    const refused = after(
+      PAIR,
+      newest(TEAM, { ids: [8], next: null, cursor: pairCursor(9) }),
+      { type: "denied", feed: TEAM },
+    );
+
+    const again = after(refused, newest(TEAM, LATER));
+
+    const log: CommGraphCloudLog = {
+      ...LOG,
+      evidence: { ...LOG.evidence, runs: [{ feed: TEAM, after: null }] },
+    };
+    expect(ids(messagesInLog(again.read, log, SIDES))).toEqual([8]);
+  });
+
+  it("draws no logged row that either of two joined reads said was deleted", () => {
+    // The computer's was read before 5 arrived, and is gone on from.
+    const read = after(
+      PAIR,
+      newest(COMPUTER, {
+        ids: [3],
+        next: pairPosition(2),
+        cursor: pairCursor(4),
+      }),
+      newest(PERSON, {
+        ids: [8],
+        next: pairPosition(4),
+        cursor: pairCursor(9),
+      }),
+    );
+
+    const named = after(read, {
+      type: "directory",
+      directory: [personComputer("host-a")],
+    });
+
+    expect(ids(messagesInLog(named.read, LOG, SIDES))).toEqual([8]);
+  });
+
   it("draws a logged row that only another share's pages have come back past", () => {
     const read = after(
       TWO_SHARES,

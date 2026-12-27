@@ -16,7 +16,7 @@ import type {
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { settledCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed-evidence";
 import { pairEvent } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
-import { teamComputer } from "./listed-computers";
+import { personComputer, teamComputer } from "./listed-computers";
 
 describe("comm-graph cloud subscription registry", () => {
   beforeEach(() => {
@@ -319,9 +319,9 @@ describe("comm-graph cloud subscription registry", () => {
   it("tells the directory to a feed that no surface reads", () => {
     fillSharedFeed("epic-1")();
 
-    tellCommGraphCloudDirectory([teamComputer("relay-a", "launch")]);
+    tellCommGraphCloudDirectory([personComputer("relay-a")]);
 
-    expect(settledFeedOf("epic-1")).toBe("team:launch");
+    expect(settledFeedOf("epic-1")).toBe("person");
   });
 
   it("tells the directory to a feed made afterwards", () => {

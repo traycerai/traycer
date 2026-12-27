@@ -13,6 +13,7 @@ import {
 import { personComputer, teamComputer } from "./listed-computers";
 
 const EMPTY = EMPTY_COMM_GRAPH_LOG.evidence;
+const PERSON = "person";
 const TEAM = "team:launch";
 const COMPUTER = "computer:host-a";
 
@@ -57,24 +58,30 @@ describe("settledCommGraphFeed", () => {
   });
 
   it.each([
-    { read: "from two feeds", feeds: ["person", TEAM] },
+    { read: "from two feeds", feeds: [PERSON, TEAM] },
     { read: "from a feed not known", feeds: [COMPUTER] },
     { read: "from no feed that can be said", feeds: [null] },
   ])("counts in none once read $read", ({ feeds }) => {
     expect(settledCommGraphFeed(readFrom(feeds))).toBeNull();
   });
+
+  it("counts in none once another feed has said what is deleted there", () => {
+    const evidence = withCommGraphDeletion(readFrom([PERSON]), TEAM, 5);
+
+    expect(settledCommGraphFeed(evidence)).toBeNull();
+  });
 });
 
 describe("namedCommGraphEvidence", () => {
-  const directory = [teamComputer("host-a", "launch")];
+  const directory = [personComputer("host-a")];
 
-  it("names the runs and boundaries of a computer once its owner is said", () => {
+  it("names the runs and boundaries of a computer once it is said to be the person's", () => {
     const evidence = withCommGraphDeletion(readFrom([COMPUTER]), COMPUTER, 5);
 
     const named = namedCommGraphEvidence(evidence, directory);
 
-    expect(named.runs.map((run) => run.feed)).toEqual([TEAM]);
-    expect(named.deletedBelow).toEqual(new Map([[TEAM, 5]]));
+    expect(named.runs.map((run) => run.feed)).toEqual([PERSON]);
+    expect(named.deletedBelow).toEqual(new Map([[PERSON, 5]]));
   });
 
   it.each([
@@ -84,16 +91,27 @@ describe("namedCommGraphEvidence", () => {
     "joins two boundaries of one feed by the higher, $higher",
     ({ own, computer }) => {
       const evidence = withCommGraphDeletion(
-        withCommGraphDeletion(EMPTY, TEAM, own),
+        withCommGraphDeletion(EMPTY, PERSON, own),
         COMPUTER,
         computer,
       );
 
       expect(namedCommGraphEvidence(evidence, directory).deletedBelow).toEqual(
-        new Map([[TEAM, 9]]),
+        new Map([[PERSON, 9]]),
       );
     },
   );
+
+  it("has no feed for what was read through a computer that turns out to be a team's", () => {
+    const evidence = withCommGraphDeletion(readFrom([COMPUTER]), COMPUTER, 5);
+
+    const named = namedCommGraphEvidence(evidence, [
+      teamComputer("host-a", "launch"),
+    ]);
+
+    expect(named.runs.map((run) => run.feed)).toEqual([null]);
+    expect(named.deletedBelow).toEqual(new Map());
+  });
 
   it("leaves known feeds as they are when their computer has another owner", () => {
     const evidence = withCommGraphDeletion(readFrom([TEAM]), TEAM, 5);
@@ -106,16 +124,16 @@ describe("namedCommGraphEvidence", () => {
 
 describe("commGraphFeedOfRow", () => {
   // The second run begins after the row `b` of ingest version 10.
-  const evidence = withCommGraphProgress(readFrom(["person"]), {
+  const evidence = withCommGraphProgress(readFrom([PERSON]), {
     feed: TEAM,
     after: { ingestVersion: 10, eventId: "b" },
     version: 20,
   });
 
   it.each([
-    { at: "an earlier version", version: 9, eventId: "z", feed: "person" },
-    { at: "the split, before it", version: 10, eventId: "a", feed: "person" },
-    { at: "the split itself", version: 10, eventId: "b", feed: "person" },
+    { at: "an earlier version", version: 9, eventId: "z", feed: PERSON },
+    { at: "the split, before it", version: 10, eventId: "a", feed: PERSON },
+    { at: "the split itself", version: 10, eventId: "b", feed: PERSON },
     { at: "the split, after it", version: 10, eventId: "c", feed: TEAM },
     { at: "a later version", version: 11, eventId: "a", feed: TEAM },
   ])("reads a row at $at from $feed", ({ version, eventId, feed }) => {

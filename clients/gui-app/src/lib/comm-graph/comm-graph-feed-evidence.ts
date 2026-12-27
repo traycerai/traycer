@@ -5,7 +5,8 @@
  * The shared one keeps a single cursor whoever relays it, and its relays need
  * not all read one feed. What a frame says holds in the feed its computer read
  * as it came, also after that computer has changed owners. So the feed is noted
- * with the frame, and only one that was not known then is named later, once.
+ * with the frame. Only one that was not known then is decided later, once: it is
+ * the person's, or cannot be told any more.
  */
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
@@ -28,7 +29,8 @@ export interface CommGraphFeedEvidence {
   readonly runs: ReadonlyArray<FeedRun>;
   /**
    * Every row up to this ingest version is held or has been deleted. It counts
-   * in one feed only while every run is of that one (`settledCommGraphFeed`).
+   * in one feed only while all that is noted here is of that one
+   * (`settledCommGraphFeed`).
    */
   readonly version: number;
   /** By feed, the ingest version below which the cloud has deleted every row. */
@@ -113,12 +115,16 @@ export function namedCommGraphEvidence(
 
 /**
  * The one feed that `evidence.version` counts in, or `null` when the shared feed
- * has read more than one, or one that is not known.
+ * has read more than one, if only of a deletion there, or one that is not known.
  */
 export function settledCommGraphFeed({
   runs,
+  deletedBelow,
 }: CommGraphFeedEvidence): string | null {
-  const feeds = new Set(runs.map((run) => run.feed));
+  const feeds = new Set([
+    ...runs.map((run) => run.feed),
+    ...deletedBelow.keys(),
+  ]);
   const [feed] = feeds;
   return feeds.size === 1 && feed !== null && !isUnverifiedCommGraphFeed(feed)
     ? feed

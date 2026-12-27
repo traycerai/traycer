@@ -920,7 +920,7 @@ describe("usePairConversation", () => {
 
     it.each(CASES)(
       "drops $name for a newest page once the turn of $of has begun",
-      async ({ arrive, hostId }) => {
+      async ({ arrive, hostId, feed: nextFeed }) => {
         const fake = createHeldClient();
         const sent = vi.spyOn(fake.spine, "requestForWithOptions");
         const first = turn("host-a");
@@ -929,7 +929,7 @@ describe("usePairConversation", () => {
         const { result, rerender } = renderPair(props);
         await answered(fake, 1);
 
-        rerender({ ...props, turn: second });
+        rerender({ ...props, turn: second, feed: nextFeed });
         expect(sent.mock.calls[0]?.[3].signal?.aborted).toBe(true);
         await answered(fake, 2);
         expect(fake.requests[1]).toEqual(fake.requests[0]);

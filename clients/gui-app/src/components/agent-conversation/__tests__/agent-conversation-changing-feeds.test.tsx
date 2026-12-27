@@ -6,10 +6,12 @@ import {
   chatMessagesFixture,
   feedConfiguration,
   type PairReadPageFixture,
+  type PairReadQueued,
   pairReadFixture,
   configureFeed,
   tile,
   setup,
+  addThreads,
   sent,
   pageAt,
   holdInSharedFeed,
@@ -203,10 +205,17 @@ describe("a removed message, however the tab reads next", () => {
   it("is not drawn from the shared feed, while nobody can be asked, once a page covering its time left it out", async () => {
     await holdInSharedFeed([sent(99, "Page row"), sent(100, "Removed row")]);
     pairReadFixture.pages = [pageAt([sent(99, "Page row")], 101)];
-    setup(true, true);
+    const { handle } = setup(true, true);
     await reads(1);
 
     await loseSession();
+
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expectAbsent("Removed row");
+
+    // The page is let go of, as it was read without the thread.
+    act(() => addThreads(handle, 1));
+    await settleLegendList();
 
     expect(screen.getByText("Page row")).toBeTruthy();
     expectAbsent("Removed row");
@@ -215,7 +224,6 @@ describe("a removed message, however the tab reads next", () => {
 
 describe("a computer that changes owners", () => {
   it("keeps the person's messages when the shared feed it relayed for a team is the person's now", async () => {
-    await holdInSharedFeed([sent(800, "Team row")]);
     function listComputers(teamHostIds: ReadonlyArray<string>): void {
       configureFeed(["host-b"], BOTH, "host-a", false);
       feedConfiguration.teamHostIds = teamHostIds;
@@ -226,6 +234,7 @@ describe("a computer that changes owners", () => {
     const { handle, view } = setup(true, true);
     await reads(1);
     const feed = await openedFeed(0);
+    await holdInSharedFeed([sent(800, "Team row")]);
 
     listComputers([]);
     view.rerender(tile(handle));
@@ -271,6 +280,93 @@ describe("a computer that changes owners", () => {
 
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
     expectUnavailable();
+  });
+});
+
+describe("a computer without an owner that a team takes over", () => {
+  /** A brought a message while it had no owner. It is the team's from then on. */
+  async function takenOver(pages: ReadonlyArray<PairReadQueued>) {
+    feedConfiguration.unownedHostIds = ["host-a"];
+    pairReadFixture.pages = [onlyPage("Row from before"), ...pages];
+    const rendered = setup(true, true);
+    await reads(1);
+    await openedFeed(0);
+    expect(screen.getByText("Row from before")).toBeTruthy();
+    feedConfiguration.unownedHostIds = [];
+    feedConfiguration.teamHostIds = ["host-a"];
+    return rendered;
+  }
+
+  it("does not pass off as the team's what it had brought, and brings the team's own", async () => {
+    const { handle, view } = await takenOver([
+      pageAt([sent(80, "Team row")], 80),
+    ]);
+
+    view.rerender(tile(handle));
+    await settleLegendList();
+
+    expectAbsent("Row from before");
+    expect(screen.getByText("Team row")).toBeTruthy();
+  });
+
+  it("leaves nothing it had brought on screen once the person is refused", async () => {
+    const { handle, view } = await takenOver(["denied"]);
+
+    configureFeed(BOTH, BOTH, "host-a", false);
+    feedConfiguration.teamHostIds = ["host-a"];
+    feedConfiguration.offlineHostIds = ["host-a"];
+    view.rerender(tile(handle));
+    await settleLegendList();
+
+    expectUnavailable();
+    expectAbsent("Row from before");
+  });
+
+  it("keeps the team's messages when the whole feed was read through it before that", async () => {
+    await holdInSharedFeed([sent(800, "Row from before")]);
+    feedConfiguration.teamHostIds = ["host-a"];
+    pairReadFixture.pages = [pageAt([sent(100, "Team row")], 100)];
+    setup(true, true);
+    await reads(1);
+    const feed = await openedFeed(0);
+
+    act(() => feed.handlers.onStatus("unreachable"));
+    await wholeFeed(1);
+    await publish();
+
+    expect(screen.getByText("Row from before")).toBeTruthy();
+    expect(screen.getByText("Team row")).toBeTruthy();
+  });
+});
+
+describe("a whole feed that a person's and then a team's computer relays", () => {
+  it("keeps the person's messages when the team's says what was deleted there", async () => {
+    configureFeed(BOTH, BOTH, "host-a", false);
+    feedConfiguration.teamHostIds = ["host-b"];
+    pairReadFixture.pages = [
+      pageAt([sent(90, "Page row"), sent(100, "Personal row")], 100),
+      "fail",
+    ];
+    setup(true, true);
+    await reads(1);
+    const feed = await openedFeed(0);
+    act(() => feed.handlers.onStatus("unreachable"));
+    await reads(2);
+    const own = await wholeFeed(1);
+    expect(own.hostId).toBe("host-a");
+    await catchUpWith(
+      own,
+      [sent(90, "Page row"), sent(100, "Personal row")],
+      120,
+    );
+
+    act(() => own.handlers.onStatus("unreachable"));
+    const team = await openedFeed(2);
+    expect(team.hostId).toBe("host-b");
+    await deleteBelow(team, 105);
+
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expect(screen.getByText("Personal row")).toBeTruthy();
   });
 });
 
@@ -320,12 +416,12 @@ describe("a team's messages when a computer refuses", () => {
   });
 
   it("go when the team's computer is refused, those the shared feed holds too", async () => {
-    await holdInSharedFeed([sent(101, "Team row")]);
     feedConfiguration.teamHostIds = ["host-a"];
     pairReadFixture.pages = [onlyPage("Team row")];
     setup(true, true);
     await reads(1);
     const feed = await openedFeed(0);
+    await holdInSharedFeed([sent(101, "Team row")]);
 
     act(() => feed.handlers.onStatus("denied"));
     await wholeFeed(1);

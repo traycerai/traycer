@@ -17,10 +17,12 @@ import {
 import {
   commGraphFeedOf,
   ownCommGraphFeed,
+  verifiedCommGraphFeed,
   type CommGraphDirectory,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
   EMPTY_COMM_GRAPH_LOG,
+  commGraphFeedOfRow,
   isCommGraphCursorAfter,
   namedCommGraphEvidence,
   withCommGraphDeletion,
@@ -163,24 +165,33 @@ export class CommGraphCloudSubscriptionManager {
 
   /**
    * Whose each computer is, as the app now knows. It names the feeds of what was
-   * read while that was not known, and changes nothing about any other.
+   * read while that was not known, and changes nothing about any other. A row
+   * and a deletion that are only now known to be of one feed meet here.
    */
   setDirectory(directory: CommGraphDirectory): void {
     if (this.disposed) return;
     this.directory = directory;
     const hostId = this.relay.getRelayHostId();
     if (hostId !== null) {
-      this.turnFeed = laterTurnFeed(
-        this.turnFeed,
-        ownCommGraphFeed(hostId),
-        commGraphFeedOf(hostId, directory),
-      );
+      this.turnFeed = laterTurnFeed(this.turnFeed, hostId, directory);
     }
     const evidence = namedCommGraphEvidence(this.log.evidence, directory);
-    this.evidence =
+    const read =
       this.evidence === this.log.evidence
         ? evidence
         : namedCommGraphEvidence(this.evidence, directory);
+    if (read !== this.evidence) {
+      this.evidence = read;
+      const isDeleted = (row: CommGraphEvent): boolean => {
+        const feed = commGraphFeedOfRow(read, row);
+        const below = feed === null ? 0 : (read.deletedBelow.get(feed) ?? 0);
+        return (row.ingestVersion ?? 0) < below;
+      };
+      if (this.prune(isDeleted)) {
+        this.commit();
+        return;
+      }
+    }
     if (evidence === this.log.evidence) return;
     this.log = { ...this.log, evidence };
     this.notify();
@@ -329,26 +340,17 @@ export class CommGraphCloudSubscriptionManager {
   /** Snapshot and incremental frames share this cursor-aware apply path. */
   private apply(frame: CloudRowsFrame): void {
     const { events: wireEvents, headVersion, frontier } = frame;
-    const prunedRowKeys = new Set<string>();
+    let pruned = false;
     if (frontier !== null) {
-      this.evidence = withCommGraphDeletion(
-        this.evidence,
-        this.turnFeed,
-        frontier,
-      );
+      const { turnFeed } = this;
+      this.evidence = withCommGraphDeletion(this.evidence, turnFeed, frontier);
       this.advance(null, frontier - 1);
-      this.events = this.events.filter((event) => {
-        if ((event.ingestVersion ?? 0) >= frontier) return true;
-        prunedRowKeys.add(commGraphEventKey(event));
-        return false;
-      });
-      if (
-        this.lastArrival !== null &&
-        (this.lastArrival.ingestVersion ?? 0) < frontier
-      ) {
-        this.lastArrival = null;
-      }
-      this.onRowsPruned(prunedRowKeys);
+      // Another feed's rows have versions of their own.
+      pruned = this.prune(
+        (row) =>
+          (row.ingestVersion ?? 0) < frontier &&
+          commGraphFeedOfRow(this.evidence, row) === turnFeed,
+      );
     }
     const accepted: CommGraphEvent[] = [];
     for (const wireEvent of wireEvents) {
@@ -374,13 +376,25 @@ export class CommGraphCloudSubscriptionManager {
     // Holding the snapshot for the window would render that reset against the
     // rows it was reset FOR, still listed until the timer fired. A frontier
     // moves rarely, so publishing it at once costs the window nothing.
-    if (prunedRowKeys.size > 0) {
+    if (pruned) {
       this.commit();
       return;
     }
     if (accepted.length > 0 || headVersion !== null) {
       this.requestDataCommit();
     }
+  }
+
+  /** Takes out the rows that are deleted, open ones too. Whether any was. */
+  private prune(isDeleted: (row: CommGraphEvent) => boolean): boolean {
+    const deleted = new Set(this.events.filter(isDeleted));
+    if (deleted.size === 0) return false;
+    this.events = this.events.filter((row) => !deleted.has(row));
+    if (this.lastArrival !== null && deleted.has(this.lastArrival)) {
+      this.lastArrival = null;
+    }
+    this.onRowsPruned(new Set([...deleted].map(commGraphEventKey)));
+    return true;
   }
 
   /**
@@ -563,17 +577,20 @@ export class CommGraphCloudSubscriptionManager {
 }
 
 /**
- * The feed of a turn that read `feed`, once the directory says that its host
- * reads `said`: named, when only `own` stood for it until now. A host that has
- * changed owners can go on under either.
+ * The feed of a turn that read `feed`, once `directory` says whose `hostId` is:
+ * named, when only its own stood for it until now (`verifiedCommGraphFeed`). A
+ * host that has changed owners can go on under either.
  */
 function laterTurnFeed(
   feed: string | null,
-  own: string,
-  said: string | null,
+  hostId: string,
+  directory: CommGraphDirectory,
 ): string | null {
+  const said = commGraphFeedOf(hostId, directory);
   if (said === null || said === feed) return feed;
-  return feed === own ? said : null;
+  return feed === ownCommGraphFeed(hostId)
+    ? verifiedCommGraphFeed(feed, directory)
+    : null;
 }
 
 /** A cloud feed event as the graph's row; shared by every cloud source. */

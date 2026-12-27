@@ -488,7 +488,7 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-b"]);
     });
 
-    it("begins with B from the task's chats, a team's, and starts A at its own newest page once the directory lists it first", async () => {
+    it("begins with B from the task's chats, a team's, and shows only A's own newest page once the directory lists it first", async () => {
       await listedAfterB(["host-b"]);
       await reads(2);
       const feed = await openedFeed(1);
@@ -497,7 +497,7 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.requests[1]?.before).toBeNull();
       expect(feed.readSinceCursor()).toEqual(pairCursor(80));
       expect(screen.getByText("Row from A")).toBeTruthy();
-      expect(screen.getByText("Row from B")).toBeTruthy();
+      expect(screen.queryByText("Row from B")).toBeNull();
     });
 
     it("asks a computer that failed again once it has been offline and is back", async () => {

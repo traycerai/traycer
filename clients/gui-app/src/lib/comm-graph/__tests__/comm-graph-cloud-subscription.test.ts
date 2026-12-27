@@ -14,6 +14,7 @@ import {
   type CommGraphCloudSubscriptionOpener,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { CommGraphDirectory } from "@/lib/comm-graph/comm-graph-feed";
 import {
   commGraphFeedOfRow,
   settledCommGraphFeed,
@@ -28,7 +29,11 @@ import {
   useCommGraphRowOpenStore,
 } from "@/stores/epics/comm-graph-row-open-store";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
-import { personComputer, teamComputer } from "./listed-computers";
+import {
+  listedComputer,
+  personComputer,
+  teamComputer,
+} from "./listed-computers";
 
 function cloudEvent(
   overrides: Partial<HostCommunicationGraphCloudFeedEvent>,
@@ -561,20 +566,30 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(recorded.requests).toHaveLength(1);
   });
 
-  /** A manager attached through `relay-a`, then `relay-b`, publishing at once. */
-  function attachedManager(): {
+  /**
+   * A manager attached through `relay-a`, then `relay-b`, publishing at once,
+   * told `directory` before it opened a stream.
+   */
+  function attachedManager(directory: CommGraphDirectory): {
     readonly manager: CommGraphCloudSubscriptionManager;
     readonly requests: CommGraphCloudSubscriptionRequest[];
+    readonly prunedRowKeys: string[];
   } {
     const recorded = recordedOpener();
-    const manager = synchronousManager(
-      "epic-1",
-      recorded.opener,
-      () => undefined,
+    const prunedRowKeys: string[] = [];
+    const manager = synchronousManager("epic-1", recorded.opener, (rowKeys) =>
+      prunedRowKeys.push(...rowKeys),
     );
+    manager.setDirectory(directory);
     manager.setRelayHostIds(["relay-a", "relay-b"]);
     manager.attach();
-    return { manager, requests: recorded.requests };
+    return { manager, requests: recorded.requests, prunedRowKeys };
+  }
+
+  function heldIds(
+    manager: CommGraphCloudSubscriptionManager,
+  ): ReadonlyArray<string | undefined> {
+    return manager.getSnapshot().events.map((event) => event.eventId);
   }
 
   function feedsOf(
@@ -584,7 +599,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
   }
 
   it("settles up to a deletion boundary or a caught-up head, and never goes back", () => {
-    const { manager, requests } = attachedManager();
+    const { manager, requests } = attachedManager(undefined);
     const { handlers } = requests[0];
     const version = () => manager.getLog().evidence.version;
     expect(version()).toBe(0);
@@ -605,7 +620,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   it("settles to just below its newest row's version, and never lower", () => {
-    const { manager, requests } = attachedManager();
+    const { manager, requests } = attachedManager(undefined);
     const { handlers } = requests[0];
     const version = () => manager.getLog().evidence.version;
 
@@ -639,7 +654,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
       },
     },
   ])("notes the feed of the computer whose $frame moved it", ({ bring }) => {
-    const { manager, requests } = attachedManager();
+    const { manager, requests } = attachedManager(undefined);
 
     bring(requests[0].handlers);
 
@@ -647,7 +662,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   it("notes a later computer's feed only once its frame moves the cursor or the version", () => {
-    const { manager, requests } = attachedManager();
+    const { manager, requests } = attachedManager(undefined);
     requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
     requests[0].handlers.onCaughtUp(null, 12);
     const before = manager.getLog().evidence;
@@ -695,8 +710,9 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   it("keeps what was read before a computer changed owners under the feed it was read from", () => {
-    const { manager, requests } = attachedManager();
-    manager.setDirectory([teamComputer("relay-a", "launch")]);
+    const { manager, requests } = attachedManager([
+      teamComputer("relay-a", "launch"),
+    ]);
     requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
 
     manager.setDirectory([personComputer("relay-a")]);
@@ -705,8 +721,9 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   it("takes frames of a stream whose computer has changed owners for no feed", () => {
-    const { manager, requests } = attachedManager();
-    manager.setDirectory([teamComputer("relay-a", "launch")]);
+    const { manager, requests } = attachedManager([
+      teamComputer("relay-a", "launch"),
+    ]);
     requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
     manager.setDirectory([personComputer("relay-a")]);
 
@@ -741,29 +758,102 @@ describe("CommGraphCloudSubscriptionManager", () => {
       const listener = vi.fn();
       manager.subscribe(listener);
 
-      manager.setDirectory([teamComputer("relay-a", "launch")]);
+      manager.setDirectory([personComputer("relay-a")]);
 
       expect(listener).toHaveBeenCalledTimes(1);
-      expect(settledCommGraphFeed(manager.getLog().evidence)).toBe(
-        "team:launch",
-      );
+      expect(settledCommGraphFeed(manager.getLog().evidence)).toBe("person");
       vi.advanceTimersByTime(1_000);
       expect(manager.getLog().evidence.deletedBelow).toEqual(
-        new Map([["team:launch", 8]]),
+        new Map([["person", 8]]),
       );
       handlers.onCaughtUp(null, 14);
-      expect(settledCommGraphFeed(manager.getLog().evidence)).toBe(
-        "team:launch",
-      );
+      expect(settledCommGraphFeed(manager.getLog().evidence)).toBe("person");
     } finally {
       manager.dispose();
       vi.useRealTimers();
     }
   });
 
-  it("notes a deletion boundary under its turn's feed, also one that leaves the version", () => {
-    const { manager, requests } = attachedManager();
+  it("takes what a turn brings for no feed when its computer turns out to be a team's", () => {
+    const { manager, requests } = attachedManager(undefined);
+    requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
+
     manager.setDirectory([teamComputer("relay-a", "launch")]);
+    // The list of computers is read again and again while the turn goes on.
+    manager.setDirectory([teamComputer("relay-a", "launch")]);
+    requests[0].handlers.onEvent(
+      cloudEvent({ eventId: "event-2", ingestVersion: 14 }),
+    );
+
+    expect(feedsOf(manager)).toEqual([null]);
+  });
+
+  it("deletes no row of another feed than the boundary's, and settles nothing once it has one", () => {
+    const { manager, requests } = attachedManager([
+      personComputer("relay-a"),
+      teamComputer("relay-b", "launch"),
+    ]);
+    requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 100 }));
+    requests[0].handlers.onCaughtUp(null, 120);
+    expect(settledCommGraphFeed(manager.getLog().evidence)).toBe("person");
+
+    requests[0].handlers.onStatus("unreachable");
+    requests[1].handlers.onSnapshot([], 105, 105);
+
+    expect(heldIds(manager)).toEqual(["event-1"]);
+    expect(settledCommGraphFeed(manager.getLog().evidence)).toBeNull();
+
+    requests[1].handlers.onEvent(
+      cloudEvent({ eventId: "event-2", ingestVersion: 125 }),
+    );
+    requests[1].handlers.onSnapshot([], 126, 126);
+    expect(heldIds(manager)).toEqual(["event-1"]);
+  });
+
+  it("deletes a row once its computer is named to be of the boundary's feed", () => {
+    const { manager, requests, prunedRowKeys } = attachedManager([
+      listedComputer("relay-a", null),
+      personComputer("relay-b"),
+    ]);
+    requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 100 }));
+    requests[0].handlers.onStatus("unreachable");
+    requests[1].handlers.onSnapshot([], 105, 101);
+    const [row] = manager.getSnapshot().events;
+    expect(row.eventId).toBe("event-1");
+
+    manager.setDirectory([
+      personComputer("relay-a"),
+      personComputer("relay-b"),
+    ]);
+
+    expect(heldIds(manager)).toEqual([]);
+    expect(manager.getLog().events).toEqual([]);
+    expect(prunedRowKeys).toEqual([commGraphEventKey(row)]);
+  });
+
+  it("deletes the rows of a stream that is of no feed any more below its own boundary", () => {
+    const { manager, requests } = attachedManager(undefined);
+    requests[0].handlers.onEvent(cloudEvent({ ingestVersion: 9 }));
+    manager.setDirectory([teamComputer("relay-a", "launch")]);
+
+    requests[0].handlers.onSnapshot([], 12, 10);
+
+    expect(heldIds(manager)).toEqual([]);
+  });
+
+  it("names a turn that began before its computer was listed", () => {
+    const { manager, requests } = attachedManager([]);
+
+    manager.setDirectory([personComputer("relay-a")]);
+    requests[0].handlers.onCaughtUp(null, 9);
+
+    expect(feedsOf(manager)).toEqual(["person"]);
+  });
+
+  it("notes a deletion boundary under its turn's feed, also one that leaves the version", () => {
+    const { manager, requests } = attachedManager([
+      teamComputer("relay-a", "launch"),
+    ]);
     requests[0].handlers.onCaughtUp(null, 12);
 
     requests[0].handlers.onSnapshot([], 12, 3);
@@ -774,7 +864,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   it("hands out the same log while neither its rows nor what it knows of them change", () => {
-    const { manager, requests } = attachedManager();
+    const { manager, requests } = attachedManager(undefined);
     requests[0].handlers.onSnapshot([cloudEvent({})], 10, null);
     requests[0].handlers.onCaughtUp(null, 10);
     const log = manager.getLog();
@@ -864,6 +954,13 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(recorded.requests[0].readSinceCursor()).toEqual({
       ingestVersion: 9,
       eventId: "live-9",
+    });
+    expect(manager.getSnapshot().lastArrival?.eventId).toBe("live-9");
+
+    handlers.onSnapshot([], 10, 10);
+    expect(manager.getSnapshot()).toMatchObject({
+      events: [],
+      lastArrival: null,
     });
   });
 
