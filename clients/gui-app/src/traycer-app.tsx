@@ -106,6 +106,7 @@ startMainThreadBlockProbe();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
 import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -242,6 +243,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <LaunchCoverExit />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>

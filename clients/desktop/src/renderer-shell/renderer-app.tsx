@@ -4,6 +4,7 @@ import {
   TraycerApp,
   hostRpcRegistry,
   initializeWindowLineage,
+  installLaunchGroundMemory,
   installTitleBarOverlayThemeSync,
   installWindowReloadDirtyPublisher,
 } from "@traycer-clients/gui-app";
@@ -36,6 +37,7 @@ export function bootstrap(): void {
     );
   }
   initializeWindowLineage(true);
+  installLaunchGroundMemory();
 
   const menu = bridge.menu;
   if (typeof menu.setWindowReloadDirty === "function") {

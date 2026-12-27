@@ -1,8 +1,11 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AUTH_SPLASH_MS } from "@/hooks/auth/use-auth-splash-cover";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
+import { resetBootWaitForTests } from "@/components/host/use-boot-wait";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
 
 /**
  * These drive the real `AuthLandingPage`, and they run COMPILED.
@@ -28,6 +31,8 @@ function stubReducedMotion(reduced: boolean): void {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: reduced && query === "(prefers-reduced-motion: reduce)",
     media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
   }));
 }
 
@@ -35,8 +40,25 @@ function contentSection(): Element | null {
   return document.querySelector("section");
 }
 
+/** A launch cover whose logo has arrived. */
+function addLaunchCover(): HTMLElement {
+  const cover = document.createElement("div");
+  cover.id = "launch-cover";
+  cover.getAnimations = () => [];
+  document.body.append(cover);
+  return cover;
+}
+
+function backdrop(): HTMLImageElement {
+  const image = document.querySelector("img");
+  if (image === null) throw new Error("sign-in backdrop missing");
+  return image;
+}
+
 afterEach(() => {
   cleanup();
+  resetBootWaitForTests();
+  document.getElementById("launch-cover")?.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -56,6 +78,51 @@ describe("the sign-in splash", () => {
     // One timeout, one boolean: no second tick is needed to retire it.
     expect(screen.queryByTestId("auth-brand-splash")).toBeNull();
     expect(AUTH_SPLASH_MS).toBe(2240);
+  });
+
+  it("leaves the logo to a launch that opens on this page, and holds the controls until it clears", async () => {
+    vi.useFakeTimers();
+    stubReducedMotion(false);
+    const cover = addLaunchCover();
+
+    render(
+      <>
+        <LaunchCoverExit />
+        <AuthLandingPage refusal={null} />
+      </>,
+    );
+    expect(screen.queryByTestId("auth-brand-splash")).toBeNull();
+    expect(contentSection()?.hasAttribute("inert")).toBe(true);
+
+    fireEvent.load(backdrop());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    expect(contentSection()?.hasAttribute("inert")).toBe(false);
+    expect(cover.isConnected).toBe(false);
+  });
+
+  it("leaves the logo to a slow launch that ends on this page", () => {
+    vi.useFakeTimers();
+    stubReducedMotion(false);
+    const cover = addLaunchCover();
+    const view = render(<HostBootSurface testId="boot" />);
+    cover.remove();
+
+    view.rerender(<AuthLandingPage refusal={null} />);
+
+    expect(screen.queryByTestId("auth-brand-splash")).toBeNull();
+    expect(contentSection()?.hasAttribute("inert")).toBe(false);
+  });
+
+  it("plays after a wait that was not the launch's", () => {
+    vi.useFakeTimers();
+    stubReducedMotion(false);
+    vi.advanceTimersByTime(5_000);
+    const view = render(<HostBootSurface testId="boot" />);
+
+    view.rerender(<AuthLandingPage refusal={null} />);
+
+    expect(screen.queryByTestId("auth-brand-splash")).not.toBeNull();
   });
 
   it("is still covering a frame before the span ends", () => {

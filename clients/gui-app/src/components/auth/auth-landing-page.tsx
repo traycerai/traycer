@@ -8,6 +8,7 @@ import { BrandMark, PhotoBloom } from "@/components/auth/cinematic-backdrop";
 import { SignInButton } from "@/components/layout/header/sign-in-button";
 import { getClientAppVersionLabel } from "@/lib/app-version";
 import type { ShellAdmissionRefusal } from "@/hooks/auth/use-shell-local-plane-admission";
+import { useHiddenByLaunchCover } from "@/lib/launch/launch-cover";
 import { cn } from "@/lib/utils";
 
 const SIGN_IN_COLOR_VARS =
@@ -57,6 +58,7 @@ export function AuthLandingPage(props: {
   // on this page to READ something, and an animation in front of that sentence
   // delays the one thing the screen exists to say.
   const covered = useAuthSplashCover() && props.refusal === null;
+  const underLaunchCover = useHiddenByLaunchCover();
 
   return (
     // min-h-full, not min-h-svh: the standalone shell owns the viewport
@@ -79,13 +81,13 @@ export function AuthLandingPage(props: {
           being generous enough: they are today, by margins small enough that
           retuning one would silently put the sign-in control under the
           housing. */}
-      {/* `inert` while the splash is opaque, not just `pointer-events: none`
+      {/* `inert` while the splash, or a launch's own logo, is opaque, not just `pointer-events: none`
           on the layer above: hiding a control from the pointer says nothing
           about the focus order, so a keyboard or a switch could still reach
           "Sign in" underneath a screen that shows no sign of it. Released when
           the layer unmounts, which is the frame the fade completes. */}
       <section
-        inert={covered}
+        inert={covered || underLaunchCover}
         className="relative z-10 mx-auto flex w-full flex-col items-center justify-center pt-[max(clamp(4rem,12vh,8rem),var(--safe-area-inset-top))] pr-[max(clamp(1.5rem,5vw,4.5rem),var(--safe-area-inset-right))] pb-[clamp(5rem,12vh,8rem)] pl-[max(clamp(1.5rem,5vw,4.5rem),var(--safe-area-inset-left))] text-center font-heading"
       >
         <div className="flex w-full max-w-[min(88vw,31rem)] flex-col items-center gap-[clamp(1.2rem,2.8vh,2rem)]">
