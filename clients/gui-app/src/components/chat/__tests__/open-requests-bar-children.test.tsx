@@ -521,11 +521,11 @@ describe("OpenRequestsReader with an approval a child agent's turn waits on", ()
     const { child } = holdWaitingChild();
     setApprovals(child, [waitingCommand("run", {})], []);
     renderSurface();
-    expect(screen.getByTestId("child-request-stack")).toBeDefined();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
 
     setApprovals(child, [], []);
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
   });
 
   it("opens from its row in the list on a phone", () => {
@@ -540,7 +540,9 @@ describe("OpenRequestsReader with an approval a child agent's turn waits on", ()
     fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
     );
-    fireEvent.click(within(list).getByRole("button", { name: "Approve" }));
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    const slot = screen.getByTestId("child-request-slot");
+    fireEvent.click(within(slot).getByRole("button", { name: "Approve" }));
     expect(child.store.getState().approvalDecision).toHaveBeenCalledWith(
       "run",
       { approved: true },

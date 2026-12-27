@@ -37,7 +37,13 @@ export const PARENT = "chat-parent";
 
 type DecisionFrame = Extract<
   ChatSubscribeClientFrame,
-  { readonly kind: "requestAnswer" | "requestDecide" }
+  {
+    readonly kind:
+      | "requestAnswer"
+      | "requestDecide"
+      | "approvalDecision"
+      | "fileEditApprovalDecision";
+  }
 >;
 
 interface HeldSessionActions {
@@ -86,7 +92,9 @@ export function holdSessionOfTask(
             sendAction: (frame) => {
               if (
                 frame.kind === "requestAnswer" ||
-                frame.kind === "requestDecide"
+                frame.kind === "requestDecide" ||
+                frame.kind === "approvalDecision" ||
+                frame.kind === "fileEditApprovalDecision"
               )
                 actions.lastAction = frame;
             },
@@ -259,6 +267,21 @@ export function setApprovals(
       pendingFileEditApprovals: [...fileEdits],
       approvalDecision: vi.fn(() => null),
       fileEditApprovalDecision: vi.fn(() => null),
+    });
+  });
+}
+
+/** Updates what a child waits on without replacing its real decision actions. */
+export function setApprovalsWithRealActions(
+  handle: ChatSessionStoreHandle,
+  approvals: ReadonlyArray<ChatApprovalState>,
+  fileEdits: ReadonlyArray<ChatFileEditApprovalState>,
+): void {
+  act(() => {
+    handle.store.setState({
+      subscriberMayAct: true,
+      pendingApprovals: [...approvals],
+      pendingFileEditApprovals: [...fileEdits],
     });
   });
 }

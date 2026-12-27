@@ -67,7 +67,13 @@ function useGoToRequest(): (
   return (entries, at) => {
     if (slot === null) return null;
     const entry = entries[at];
-    slot.store.setState(({ place }) => ({
+    const { place } = slot.store.getState();
+    const stopJump =
+      entry.child === null ? jumpToBlock(entry.request.blockId) : null;
+    // A child's card replaces no jump: one still on its way to the request
+    // before it would scroll the conversation after the person had gone on.
+    if (stopJump === null) place?.stopJump?.();
+    slot.store.setState({
       place: {
         entry,
         among: entries,
@@ -77,9 +83,10 @@ function useGoToRequest(): (
         answer: null,
         scrolled: false,
         takeBack: null,
+        stopJump,
       },
-    }));
-    return entry.child === null ? jumpToBlock(entry.request.blockId) : null;
+    });
+    return stopJump;
   };
 }
 
@@ -363,6 +370,15 @@ export function useRequestPlaceUpkeep(
       window.clearTimeout(timer);
     };
   }, [phase]);
+  // The moment is over where the requests are no longer shown, as over a
+  // subagent's conversation: nothing would take the answered card away there.
+  useLayoutEffect(
+    () => () => {
+      if (slot?.store.getState().place?.phase === "answered")
+        leaveRequests(slot);
+    },
+    [slot],
+  );
 
   // Whatever the person does after they sent their answer keeps the chat
   // here, wherever in the window they do it, and so does leaving the window.

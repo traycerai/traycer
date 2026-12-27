@@ -39,14 +39,18 @@ import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/ho
 import {
   EPIC,
   EpicSession,
+  approvalRow,
   holdSession,
   PARENT,
   requestRow,
   acceptLastAction,
   setRequests,
+  setApprovalsWithRealActions,
   seedRows,
   warmTree,
   warmTreeWithWorkers,
+  waitingCommand,
+  waitingEdit,
 } from "./child-request-support";
 
 const mocks = vi.hoisted<{
@@ -57,6 +61,10 @@ const mocks = vi.hoisted<{
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+  useApprovalSettingsReachOn: () => ({
+    canOpenJudge: true,
+    canDraftRule: true,
+  }),
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.phone,
@@ -204,6 +212,7 @@ function QuestionBlock(props: { readonly request: InputRequest }): ReactNode {
 function Surface(props: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly showReader: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const slot = useOpenRequestsShownSlot(props.epicId, props.chatId);
@@ -215,7 +224,7 @@ function Surface(props: {
   }, [slot]);
   return (
     <OpenRequestsShownContext value={slot}>
-      <OpenRequestsReader />
+      {props.showReader ? <OpenRequestsReader /> : null}
       {props.children}
       <div data-chat-lower-surfaces-overlay>
         <SurfaceProbe />
@@ -226,6 +235,18 @@ function Surface(props: {
 }
 
 function scoped(epicId: string, chatId: string): ReactNode {
+  return scopedWithReader(epicId, chatId, true);
+}
+
+function scopedWithoutReader(epicId: string, chatId: string): ReactNode {
+  return scopedWithReader(epicId, chatId, false);
+}
+
+function scopedWithReader(
+  epicId: string,
+  chatId: string,
+  showReader: boolean,
+): ReactNode {
   return (
     <TooltipProvider>
       <ThemeProvider>
@@ -242,7 +263,7 @@ function scoped(epicId: string, chatId: string): ReactNode {
           }}
         >
           <div data-chat-pane>
-            <Surface epicId={epicId} chatId={chatId}>
+            <Surface epicId={epicId} chatId={chatId} showReader={showReader}>
               {QUESTIONS.map((request) => (
                 <QuestionBlock key={request.id} request={request} />
               ))}
@@ -263,6 +284,32 @@ function seat(requests: ReadonlyArray<InputRequest>): void {
 function renderOwn(requests: ReadonlyArray<InputRequest>): RenderResult {
   seat(requests);
   return render(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+}
+
+function holdApprovalChats(): {
+  readonly earlierWorker: ChatSessionStoreHandle;
+  readonly approvalWorker: ChatSessionStoreHandle;
+} {
+  warmTreeWithWorkers();
+  seedRows([
+    requestRow({
+      chatId: "worker-a",
+      requestKind: "permission",
+      epicId: EPIC,
+      resolvedAt: null,
+    }),
+    approvalRow("worker-b"),
+  ]);
+  holdSession(PARENT, "host-a", [CURRENCY]);
+  const earlierWorker = holdSession("worker-a", "host-a", []);
+  const approvalWorker = holdSession("worker-b", "host-b", []);
+  mocks.childHandles.set("worker-a", earlierWorker);
+  mocks.childHandles.set("worker-b", approvalWorker);
+  return { earlierWorker, approvalWorker };
+}
+
+function renderApprovalSurface(): RenderResult {
+  return render(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
 }
 
 function chip(): HTMLElement {
@@ -1102,6 +1149,78 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("1 needs you");
   });
 
+  it("drops the parked own-request jump when stepping to a worker request", () => {
+    warmTreeWithWorkers();
+    seedRows([
+      requestRow({
+        chatId: "worker-a",
+        requestKind: "permission",
+        epicId: EPIC,
+        resolvedAt: null,
+      }),
+    ]);
+    holdSession(PARENT, "host-a", [CURRENCY]);
+    const workerRequest = permissionRequest("worker-a-permission", {});
+    const worker = holdSession("worker-a", "host-a", [workerRequest]);
+    mocks.childHandles.set("worker-a", worker);
+    render(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
+
+    press("Next request");
+    expect(jumpedTo(PARENT)).toMatchObject({ blockId: CURRENCY.blockId });
+    press("Next request");
+
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", PARENT)
+      ],
+    ).toMatchObject({ dropped: true });
+    expect(
+      document
+        .querySelector("[data-current-request]")
+        ?.closest<HTMLElement>("[data-block-id]")
+        ?.getAttribute("data-block-id"),
+    ).toBe(`block-${workerRequest.id}`);
+  });
+
+  it("removes an answered worker card when its requests are hidden", () => {
+    warmTreeWithWorkers();
+    seedRows([
+      requestRow({
+        chatId: "worker-a",
+        requestKind: "permission",
+        epicId: EPIC,
+        resolvedAt: null,
+      }),
+    ]);
+    holdSession(PARENT, "host-a", [CURRENCY]);
+    const firstRequest = permissionRequest("worker-a-permission", {});
+    const firstWorker = holdSession("worker-a", "host-a", [firstRequest]);
+    mocks.childHandles.set("worker-a", firstWorker);
+    const view = render(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
+    press("Next request");
+    press("Next request");
+    expect(
+      block("block-worker-a-permission").getAttribute("data-current-request"),
+    ).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    acceptLastAction(firstWorker);
+    setRequests(firstWorker, []);
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+
+    view.rerender(
+      <EpicSession>{scopedWithoutReader(EPIC, PARENT)}</EpicSession>,
+    );
+
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    wait(1_200);
+    view.rerender(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
+
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    expect(words()).toBe("1 needs you");
+    expect(document.querySelector("[data-current-request]")).toBeNull();
+  });
+
   it("keeps an in-view next request current after its jump was already taken", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
@@ -1277,6 +1396,166 @@ describe("stepping through open requests", () => {
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
     wait(1_200);
     expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
+  });
+
+  it("steps onto a child approval and announces its title", () => {
+    const { approvalWorker } = holdApprovalChats();
+    setApprovalsWithRealActions(
+      approvalWorker,
+      [waitingCommand("approval-run", {}), waitingCommand("approval-next", {})],
+      [],
+    );
+    renderApprovalSurface();
+
+    press("Next request");
+    press("Next request");
+
+    expect(words()).toBe("2 of 3");
+    expect(screen.getByRole("status").textContent).toBe(
+      "2 of 3. Permission for Later worker: Run the tests",
+    );
+    const slot = screen.getByTestId("child-request-slot");
+    expect(slot.querySelectorAll("[data-request-card]")).toHaveLength(1);
+    expect(
+      block("worker-b:approval-run").getAttribute("data-current-request"),
+    ).toBe("");
+  });
+
+  it.each(["command", "file edit"] as const)(
+    "goes on after the person's %s approval is accepted",
+    (kind) => {
+      const { approvalWorker } = holdApprovalChats();
+      const targetId = `approval-${kind}`;
+      const nextId = `approval-next-${kind}`;
+      if (kind === "command") {
+        setApprovalsWithRealActions(
+          approvalWorker,
+          [waitingCommand(targetId, {}), waitingCommand(nextId, {})],
+          [],
+        );
+      } else {
+        setApprovalsWithRealActions(
+          approvalWorker,
+          [],
+          [
+            waitingEdit(targetId, ["/repo/target.ts"]),
+            waitingEdit(nextId, ["/repo/next.ts"]),
+          ],
+        );
+      }
+      renderApprovalSurface();
+      press("Next request");
+      press("Next request");
+      const targetBlockId = `worker-b:${targetId}`;
+      expect(block(targetBlockId).getAttribute("data-current-request")).toBe(
+        "",
+      );
+
+      fireEvent.click(
+        within(screen.getByTestId("child-request-slot")).getByRole("button", {
+          name: "Approve",
+        }),
+      );
+      acceptLastAction(approvalWorker);
+      if (kind === "command")
+        setApprovalsWithRealActions(
+          approvalWorker,
+          [waitingCommand(nextId, {})],
+          [],
+        );
+      else
+        setApprovalsWithRealActions(
+          approvalWorker,
+          [],
+          [waitingEdit(nextId, ["/repo/next.ts"])],
+        );
+
+      expect(screen.queryByTestId("child-request-slot")).toBeNull();
+      expect(document.querySelector("[data-current-request]")).toBeNull();
+      expect(words()).toBe("2 of 3");
+      wait(1_199);
+      expect(words()).toBe("2 of 3");
+      wait(1);
+
+      expect(words()).toBe("2 of 2");
+      expect(
+        block(`worker-b:${nextId}`).getAttribute("data-current-request"),
+      ).toBe("");
+    },
+  );
+
+  it("does not go on when somebody else settles a child approval", () => {
+    const { approvalWorker } = holdApprovalChats();
+    setApprovalsWithRealActions(
+      approvalWorker,
+      [waitingCommand("approval-run", {}), waitingCommand("approval-next", {})],
+      [],
+    );
+    renderApprovalSurface();
+    press("Next request");
+    press("Next request");
+    setApprovalsWithRealActions(
+      approvalWorker,
+      [waitingCommand("approval-next", {})],
+      [],
+    );
+
+    wait(1_200);
+
+    expect(document.querySelector("[data-current-request]")).toBeNull();
+    expect(words()).toBe("2 need you");
+  });
+
+  it("focuses an approval card selected by keyboard from the list", () => {
+    const { approvalWorker } = holdApprovalChats();
+    setApprovalsWithRealActions(
+      approvalWorker,
+      [
+        waitingCommand("approval-focus", {}),
+        waitingCommand("approval-next", {}),
+      ],
+      [],
+    );
+    renderApprovalSurface();
+    fireEvent.click(chip());
+    const row = document.querySelector<HTMLButtonElement>(
+      '[data-request-row="worker-b:approval-focus"]',
+    );
+    if (row === null) throw new Error("approval row is missing");
+    row.focus();
+    fireEvent.click(row, { detail: 0 });
+    wait(48);
+
+    const slot = screen.getByTestId("child-request-slot");
+    const card = currentCard("worker-b:approval-focus");
+    expect(slot.contains(card)).toBe(true);
+    expect(document.activeElement).toBe(card);
+  });
+
+  it("keeps the first of one worker's approval cards standing when an earlier worker asks", () => {
+    const { earlierWorker, approvalWorker } = holdApprovalChats();
+    setApprovalsWithRealActions(
+      approvalWorker,
+      [
+        waitingCommand("approval-first", {}),
+        waitingCommand("approval-second", {}),
+      ],
+      [],
+    );
+    renderApprovalSurface();
+    const standing = screen.getByTestId("child-request-slot");
+    expect(standing.querySelectorAll("[data-request-card]")).toHaveLength(1);
+    expect(
+      standing.querySelector('[data-block-id="worker-b:approval-first"]'),
+    ).not.toBeNull();
+
+    setRequests(earlierWorker, [permissionRequest("worker-a-request", {})]);
+
+    expect(screen.getByTestId("child-request-slot")).toBe(standing);
+    expect(standing.querySelectorAll("[data-request-card]")).toHaveLength(1);
+    expect(
+      standing.querySelector('[data-block-id="worker-b:approval-first"]'),
+    ).not.toBeNull();
   });
 
   it("keeps a worker's answered card for 1200 ms, then steps to the next request, which a key leaves current", () => {

@@ -7,6 +7,7 @@ import {
   type ChildRequestEntry,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
+import type { TakeBackJump } from "@/components/chat/use-open-chat-requests";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /** The open requests as the dock's line shows them. */
@@ -45,6 +46,9 @@ export interface OpenRequestPlace {
    *  something: stops the chat where it is, and goes back to the settled
    *  request it came from unless this one is already in view. */
   readonly takeBack: (() => void) | null;
+  /** Stops the conversation on its way here, or `null` for a child's request,
+   *  which it does not go to. */
+  readonly stopJump: TakeBackJump | null;
 }
 
 interface OwnAnswer {
