@@ -572,6 +572,8 @@ function createDirtyEpicHandle(
     poolTaskStatus: null,
     artifactRecordMode: null,
     artifactRecordDisplayMode: null,
+    artifactMembershipNeedsSnapshot: false,
+    refreshArtifactMembership: () => Promise.resolve(false),
     poolTaskUnserved: null,
     indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,

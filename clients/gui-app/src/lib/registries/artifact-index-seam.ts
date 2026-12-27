@@ -37,6 +37,19 @@ export function projectionHasArtifactRecords(
   );
 }
 
+/** A resume confirms the connection, before all already-written rows can arrive. */
+export function projectionHasCurrentArtifactMembership(
+  state: Pick<
+    OpenEpicState,
+    "artifactRecordMode" | "artifactMembershipNeedsSnapshot"
+  >,
+): boolean {
+  return (
+    projectionHasArtifactRecords(state) &&
+    !state.artifactMembershipNeedsSnapshot
+  );
+}
+
 /** An already projected whole list remains drawable while its lane is held. */
 export function projectionDisplaysArtifactRecords(
   state: Pick<
