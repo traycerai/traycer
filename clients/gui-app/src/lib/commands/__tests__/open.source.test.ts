@@ -62,9 +62,8 @@ describe("openSource", () => {
     expect(items.map((item) => item.label)).toEqual([
       "Bots",
       "Threads",
-      "Workers",
-      "Worker office",
       "Bots in 3D",
+      "Worker office",
       "Files",
       "Diff",
       "Artifacts",
@@ -82,6 +81,12 @@ describe("openSource", () => {
       "Workspace",
       "Tools",
     ]);
+    expect(OPENER_ROOT_GROUPS[0].itemIds).toEqual([
+      "open:category:bots",
+      "open:category:threads",
+      "open:bots-depth",
+      "open:comm-graph",
+    ]);
     for (const item of items) {
       expect(item.group).toBe("open");
     }
@@ -91,9 +96,9 @@ describe("openSource", () => {
     const labels = orderOpenerRootItems(
       readSyncItems(openSource.getItems(ctx("group-1"))),
     ).map((item) => item.label);
-    expect(labels).toHaveLength(12);
-    expect(labels.slice(5, 8)).toEqual(["Files", "Diff", "Artifacts"]);
-    expect(labels[8]).toBe("Terminals");
+    expect(labels).toHaveLength(11);
+    expect(labels.slice(4, 7)).toEqual(["Files", "Diff", "Artifacts"]);
+    expect(labels[7]).toBe("Terminals");
   });
 
   it("keeps items outside the layout after the placed ones", () => {
@@ -108,7 +113,6 @@ describe("openSource", () => {
     const expected = [
       ["Bots", "open:category:bots", "open:bots"],
       ["Threads", "open:category:threads", "open:threads"],
-      ["Workers", "open:category:agents", "open:agents"],
       ["Files", "open:category:files", "open:files"],
       ["Diff", "open:category:diff", "open:diff"],
       ["Artifacts", "open:category:artifacts", "open:artifacts"],
@@ -125,7 +129,7 @@ describe("openSource", () => {
     }
   });
 
-  it("keeps legacy chat and agent vocabulary reaching Bots, Threads and Workers", () => {
+  it("keeps legacy chat and agent vocabulary reaching Bots and Threads", () => {
     expect(itemById("open:category:bots").keywords).toEqual(
       expect.arrayContaining([
         "bot",
@@ -138,16 +142,6 @@ describe("openSource", () => {
     );
     expect(itemById("open:category:threads").keywords).toEqual(
       expect.arrayContaining(["thread", "threads", "chat", "chats"]),
-    );
-    expect(itemById("open:category:agents").keywords).toEqual(
-      expect.arrayContaining([
-        "worker",
-        "workers",
-        "agent",
-        "agents",
-        "chat",
-        "chats",
-      ]),
     );
   });
 
@@ -173,7 +167,7 @@ describe("openSource", () => {
     const categories = rootItems().filter((item) =>
       item.id.startsWith("open:category:"),
     );
-    expect(categories).toHaveLength(10);
+    expect(categories).toHaveLength(9);
     for (const item of categories) {
       expect(item.subpage).not.toBeNull();
       expect(item.subpage?.id).toBe(item.id.replace("open:category:", "open:"));

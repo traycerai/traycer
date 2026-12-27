@@ -9,6 +9,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   connectedOAuthAuthnServer,
+  holdNext,
   press,
   sentryServiceRow,
   settled,
@@ -22,7 +23,14 @@ import {
   paste,
   press as pressInForm,
 } from "./custom-connector-form-test-support";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -639,7 +647,7 @@ async function listItemFor(label: string): Promise<HTMLElement> {
 }
 
 describe("a service row whose tools server changes", () => {
-  it("starts the open Tools panel afresh, with nothing to save", async () => {
+  it("holds Disconnect while saving and keeps presses on the original server", async () => {
     negotiateMethods(ALL_METHODS);
     const otherServerId = "55555555-5555-4555-8555-555555555555";
     let toolsServerId: string = SELECTED_TOOLS_SERVER_ID;
@@ -679,11 +687,29 @@ describe("a service row whose tools server changes", () => {
         }),
       };
     });
+    const put = "PUT /api/v3/environments/env-a/items/mcp_server";
+    harness.cloudResponses.set(put, () => ({
+      status: 200,
+      text: JSON.stringify({ item: null, replayed: false, revision: 5 }),
+    }));
+    const heldToolsWrite = holdNext(harness, put);
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("linear", "Tools");
     await setupConnectorUser().click(
       await screen.findByRole("switch", { name: "linear search" }),
     );
+    await heldToolsWrite.asked();
+    fireEvent.keyDown(
+      within(connectorNamed("linear")).getByRole("button", {
+        name: "More for linear",
+      }),
+      { key: "Enter" },
+    );
+    const disconnect = screen.getByRole("menuitem", {
+      name: "Disconnect for Acme",
+    });
+    expect(disconnect.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(disconnect, { key: "Escape" });
 
     toolsServerId = otherServerId;
     await act(() => harness.queryClient.invalidateQueries());
@@ -695,10 +721,8 @@ describe("a service row whose tools server changes", () => {
           .getAttribute("aria-checked"),
       ).toBe("true"),
     );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    heldToolsWrite.release(null);
+    await settled(harness);
   });
 });
 

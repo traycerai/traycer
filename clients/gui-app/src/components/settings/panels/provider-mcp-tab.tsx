@@ -1,3 +1,4 @@
+import { ToolsUnavailableState } from "./mcp-tools-unavailable";
 import type { RemoteMcpLoginResult } from "@traycer/protocol/host/mcp-remote-login";
 import type { NativeAuthResult } from "@traycer/protocol/host/provider-native-schemas";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -1809,7 +1810,8 @@ function McpServerRow(props: {
           <div className="border-t border-border/40 px-3 py-2">
             {!toolsListable ? (
               <ToolsUnavailableState
-                server={server}
+                message={toolsUnavailableMessage(server)}
+                status={server.status}
                 onLogin={
                   canAuth && capabilities.authActions.includes("login")
                     ? onLogin
@@ -2179,52 +2181,6 @@ function toolsUnavailableMessage(server: ProviderMcpServer): string {
   }
 
   return message;
-}
-
-function ToolsUnavailableState(props: {
-  readonly server: ProviderMcpServer;
-  readonly onLogin: (() => void) | null;
-  readonly onRefresh: (() => void) | null;
-  readonly pending: boolean;
-}): ReactNode {
-  const { server, onLogin, onRefresh, pending } = props;
-  const message = toolsUnavailableMessage(server);
-
-  const showRetry =
-    onRefresh !== null &&
-    (server.status === "error" ||
-      server.status === "disconnected" ||
-      server.status === "config_only");
-
-  return (
-    <div className="flex flex-col items-start gap-2 py-2">
-      <p className="text-ui-xs text-muted-foreground">{message}</p>
-      <div className="flex gap-2">
-        {server.status === "needs_auth" && onLogin !== null ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={onLogin}
-          >
-            Sign in
-          </Button>
-        ) : null}
-        {showRetry ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={pending}
-            onClick={onRefresh}
-          >
-            Retry
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  );
 }
 
 function denySourceLabel(source: string): string {

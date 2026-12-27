@@ -769,6 +769,7 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
@@ -1266,6 +1267,10 @@ import {
   epicRetryChatMigrationV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
+import {
+  epicChangeChatRoleV10,
+  epicPreviewChatRoleChangeV10,
+} from "@traycer/protocol/host/epic/chat-role-change";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -10824,6 +10829,36 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Optional (non-floor) capabilities: making a chat a bot, a worker or a
+  // thread (`epic/chat-role-change.ts`). Names of their own rather than a
+  // minor of `epic.reparentChat`: a host states the versions of the protocol
+  // it is built with, and an optional name only when it has code for it.
+  "epic.previewChatRoleChange": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewChatRoleChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.changeChatRole": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChangeChatRoleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capability: on-demand publication coverage for a chat
   // this host OWNS, so the fork dialog can tell a user BEFORE they fork that a
   // cross-host target could not read the transcript. Registered exactly like
@@ -12781,6 +12816,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferReadChunkV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.digest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferDigestV10,
           upgradeFromPreviousVersion: null,
         },
       },

@@ -240,39 +240,55 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
-export function claimDesktopComposerSave(
+export function pendingDesktopComposerSaves(
   accountId: string,
   key: string,
   draftId: string,
-  editId: string,
-): "stale" | "busy" | (() => void) {
+) {
+  const answer = callLandingRetirement({
+    kind: "pending-composer-saves",
+    accountId,
+    address: { kind: "chat-composer", key },
+    draftId,
+  });
+  return answer.kind === "pending-composer-saves" ? answer : null;
+}
+
+export function claimDesktopComposerSave(
+  accountId: string,
+  key: string,
+  { draftId, editId }: { draftId: string; editId: string | null },
+  line: { hostId: string; revision: number; cloud: boolean },
+): "stale" | "busy" | ((acceptedRevision: number | null) => void) {
   const request = {
     kind: "claim-composer-save" as const,
+    ...line,
     accountId,
     address: { kind: "chat-composer" as const, key },
     draftId,
     editId,
     attempt: uuidv4(),
   };
-  const answer = callLandingRetirement({ ...request, release: false });
+  const answer = callLandingRetirement({
+    ...request,
+    release: false,
+    acceptedRevision: null,
+  });
   if (answer.kind !== "composer-save")
     throw new Error("Desktop did not answer the composer save request");
   if (answer.result !== "claimed") return answer.result;
-  return () => {
-    callLandingRetirement({ ...request, release: true });
+  return (acceptedRevision) => {
+    callLandingRetirement({ ...request, release: true, acceptedRevision });
   };
 }
 
-export function authorDesktopDraft(
-  edit: AuthoredDraftEdit,
-  accountId: string,
-): string | null {
+export function authorDesktopDraft(edit: AuthoredDraftEdit, accountId: string) {
   const result = callLandingRetirement({
     kind: "author-draft",
     edit,
     accountId,
   });
-  return result.kind === "draft-authored" ? result.draftId : null;
+  return result.kind === "draft-authored" ? result : null;
 }
 
 export type DesktopDraftRestore =

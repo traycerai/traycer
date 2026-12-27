@@ -249,6 +249,7 @@ export function trialBody(
   const { target } = form;
   if (
     target?.kind !== "web" ||
+    target.check.kind === "local" ||
     target.check.kind === "failed" ||
     form.headers.some((row) => row.kept) ||
     (form.mode.kind === "edit" &&

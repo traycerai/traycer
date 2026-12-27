@@ -86,9 +86,9 @@ export interface OpenerChatParentMeta {
   readonly label: string;
 }
 
-/** Shared chat presentation metadata for the pane opener's Bots, Threads, and Workers pages. */
+/** Shared chat presentation metadata for the pane opener's Bots and Threads pages. */
 export interface OpenerChatRowMeta {
-  readonly kind: "bot" | "thread" | "worker" | "legacy-chat";
+  readonly kind: "bot" | "thread";
   /** Chat id used for mascot derivation (local id or cloud chatId). */
   readonly chatId: string;
   /** The chat's task, or `null` where the row names none. */
@@ -164,15 +164,7 @@ export interface CommandItem {
     readonly chatId: string;
     readonly appearance: ChatAppearance | null;
   };
-  /** Agent-tree presentation metadata used by the Workers opener. */
-  readonly agentTreeRow?: {
-    readonly nodeId: string;
-    readonly depth: number;
-    readonly ancestorIds: ReadonlyArray<string>;
-    readonly hasChildren: boolean;
-    readonly activity: "turn" | "background" | "idle";
-  };
-  /** Chat presentation metadata used by the Bots, Threads, and Workers openers. */
+  /** Chat presentation metadata used by the Bots and Threads openers. */
   readonly openerChatRow?: OpenerChatRowMeta;
   /**
    * Non-selectable status notice for an empty, loading, or failed opener
