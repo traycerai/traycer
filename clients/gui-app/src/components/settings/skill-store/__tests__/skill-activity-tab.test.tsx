@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OWN_LOOK } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { LAST_30_DAYS } from "@/lib/skill-store/skill-activity";
 import {
@@ -28,6 +29,7 @@ import {
   activitySkill,
   byBot,
   byBotChat,
+  botPictureIn,
   byPerson,
   bySource,
   byWorkerOf,
@@ -51,6 +53,25 @@ import {
   openRow,
   closeDialog,
 } from "./skill-activity-test-support";
+
+/** A sheet of icons that one task holds, and no other. */
+const SHEET = vi.hoisted(() => ({
+  taskId: "task-sheet",
+  fileName: "robots.avatars-4x2.png",
+}));
+
+vi.mock(
+  "@/components/task-bots/use-task-sprite-sheet-source",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/use-task-sprite-sheet-source")
+    >()),
+    useTaskSpriteSheet: (taskId: string | null, fileName: string) =>
+      taskId === SHEET.taskId && fileName === SHEET.fileName
+        ? { columns: 4, rows: 2, url: "blob:robots" }
+        : null,
+  }),
+);
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -371,7 +392,12 @@ describe("the History tab", () => {
         }),
         activitySkill({
           skillId: "by-hidden-bot",
-          changes: [activityChange({ at: at(4), by: byBot(null) })],
+          changes: [
+            activityChange({
+              at: at(4),
+              by: byBotChat("chat-hidden", null, null),
+            }),
+          ],
         }),
       ],
       pullRequests: [],
@@ -387,12 +413,50 @@ describe("the History tab", () => {
       "acme/skills",
       "A bot",
     ]);
-    const [person, bot, repository] = rowsOf(table).map(
+    const [person, bot, repository, hidden] = rowsOf(table).map(
       (each) => partsOf(each)[2],
     );
     expect(person.querySelector(".lucide-user")).not.toBeNull();
-    expect(bot.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(bot, "chat-scribe")).not.toBeNull();
     expect(repository.querySelector(".lucide-git-branch")).not.toBeNull();
+    // A bot the viewer cannot open has the plain sign, and no picture.
+    expect(hidden.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(hidden, "chat-hidden")).toBeNull();
+  });
+
+  it("draws a bot's icon from the sheet of the task its agent saved in", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const scribe = byBotChat("chat-scribe", "Scribe", {
+      ...OWN_LOOK,
+      sprite: { sheet: SHEET.fileName, cell: 1 },
+    });
+    answerActivity(shell, {
+      readAt,
+      seenUpTo: readAt,
+      skills: [
+        activitySkill({
+          skillId: "by-worker",
+          changes: [
+            activityChange({
+              at: at(1),
+              by: byWorkerOf(scribe, { taskId: SHEET.taskId }),
+            }),
+          ],
+        }),
+      ],
+      pullRequests: [],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "editor", {});
+
+    const table = await openHistory(userEvent.setup());
+
+    const who = partsOf(rowsOf(table)[0])[2];
+    expect(
+      botPictureIn(who, "chat-scribe")?.querySelector(
+        '[data-slot="bot-sprite"]',
+      ),
+    ).toBeTruthy();
   });
 
   it("opens what changed from a row, by its name or anywhere on it, with Open skill while Shared lists the skill", async () => {

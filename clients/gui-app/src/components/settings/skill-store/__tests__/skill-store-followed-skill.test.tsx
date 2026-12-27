@@ -63,10 +63,10 @@ const REPOSITORY = "acme/skills";
 const MEMBER_TOOLTIP = "Only admins change this.";
 
 /** Each value of a followed skill's dropdown: its name, then its line. */
-const AUTO_UPDATE = "Auto-updateAgents can't change it here.";
+const AUTO_UPDATE = "Auto-updateAlways as on GitHub. Agents can't edit it.";
 const PROPOSING =
-  "Auto-update, agents proposeAn agent's change becomes a pull request.";
-const FROZEN = `FrozenAgents can't change it, and no update from ${REPOSITORY} arrives.`;
+  "Auto-update, agents open PRsAlways as on GitHub. Agents can suggest changes as pull requests.";
+const FROZEN = "FrozenStays as it is, whatever changes on GitHub.";
 
 const MAY_PROPOSE: RepositoryRow[] = [
   { mayPropose: true, skills: [{ skillId: "deploy" }] },

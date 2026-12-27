@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import {
   branchSkillSource,
   importedSkill,
@@ -16,7 +17,7 @@ import {
   skillWithCopy,
 } from "./skill-list-world";
 import { writableRepository } from "./skill-repository-world";
-import { groupBy, heading } from "./skill-store-list-test-support";
+import { groupBy, heading, searchBox } from "./skill-store-list-test-support";
 import {
   ENVIRONMENT_ID,
   SkillStoreShell,
@@ -35,6 +36,8 @@ import {
   minutesAgo,
   type ListedSkill,
   type ShellAnswer,
+  querySelectionBar,
+  selectionBar,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -141,14 +144,14 @@ describe("a skill's controls in its row", () => {
     { control: "bin", skill: "notes", of: (row) => binOf(row, "notes") },
   ])(
     "keep the keyboard on a pressed $control, which is not handed to the name",
-    async ({ skill, of }) => {
+    async ({ control: kind, skill, of }) => {
       mountSkillsPage(shellOfEveryKind(), "team", "admin");
       const user = userEvent.setup();
       const control = of(await findListRow(skill));
 
       await user.click(control);
       // The bin's question opens over the row.
-      await user.keyboard("{Escape}");
+      if (kind === "bin") await user.keyboard("{Escape}");
 
       await waitFor(() => expect(noDialogIsOpen()).toBe(true));
       await waitFor(() => expect(document.activeElement).toBe(control));
@@ -186,7 +189,7 @@ describe("a skill's controls in its row", () => {
 
     await chooseMode(user, row, "Mode of checks", "Auto-update");
     const question = await screen.findByRole("dialog", {
-      name: "Take acme/skills's version again?",
+      name: "Replace your team's edits?",
     });
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
 
@@ -306,29 +309,95 @@ async function setMode(user: UserEvent, mode: RegExp): Promise<void> {
 }
 
 describe("the skills that are ticked", () => {
-  it("are counted over the table in place of its heads, and none is opened", async () => {
+  it("are counted in a bar after the table, under heads that stay, and none is opened", async () => {
     mountSkillsPage(shellOfEveryKind(), "team", "admin");
     const user = userEvent.setup();
     await tick(user, "notes", "deploy");
 
-    expect(screen.getByText("2 selected")).toBeTruthy();
-    // The heads give way to the actions, and only a screen reader keeps their names.
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
+    // Not in the table, so that no row moves for it.
     expect(
-      within(screen.getByRole("columnheader", { name: "Mode" })).queryByRole(
-        "button",
-      ),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mode" })).toBeNull();
+      screen
+        .getByRole("table", { name: "Skills" })
+        .compareDocumentPosition(selectionBar()),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("button", { name: "Mode" })).toBeTruthy();
     expect(noDialogIsOpen()).toBe(true);
 
     await user.click(screen.getByRole("checkbox", { name: "Clear selection" }));
-    expect(screen.queryByText(/selected$/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Mode" })).toBeTruthy();
+    expect(querySelectionBar()).toBeNull();
 
     await user.click(
       screen.getByRole("checkbox", { name: "Select all skills shown" }),
     );
     expect(screen.getByText("5 selected")).toBeTruthy();
+  });
+
+  it.each<{ way: string; takeOff: (user: UserEvent) => Promise<void> }>([
+    {
+      way: "Clear",
+      takeOff: (user) =>
+        user.click(
+          within(selectionBar()).getByRole("button", { name: "Clear" }),
+        ),
+    },
+    { way: "Escape", takeOff: (user) => user.keyboard("{Escape}") },
+    {
+      way: "the box over the table",
+      takeOff: (user) =>
+        user.click(screen.getByRole("checkbox", { name: "Clear selection" })),
+    },
+  ])(
+    "lose every tick to $way, which leaves the keyboard on the box over the table",
+    async ({ takeOff }) => {
+      mountSkillsPage(shellOfEveryKind(), "team", "admin");
+      const user = userEvent.setup();
+      await tick(user, "notes", "deploy");
+
+      await takeOff(user);
+
+      expect(querySelectionBar()).toBeNull();
+      expect([isTicked("notes"), isTicked("deploy")]).toEqual([false, false]);
+      expect(document.activeElement).toBe(
+        screen.getByRole("checkbox", { name: "Select all skills shown" }),
+      );
+    },
+  );
+
+  it("leave the keyboard on the box of the last row that is unticked by hand", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    await tick(user, "notes");
+
+    await user.keyboard(" ");
+
+    expect(querySelectionBar()).toBeNull();
+    expect(document.activeElement).toBe(box("notes"));
+  });
+
+  it("take the Escape that would close the Settings window while the keyboard is in the table", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("notes");
+    // The window asks this before it closes.
+    const taken = (): boolean => {
+      let answer = false;
+      act(() => {
+        answer = consumeSettingsEscape();
+      });
+      return answer;
+    };
+    act(() => box("notes").focus());
+    expect(taken()).toBe(false);
+
+    await user.keyboard(" ");
+    act(() => searchBox().focus());
+    expect(taken()).toBe(false);
+    expect(isTicked("notes")).toBe(true);
+
+    act(() => box("notes").focus());
+    expect(taken()).toBe(true);
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("leave out what a folded heading hides when all that is shown is selected", async () => {
@@ -382,7 +451,7 @@ describe("the skills that are ticked", () => {
       "Supervised2 of 4",
       "Self-evolving2 of 4",
       "Auto-update2 of 4",
-      "Auto-update, agents propose1 of 4",
+      "Auto-update, agents open PRs1 of 4",
       "Frozen3 of 4",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Frozen/ }));
@@ -408,10 +477,12 @@ describe("the skills that are ticked", () => {
     const user = userEvent.setup();
     await tick(user, "checks", "deploy");
     await setMode(user, /^Auto-update$/);
-    const title = "Replace the edits made here?";
+    const title = "Replace your team's edits?";
     const question = await screen.findByRole("dialog", { name: title });
     expect(
-      within(question).getByText(/the edits made here to checks\./),
+      within(question).getByText(
+        /^checks goes back to the version on GitHub\./,
+      ),
     ).toBeTruthy();
 
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
@@ -426,7 +497,7 @@ describe("the skills that are ticked", () => {
     await user.click(
       within(await screen.findByRole("dialog", { name: title })).getByRole(
         "button",
-        { name: "Auto-update" },
+        { name: "Replace" },
       ),
     );
 
@@ -611,7 +682,7 @@ describe("the skills that are ticked", () => {
         await screen.findByRole("dialog", { name: "Delete 2 skills?" }),
       ).getByText(/^Agents stop using/).textContent,
     ).toBe(
-      "Agents stop using handover and releases. handover goes for everyone in traycerai. Where an admin has to accept first, one is asked.",
+      "Agents stop using handover and releases. handover goes for everyone in traycerai. Where an admin has to approve first, one is asked.",
     );
   });
 

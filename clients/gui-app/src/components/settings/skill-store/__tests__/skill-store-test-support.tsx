@@ -1375,6 +1375,21 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
+/** Over Needs approval, for all that is shown; the bar's "Review with an agent" is for the ticked. */
+export const REVIEW_ALL_NAME = "Review all with an agent";
+
+const SELECTION_BAR = "skills-selection-action-bar";
+
+/** The bar at the foot that holds what can be done with the ticked rows. */
+export function selectionBar(): HTMLElement {
+  return screen.getByTestId(SELECTION_BAR);
+}
+
+/** The bar, or null: it is drawn only while rows are ticked. */
+export function querySelectionBar(): HTMLElement | null {
+  return screen.queryByTestId(SELECTION_BAR);
+}
+
 /** What a deletion's Restore is called: a case that only presses it finds it by this. */
 export const RESTORE_NAME = "Restore";
 
@@ -1738,6 +1753,14 @@ export function searchBoxText(): string {
 /** What a button or row says, with the spaces its separators are drawn with read as spaces. */
 export function said(element: HTMLElement): string {
   return element.textContent.replaceAll("\u00a0", " ");
+}
+
+/** The picture of the bot `chatId` drawn inside `root`; null where there is none. */
+export function botPictureIn(
+  root: HTMLElement,
+  chatId: string,
+): HTMLElement | null {
+  return within(root).queryByTestId(`bot-mascot-${chatId}`);
 }
 
 /**

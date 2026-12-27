@@ -202,7 +202,9 @@ describe("the filter", () => {
     await user.keyboard("{Escape}");
     await showsRows("beta");
 
-    screen.getByRole("button", { name: "Remove Acme and Personal" }).focus();
+    screen
+      .getByRole("button", { name: "Remove Acme and everyone's Personal" })
+      .focus();
     await user.keyboard("{Enter}");
 
     await showsRows(...WORLD_NAMES);

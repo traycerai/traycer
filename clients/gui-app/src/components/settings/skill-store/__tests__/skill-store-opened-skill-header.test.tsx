@@ -120,7 +120,7 @@ describe("the marks beside an opened skill's name", () => {
     const team = within(inPersonal).getByText("Acme");
     expect(
       team.compareDocumentPosition(
-        within(inPersonal).getByText("From acme/skills"),
+        within(inPersonal).getByText("Imported from acme/skills"),
       ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
@@ -128,7 +128,7 @@ describe("the marks beside an opened skill's name", () => {
     mountSkillsPage(shellOf(imported), "team", "admin");
     await user.click(await findListRow("imported"));
     const inTeam = await screen.findByRole("dialog", { name: "imported" });
-    expect(within(inTeam).getByText("From acme/skills")).toBeTruthy();
+    expect(within(inTeam).getByText("Imported from acme/skills")).toBeTruthy();
     expect(within(inTeam).queryByText("Acme")).toBeNull();
   });
 
@@ -177,7 +177,7 @@ describe("the line under an opened skill's name when a change waits", () => {
       const dialog = await screen.findByRole("dialog", { name: "notes" });
 
       expect(
-        within(dialog).getByText("Scribe wants to change this."),
+        within(dialog).getByText("Scribe wants to edit this."),
       ).toBeTruthy();
       expect(
         within(dialog).queryByRole("button", {

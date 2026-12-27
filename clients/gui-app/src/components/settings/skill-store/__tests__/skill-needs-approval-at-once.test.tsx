@@ -11,6 +11,7 @@ import {
   queryNeedsApprovalRowButton,
   unmountSkillsPage,
   type SkillStoreShell,
+  selectionBar,
 } from "./skill-store-test-support";
 import {
   ordinaryChangeSkill,
@@ -78,7 +79,9 @@ async function acceptAll(): Promise<HTMLElement> {
   await user.click(
     within(strip).getByRole("checkbox", { name: "Select all waiting changes" }),
   );
-  await user.click(within(strip).getByRole("button", { name: "Approve" }));
+  await user.click(
+    within(selectionBar()).getByRole("button", { name: "Approve" }),
+  );
   return strip;
 }
 

@@ -260,7 +260,7 @@ describe("Add skill from a repository", () => {
     expect(within(found).getByText("2 of 2")).toBeTruthy();
     expect(existingBox.getAttribute("aria-checked")).toBe("true");
 
-    // It starts on All of Acme, not on Acme and Personal.
+    // It starts on All of Acme, not on Acme and everyone's Personal.
     expect(
       within(dialog).getByRole("button", {
         name: `${PICKER_NAME} All of Acme`,

@@ -14,6 +14,8 @@ import {
 import {
   SkillStoreShell,
   byBot,
+  byBotChat,
+  botPictureIn,
   byPerson,
   bySource,
   cellsOf,
@@ -33,6 +35,7 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -118,7 +121,7 @@ describe("the Needs approval table", () => {
     shell.skills = [
       waitingOn("alpha", {
         version: "w-a",
-        by: byBot("Scribe"),
+        by: byBotChat("chat-scribe", "Scribe", null),
         places: [RELEASE_BOT],
         changes: { text: true, places: false },
         at: minutesAgo(5),
@@ -149,12 +152,11 @@ describe("the Needs approval table", () => {
       ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
       ["gamma", "Who gets it", "Dana", "Task · Release 2.1", "3m"],
     ]);
-    // An agent who asked has the bot's sign, and a person has none.
-    const signOf = (row: HTMLElement) =>
-      within(row).getAllByRole("cell")[3].querySelector(".lucide-bot");
-    expect(signOf(bot)).not.toBeNull();
-    expect(signOf(removal)).toBeNull();
-    expect(signOf(moved)).toBeNull();
+    // A bot who asked has its picture, and a person has no bot's sign.
+    const from = (row: HTMLElement) => within(row).getAllByRole("cell")[3];
+    expect(botPictureIn(from(bot), "chat-scribe")).not.toBeNull();
+    expect(from(removal).querySelector(".lucide-bot")).toBeNull();
+    expect(from(moved).querySelector(".lucide-bot")).toBeNull();
   });
 
   it("opens the review dialog when clicking a row body without toggling its checkbox", async () => {
@@ -319,9 +321,7 @@ describe("the Needs approval table", () => {
 
     expect(screen.getByText("An admin decides on these.")).toBeTruthy();
     expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
-    expect(
-      screen.queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });

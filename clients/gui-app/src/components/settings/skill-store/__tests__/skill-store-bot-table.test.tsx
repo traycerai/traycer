@@ -15,6 +15,7 @@ import {
   ENVIRONMENT_ID,
   PERSONAL_ENVIRONMENT_ID,
   PERSONAL_PLACE,
+  botPictureIn,
   findListRow,
   rowAround,
   searchBoxText,
@@ -83,13 +84,6 @@ function paneScrolledDown(): HTMLElement {
   return pane;
 }
 
-/** The bot icon drawn in `element`, with the box that colours it. */
-function botIconIn(element: HTMLElement): string {
-  const box = element.querySelector("svg.lucide-bot")?.parentElement;
-  if (!box) throw new Error("no bot icon drawn");
-  return box.outerHTML;
-}
-
 describe("a bot's table", () => {
   it("opens at the top of the Settings pane each time, though the list was left scrolled down", async () => {
     const shell = shellWithReleaseBot();
@@ -113,7 +107,6 @@ describe("a bot's table", () => {
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
     await findListRow("epsilon");
-    const inList = botIconIn(await findListRow("delta"));
 
     await browseReleaseBot(user, "Acme");
 
@@ -121,11 +114,8 @@ describe("a bot's table", () => {
     const crumb = wholeListLink("Acme")?.parentElement;
     if (!crumb) throw new Error("no line above the bot's table");
     expect(crumb.textContent).toBe("Skills in AcmeRelease bot");
-    // Before the bot's name is the icon the tables draw, not the bot's picture.
-    expect(botIconIn(crumb)).toBe(inList);
-    expect(
-      within(crumb).queryByTestId(`bot-mascot-${RELEASE_BOT.chatId}`),
-    ).toBeNull();
+    // Before the bot's name is its picture.
+    expect(botPictureIn(crumb, RELEASE_BOT.chatId)).not.toBeNull();
     expect(
       within(table())
         .getAllByRole("columnheader")
@@ -160,7 +150,7 @@ describe("a bot's table", () => {
     const environments = await findListRow("gamma");
     expect(environments.textContent).toContain("AcmeAll of Acme");
     expect((await findListRow("beta")).textContent).toContain(
-      "Acme and PersonalEvery agent in Acme, and in each member's Personal.",
+      "Acme and PersonalEvery agent in Acme, and each member's own agents.",
     );
     expect(await tooltipOf(within(environments).getByText("Acme"))).toBe(
       "All of Acme",

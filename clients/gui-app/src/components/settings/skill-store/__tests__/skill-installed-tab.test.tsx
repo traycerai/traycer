@@ -108,7 +108,7 @@ function computer(
     readonly providers: readonly ProviderCliState[];
     readonly foldersOf: (
       account: ProviderNativeAccountSelector | null,
-    ) => Folders;
+    ) => Folders | Promise<Folders>;
   },
 ): MockHostMessenger<HostRpcRegistry> {
   const entry: HostDirectoryEntry = { ...mockLocalHostEntry, hostId };
@@ -116,11 +116,11 @@ function computer(
     registry: hostRpcRegistry,
     requestId: () => "req-installed",
     handlers: {
-      "providers.list": ({ native }) => {
+      "providers.list": async ({ native }) => {
         if (native === null) return { providers: [...input.providers], native };
         if (native.kind !== "skills") throw new Error("asked for no skills");
-        const paths =
-          input.foldersOf(native.account ?? null)[native.providerId] ?? [];
+        const folders = await input.foldersOf(native.account ?? null);
+        const paths = folders[native.providerId] ?? [];
         if (paths instanceof Error) throw paths;
         return {
           providers: [],
@@ -480,6 +480,33 @@ describe("the Installed tab", () => {
     await waitFor(async () => {
       expect(await skills()).toEqual([["lint", "~\\.codex\\skills\\lint"]]);
     });
+  });
+
+  it("keeps the keyboard on the computer picker while the computer picked with it is read, and after", async () => {
+    laptop();
+    const read = Promise.withResolvers<Folders>();
+    computer("studio", "Studio", {
+      providers: [on("codex", [])],
+      foldersOf: () => read.promise,
+    });
+    const user = show();
+    expect(await skills()).toContainEqual(DEPLOY);
+    const picker = screen.getByTestId("settings-host-switcher");
+
+    picker.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("listbox");
+    await user.keyboard("{ArrowDown}{Enter}");
+
+    // Studio's skills are still being read.
+    expect(screen.queryByRole("table")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(picker));
+
+    read.resolve({ codex: [`${HOME}/.codex/skills/lint`] });
+    await waitFor(async () => {
+      expect(await skills()).toEqual([["lint", "~/.codex/skills/lint"]]);
+    });
+    expect(document.activeElement).toBe(picker);
   });
 
   it("opens on the computer Settings is picked to", async () => {

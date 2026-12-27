@@ -56,7 +56,7 @@ describe("the one setting and who gets the skills", () => {
     expect(settingOf(dialog)).toBe("Auto-update");
     expect(await optionsOfSetting(user, dialog)).toEqual([
       expect.stringMatching(/^Auto-update(?!, agents)/),
-      expect.stringMatching(/^Auto-update, agents propose/),
+      expect.stringMatching(/^Auto-update, agents open PRs/),
       expect.stringMatching(/^Frozen/),
     ]);
     await chooseMode(user, dialog, "Skill setting", "Frozen");

@@ -39,6 +39,8 @@ import {
   type ListedSkill,
   type SkillSource,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
+  selectionBar,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -398,7 +400,7 @@ function buildShell(skills: readonly ListedSkill[]): SkillStoreShell {
 }
 
 const ATTACHED_PROMPT =
-  "Go through these skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.";
+  "Go through these skill changes with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.";
 
 function toReview(
   skillId: string,
@@ -489,9 +491,7 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     await openNeedsApproval();
 
-    await user.click(
-      screen.getByRole("button", { name: "Review with an agent" }),
-    );
+    await user.click(screen.getByRole("button", { name: REVIEW_ALL_NAME }));
 
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
@@ -572,9 +572,7 @@ describe("Review with an agent and Merge with an agent", () => {
       const user = userEvent.setup();
       await openNeedsApproval();
 
-      await user.click(
-        screen.getByRole("button", { name: "Review with an agent" }),
-      );
+      await user.click(screen.getByRole("button", { name: REVIEW_ALL_NAME }));
 
       await waitFor(() =>
         expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
@@ -602,9 +600,7 @@ describe("Review with an agent and Merge with an agent", () => {
         "triage",
       ]),
     );
-    await user.click(
-      screen.getByRole("button", { name: "Review with an agent" }),
-    );
+    await user.click(screen.getByRole("button", { name: REVIEW_ALL_NAME }));
 
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
@@ -615,6 +611,44 @@ describe("Review with an agent and Merge with an agent", () => {
       attachment("Skills to review in Acme: triage (change).", [TRIAGE]),
     );
   });
+
+  it.each([
+    {
+      pressed: "the button over the table",
+      found: () => screen.getByRole("button", { name: REVIEW_ALL_NAME }),
+      attached: ALL_WAITING,
+    },
+    {
+      pressed: "the bar's button",
+      found: () =>
+        within(selectionBar()).getByRole("button", {
+          name: "Review with an agent",
+        }),
+      attached: attachment("Skills to review in Acme: triage (change).", [
+        TRIAGE,
+      ]),
+    },
+  ])(
+    "attaches to $pressed, with a skill ticked, what that one means",
+    async ({ found, attached }) => {
+      seedMixedFleet({
+        activePersonalOnline: true,
+        backupPersonalOnline: false,
+        ownSandbox: "none",
+      });
+      mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+      const user = userEvent.setup();
+      const strip = await openNeedsApproval();
+
+      await tickSkill(user, strip, "triage");
+      await user.click(found());
+
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+      );
+      expectFolderlessDraft("personal-active", ATTACHED_PROMPT, attached);
+    },
+  );
 
   it("launches the same folderless selected-skills prompt from the bulk confirmation dialog", async () => {
     seedMixedFleet({
@@ -629,7 +663,9 @@ describe("Review with an agent and Merge with an agent", () => {
     await tickSkill(user, strip, "deploy");
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
@@ -693,7 +729,9 @@ describe("Review with an agent and Merge with an agent", () => {
     await tickSkill(user, strip, "review-rules");
     await tickSkill(user, strip, "old-notes");
     await tickSkill(user, strip, "house-style");
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
@@ -742,7 +780,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
       null,
     );
   });
@@ -769,7 +807,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
       null,
     );
   });
@@ -798,7 +836,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "acme/skills updated imported-notes, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
+      "acme/skills updated imported-notes, which we edited. Merge its update into ours and show me the result before you save it.",
       null,
     );
   });
@@ -815,7 +853,7 @@ describe("Review with an agent and Merge with an agent", () => {
 
     // Header button: aria-disabled="true", tooltip shown, clicking starts no draft.
     const headerReview = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(headerReview.getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(headerReview)).toBe(NO_PERSONAL_TOOLTIP);
@@ -866,14 +904,19 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    expect(
-      screen.queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
 
-    // Bulk confirmation dialog hides it too.
+    // The bar of the ticked rows and the bulk confirmation hide it too.
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    expect(
+      within(selectionBar()).queryByRole("button", {
+        name: "Review with an agent",
+      }),
+    ).toBeNull();
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
     });
@@ -977,7 +1020,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await openNeedsApproval();
 
     const reviewButton = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
@@ -1007,7 +1050,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await openNeedsApproval();
 
     const reviewButton = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
@@ -1091,7 +1134,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await openNeedsApproval();
 
     const reviewButton = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(reviewButton)).toBe(NO_PERSONAL_TOOLTIP);
@@ -1205,7 +1248,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await openNeedsApproval();
 
     const disabledButton = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(disabledButton.getAttribute("aria-disabled")).toBe("true");
     expect(await tooltipOf(disabledButton)).toBe(NO_PERSONAL_TOOLTIP);
@@ -1221,7 +1264,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await openNeedsApproval();
 
     const enabledButton = screen.getByRole("button", {
-      name: "Review with an agent",
+      name: REVIEW_ALL_NAME,
     });
     expect(enabledButton.getAttribute("aria-disabled")).toBeNull();
     await user.click(enabledButton);
@@ -1278,7 +1321,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      "Go through these skill changes in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
       null,
     );
   });

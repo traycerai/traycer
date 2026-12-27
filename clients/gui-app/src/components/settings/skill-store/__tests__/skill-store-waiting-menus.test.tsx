@@ -60,25 +60,25 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "Self-evolving Agents edit it at once.",
         "Supervised Changes wait for approval.",
-        "Frozen Agents can't change it.",
+        "Frozen Stays as it is. Nobody can edit it.",
       ],
     },
     {
       case: "that Self-evolving puts the one change in use",
       fields: { mode: "supervised", waiting: [PROPOSAL] },
       expected: [
-        "Self-evolving Agents edit it at once. The change that waits is then in use.",
+        "Self-evolving Agents edit it at once. The waiting change is used too.",
         "Supervised Changes wait for approval.",
-        "Frozen Agents can't change it.",
+        "Frozen Stays as it is. Nobody can edit it.",
       ],
     },
     {
       case: "so before what it says of the repository's updates",
       fields: { mode: "supervised", waiting: [PROPOSAL], source: IMPORTED },
       expected: [
-        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Auto-update GitHub's updates apply by themselves. Changes made here wait for approval.",
         "Supervised Changes and GitHub's updates wait for approval.",
-        "Self-evolving Agents edit it at once. The change that waits is then in use. An update from acme/skills waits for an admin.",
+        "Self-evolving Agents edit it at once. The waiting change is used too. GitHub's updates wait for approval.",
         "Frozen Stays as it is. No edits, no updates.",
       ],
     },
@@ -86,9 +86,9 @@ describe("what the dropdown says of what waits", () => {
       case: "nothing more while only the repository's update waits",
       fields: { mode: "supervised", waiting: [UPDATE], source: IMPORTED },
       expected: [
-        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Auto-update GitHub's updates apply by themselves. Changes made here wait for approval.",
         "Supervised Changes and GitHub's updates wait for approval.",
-        "Self-evolving Agents edit it at once. An update from acme/skills waits for an admin.",
+        "Self-evolving Agents edit it at once. GitHub's updates wait for approval.",
         "Frozen Stays as it is. No edits, no updates.",
       ],
     },
@@ -99,7 +99,7 @@ describe("what the dropdown says of what waits", () => {
         "(off) Self-evolving Decide on what waits first.",
         "Review",
         "Supervised Changes wait for approval.",
-        "Frozen Agents can't change it.",
+        "Frozen Stays as it is. Nobody can edit it.",
       ],
     },
     {
@@ -109,7 +109,7 @@ describe("what the dropdown says of what waits", () => {
         "(off) Self-evolving Decide on what waits first.",
         "Review",
         "Supervised Changes wait for approval.",
-        "Frozen Agents can't change it.",
+        "Frozen Stays as it is. Nobody can edit it.",
       ],
     },
     {
@@ -118,7 +118,7 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "Self-evolving Agents edit it at once.",
         "Supervised Changes wait for approval. The change in use then stops and waits.",
-        "Frozen Agents can't change it. The change in use then stops and waits.",
+        "Frozen Stays as it is. Nobody can edit it. The change in use then stops and waits.",
       ],
     },
     {
@@ -127,7 +127,7 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "Self-evolving Agents edit it at once.",
         "Supervised Changes wait for approval. The changes in use then stop and wait.",
-        "Frozen Agents can't change it. The changes in use then stop and wait.",
+        "Frozen Stays as it is. Nobody can edit it. The changes in use then stop and wait.",
       ],
     },
     {
@@ -136,16 +136,16 @@ describe("what the dropdown says of what waits", () => {
       expected: [
         "Self-evolving Agents edit it at once.",
         "Supervised Changes wait for approval. The change in use in a member's Personal then stops and waits.",
-        "Frozen Agents can't change it. The change in use in a member's Personal then stops and waits.",
+        "Frozen Stays as it is. Nobody can edit it. The change in use in a member's Personal then stops and waits.",
       ],
     },
     {
       case: "on Self-evolving, nothing more while only the repository's update waits",
       fields: { mode: "self_evolving", waiting: [UPDATE], source: IMPORTED },
       expected: [
-        "Auto-update Always the repository's version. An agent's change waits for an admin.",
+        "Auto-update GitHub's updates apply by themselves. Changes made here wait for approval.",
         "Supervised Changes and GitHub's updates wait for approval.",
-        "Self-evolving Agents edit it at once. An update from acme/skills waits for an admin.",
+        "Self-evolving Agents edit it at once. GitHub's updates wait for approval.",
         "Frozen Stays as it is. No edits, no updates.",
       ],
     },

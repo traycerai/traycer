@@ -17,6 +17,7 @@ import {
 } from "./skill-list-world";
 import {
   SkillStoreShell,
+  botPictureIn,
   bySource,
   drawnIn,
   findListRow,
@@ -86,17 +87,19 @@ describe("the list's rows", () => {
     expect(
       within(careful).getByText("Review before merging. Then label it."),
     ).toBeTruthy();
-    expect(within(careful).getByText("Made here")).toBeTruthy();
+    const source = within(careful).getByText("Made here");
+    expect(source.parentElement?.querySelector(".lucide-pencil")).toBeTruthy();
     expect(modeValue(labeledModeSelectOf(careful, "Mode of careful"))).toBe(
       "Self-evolving",
     );
-    expect(within(traycers).getByText("Traycer")).toBeTruthy();
-    // They follow the app, so there is no mode to pick.
-    expect(within(traycers).getByText("Updates with the app")).toBeTruthy();
+    expect(within(traycers).getByText("Traycer built-in")).toBeTruthy();
+    // The app updates them, so there is no mode to pick.
+    const mode = within(traycers).getByText("Auto-update");
     expect(within(traycers).queryByRole("combobox")).toBeNull();
+    expect(await tooltipOf(mode)).toBe("Updates with the app.");
   });
 
-  it("name at most two places and then …, say them all with their kind on hover and to a screen reader, and mark a bot with the plain sign", async () => {
+  it("name at most two places and then …, say them all with their kind on hover and to a screen reader, and mark a bot with its own picture", async () => {
     mountListOf([
       skillOn(TEAM_OWNER, "on-three", [
         FACTORY,
@@ -126,7 +129,7 @@ describe("the list's rows", () => {
     expect(within(three).getByText(everyPlace.join(", "))).toBeTruthy();
     expect(within(bot).getByText("Release bot")).toBeTruthy();
     expect(within(bot).queryByText("…")).toBeNull();
-    expect(bot.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(bot, RELEASE_BOT.chatId)).not.toBeNull();
     expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
     expect(
       drawnIn(
@@ -158,6 +161,9 @@ describe("the list's rows", () => {
     const row = await findListRow("private-notes");
 
     expect(within(row).getByText("A task")).toBeTruthy();
+    // A bot the person may not open has the plain sign, and no picture.
+    expect(row.querySelector(".lucide-bot")).not.toBeNull();
+    expect(botPictureIn(row, "chat-x")).toBeNull();
     expect(await tooltipOf(within(row).getByText("A bot"))).toBe(
       "A task\nA bot",
     );

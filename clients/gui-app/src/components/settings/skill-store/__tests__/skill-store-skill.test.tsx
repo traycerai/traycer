@@ -86,19 +86,6 @@ function shellWithFiles(
   return shell;
 }
 
-describe("the page", () => {
-  it("explains itself only in the tooltip of an information mark beside the title", async () => {
-    mountSkillsPage(new SkillStoreShell(), "team", "admin");
-
-    expect(
-      await screen.findByRole("button", {
-        name: "Instructions agents follow for a kind of task.",
-      }),
-    ).toBeTruthy();
-    expect(screen.queryByText(/Instructions agents follow/)).toBeNull();
-  });
-});
-
 describe("one skill", () => {
   it("shows its name, who gets it and a Close that returns to the list as it was", async () => {
     mountSkillsPage(shellWithFiles({ "SKILL.md": SKILL_MD }), "team", "admin");

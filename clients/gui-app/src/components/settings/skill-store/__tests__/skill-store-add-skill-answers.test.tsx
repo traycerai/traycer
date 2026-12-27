@@ -153,7 +153,7 @@ describe("Add skill while new skills become pull requests", () => {
         name: "deploy-notes",
         in: "environment",
       },
-      line: "Couldn't open the pull request. Already here. Rename it in the file.",
+      line: "Couldn't open the pull request. This name is in use. Rename it in the file.",
     },
     {
       why: "their own pull request adds it",

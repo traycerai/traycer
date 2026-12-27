@@ -14,9 +14,6 @@ import {
   type SkillSource,
 } from "./skill-store-test-support";
 
-/** What the header says of the rows ticked; with none ticked it says nothing. */
-export const SELECTED_COUNT = /^\d+ selected$/;
-
 export function newSkillProposal(
   skillId: string,
   version: string,

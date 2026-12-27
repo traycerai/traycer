@@ -76,7 +76,7 @@ function shellWithNewSkillWaiting(reviewer: boolean): SkillStoreShell {
 }
 
 describe("Needs approval with nothing in it", () => {
-  const NEW_ONES_WAIT = /So do new skills from agents\.$/;
+  const NEW_ONES_WAIT = /So do their new skills\.$/;
 
   function mountEmpty(
     set: Pick<SkillStoreShell, "newSkillsMode" | "newSkillsIn">,

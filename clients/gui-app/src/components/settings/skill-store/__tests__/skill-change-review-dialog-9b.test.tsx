@@ -554,7 +554,7 @@ describe("a repository's update to a skill edited here", () => {
     );
     expect(
       JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
-    ).toContain("Merge acme/skills's update into ours");
+    ).toContain("Merge its update into ours");
     expect(
       JSON.stringify(useLandingDraftStore.getState().drafts[0].content),
     ).toContain("acme/skills updated review-for-payments");

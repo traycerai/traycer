@@ -26,9 +26,11 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
+  querySelectionBar,
+  selectionBar,
 } from "./skill-store-test-support";
 import {
-  SELECTED_COUNT,
   importedFrom,
   newSkillProposal,
   ordinaryChangeSkill,
@@ -206,7 +208,7 @@ describe("Needs approval rows and Variation A header", () => {
     expect(rowSays("scope-only")[3]).toBe("Task · Checkout");
     expect(rowSays("bundled").slice(1, 3)).toEqual(["Update", "acme/skills"]);
     expect(rowSays("review-rules")).toEqual([
-      "review-rulesCustomizedRelease bot and acme/skills each changed it.",
+      "review-rulesEdited hereFrom Release bot and acme/skills.",
       "2 changes",
       "Release bot, acme/skills",
       "All of Acme",
@@ -236,15 +238,13 @@ describe("Needs approval rows and Variation A header", () => {
     expect(selectAll.getAttribute("aria-checked")).toBe("false");
     expect(within(strip).queryByText("Needs approval")).toBeNull();
     expect(within(strip).queryByText(/^3( waiting)?$/)).toBeNull();
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(querySelectionBar()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(
-      within(strip).queryByRole("button", { name: "Review with an agent" }),
+      screen.queryByRole("button", { name: "Review with an agent" }),
     ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Review with an agent" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: REVIEW_ALL_NAME })).toBeTruthy();
 
     // Ticking one row moves header to mixed/indeterminate ("1 selected") without opening a dialog.
     await tickSkill(user, strip, "alpha");
@@ -256,9 +256,11 @@ describe("Needs approval rows and Variation A header", () => {
     // The box's fill follows this state.
     expect(mixedHeader.getAttribute("data-state")).toBe("indeterminate");
     expect(mixedHeader.querySelector("svg.lucide-minus")).toBeTruthy();
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
     for (const name of ["Review with an agent", "Decline", "Approve"])
-      expect(within(strip).getByRole("button", { name })).toBeTruthy();
+      expect(within(selectionBar()).getByRole("button", { name })).toBeTruthy();
+    // The one over the table stays, and means all that is shown.
+    expect(screen.getByRole("button", { name: REVIEW_ALL_NAME })).toBeTruthy();
 
     // Clicking a row body opens its review dialog without toggling its checkbox.
     await user.click(needsApprovalRowButton(strip, "beta", false));
@@ -270,7 +272,7 @@ describe("Needs approval rows and Variation A header", () => {
         .getByRole("checkbox", { name: "Select beta" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
 
     // Clicking the indeterminate [-] header checkbox clears back to 0.
     await user.click(mixedHeader);
@@ -279,7 +281,7 @@ describe("Needs approval rows and Variation A header", () => {
         .getByRole("checkbox", { name: "Select all waiting changes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    expect(querySelectionBar()).toBeNull();
 
     // Clicking the unchecked [ ] header checkbox selects all 3 -> aria-checked="true".
     await user.click(
@@ -292,7 +294,7 @@ describe("Needs approval rows and Variation A header", () => {
     });
     expect(allCheckedHeader.getAttribute("aria-checked")).toBe("true");
     expect(allCheckedHeader.querySelector("svg.lucide-check")).toBeTruthy();
-    expect(within(strip).getByText("3 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("3 selected")).toBeTruthy();
 
     // Clicking the checked [✓] header checkbox clears back to 0.
     await user.click(allCheckedHeader);
@@ -301,7 +303,7 @@ describe("Needs approval rows and Variation A header", () => {
         .getByRole("checkbox", { name: "Select all waiting changes" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("hides checkboxes and action buttons for a member and notes that an admin decides", async () => {
@@ -321,11 +323,9 @@ describe("Needs approval rows and Variation A header", () => {
 
     const strip = await openNeedsApproval();
     expect(within(strip).queryAllByRole("checkbox")).toHaveLength(0);
-    expect(within(strip).queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Decline" })).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
     expect(screen.getByText("An admin decides on these.")).toBeTruthy();
   });
 });
@@ -365,7 +365,9 @@ describe("Needs approval bulk Accept and Decline", () => {
       const user = userEvent.setup();
       const strip = await openNeedsApproval();
       const press = async (): Promise<void> => {
-        act(() => within(strip).getByRole("button", { name: choice }).focus());
+        act(() =>
+          within(selectionBar()).getByRole("button", { name: choice }).focus(),
+        );
         await user.keyboard("{Enter}");
       };
 
@@ -445,7 +447,9 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(shell.writes()).toHaveLength(3));
@@ -495,7 +499,9 @@ describe("Needs approval bulk Accept and Decline", () => {
     const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
@@ -525,7 +531,9 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve 3 selected changes?",
@@ -538,9 +546,11 @@ describe("Needs approval bulk Accept and Decline", () => {
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
-    expect(within(strip).getByText("3 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("3 selected")).toBeTruthy();
 
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
     const confirmAgain = await screen.findByRole("dialog", {
       name: "Approve 3 selected changes?",
     });
@@ -599,7 +609,9 @@ describe("Needs approval bulk Accept and Decline", () => {
     const strip = await openNeedsApproval();
 
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve 1 selected change?",
@@ -627,13 +639,15 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
     });
     expect(linesOf(confirm)).toEqual([
-      "review-rules. Both Release bot's change and acme/skills's update are waiting. Choose one or merge them before settling.",
+      "review-rules. Both Release bot's change and acme/skills's update need approval. Choose one or merge them first.",
       "Ready to approve now: deploy (new skill) and triage (change).",
     ]);
 
@@ -651,7 +665,7 @@ describe("Needs approval bulk Accept and Decline", () => {
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull();
     });
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
@@ -672,13 +686,15 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
     });
     expect(linesOf(confirm)).toEqual([
-      "review-rules. Both Release bot's change and acme/skills's update are waiting. Choose one or merge them before settling.",
+      "review-rules. Both Release bot's change and acme/skills's update need approval. Choose one or merge them first.",
       "imported-notes. Approving replaces your team's edits with acme/skills's version.",
       "Ready to approve now: triage (change) and imported-notes (update from acme/skills).",
     ]);
@@ -731,7 +747,9 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Approve" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Approve" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
@@ -768,7 +786,9 @@ describe("Needs approval bulk Accept and Decline", () => {
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Decline" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Decline" }),
+    );
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
@@ -810,7 +830,9 @@ describe("Needs approval bulk Accept and Decline", () => {
 
     // Single 2 changes row ticked alone -> Decline both.
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Decline" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Decline" }),
+    );
     const soloConfirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });
@@ -829,7 +851,9 @@ describe("Needs approval bulk Accept and Decline", () => {
 
     // Add an ordinary row -> Also declining + Decline all 3 settles every waiting version.
     await tickSkill(user, strip, "triage");
-    await user.click(within(strip).getByRole("button", { name: "Decline" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Decline" }),
+    );
     const bothConfirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });

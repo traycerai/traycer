@@ -179,14 +179,14 @@ describe("what the columns' filters offer", () => {
       ]),
     ).toEqual([
       ["All of traycerai", []],
-      ["traycerai and Personal", []],
+      ["traycerai and everyone's Personal", []],
       ["Hotfix", ["Hotfix bot"]],
       ["Release 2.1", ["Docs bot", "Release bot"]],
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
       "Made here",
       "acme/skills",
-      "Traycer",
+      "Traycer built-in",
     ]);
   });
 });
@@ -244,7 +244,7 @@ describe("ticking", () => {
       table,
       "who",
       "All of traycerai",
-      "traycerai and Personal",
+      "traycerai and everyone's Personal",
     );
 
     expect(namesLeft(table, "", { who })).toEqual([
@@ -276,7 +276,7 @@ describe("ticking", () => {
 
     // Under the repository tick alone, then under the environment tick alone.
     expect(count("who", "All of traycerai", "")).toBe(1);
-    expect(count("who", "traycerai and Personal", "")).toBe(0);
+    expect(count("who", "traycerai and everyone's Personal", "")).toBe(0);
     expect(count("source", "Made here", "")).toBe(1);
     expect(count("source", "acme/skills", "")).toBe(1);
     expect(count("source", "acme/skills", "whole")).toBe(0);
@@ -378,7 +378,7 @@ describe("sorting", () => {
       "ancient",
       "alpha",
     ]);
-    // "acme/skills", "Made here", "Traycer".
+    // "acme/skills", "Made here", "Traycer built-in".
     expect(sorted(table, "source", false)).toEqual([
       "beta",
       "gamma",
@@ -490,7 +490,7 @@ describe("a task or bot the person may not open", () => {
       ]),
     ).toEqual([
       ["All of traycerai", []],
-      ["traycerai and Personal", []],
+      ["traycerai and everyone's Personal", []],
       ["Release 2.1", ["A bot"]],
       ["A task", []],
     ]);
@@ -519,7 +519,7 @@ describe("headings", () => {
       ["All of traycerai", null, ["whole-env"]],
       ["Hotfix", null, ["two-tasks"]],
       ["Release 2.1", null, ["release-own", "two-tasks"]],
-      ["traycerai and Personal", null, ["everywhere"]],
+      ["traycerai and everyone's Personal", null, ["everywhere"]],
     ]);
   });
 
@@ -600,7 +600,7 @@ describe("headings", () => {
       ["Made here", null, ["made-here"]],
       ["acme/skills", "Followed", ["imported", "followed"]],
       ["zeta/skills", "Imported", ["copied"]],
-      ["Traycer", null, ["traycer-review"]],
+      ["Traycer built-in", null, ["traycer-review"]],
     ]);
   });
 
@@ -643,13 +643,13 @@ describe("headings", () => {
     expect(folded(onePressed, NO_TICKS)).toEqual([
       "Made here",
       "acme/skills",
-      "Traycer",
+      "Traycer built-in",
     ]);
   });
 });
 
 describe("Personal", () => {
-  it("says All of Personal for its own, and names the team of a skill that reaches it as its source, also one from a repository", () => {
+  it("says All your agents for its own, and names the team of a skill that reaches it as its source, also one from a repository", () => {
     const table = tableIn(
       PERSONAL_ENVIRONMENT,
       [
@@ -664,12 +664,12 @@ describe("Personal", () => {
 
     expect(table.values.who.map((value) => value.label)).toEqual([
       "All your agents",
-      "traycerai and Personal",
+      "traycerai and everyone's Personal",
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
       "Made here",
       "traycerai",
-      "Traycer",
+      "Traycer built-in",
     ]);
     expect(
       namesLeft(table, "", {
@@ -700,10 +700,10 @@ describe("Personal in two teams", () => {
     expect(table.values.who.map((value) => value.label)).toEqual([
       "All your agents",
       "Acme and everyone's Personal",
-      "traycerai and Personal",
+      "traycerai and everyone's Personal",
     ]);
     expect(counted("Acme and everyone's Personal")).toBe(2);
-    expect(counted("traycerai and Personal")).toBe(1);
+    expect(counted("traycerai and everyone's Personal")).toBe(1);
     expect(
       namesLeft(table, "", {
         who: ticking(table, "who", "Acme and everyone's Personal"),
@@ -717,7 +717,7 @@ describe("Personal in two teams", () => {
     ).toEqual([
       ["All your agents", ["my-notes"]],
       ["Acme and everyone's Personal", ["acme-deploy", "acme-review"]],
-      ["traycerai and Personal", ["theirs"]],
+      ["traycerai and everyone's Personal", ["theirs"]],
     ]);
     expect(
       inPersonal([myNotes]).values.who.map((value) => value.label),
@@ -777,7 +777,7 @@ describe("one bot's table", () => {
         .toSorted(),
     ).toEqual([
       ["environments", "traycerai"],
-      ["everywhere", "traycerai and Personal"],
+      ["everywhere", "traycerai and everyone's Personal"],
       ["own", "Own"],
       ["own-and-wider", "Own"],
       ["tasks", "Release 2.1"],
@@ -793,11 +793,11 @@ describe("one bot's table", () => {
       "Own",
       "Release 2.1",
       "traycerai",
-      "traycerai and Personal",
+      "traycerai and everyone's Personal",
     ]);
     expect(offered([...levels().slice(2), ...elsewhere()])).toEqual([
       "traycerai",
-      "traycerai and Personal",
+      "traycerai and everyone's Personal",
     ]);
   });
 
@@ -927,11 +927,14 @@ describe("one bot's table", () => {
         )
         .map((group) => group.value.label);
 
-    expect(folded(NO_TICKS)).toEqual(["traycerai", "traycerai and Personal"]);
+    expect(folded(NO_TICKS)).toEqual([
+      "traycerai",
+      "traycerai and everyone's Personal",
+    ]);
     expect(
       folded({
         ...NO_TICKS,
-        from: ticking(table, "from", "traycerai and Personal"),
+        from: ticking(table, "from", "traycerai and everyone's Personal"),
       }),
     ).toEqual(["traycerai"]);
   });

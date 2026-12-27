@@ -120,7 +120,7 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "frozen",
         label: "Frozen",
-        description: "Agents can't change it.",
+        description: "Stays as it is. Nobody can edit it.",
       },
     ]);
     closeModeSelect();
@@ -188,7 +188,7 @@ describe("skills with no source to update from offer three setting choices", () 
       {
         mode: "frozen",
         label: "Frozen",
-        description: "Agents can't change it.",
+        description: "Stays as it is. Nobody can edit it.",
       },
     ]);
     closeModeSelect();
@@ -491,7 +491,7 @@ describe("sourced repository skills", () => {
 
     await user.click(row);
     const dialog = await screen.findByRole("dialog", { name: "repo-deploy" });
-    expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
+    expect(within(dialog).getByText("Imported from acme/skills")).toBeTruthy();
     expect(within(dialog).getByText("Edited here")).toBeTruthy();
     expect(modeLabelOf(dialog)).toBe("Supervised");
 
@@ -501,7 +501,7 @@ describe("sourced repository skills", () => {
         mode: "auto_update",
         label: "Auto-update",
         description:
-          "Always the repository's version. An agent's change waits for an admin.",
+          "GitHub's updates apply by themselves. Changes made here wait for approval.",
       },
       {
         mode: "supervised",
@@ -512,7 +512,7 @@ describe("sourced repository skills", () => {
         mode: "self_evolving",
         label: "Self-evolving",
         description:
-          "Agents edit it at once. An update from acme/skills waits for an admin.",
+          "Agents edit it at once. GitHub's updates wait for approval.",
       },
       {
         mode: "frozen",
@@ -524,16 +524,14 @@ describe("sourced repository skills", () => {
 
     chooseSkillMode(dialog, "auto_update");
     const confirm = await screen.findByRole("dialog", {
-      name: "Take acme/skills's version again?",
+      name: "Replace your team's edits?",
     });
     expect(
       within(confirm).getByText(
-        "Agents will use the latest version from acme/skills, replacing your team's edits. Your earlier version stays in History if you want to restore it.",
+        "repo-deploy goes back to the version on GitHub. Yours stays in its History.",
       ),
     ).toBeTruthy();
-    await user.click(
-      within(confirm).getByRole("button", { name: "Auto-update" }),
-    );
+    await user.click(within(confirm).getByRole("button", { name: "Replace" }));
 
     await findNotice("Set to Auto-update.");
     expect(shell.writes()).toEqual([
@@ -553,7 +551,7 @@ describe("sourced repository skills", () => {
   });
 
   it.each(["supervised", "frozen", "self_evolving"] as const)(
-    "shows From <source> without Customized on an untouched %s repo skill and switches to Auto-update immediately with no confirmation dialog",
+    "shows Imported from <source> without Edited here on an untouched %s repo skill and switches to Auto-update immediately with no confirmation dialog",
     async (initialMode) => {
       const repoSkill = listedSkill({
         skillId: "repo-untouched",
@@ -595,14 +593,16 @@ describe("sourced repository skills", () => {
       const dialog = await screen.findByRole("dialog", {
         name: "repo-untouched",
       });
-      expect(within(dialog).getByText("From acme/skills")).toBeTruthy();
+      expect(
+        within(dialog).getByText("Imported from acme/skills"),
+      ).toBeTruthy();
       expect(within(dialog).queryByText("Edited here")).toBeNull();
 
       chooseSkillMode(dialog, "auto_update");
 
       expect(
         screen.queryByRole("dialog", {
-          name: "Take acme/skills's version again?",
+          name: "Replace your team's edits?",
         }),
       ).toBeNull();
       await findNotice("Set to Auto-update.");

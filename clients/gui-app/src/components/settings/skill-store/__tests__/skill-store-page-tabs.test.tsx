@@ -123,7 +123,11 @@ describe("the page's frame", () => {
     const user = userEvent.setup();
 
     expect(await screen.findByRole("heading", { name: "Skills" })).toBeTruthy();
-    expect(await screen.findByText(/^in Acme/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "Instructions that agents in Acme pick up when a task calls for them.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeTruthy();
     // On a tab that holds neither, neither is left on screen above it.
     await user.click(screen.getByRole("tab", { name: "Needs approval" }));
