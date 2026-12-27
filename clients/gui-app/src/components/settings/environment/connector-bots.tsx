@@ -264,12 +264,12 @@ function BotsByTask({ usedBy }: { readonly usedBy: ConnectorUse }): ReactNode {
         >
           <button
             type="button"
-            className="flex min-h-11 w-full min-w-0 items-center gap-2 py-2 text-left outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8"
+            className="flex min-h-11 w-full min-w-0 items-center gap-2 py-2 text-left outline-none max-sm:@max-[8rem]:gap-1 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8"
             onClick={() => openChat(bot.taskId, bot.botChatId)}
           >
             <UsageBotMascot bot={bot} />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="min-w-0 wrap-anywhere sm:truncate">
+              <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">
                 {bot.title}
               </span>
               <span className="truncate text-ui-xs text-muted-foreground empty:hidden">
@@ -788,10 +788,15 @@ function BotRow(props: {
       {name ? null : <UsageBotMascot bot={bot} />}
       <span className="flex min-w-0 flex-1 flex-col max-sm:contents">
         <span
-          className={cn("flex min-w-0 flex-col", name && "max-sm:col-span-2")}
+          className={cn(
+            "flex min-w-0 flex-col",
+            name
+              ? "col-span-2 @max-[14rem]:col-span-full"
+              : "@max-[14rem]:col-[2/-1]",
+          )}
         >
           {name ?? (
-            <span className="min-w-0 wrap-anywhere sm:truncate">
+            <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">
               {bot.title}
             </span>
           )}
@@ -801,14 +806,15 @@ function BotRow(props: {
           {lines}
         </span>
       </span>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden has-[>:only-child:empty]:hidden max-sm:order-2 max-sm:col-[2/-1] sm:contents">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden has-[>:only-child:empty]:hidden max-sm:order-2 max-sm:col-[2/-1] max-sm:@max-[8rem]:col-span-full sm:contents">
         {activity}
       </div>
       <div
         className={cn(
-          "flex flex-wrap items-center gap-2 empty:hidden sm:contents",
-          multipleTextButtons &&
-            "@max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end",
+          "flex flex-wrap items-center gap-2 empty:hidden @max-[7rem]:gap-1 sm:contents",
+          multipleTextButtons
+            ? "@max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end"
+            : "@max-[14rem]:order-3 @max-[14rem]:col-span-full @max-[14rem]:justify-end",
         )}
       >
         {children}
