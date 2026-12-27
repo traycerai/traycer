@@ -2,6 +2,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { isFieldRecord } from "./preference-field-edits";
+import { decodeBase64 } from "./cloud-chat/bytes";
 import { z } from "zod";
 import { v5 as uuidv5 } from "uuid";
 import {
@@ -84,9 +85,7 @@ function draftSubmissionContent(node: JsonContent): JsonContent {
     const { b64content, byHashEligible: _transport, ...attrs } = node.attrs;
     if (typeof b64content === "string") {
       try {
-        const bytes = Uint8Array.from(atob(b64content), (byte) =>
-          byte.charCodeAt(0),
-        );
+        const bytes = decodeBase64(b64content);
         return {
           ...node,
           attrs: { ...attrs, hash: bytesToHex(sha256(bytes)) },
@@ -309,6 +308,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     journal: sendJournalSchema.nullable(),
     version: z.number().int().nonnegative(),
     action: z.enum(["automatic", "manual", "remove", "failed"]),
+    /** Automatic dispatch must reproduce the original transport bytes. */
+    payload: z.string().min(1).optional(),
   }),
   z.strictObject({
     kind: z.literal("confirm-chat-draft-sends"),

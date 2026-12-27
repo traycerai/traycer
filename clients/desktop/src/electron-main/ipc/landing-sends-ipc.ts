@@ -67,16 +67,25 @@ export function registerLandingSendsIpc(
     bridge.windowRegistry.records().map(({ windowId }) => windowId),
   );
   const observedDocuments = new Map<number, () => void>();
+  const windowContents = new Map<string, number>();
   const observeDocument = (
     contents: LandingSendContents,
     windowId: string,
   ): void => {
     if (observedDocuments.has(contents.id)) return;
+    // A replacement WebContents may register before the old one is destroyed.
+    const previous = windowContents.get(windowId);
+    if (previous !== undefined) {
+      observedDocuments.get(previous)?.();
+      store.documentEnded(windowId);
+    }
+    windowContents.set(windowId, contents.id);
     const stop = (): void => {
       contents.removeListener("did-navigate", ended);
       contents.removeListener("render-process-gone", ended);
       contents.removeListener("destroyed", ended);
       observedDocuments.delete(contents.id);
+      windowContents.delete(windowId);
     };
     const ended = (): void => {
       stop();
