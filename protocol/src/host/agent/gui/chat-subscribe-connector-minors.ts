@@ -118,3 +118,6 @@ export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;
 
 /** The opening list may include the same person's chats on other hosts. */
 export const CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR = 77;
+
+/** A worker’s confirmed service answer on the receiving chat’s row. */
+export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 78;

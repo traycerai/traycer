@@ -1658,9 +1658,10 @@ window.__eyeProbe = {
     if (peer) listCloudChat(state);
     if (lateRecord === "own") listChat(state, currentHistoryRevision);
     if (initialKind !== null) {
-      const updating = initialKind === "updating";
+      const saidAnotherRole =
+        initialKind === "updating" || initialKind === "agent";
       initialKind = PARAMS.get("afterKind");
-      if (updating) {
+      if (saidAnotherRole) {
         liveCallbacks.onAccessPublicationChanged({
           kind: "accessPublicationChanged",
           hasBinaryPayload: false,

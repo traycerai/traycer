@@ -425,6 +425,28 @@ async function expectGitlabNumbers(
   }
 }
 
+test("a delayed answer opens with its question across a local message", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await page.goto(`${fixture("bot-chat-outside")}?view=delivery&delayed`);
+  const lines = page.getByTestId("outside-fold");
+  await expect(lines).toHaveCount(2);
+  await lines.first().getByRole("button").click();
+  await page.getByRole("button", { name: /Omar Farouk/ }).click();
+  const answer = page.getByText("Yes, archived projects are in the export.", {
+    exact: true,
+  });
+  await expect(answer).toBeVisible();
+  const boundary = page.getByText("I checked the export settings.", {
+    exact: true,
+  });
+  expect((await boxOf(answer)).y).toBeLessThan((await boxOf(boundary)).y);
+  await lines.last().getByRole("button").click();
+  await expect(page.getByRole("button", { name: /Priya Shah/ })).toBeVisible();
+  await expect(answer).toHaveCount(1);
+});
+
 for (const width of [390, 1440]) {
   const url = `${fixture("bot-chat-outside")}?view=delivery`;
   const answer = "Yes, archived projects are in the export.";
@@ -599,4 +621,19 @@ test("web addresses read left to right in outside messages and replies", async (
     });
     expect.soft(positions[0], url).toBeLessThan(positions[1]);
   }
+});
+
+test("a long answering worker name fits the activity tab at 390px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(fixture("bot-chat-outside") + "?view=activity&long=1");
+  await page.getByRole("button", { name: /Omar Farouk/ }).click();
+  const worker = page.getByRole("button", { name: /CheckoutReliability/ });
+  await expect(worker).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(worker).toBeInViewport({ ratio: 1 });
+  expect(
+    await worker.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
 });

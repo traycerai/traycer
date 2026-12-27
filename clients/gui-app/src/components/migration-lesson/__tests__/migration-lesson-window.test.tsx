@@ -28,6 +28,7 @@ import {
   type WindowTaskOptions,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import {
+  HIDDEN_LESSONS,
   lessonSnapshot,
   parsed,
 } from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
@@ -541,6 +542,19 @@ describe("the migration lesson window", () => {
     expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
   });
 
+  it.each(HIDDEN_LESSONS)(
+    "shows lost items at once for hidden $lesson.state",
+    async (hidden) => {
+      // A lesson closed before in the same task holds nothing back any more.
+      const epicId = `lost-items-hidden-${hidden.lesson.state}`;
+      const task = await openTask({ ...defaultTask(), epicId });
+      await task.waitForWholeList();
+      await sayWithLostDocument(task, hidden);
+      expect(task.windowNode()).toBeNull();
+      expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
+    },
+  );
+
   it("shows lost items when the current lesson word is none", async () => {
     const listAnswer = deferred<ListResponse>();
     const task = await openTask({
@@ -570,6 +584,39 @@ describe("the migration lesson window", () => {
     expect(task.windowNode()).toBeNull();
     expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
     listAnswer.resolve(listOf([]));
+  });
+
+  it("closes the lesson when due becomes hidden, without saving a close", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT, "off");
+    await task.say(
+      {
+        state: "hidden",
+        lesson: { state: "due", migratedAt: FIRST_MIGRATED_AT },
+      },
+      EPOCH_ONE,
+    );
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
+  });
+
+  it("opens when hidden due becomes plain due", async () => {
+    const migratedAt = FIRST_MIGRATED_AT + 60;
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    await task.say(
+      {
+        state: "hidden",
+        lesson: { state: "due", migratedAt },
+      },
+      EPOCH_ONE,
+    );
+    expect(task.rig.handle.store.getState().lesson).toEqual({
+      state: "hidden",
+      lesson: { state: "due", migratedAt },
+    });
+    expect(task.windowNode()).toBeNull();
+    await task.say(dueLesson(migratedAt, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
   });
 
   it("keeps the lesson open when Learn more is pressed", async () => {

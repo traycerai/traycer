@@ -369,9 +369,8 @@ function useDueLesson(): Extract<
  */
 function useLessonIsOver(visit: LessonVisit | null): boolean {
   const gone = useEpicStore(lessonIsGone);
-  const heardNone = useEpicStore(
-    (state) => state.hasCurrentStatusSnapshot && state.lesson === null,
-  );
+  const settled = useEpicStore((state) => state.hasCurrentStatusSnapshot);
+  const heardNone = useMigrationLesson() === null && settled;
   const due = useDueLesson();
   const isOfAnother =
     visit !== null && due !== null && visit.migratedAt !== due.migratedAt;
