@@ -1173,7 +1173,7 @@ function hasReturningOwner(
   return true;
 }
 
-export function computerReturnPossible(
+function canRetryOwnerRead(
   handle: ChatSessionStoreHandle,
   state: ChatSessionState,
 ): boolean {
@@ -1184,15 +1184,24 @@ export function computerReturnPossible(
   );
 }
 
+// A new read may recover access to the task. A denied write must already
+// have returned its text, including while the published copy is selected.
+export function computerReturnPossible(
+  handle: ChatSessionStoreHandle,
+  state: ChatSessionState,
+): boolean {
+  return (
+    state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
+    canRetryOwnerRead(handle, state)
+  );
+}
+
 export function useComputerReturnPossible(
   handle: ChatSessionStoreHandle | null,
 ): boolean {
   return useChatSessionFact(
     handle,
-    (state) =>
-      handle !== null &&
-      state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
-      computerReturnPossible(handle, state),
+    (state) => handle !== null && computerReturnPossible(handle, state),
   );
 }
 
@@ -1205,7 +1214,7 @@ export function useAccessCheckAvailable(
       state.fatalClose?.code === "EPIC_ACCESS_DENIED" &&
       handle.servingHostId !== undefined &&
       handle.servingHostId !== POOL_HOST_ID &&
-      computerReturnPossible(handle, state),
+      canRetryOwnerRead(handle, state),
   );
 }
 
@@ -1381,7 +1390,7 @@ function reopenClosedOwnerRead(
   const eligible =
     signal === "return"
       ? hasReturningOwner(handle, state)
-      : computerReturnPossible(handle, state);
+      : canRetryOwnerRead(handle, state);
   if (code === "EPIC_ACCESS_DENIED") {
     if (
       (signal !== "check" && signal !== "return") ||

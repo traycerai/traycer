@@ -18958,18 +18958,76 @@ describe("<ChatTile />", () => {
     },
   );
 
+  const waitingEnds = [
+    "refusal",
+    "access denial",
+    "access denial before receipt",
+    "second refusal",
+    "sign-out",
+    "close",
+    "unmount",
+  ] as const;
+
+  async function prepareWaitingHandback(
+    copy: boolean,
+    end: (typeof waitingEnds)[number],
+  ) {
+    const { authority, content, view } = await parkOnComputer(null, true);
+    const owner = chatHarness.callbacks();
+    const dispatched = end === "access denial before receipt";
+    const expectedDraft = dispatched ? "second question" : "kept words";
+    const denied = end === "access denial" || dispatched;
+    if (denied) {
+      const instance = processReleasedHosts.currentInstance(HOST_ID);
+      const known = vi
+        .spyOn(instance, "observed", "get")
+        .mockReturnValue("original");
+      onTestFinished(() => known.mockRestore());
+    }
+    if (dispatched) {
+      pasteComputerDraft("second question");
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await advanceLegendListTime(0);
+      await content("First connection", true);
+      expect(sentMessages()).toHaveLength(1);
+      act(() => owner.onConnectionStatus("reconnecting", null, null, null));
+      await advanceLegendListTime(0);
+    }
+    if (copy) {
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      await content("Cloud copy", false);
+      expect(screen.getByText("Cloud copy")).toBeTruthy();
+    }
+    if (end === "second refusal") {
+      act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+      await advanceLegendListTime(0);
+    }
+    if (end === "second refusal" || (copy && (end === "refusal" || denied))) {
+      const before = chatHarness.streamCreations();
+      act(() => {
+        if (copy) authority.connectComputer(HOST_ID);
+        else appHostDoorObserver(HOST_ID).admitted()();
+      });
+      await advanceLegendListTime(0);
+      if (end === "second refusal")
+        expect(chatHarness.streamCreations()).toBe(before + 1);
+    }
+    return { view, owner, expectedDraft, expectedFrames: dispatched ? 1 : 0 };
+  }
+
   it.each(
     (["owner", "copy"] as const).flatMap((route) =>
-      (
-        ["refusal", "second refusal", "sign-out", "close", "unmount"] as const
-      ).map((end) => ({ route, end })),
+      waitingEnds.map((end) => ({ route, end })),
     ),
   )(
     "returns one waiting draft on $end while showing the $route",
     async ({ route, end }) => {
       const copy = route === "copy";
-      const { authority, content, view } = await parkOnComputer(null, true);
-      const owner = chatHarness.callbacks();
+      const { view, owner, expectedDraft, expectedFrames } =
+        await prepareWaitingHandback(copy, end);
       const sibling = createReconnectOwner();
       const blocked = () =>
         sibling.blocked({
@@ -18977,31 +19035,13 @@ describe("<ChatTile />", () => {
           epicId: EPIC_ID,
           chatId: CHAT_ARTIFACT.id,
         });
-      if (copy) {
-        act(() => {
-          authority.goCold(HOST_ID);
-        });
-        await advanceLegendListTime(0);
-        await content("Cloud copy", false);
-        expect(screen.getByText("Cloud copy")).toBeTruthy();
-      }
-      if (end === "second refusal") {
-        act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
-        await advanceLegendListTime(0);
-      }
-      if (end === "second refusal" || (copy && end === "refusal")) {
-        const before = chatHarness.streamCreations();
-        act(() => {
-          if (copy) authority.connectComputer(HOST_ID);
-          else appHostDoorObserver(HOST_ID).admitted()();
-        });
-        await advanceLegendListTime(0);
-        if (end === "second refusal")
-          expect(chatHarness.streamCreations()).toBe(before + 1);
-      }
       expect(blocked()).toBe(true);
       expect(chatDraftPlainText()).toBe("");
       switch (end) {
+        case "access denial before receipt":
+        case "access denial":
+          act(() => closeComputerStream(owner, "EPIC_ACCESS_DENIED"));
+          break;
         case "refusal":
           act(() => closeComputerStream(owner, "TEAM_MEMBERSHIP_REQUIRED"));
           break;
@@ -19027,15 +19067,13 @@ describe("<ChatTile />", () => {
           break;
       }
       await advanceLegendListTime(0);
-      expect(chatDraftPlainText()).toBe("kept words");
+      expect(chatDraftPlainText()).toBe(expectedDraft);
       expect(blocked()).toBe(false);
       if (end !== "unmount") {
         view.unmount();
-        expect(chatDraftPlainText()).toBe("kept words");
+        expect(chatDraftPlainText()).toBe(expectedDraft);
       }
-      expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
-        [],
-      );
+      expect(sentMessages()).toHaveLength(expectedFrames);
     },
   );
 
