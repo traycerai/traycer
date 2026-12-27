@@ -39,6 +39,7 @@ import {
   tooltipOf,
   unmountSkillsPage,
   PICKER_NAME,
+  whoChoice,
 } from "./skill-store-test-support";
 import { chips, openFilter } from "./skill-store-list-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
@@ -146,6 +147,7 @@ describe("Add skill dialog", () => {
       }),
     );
     const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+    await user.click(whoChoice(panel, "only"));
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );

@@ -17,8 +17,10 @@ import {
 import {
   followedSkillOptions,
   skillModeOptions,
+  replaceEditsQuestion,
   whileInUse,
   whileWaiting,
+  type SetModeQuestion,
   type SkillSettingOption,
 } from "./skill-dialog-words";
 
@@ -27,12 +29,6 @@ export function replacedOnAutoUpdate(skill: ListedSkill): SkillSource | null {
   return skill.reviewer && skillIsCustomized(skill)
     ? skillSourceOf(skill)
     : null;
-}
-
-/** What setting several skills at once is asked first. */
-interface SetModeQuestion {
-  readonly title: string;
-  readonly description: string;
 }
 
 /**
@@ -46,31 +42,42 @@ export function setModeQuestion(
 ): SetModeQuestion | null {
   const named = (those: readonly SkillWithCopy[]) =>
     formatNaturalList(those.map(({ inUse }) => inUse.name));
-  if (setting === "auto_update") {
-    const edited = skills.filter(
-      (skill) => replacedOnAutoUpdate(skill) !== null,
-    );
-    return edited.length === 0
+  const edited =
+    setting === "auto_update"
+      ? skills.filter((skill) => replacedOnAutoUpdate(skill) !== null)
+      : [];
+  const moved = skills.filter(
+    (skill) =>
+      !edited.includes(skill) &&
+      (skill.mode === "self_evolving") !== (setting === "self_evolving") &&
+      skill.waiting.some((change) => sourceUpdateName(change) === null),
+  );
+  if (setting === "self_evolving")
+    return moved.length === 0
       ? null
       : {
-          title: "Replace the edits made here?",
-          description: `Agents will use each repository's latest version. That replaces the edits made here to ${named(edited)}. The earlier versions stay in History.`,
+          title: "Use the waiting changes?",
+          description: `A change waits on ${named(moved)}. On Self-evolving, agents use it at once, with no review.`,
+          action: skillModeLabel(setting),
         };
-  }
-  const moved = skills.filter(
-    ({ mode, waiting }) =>
-      (mode === "self_evolving") !== (setting === "self_evolving") &&
-      waiting.some((change) => sourceUpdateName(change) === null),
+  const stops =
+    moved.length === 0
+      ? null
+      : {
+          title: "Stop using the latest changes?",
+          description: `Agents use a change to ${named(moved)} that nobody has approved yet. On ${skillModeLabel(setting)}, it stops and waits.`,
+          action: skillModeLabel(setting),
+        };
+  if (edited.length === 0) return stops;
+  const replaces = replaceEditsQuestion(
+    edited.map(({ inUse }) => inUse.name),
+    edited.every(({ owner }) => owner.kind === "user"),
   );
-  if (moved.length === 0) return null;
-  return setting === "self_evolving"
-    ? {
-        title: "Use the waiting changes?",
-        description: `A change waits on ${named(moved)}. On Self-evolving, agents use it at once, with no review.`,
-      }
+  return stops === null
+    ? replaces
     : {
-        title: "Stop using the latest changes?",
-        description: `Agents use a change to ${named(moved)} that nobody has accepted yet. On ${skillModeLabel(setting)}, it stops and waits.`,
+        ...replaces,
+        description: `${replaces.description} ${stops.description}`,
       };
 }
 
@@ -86,7 +93,7 @@ export function settingOptions(
 ): readonly SkillSettingOption<SkillSetting>[] {
   const source = skillSourceOf(skill);
   if (source === null || !skillIsFollowed(skill)) {
-    const options = skillModeOptions(source, skill.owner.kind === "user");
+    const options = skillModeOptions(source);
     return skill.mode === "self_evolving"
       ? whileInUse(options, skill.waiting, skill.owner)
       : whileWaiting(options, skill.waiting, onReview);
@@ -96,5 +103,5 @@ export function settingOptions(
       repository.mayPropose &&
       repository.skills.some(({ skillId }) => skillId === skill.skillId),
   );
-  return followedSkillOptions(source, mayPropose || skill.agentsPropose);
+  return followedSkillOptions(mayPropose || skill.agentsPropose);
 }

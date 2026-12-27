@@ -32,6 +32,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
@@ -787,6 +788,9 @@ export class SkillStoreShell {
   entryFile: "unsent" | "sent" | "unread" = "unsent";
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /** The entries `log` answers for History, and for the bell, as the server sends them. */
+  log: readonly object[] = [];
+  unseenLog: readonly object[] = [];
   /** Fails reads of one specific `version` while other versions still answer. */
   failingVersions = new Map<string, SkillsRequestResult>();
   /**
@@ -1005,12 +1009,17 @@ export class SkillStoreShell {
         repositories: this.repositories.map((row) => ({
           ...UNFOLLOWED_REPOSITORY,
           ...row,
+          skills: row.skills.map((skill) => ({
+            name: skill.skillId,
+            ...skill,
+          })),
         })),
       });
     if (route === "repository/follow") return this.onRepositoryFollow(body);
     if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
+    if (route === "settings") return answered({});
     if (route === "new-skills") return this.newSkillsAnswer(body);
     if (route === "switch") {
       this.skillsOn = body.on === true;
@@ -1065,7 +1074,8 @@ export class SkillStoreShell {
       | "version"
       | "files"
       | "traycer-files"
-      | "activity",
+      | "activity"
+      | "log",
     body: Record<string, unknown>,
   ): ShellAnswer {
     switch (route) {
@@ -1105,6 +1115,12 @@ export class SkillStoreShell {
           files: wanted.map((sha) => fileBytesOf(String(sha))),
         });
       }
+      case "log":
+        return answered({
+          readAt: Date.now(),
+          seenUpTo: null,
+          entries: body.view === "unseen" ? this.unseenLog : this.log,
+        });
       case "activity": {
         const since = recordOf(body.since);
         const hours = since.hours;
@@ -1379,6 +1395,21 @@ export const RESTORE_NAME = "Restore";
 
 /** What the picker is called, and Add skill's field that opens it. */
 export const PICKER_NAME = "Who gets it";
+
+/**
+ * The picker's choice of who gets a skill that stands for `kind`, taken by its
+ * value, so that a case holds when the choices are worded anew.
+ */
+export function whoChoice(
+  panel: HTMLElement,
+  kind: AppliesTo["kind"],
+): HTMLElement {
+  const found = within(panel)
+    .getAllByRole("radio")
+    .find((radio) => radio.getAttribute("value") === kind);
+  if (found === undefined) throw new Error(`the picker offers no ${kind}`);
+  return found;
+}
 
 /** The name of an opened skill's button that says who gets it, whatever it says. */
 export function whoGetsItButtonName(): RegExp {

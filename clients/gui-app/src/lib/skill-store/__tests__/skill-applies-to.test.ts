@@ -1,286 +1,106 @@
 import { describe, expect, it } from "vitest";
 import {
-  appliesToOf,
-  appliesToReason,
-  appliesToWire,
   consequenceLine,
   createPlaces,
-  isTicked,
-  openablePart,
-  placesByTask,
-  sameAppliesTo,
-  tick,
   type AppliesTo,
 } from "../skill-applies-to";
 import type { TaskOrBotPlace } from "../skill-store-words";
 
-const RELEASE_BOT: TaskOrBotPlace = {
-  kind: "bot",
-  taskId: "task-release",
-  taskName: null,
-  taskKind: "task",
-  taskAppearance: null,
-  chatId: "chat-release",
-  name: "Release bot",
-  appearance: null,
-};
+// The picker's page tests press the moves a person makes. Here are the other
+// moves, and the places of a new skill that no page test sends.
 
-const REVIEW_BOT: TaskOrBotPlace = {
-  kind: "bot",
-  taskId: "task-review",
-  taskName: null,
-  taskKind: "task",
-  taskAppearance: null,
-  chatId: "chat-review",
-  name: "Review bot",
-  appearance: null,
-};
+function bot(
+  taskId: string,
+  chatId: string,
+  name: string | null,
+): TaskOrBotPlace {
+  return {
+    kind: "bot",
+    taskId,
+    taskName: null,
+    taskKind: "task",
+    taskAppearance: null,
+    chatId,
+    name,
+    appearance: null,
+  };
+}
 
-const ROADMAP_TASK: TaskOrBotPlace = {
-  kind: "factory",
-  taskId: "task-roadmap",
-  name: "Roadmap",
-  taskKind: "task",
-  appearance: null,
-};
+function task(taskId: string, name: string | null): TaskOrBotPlace {
+  return {
+    kind: "factory",
+    taskId,
+    name,
+    taskKind: "task",
+    appearance: null,
+  };
+}
 
-const HIDDEN_BOT: TaskOrBotPlace = {
-  kind: "bot",
-  taskId: "task-secret",
-  taskName: null,
-  taskKind: "task",
-  taskAppearance: null,
-  chatId: "chat-secret",
-  name: null,
-  appearance: null,
-};
+const ROADMAP = task("task-roadmap", "Roadmap");
+const PLANNER = bot("task-roadmap", "chat-planner", "Planner");
+const BUILDER = bot("task-roadmap", "chat-builder", "Builder");
+const RELEASE_BOT = bot("task-release", "chat-release", "Release bot");
+const REVIEW_BOT = bot("task-review", "chat-review", "Review bot");
+const HIDDEN_BOT = bot("task-secret", "chat-secret", null);
+const HIDDEN_TASK = task("task-plans", null);
 
 const ENVIRONMENT: AppliesTo = { kind: "environment" };
-const EVERYWHERE: AppliesTo = { kind: "all_users" };
+const EVERYONE: AppliesTo = { kind: "all_users" };
 
-describe("the tasks and bots a skill applies to, by task", () => {
-  it("sets each bot under its task, by the task's name where the skill applies to the bot alone, and under a task where the person cannot open it", () => {
-    const planner = {
-      ...RELEASE_BOT,
-      taskId: "task-roadmap",
-      chatId: "chat-1",
-    };
-    const review = { ...REVIEW_BOT, taskName: "Code review" };
+function only(places: [TaskOrBotPlace, ...TaskOrBotPlace[]]): AppliesTo {
+  return { kind: "only", places };
+}
 
-    expect(
-      placesByTask({
-        kind: "only",
-        places: [planner, review, HIDDEN_BOT, ROADMAP_TASK],
-      }),
-    ).toEqual([
-      { under: null, places: [ROADMAP_TASK, planner] },
-      { under: "Code review", places: [review] },
-      { under: "A task", places: [HIDDEN_BOT] },
-    ]);
+describe("who loses a skill that moves", () => {
+  it.each([
+    {
+      move: "names each lost one, a task's rest too",
+      from: only([ROADMAP, REVIEW_BOT, RELEASE_BOT]),
+      to: only([PLANNER, RELEASE_BOT]),
+      line: "Removed from the rest of Roadmap, Review bot.",
+    },
+    {
+      move: "names a task once for two bots that stay",
+      from: only([ROADMAP]),
+      to: only([PLANNER, BUILDER]),
+      line: "Removed from the rest of Roadmap.",
+    },
+    {
+      move: "spares a bot that keeps it by its task",
+      from: only([PLANNER, REVIEW_BOT]),
+      to: only([ROADMAP]),
+      line: "Removed from Review bot.",
+    },
+  ])("$move", ({ from, to, line }) => {
+    expect(consequenceLine(from, to, "Acme")).toBe(line);
   });
 
-  it("are none while it applies to more", () => {
-    expect(placesByTask(ENVIRONMENT)).toEqual([]);
-    expect(placesByTask(EVERYWHERE)).toEqual([]);
-  });
-});
-
-describe("ticking Who gets it boxes", () => {
-  it("makes All of and everyone each stand alone and clears them when a task or bot is ticked", () => {
-    const onlyRelease = tick(ENVIRONMENT, RELEASE_BOT, true);
-    expect(onlyRelease).toEqual({ kind: "only", places: [RELEASE_BOT] });
-
-    const twoPlaces = tick(onlyRelease, ROADMAP_TASK, true);
-    expect(twoPlaces).toEqual({
-      kind: "only",
-      places: [RELEASE_BOT, ROADMAP_TASK],
-    });
-    expect(isTicked(twoPlaces, RELEASE_BOT)).toBe(true);
-    expect(isTicked(twoPlaces, ENVIRONMENT)).toBe(false);
-
-    const everywhere = tick(twoPlaces, EVERYWHERE, true);
-    expect(everywhere).toEqual(EVERYWHERE);
-    expect(isTicked(everywhere, EVERYWHERE)).toBe(true);
-    expect(isTicked(everywhere, RELEASE_BOT)).toBe(false);
-
-    expect(tick(everywhere, ENVIRONMENT, true)).toEqual(ENVIRONMENT);
-    expect(tick(everywhere, REVIEW_BOT, true)).toEqual({
-      kind: "only",
-      places: [REVIEW_BOT],
-    });
-  });
-
-  it("leaves nothing ticked when the last box is unticked", () => {
-    expect(tick(ENVIRONMENT, ENVIRONMENT, false)).toBeNull();
-    expect(tick(EVERYWHERE, EVERYWHERE, false)).toBeNull();
-    expect(
-      tick(
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT] },
-        REVIEW_BOT,
-        false,
-      ),
-    ).toEqual({ kind: "only", places: [RELEASE_BOT] });
-    expect(
-      tick({ kind: "only", places: [RELEASE_BOT] }, RELEASE_BOT, false),
-    ).toBeNull();
+  it.each([
+    {
+      move: "the environment to everyone",
+      from: ENVIRONMENT,
+      to: EVERYONE,
+    },
+    { move: "a bot to everyone", from: only([PLANNER]), to: EVERYONE },
+    {
+      move: "a bot to that bot and another",
+      from: only([PLANNER]),
+      to: only([PLANNER, REVIEW_BOT]),
+    },
+    {
+      move: "places the person cannot open",
+      from: only([RELEASE_BOT, HIDDEN_BOT, HIDDEN_TASK]),
+      to: only([RELEASE_BOT]),
+    },
+  ])("is nobody from $move", ({ from, to }) => {
+    expect(consequenceLine(from, to, "Acme")).toBeNull();
   });
 });
 
-describe("consequenceLine", () => {
-  it("names who loses the skill for each narrowing move", () => {
-    expect(
-      consequenceLine(
-        ENVIRONMENT,
-        { kind: "only", places: [RELEASE_BOT] },
-        "Acme",
-      ),
-    ).toBe("Removed from every other agent in Acme.");
-
-    expect(
-      consequenceLine(
-        EVERYWHERE,
-        { kind: "only", places: [RELEASE_BOT] },
-        "Acme",
-      ),
-    ).toBe("Removed from every other agent in Acme.");
-
-    expect(consequenceLine(EVERYWHERE, ENVIRONMENT, "Acme")).toBe(
-      "Removed from each member's Personal.",
-    );
-
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT] },
-        { kind: "only", places: [RELEASE_BOT] },
-        "Acme",
-      ),
-    ).toBe("Removed from Review bot.");
-
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT, ROADMAP_TASK] },
-        { kind: "only", places: [ROADMAP_TASK] },
-        "Acme",
-      ),
-    ).toBe("Removed from Release bot, Review bot.");
-  });
-
-  it("gives no line for widenings", () => {
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT] },
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT] },
-        "Acme",
-      ),
-    ).toBeNull();
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT] },
-        ENVIRONMENT,
-        "Acme",
-      ),
-    ).toBeNull();
-    expect(consequenceLine(ENVIRONMENT, EVERYWHERE, "Acme")).toBeNull();
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT] },
-        EVERYWHERE,
-        "Acme",
-      ),
-    ).toBeNull();
-  });
-
-  it("never claims a bot the person cannot open is removed", () => {
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT, HIDDEN_BOT] },
-        { kind: "only", places: [RELEASE_BOT] },
-        "Acme",
-      ),
-    ).toBeNull();
-
-    expect(
-      consequenceLine(
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT, HIDDEN_BOT] },
-        { kind: "only", places: [RELEASE_BOT] },
-        "Acme",
-      ),
-    ).toBe("Removed from Review bot.");
-  });
-});
-
-describe("no change and openable places", () => {
-  it("treats the same openable reach as unchanged regardless of order or unnamed places", () => {
-    expect(sameAppliesTo(ENVIRONMENT, ENVIRONMENT)).toBe(true);
-    expect(sameAppliesTo(EVERYWHERE, EVERYWHERE)).toBe(true);
-    expect(sameAppliesTo(ENVIRONMENT, EVERYWHERE)).toBe(false);
-    expect(
-      sameAppliesTo(
-        { kind: "only", places: [RELEASE_BOT, REVIEW_BOT, HIDDEN_BOT] },
-        { kind: "only", places: [REVIEW_BOT, RELEASE_BOT] },
-      ),
-    ).toBe(true);
-    expect(
-      sameAppliesTo(
-        { kind: "only", places: [RELEASE_BOT] },
-        { kind: "only", places: [REVIEW_BOT] },
-      ),
-    ).toBe(false);
-  });
-
-  it("strips unnamed places from the panel's starting boxes", () => {
-    expect(
-      openablePart({ kind: "only", places: [RELEASE_BOT, HIDDEN_BOT] }),
-    ).toEqual({ kind: "only", places: [RELEASE_BOT] });
-    expect(openablePart({ kind: "only", places: [HIDDEN_BOT] })).toBeNull();
-    expect(openablePart(ENVIRONMENT)).toEqual(ENVIRONMENT);
-  });
-});
-
-describe("wire shapes and reason", () => {
-  it("sends bots with taskId and chatId, and omits unnamed places while keeping them in the reason", () => {
-    const openedPlaces = [RELEASE_BOT, HIDDEN_BOT] as const;
-    const current = appliesToOf([RELEASE_BOT, HIDDEN_BOT]);
-    const openable = openablePart(current);
-    expect(openable).toEqual({ kind: "only", places: [RELEASE_BOT] });
-
-    const chosen: AppliesTo = {
-      kind: "only",
-      places: [RELEASE_BOT, ROADMAP_TASK],
-    };
-    expect(appliesToWire(chosen)).toEqual({
-      kind: "only",
-      places: [
-        { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-        { kind: "factory", taskId: "task-roadmap" },
-      ],
-    });
-    expect(appliesToWire(ENVIRONMENT)).toEqual(ENVIRONMENT);
-    expect(appliesToWire(EVERYWHERE)).toEqual(EVERYWHERE);
-
-    expect(
-      appliesToReason(
-        { kind: "only", places: [RELEASE_BOT] },
-        [...openedPlaces],
-        "Acme",
-      ),
-    ).toBe("Who gets it: Only Release bot +1");
-  });
-
-  it("builds create places for an environment, everyone and a bot or task", () => {
-    expect(createPlaces(ENVIRONMENT, "env-acme")).toEqual([
-      { kind: "environment", environmentId: "env-acme" },
-    ]);
-    expect(createPlaces(EVERYWHERE, "env-acme")).toEqual([
-      { kind: "all_users" },
-    ]);
-    expect(
-      createPlaces(
-        { kind: "only", places: [RELEASE_BOT, ROADMAP_TASK] },
-        "env-acme",
-      ),
-    ).toEqual([
-      { kind: "bot", taskId: "task-release", chatId: "chat-release" },
+describe("the places of a new skill", () => {
+  it("name everyone alone, and a task by its id", () => {
+    expect(createPlaces(EVERYONE, "env-acme")).toEqual([{ kind: "all_users" }]);
+    expect(createPlaces(only([ROADMAP]), "env-acme")).toEqual([
       { kind: "factory", taskId: "task-roadmap" },
     ]);
   });

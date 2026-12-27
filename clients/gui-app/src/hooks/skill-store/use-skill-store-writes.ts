@@ -35,6 +35,7 @@ import {
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
 import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
+import { editedFiles } from "@/lib/skill-store/skill-edit";
 import {
   isNewSkill,
   skillIsCustomized,
@@ -49,6 +50,7 @@ import {
   type SkillSetting,
   type SkillWritten,
   type WaitingChange,
+  type SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   followSkillRepository,
@@ -56,6 +58,7 @@ import {
   scanSkillRepository,
   writeNewSkillsSetting,
   writeSkillStore,
+  type SkillStoreCaller,
 } from "@/lib/skill-store/skill-store-call";
 import {
   addedOutsideTable,
@@ -79,7 +82,8 @@ import {
 export type SkillWriteResult =
   | {
       readonly kind: "written";
-      readonly notice: string;
+      /** Null where the control that was pressed says it. */
+      readonly notice: string | null;
       readonly answer: SkillWritten;
       readonly settles: readonly string[] | null;
       readonly leaves: LeavesSkill | null;
@@ -89,14 +93,24 @@ export type SkillWriteResult =
 /** A skill of the environment's list as a change left it. */
 type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 
+/** One of the store's, with the fields that its kind has. */
+interface StoreOperation {
+  readonly kind: string;
+  readonly [field: string]: unknown;
+}
+
 interface SkillWrite {
-  /** Sent as the store's operation, with the fixed reason it records. */
-  readonly operation: object;
+  /** Sent as the store's operation, with the fixed reason it records; what makes it, where the store has to be read first. */
+  readonly operation:
+    | StoreOperation
+    | ((caller: SkillStoreCaller) => Promise<StoreOperation>);
   /**
    * What the app says once it is written; null for an answer this write cannot
    * give. It throws for an answer that says why nothing was written.
    */
   readonly notice: (answer: SkillWritten) => string | null;
+  /** The control that was pressed shows it, so that nothing is said. */
+  readonly quiet?: true;
   readonly settles?: readonly string[];
   /**
    * What the answer says the change left of the skill, when that is all the
@@ -156,15 +170,26 @@ function useSkillStoreWrite<TVariables>(
             throw new Error("Sign in again.");
           const caller = { auth, environmentId, userId };
           const described = prepare(variables);
-          const result = await sendOnPress(write, "skills.write", null, () =>
-            writeSkillStore(caller, described.operation),
+          const { operation } = described;
+          const result = await sendOnPress(
+            write,
+            "skills.write",
+            null,
+            async () =>
+              writeSkillStore(
+                caller,
+                typeof operation === "function"
+                  ? await operation(caller)
+                  : operation,
+                null,
+              ),
           );
           if (result.kind === "stale") return result;
           const notice = described.notice(result.answer);
           if (notice === null) throw new Error();
           return {
             kind: "written",
-            notice,
+            notice: described.quiet === true ? null : notice,
             answer: result.answer,
             settles: described.settles ?? null,
             leaves: described.leaves?.(result.answer) ?? null,
@@ -174,7 +199,7 @@ function useSkillStoreWrite<TVariables>(
     },
     onSuccess: (result) => {
       if (result.kind === "stale") sayChangedWhileLooking();
-      else toast.success(result.notice);
+      else if (result.notice !== null) toast.success(result.notice);
     },
     onError: (error, variables) => {
       // The account changed before an answer. Nothing here is this write's
@@ -265,6 +290,7 @@ function changedNotice(
         return "Sent for approval";
       case "raised":
       case "not_raised":
+      case "turned":
       case "mode_set":
         return null;
     }
@@ -308,6 +334,82 @@ export function useSkillSetMode(
       }),
     },
   );
+}
+
+/** What an admin typed into a skill's files. */
+interface SkillEdit {
+  /** The one whose other files stay. */
+  readonly version: SkillVersion;
+  /** By their paths. */
+  readonly texts: ReadonlyMap<string, string>;
+  /** The shared version, which the edit replaces for everyone. */
+  readonly base: string;
+}
+
+/** Makes one version of all that was typed, which agents then use. */
+export function useSkillEdit(
+  environmentId: string,
+  skill: ListedSkill,
+): UseMutationResult<SkillWriteResult, Error, SkillEdit> {
+  const { skillId } = skill;
+  return useSkillStoreWrite(
+    environmentId,
+    skillId,
+    skillStoreMutationKeys.write(skillId, "edit"),
+    {
+      failure: () => `Couldn't save ${skillName(skill)}.`,
+      prepare: ({ version, texts, base }: SkillEdit) => ({
+        operation: async (caller: SkillStoreCaller) => ({
+          kind: "edit",
+          skillId,
+          base,
+          places: null,
+          files: await editedFiles(caller, skillId, version, texts),
+          reason: "Edited",
+        }),
+        notice: liveOrSentNotice("Saved"),
+      }),
+    },
+  );
+}
+
+/** Turns a skill off (`false`), so that no agent is given it, or back on, for everyone it reaches. */
+export function useSkillTurn(
+  environmentId: string,
+  skill: ListedSkill,
+): UseMutationResult<SkillWriteResult, Error, boolean> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "turn"),
+    {
+      failure: (on) =>
+        `Couldn't turn ${skillName(skill)} ${on ? "on" : "off"}.`,
+      prepare: (on: boolean) => ({
+        operation: turnOperation(skill.skillId, on),
+        quiet: true,
+        notice: ({ outcome }) =>
+          outcome === "turned" ? `Turned ${on ? "on" : "off"}` : null,
+        leaves: (answer) => {
+          if (answer.outcome !== "turned") return null;
+          const { on: isOn } = answer;
+          return (listed) =>
+            listed.inUse === null
+              ? listed
+              : { ...listed, inUse: { ...listed.inUse, on: isOn } };
+        },
+      }),
+    },
+  );
+}
+
+export function turnOperation(skillId: string, on: boolean): StoreOperation {
+  return {
+    kind: "turn",
+    skillId,
+    on,
+    reason: on ? "Turned on" : "Turned off",
+  };
 }
 
 function modeSetNotice(
@@ -415,7 +517,7 @@ export function useSkillRestore(
 
 /**
  * The reviewer's choice on a waiting change. Accepting a new skill also sets
- * its mode, as its review's "Once accepted" says; null keeps the one any other
+ * its mode, as its review's "Mode" says; null keeps the one any other
  * skill has.
  */
 export type SkillSettlement =
@@ -442,7 +544,7 @@ export function useSkillSettle(
     {
       failure: (settlement: SkillSettlement) =>
         settlement.choice === "accept"
-          ? "Couldn't accept the change."
+          ? "Couldn't approve the change."
           : "Couldn't decline the change.",
       prepare: (settlement: SkillSettlement) =>
         settleWrite(skill, settlement, settledNotice(skill, settlement)),
@@ -501,7 +603,7 @@ function settleWrite(
 function settleOperation(
   skill: ListedSkill,
   settlement: SkillSettlement,
-): object {
+): StoreOperation {
   const accept = settlement.choice === "accept";
   return {
     kind: "reconcile",
@@ -522,7 +624,7 @@ function settledNotice(
   if (!isNewSkill(skill))
     return settlement.choice === "accept" ? "Accepted" : "Declined";
   return settlement.choice === "accept"
-    ? `Accepted. Agents can use ${settlement.change.name} now.`
+    ? `Approved. Agents can use ${settlement.change.name} now.`
     : `Declined. ${skillName(skill)} is not added.`;
 }
 
@@ -612,10 +714,11 @@ export function useSkillBulkSettle(
           const { done, ...rest } = await sendEachSkillWrite(
             write,
             items,
-            async ({ skill, settlement }) => {
+            async ({ skill, settlement }, press) => {
               const result = await writeSkillStore(
                 caller,
                 settleOperation(skill, settlement),
+                press,
               );
               if (result.kind === "stale") return "stale";
               return result.answer.outcome === "live" ? "done" : "failed";
@@ -652,7 +755,7 @@ export function useSkillBulkSettle(
       if (settled.length === 0 && failed > 0) {
         const fallback =
           choice === "accept"
-            ? "Couldn't accept the selected changes."
+            ? "Couldn't approve the selected changes."
             : "Couldn't decline the selected changes.";
         if (firstError !== null) toastFromAuthError(firstError, fallback);
         else toast.error(fallback);
@@ -667,7 +770,7 @@ export function useSkillBulkSettle(
       toastFromAuthError(
         error,
         input.choice === "accept"
-          ? "Couldn't accept the selected changes."
+          ? "Couldn't approve the selected changes."
           : "Couldn't decline the selected changes.",
       );
     },
@@ -787,6 +890,7 @@ function liveOrSentNotice(
         return "Sent for approval";
       case "raised":
       case "not_raised":
+      case "turned":
       case "mode_set":
         return null;
     }

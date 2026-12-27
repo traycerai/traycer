@@ -284,6 +284,7 @@ export function FollowedStartSelect(props: {
         disabled={false}
         memberReadOnly={!props.reviewer}
         pending={false}
+        paused={null}
         ariaLabel={label}
         onChange={(setting) =>
           change.mutate({

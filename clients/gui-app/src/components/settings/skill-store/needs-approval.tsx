@@ -22,7 +22,7 @@ import {
   formatNaturalList,
   requestAction,
   WHO_GETS_IT,
-  reviewAttachedWaitingPrompt,
+  REVIEW_ATTACHED_PROMPT,
   skillsToReview,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -109,13 +109,12 @@ function NothingWaits(props: {
   readonly newSkillsWait: boolean;
   readonly onSources: () => void;
 }): ReactNode {
-  const acceptor = props.personal ? "you accept" : "an admin accepts";
   return (
     <div className="flex flex-col items-center gap-1 rounded-lg border border-border/60 px-4 py-8 text-center text-ui-sm">
-      <p className="font-medium">Nothing waits.</p>
+      <p className="font-medium">Nothing to approve.</p>
       <p className="max-w-[48ch] text-pretty text-muted-foreground">
-        Changes to Supervised skills wait here until {acceptor} them.
-        {props.newSkillsWait ? " So do new skills from agents." : ""}
+        Agents' changes to Supervised skills show up here.
+        {props.newSkillsWait ? " So do their new skills." : ""}
       </p>
       <Button
         type="button"
@@ -124,7 +123,7 @@ function NothingWaits(props: {
         className="mt-1"
         onClick={props.onSources}
       >
-        What new skills start as
+        How new skills start
       </Button>
     </div>
   );
@@ -177,8 +176,8 @@ function lineOf({ changes, descriptionLine }: WaitingRow): string {
   if (changes.length === 1) return descriptionLine;
   const names = [...new Set(changes.map(({ by }) => authorName(by)))];
   return names.length === 1
-    ? `${names[0]} proposed ${String(changes.length)} changes.`
-    : `${formatNaturalList(names)} each changed it.`;
+    ? `${String(changes.length)} changes from ${names[0]}.`
+    : `From ${formatNaturalList(names)}.`;
 }
 
 function sortedWaiting(
@@ -242,9 +241,14 @@ function WaitingTable(props: {
       if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
-  const review = (label: string, reviewed: readonly WaitingRow[]) => (
+  const review = (
+    label: string,
+    says: string | null,
+    reviewed: readonly WaitingRow[],
+  ) => (
     <ReviewWithAgent
       label={label}
+      says={says}
       environmentName={environment.name}
       rows={reviewed}
       busy={busy}
@@ -279,7 +283,11 @@ function WaitingTable(props: {
         countedAs={{ one: "skill", many: "skills" }}
         after={
           decides && table.shown.length > 0
-            ? review("Review all with an agent", table.shown)
+            ? review(
+                "Review all with an agent",
+                "Opens a chat with all of these attached.",
+                table.shown,
+              )
             : null
         }
       />
@@ -309,7 +317,7 @@ function WaitingTable(props: {
         }
         actions={
           <>
-            {review("Review with an agent", chosen)}
+            {review("Review with an agent", null, chosen)}
             <SettleButton
               label="Decline"
               variant="outline"
@@ -318,7 +326,7 @@ function WaitingTable(props: {
               onPress={settling.onDecline}
             />
             <SettleButton
-              label="Accept"
+              label="Approve"
               variant="default"
               off={busy}
               pending={settling.sending === "accept"}
@@ -464,7 +472,7 @@ function useSettling(input: {
             if (busy || !agentReview.available) return;
             if (
               agentReview.launch(
-                reviewAttachedWaitingPrompt(environment.name),
+                REVIEW_ATTACHED_PROMPT,
                 skillsToReview(environment.name, askedOf),
               )
             )
@@ -487,6 +495,8 @@ function useSettling(input: {
 /** Opens a new chat that goes through `rows` with an agent. Not offered on a phone. */
 function ReviewWithAgent(props: {
   readonly label: string;
+  /** On hover, while it can be pressed; null for nothing. */
+  readonly says: string | null;
   readonly environmentName: string;
   readonly rows: readonly WaitingRow[];
   readonly busy: boolean;
@@ -497,7 +507,7 @@ function ReviewWithAgent(props: {
   const reason = busy || review.available ? null : NO_OWN_HOST_FOR_AGENT_REVIEW;
   return (
     <TooltipWrapper
-      label={reason}
+      label={reason ?? props.says}
       side="top"
       sideOffset={undefined}
       align="end"
@@ -512,7 +522,7 @@ function ReviewWithAgent(props: {
         onClick={() => {
           if (busy || !review.available) return;
           review.launch(
-            reviewAttachedWaitingPrompt(environmentName),
+            REVIEW_ATTACHED_PROMPT,
             skillsToReview(environmentName, rows),
           );
         }}
@@ -525,7 +535,7 @@ function ReviewWithAgent(props: {
 }
 
 function SettleButton(props: {
-  readonly label: "Accept" | "Decline";
+  readonly label: "Approve" | "Decline";
   readonly variant: "default" | "outline";
   readonly off: boolean;
   readonly pending: boolean;

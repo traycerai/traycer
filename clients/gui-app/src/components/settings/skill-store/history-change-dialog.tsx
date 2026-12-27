@@ -181,6 +181,7 @@ function WasHere(props: {
       environmentId={props.environmentId}
       skillId={props.skill.skillId}
       version={version}
+      renderText={null}
     />
   );
   // Alone until it is read: where the skill applied comes with it, and would

@@ -18,6 +18,7 @@ import {
   type ListedSkill,
   PICKER_NAME,
   whoGetsItButtonName,
+  whoChoice,
 } from "./skill-store-test-support";
 import {
   aChangeWaiting,
@@ -304,6 +305,7 @@ describe("a change that starts waiting while the person is answering something",
   it("closes the question Narrow notes? and sends nothing", async () => {
     const user = userEvent.setup();
     const { shell, harness, panel } = await openPanel(user);
+    await user.click(whoChoice(panel, "only"));
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );

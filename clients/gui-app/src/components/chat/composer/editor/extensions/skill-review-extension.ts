@@ -121,7 +121,15 @@ function keepLast(
   { doc, schema, tr }: EditorState,
 ): Transaction | null {
   const placed = skillReviewIn(doc);
-  if (placed === null) return tr.insert(doc.content.size, held);
+  if (placed === null) {
+    // A list or a quote made of the whole text takes it in.
+    doc.descendants((node, pos) => {
+      if (node.type.name !== SKILL_REVIEW_NODE_TYPE) return true;
+      tr.delete(tr.mapping.map(pos), tr.mapping.map(pos + node.nodeSize));
+      return false;
+    });
+    return tr.insert(tr.doc.content.size, held);
+  }
   if (doc.childCount === 1) {
     tr.insert(0, schema.nodes.paragraph.create());
     return tr.setSelection(Selection.atStart(tr.doc));

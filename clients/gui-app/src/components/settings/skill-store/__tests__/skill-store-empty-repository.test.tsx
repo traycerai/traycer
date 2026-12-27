@@ -14,6 +14,7 @@ import {
   unmountSkillsPage,
   type SkillStoreShell,
   PICKER_NAME,
+  whoChoice,
 } from "./skill-store-test-support";
 import {
   FOLLOWED_ALREADY,
@@ -194,6 +195,7 @@ describe("Add skill, a repository that has no skills yet", () => {
       }),
     );
     const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+    await user.click(whoChoice(panel, "only"));
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );

@@ -852,10 +852,11 @@ function ReadSkillForm(props: {
               <SkillModeSelect
                 look="boxed"
                 value={mode}
-                options={skillModeOptions(null, props.environment.personal)}
+                options={skillModeOptions(null)}
                 disabled={pending}
                 memberReadOnly={!props.reviewer}
                 pending={false}
+                paused={null}
                 ariaLabel="Skill setting"
                 onChange={setPickedMode}
               />

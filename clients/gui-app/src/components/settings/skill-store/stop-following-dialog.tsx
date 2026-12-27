@@ -174,10 +174,11 @@ function KeptOnMode(props: {
       <SkillModeSelect
         look="boxed"
         value={mode}
-        options={skillModeOptions(null, props.personal)}
+        options={skillModeOptions(null)}
         disabled={props.disabled}
         memberReadOnly={false}
         pending={false}
+        paused={null}
         ariaLabel="Mode from now on"
         onChange={props.onMode}
       />

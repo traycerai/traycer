@@ -33,10 +33,11 @@ import { useSkillStoreViewer } from "./use-skill-store-reads";
 import {
   rereadSkillLists,
   skillWriteOnItsWay,
+  turnOperation,
   type ChangeableSkill,
 } from "./use-skill-store-writes";
 
-/** One press on several ticked skills. Traycer's skills have names and no ids. */
+/** One press on several ticked skills. Traycer's own have names and no ids. */
 export type SkillBulkChange =
   | {
       readonly kind: "set_mode";
@@ -47,7 +48,8 @@ export type SkillBulkChange =
   | {
       readonly kind: "turn";
       readonly on: boolean;
-      readonly names: readonly string[];
+      readonly skillIds: readonly string[];
+      readonly traycers: readonly string[];
     };
 
 interface SkillsChanged extends SentEach<string> {
@@ -118,13 +120,17 @@ async function sendChange(
       const sent = await sendEachSkillWrite(
         write,
         change.skillIds,
-        async (skillId) => {
-          const result = await writeSkillStore(caller, {
-            kind: "set_mode",
-            skillId,
-            ...skillSettingFields(setting),
-            reason: `Set to ${skillModeLabel(setting)}`,
-          });
+        async (skillId, press) => {
+          const result = await writeSkillStore(
+            caller,
+            {
+              kind: "set_mode",
+              skillId,
+              ...skillSettingFields(setting),
+              reason: `Set to ${skillModeLabel(setting)}`,
+            },
+            press,
+          );
           if (result.kind === "stale") return "stale";
           return result.answer.outcome === "mode_set" ? "done" : "failed";
         },
@@ -136,13 +142,12 @@ async function sendChange(
       const { done, ...rest } = await sendEachSkillWrite(
         write,
         change.skills,
-        async ({ skillId, base }) => {
-          const result = await writeSkillStore(caller, {
-            kind: "delete",
-            skillId,
-            base,
-            reason: "Deleted",
-          });
+        async ({ skillId, base }, press) => {
+          const result = await writeSkillStore(
+            caller,
+            { kind: "delete", skillId, base, reason: "Deleted" },
+            press,
+          );
           if (result.kind === "stale") return "stale";
           const { outcome } = result.answer;
           if (outcome === "live") return "done";
@@ -154,27 +159,39 @@ async function sendChange(
       return { ...rest, done: done.map(({ skillId }) => skillId), forApproval };
     }
     case "turn": {
-      const sent = await sendEachSkillWrite(
+      const { done, ...rest } = await sendEachSkillWrite(
         write,
-        change.names,
-        async (name) => {
-          await writeTraycerSkillSetting(caller, name, change.on);
-          return "done";
+        [
+          ...change.skillIds.map((id) => ({ id, traycers: false })),
+          ...change.traycers.map((id) => ({ id, traycers: true })),
+        ],
+        async ({ id, traycers }, press) => {
+          if (traycers) {
+            await writeTraycerSkillSetting(caller, id, change.on, press);
+            return "done";
+          }
+          const result = await writeSkillStore(
+            caller,
+            turnOperation(id, change.on),
+            press,
+          );
+          if (result.kind === "stale") return "stale";
+          return result.answer.outcome === "turned" ? "done" : "failed";
         },
       );
-      return { ...sent, forApproval: 0 };
+      return { ...rest, done: done.map(({ id }) => id), forApproval: 0 };
     }
   }
 }
 
-function countOf(change: SkillBulkChange): number {
+export function countOf(change: SkillBulkChange): number {
   switch (change.kind) {
     case "set_mode":
       return change.skillIds.length;
     case "delete":
       return change.skills.length;
     case "turn":
-      return change.names.length;
+      return change.skillIds.length + change.traycers.length;
   }
 }
 

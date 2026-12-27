@@ -129,7 +129,11 @@ function ColumnValues(props: {
           <InputGroupInput
             type="search"
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setSearch(next);
+              setOpen(openedBySearch(searchedValues(values, next)));
+            }}
             placeholder="Search"
             aria-label={`Search ${label}`}
             autoComplete="off"
@@ -152,7 +156,7 @@ function ColumnValues(props: {
               key={key}
               entry={entry}
               indented={hasBots}
-              open={entry.opened || open.has(key)}
+              open={open.has(key)}
               onOpen={() => {
                 const next = new Set(open);
                 if (!next.delete(key)) next.add(key);
@@ -167,11 +171,18 @@ function ColumnValues(props: {
   );
 }
 
+/** The values whose bots the search found: they open, and can be closed again. */
+function openedBySearch(listed: readonly ListedValue[]): ReadonlySet<string> {
+  return new Set(
+    listed.flatMap(({ value, opened }) => (opened ? [value.key] : [])),
+  );
+}
+
 /** A value the list shows, with the bots it would open to. */
 interface ListedValue {
   readonly value: TableValue;
   readonly bots: readonly TableValue[];
-  /** The search found one of its bots, so it stands open. */
+  /** The search found one of its bots. */
   readonly opened: boolean;
 }
 

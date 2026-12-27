@@ -378,6 +378,17 @@ describe("the skills attached to a message", () => {
     expect(agentText(box.handle)).toBe(left);
   });
 
+  it("stay one, under the list, when all of the text becomes a list", async () => {
+    const { handle, editable, editor } = await mountBox(REVIEW, false);
+    selectAll(editable);
+
+    act(() => {
+      editor.commands.toggleBulletList();
+    });
+
+    expect(agentText(handle)).toBe(`- ${SENTENCE}\n\n${ALL_THREE}`);
+  });
+
   it("leave a line to type on, with the caret in it, when Delete is pressed in an emptied box", async () => {
     const { editable, editor } = await mountBox(REVIEW, false);
     selectAll(editable);

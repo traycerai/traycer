@@ -22,6 +22,7 @@ import {
   noticeIsShown,
   unmountSkillsPage,
   PICKER_NAME,
+  whoChoice,
 } from "./skill-store-test-support";
 import {
   COULD_NOT_SET_NEW_SKILLS,
@@ -130,6 +131,7 @@ describe("the one setting and who gets the skills", () => {
       }),
     );
     const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+    await user.click(whoChoice(panel, "only"));
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );

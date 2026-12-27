@@ -173,10 +173,11 @@ export function FoundRepositoryForm(props: {
           <SkillModeSelect<SkillSetting>
             look="boxed"
             value={setting}
-            options={settingOptions(found, follows, environment.personal)}
+            options={settingOptions(found, follows)}
             disabled={pending}
             memberReadOnly={!reviewer}
             pending={false}
+            paused={null}
             ariaLabel="Skill setting"
             onChange={setPickedSetting}
           />
@@ -402,14 +403,10 @@ function appliesAtFirst(follows: boolean, bot: BotPlace | null): AppliesTo {
 function settingOptions(
   { source, mayPropose }: SkillRepositoryFound,
   follows: boolean,
-  personal: boolean,
 ): readonly SkillSettingOption<SkillSetting>[] {
   const updatesFrom: SkillSource = { kind: "repo", label: source.label };
-  if (follows) return followedSkillOptions(updatesFrom, mayPropose);
-  return skillModeOptions(
-    source.refKind === "pinned" ? null : updatesFrom,
-    personal,
-  );
+  if (follows) return followedSkillOptions(mayPropose);
+  return skillModeOptions(source.refKind === "pinned" ? null : updatesFrom);
 }
 
 function shortSha(source: SkillRepositorySource): string {

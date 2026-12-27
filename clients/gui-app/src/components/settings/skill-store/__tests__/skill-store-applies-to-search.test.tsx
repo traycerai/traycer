@@ -9,6 +9,7 @@ import {
 import { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  EVERY_ROW,
   REVIEW_BOT,
   TYPING_PAUSE_MS,
   openSkillAndPanel,
@@ -24,6 +25,7 @@ import {
   appliesToButton,
   mountSkillsPage,
   unmountSkillsPage,
+  whoChoice,
   type SkillStoreShell,
 } from "./skill-store-test-support";
 
@@ -65,21 +67,26 @@ function searchesSent(shell: SkillStoreShell): readonly unknown[] {
 }
 
 describe("the panel's list while a search is on its way", () => {
-  const EVERY_ROW = ["[ ] Roadmap", "[ ] Release bot", "[ ] Review bot"];
   const EVERY_ROW_UNDER_REVIEW_BOT = [
-    "Code review",
+    "[ ] Code review",
     "[x] Review bot",
     "[ ] Roadmap",
+    "[ ] Planner",
+    "[ ] Release 2.1",
     "[ ] Release bot",
   ];
 
-  /** The panel of a skill all of Acme has, so no task or bot stands on top. */
+  /**
+   * The panel of a skill all of Acme has, with "only some tasks and bots"
+   * picked, so its list is open with no task or bot on top.
+   */
   async function openPanelWithNothingOnTop(
     shell: SkillStoreShell,
   ): Promise<{ readonly user: UserEvent; readonly panel: HTMLElement }> {
     mountSkillsPage(shell, "team", "admin");
     const user = setupUser();
     const panel = await openSkillAndPanel(user, "notes", "All of Acme");
+    await user.click(whoChoice(panel, "only"));
     return { user, panel };
   }
 
@@ -123,6 +130,7 @@ describe("the panel's list while a search is on its way", () => {
     const dialog = screen.getByRole("dialog", { name: "notes" });
     await user.click(appliesToButton(dialog, "All of Acme"));
     const again = await screen.findByRole("dialog", { name: PICKER_NAME });
+    await user.click(whoChoice(again, "only"));
 
     expect(rowsIn(again)).toEqual([]);
     expect(within(again).getByText("Loading…")).toBeTruthy();
@@ -139,7 +147,7 @@ describe("the panel's list while a search is on its way", () => {
 
     await sendSearch(shell, panel, "review");
 
-    expect(rowsIn(panel)).toEqual(["[ ] Roadmap", "[ ] Release bot"]);
+    expect(rowsIn(panel)).toEqual(["[ ] Roadmap", "[ ] Planner"]);
     // The one "Loading…" is said to a screen reader and not shown.
     expect(
       within(panel).getByText("Loading…").matches('[role="status"].sr-only'),
@@ -157,7 +165,7 @@ describe("the panel's list while a search is on its way", () => {
 
     answer();
     await waitFor(() => {
-      expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
+      expect(rowsIn(panel)).toEqual(["[ ] Code review", "[ ] Review bot"]);
     });
     // A new element starts at its top, however far the one before was scrolled.
     const after = paneOf(panel);
@@ -202,7 +210,7 @@ describe("the panel's list while a search is on its way", () => {
       await vi.advanceTimersByTimeAsync(1);
     });
 
-    expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
+    expect(rowsIn(panel)).toEqual(["[ ] Code review", "[ ] Review bot"]);
     expect(searchesSent(shell)).toHaveLength(2);
     expect(paneOf(panel).hasAttribute("inert")).toBe(true);
 
@@ -215,9 +223,7 @@ describe("the panel's list while a search is on its way", () => {
   });
 
   it("keeps the rows on top, with the others, until a typed search is answered", async () => {
-    const shell = shellWithSkill(
-      skillAppliedTo([{ ...REVIEW_BOT, taskName: "Code review" }]),
-    );
+    const shell = shellWithSkill(skillAppliedTo([REVIEW_BOT]));
     const { panel } = await openPanelWithReviewBotOnTop(shell);
     const answer = shell.hold("places");
 
@@ -232,9 +238,7 @@ describe("the panel's list while a search is on its way", () => {
   });
 
   it("keeps a cleared search's rows until the whole list is there, or says Loading… where it had none", async () => {
-    const shell = shellWithSkill(
-      skillAppliedTo([{ ...REVIEW_BOT, taskName: "Code review" }]),
-    );
+    const shell = shellWithSkill(skillAppliedTo([REVIEW_BOT]));
     const { panel } = await openPanelWithReviewBotOnTop(shell);
     await sendSearch(shell, panel, "road");
     await waitFor(() => {
@@ -313,7 +317,7 @@ describe("the panel's list while a search is on its way", () => {
 
     answer();
     await waitFor(() => {
-      expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
+      expect(rowsIn(panel)).toEqual(["[ ] Code review", "[ ] Review bot"]);
     });
   });
 });

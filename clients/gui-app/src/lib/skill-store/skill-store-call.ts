@@ -213,6 +213,7 @@ export async function readSkillStore<T>(
     | "places"
     | "worker-changes"
     | "seen"
+    | "settings"
     | "new-skills"
     | "switch"
     | "later-traycer-skills"
@@ -305,6 +306,40 @@ export interface NewSkillsChange {
   readonly followedSkillsPropose: boolean | undefined;
 }
 
+/**
+ * One setting of an environment for its skills, as `settings` takes it: one at
+ * a time, so that a page never undoes what somebody else set meanwhile.
+ *
+ * - `agents_change_skills`: off, agents use every skill and change none.
+ * - `new_skills`: how a skill starts that an agent creates. `folder` is where in
+ *   the folder followed; null is beside the skills already there. A folder counts
+ *   only for the repository new skills go to already, which is picked without one.
+ * - `later_traycer_skills`: whether a skill Traycer adds later arrives on.
+ * - `later_repository_skills`: how one starts that a followed repository adds
+ *   later. It changes no skill that is here.
+ */
+export type SkillSettingChange =
+  | { readonly setting: "agents_change_skills"; readonly on: boolean }
+  | {
+      readonly setting: "new_skills";
+      readonly start:
+        | { readonly as: NewSkillsMode }
+        | {
+            readonly as: "pull_request";
+            readonly sourceId: string;
+            readonly folder: string | null;
+          };
+    }
+  | { readonly setting: "later_traycer_skills"; readonly on: boolean }
+  | {
+      readonly setting: "later_repository_skills";
+      readonly sourceId: string;
+      readonly to:
+        | { readonly set: "applies_to"; readonly appliesTo: object }
+        | { readonly set: "agents_propose"; readonly agentsPropose: boolean }
+        | { readonly set: "on"; readonly on: boolean };
+    };
+
 /** GitHub acts by itself on what lies in the folder chosen for new skills, or no folder can have the name. */
 export class NewSkillsFolderRefusedError extends Error {
   constructor(readonly folder: string) {
@@ -368,14 +403,24 @@ export async function writeTraycerSkillSetting(
   caller: SkillStoreCaller,
   name: string,
   enabled: boolean,
+  press: string | null,
 ): Promise<void> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "traycer-skill",
-    requestInEnvironment(caller, { name, enabled }),
+    requestInEnvironment(caller, { name, enabled, ...pressField(press) }),
   );
   answerAs(answer, traycerSkillSettingSchema);
+}
+
+/**
+ * The id that every write of one press carries, which makes them one entry in
+ * History (`sendEachSkillWrite`). Null for a press that sends one write, which
+ * is an entry without it.
+ */
+function pressField(press: string | null): { readonly press?: string } {
+  return press === null ? {} : { press };
 }
 
 export type SkillStoreWriteAnswer =
@@ -391,12 +436,13 @@ export type SkillStoreWriteAnswer =
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
+  press: string | null,
 ): Promise<SkillStoreWriteAnswer> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "write",
-    requestInEnvironment(caller, { operation }),
+    requestInEnvironment(caller, { operation, ...pressField(press) }),
   );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };

@@ -1,4 +1,5 @@
 import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
+import type { SkillLogView } from "@/lib/skill-store/skill-store-answers";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
@@ -37,6 +38,13 @@ export const skillStoreQueryKeys = {
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "activity",
       since.kind === "seen" ? "seen" : since.hours,
+    ] as const,
+  /** What happened in the environment's skills, for History, or what of it the person's bell tells. */
+  log: (userId: string | null, environmentId: string, view: SkillLogView) =>
+    [
+      ...skillStoreQueryKeys.changing(userId, environmentId),
+      "log",
+      view,
     ] as const,
   /**
    * A version's text changes only while it waits, when a request about where

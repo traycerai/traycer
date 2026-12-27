@@ -28,6 +28,7 @@ import {
   skillFilesSchema,
   skillHistorySchema,
   skillListSchema,
+  skillLogSchema,
   skillRepositoriesSchema,
   skillVersionSchema,
   type DeletedSkill,
@@ -35,6 +36,8 @@ import {
   type SkillFiles,
   type SkillHistory,
   type SkillList,
+  type SkillLog,
+  type SkillLogView,
   type SkillRepository,
   type SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
@@ -316,6 +319,68 @@ export function skillActivitySeenQueryOptions(
     queryFn: () => {
       if (auth === null || userId === null) throw new Error();
       return readSkillActivity(auth, userId, environmentId, SINCE_SEEN);
+    },
+  });
+}
+
+/**
+ * A log read as the store answered it, or `null` when it refused the person the
+ * environment, which replaces what it held as a list's refusal does.
+ */
+export type SkillLogAnswer = SkillLog | null;
+
+function refusedLog(answer: SkillLogAnswer): boolean {
+  return answer === null;
+}
+
+async function readSkillLog(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+  view: SkillLogView,
+): Promise<SkillLogAnswer> {
+  try {
+    return await readSkillStore(
+      { auth, environmentId, userId },
+      "log",
+      { view },
+      skillLogSchema,
+    );
+  } catch (error) {
+    if (error instanceof SkillStoreNotAdmittedError) return null;
+    throw error;
+  }
+}
+
+/** What History shows of the environment, kept current while shown. */
+export function useSkillLogQuery(
+  environmentId: string,
+): UseQueryResult<SkillLogAnswer> {
+  return useSkillStoreRead(
+    (userId) => skillStoreQueryKeys.log(userId, environmentId, "history"),
+    (auth, userId) => readSkillLog(auth, userId, environmentId, "history"),
+    "changing",
+    refusedLog,
+  );
+}
+
+/**
+ * What nobody approved since the person last looked, for the bell. Like the
+ * list's, it sets no freshness of its own.
+ */
+export function skillLogUnseenQueryOptions(
+  auth: SkillStoreAuth | null,
+  userId: string | null,
+  environmentId: string,
+) {
+  // `auth` only sends as the person the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: skillStoreQueryKeys.log(userId, environmentId, "unseen"),
+    meta: signInReadMeta(userId, refusedLog),
+    queryFn: () => {
+      if (auth === null || userId === null) throw new Error();
+      return readSkillLog(auth, userId, environmentId, "unseen");
     },
   });
 }

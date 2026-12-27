@@ -12,7 +12,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  A_CHANGE_IS_WAITING,
+  needsApproval,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
@@ -154,7 +154,8 @@ export function SkillTableRow(props: {
         {skill === null ? (
           <TraycerSkillSwitchAndBin
             place="row"
-            environmentId={environment.environmentId}
+            environment={environment}
+            bot={bot}
             name={row.name}
             off={row.off}
           />
@@ -162,6 +163,7 @@ export function SkillTableRow(props: {
           <SkillSwitchAndBin
             place="row"
             environment={environment}
+            bot={bot}
             skill={skill}
             onDeleted={() => undefined}
           />
@@ -184,7 +186,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
           <SkillWaitingDot
             words={
               sourceUpdate === undefined
-                ? A_CHANGE_IS_WAITING
+                ? needsApproval(row.waiting.length)
                 : `${sourceUpdate} has an update.`
             }
           />
