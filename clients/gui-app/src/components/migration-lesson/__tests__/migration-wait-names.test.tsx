@@ -739,7 +739,11 @@ describe("migration wait names", () => {
     await task.queryClient.invalidateQueries({ queryKey });
     await waitForCachedCloudRows(task, 10);
     await waitForRows(10);
-    expect(screen.getByText("Late shared chat")).not.toBeNull();
+    expect(
+      sideRows("Before").some((row) =>
+        row.textContent.includes("Late shared chat"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps migration progress when only archived chats are listed", async () => {
