@@ -7255,8 +7255,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     update runs, an update attempt failed, a Suspend, Resume, Stop or Destroy
     failed. The boxes are `HostNoticeBox`: the message, then its verb.
   - **Overview** (`hosts/tabs/host-overview-main-tab.tsx`), top to bottom:
-    - **Needs attention** (`host-overview-attention.tsx`), only while the
-      background service isn't registered, with Register.
+    - **Needs attention** (`host-overview-attention.tsx`) shows **Sign in again**
+      when this computer has lost its sign-in and the app can't restore it,
+      and **Register** when the background service isn't registered. Both rows
+      can appear together. The section is absent when neither applies.
     - **The first card**: Running (`hostRunningLine`; opens the tab),
       Environment, **Stays on** (`host-stays-on-row.tsx`: a sandbox's idle rule,
       or on this computer what quitting Traycer does, each with Change; another
