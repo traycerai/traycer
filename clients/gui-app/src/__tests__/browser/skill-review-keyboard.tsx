@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { toast } from "sonner";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   SkillsRequestResult,
@@ -8,8 +9,10 @@ import type {
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { SkillsPage } from "@/components/settings/skill-store/skills-page";
+import { Toaster } from "@/components/ui/sonner";
 import { useHostBinding } from "@/lib/host";
 import { ThemeProvider } from "@/providers/theme-provider";
+import { armSkillReviewOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -29,22 +32,38 @@ import { createPageQueryClient } from "./page-query-client";
  * page says where. Real focus is the claim; jsdom keeps it on a control that a
  * browser would drop it from.
  *
- * Three changes wait, listed oldest first: `alpha` and `bravo`, ordinary ones, and
+ * Three changes wait, listed newest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
- * is accepted only through "Replace & accept". The store settles whatever it is
- * asked to.
+ * is accepted only through "Replace & approve". `alpha`'s names nobody it is
+ * for, and `bravo`'s would give the skill to everyone. The store settles whatever it is asked to.
  *
- * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Applies
- * to", with two bots to narrow it to. After the window event `hold-writes`, a
+ * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets
+ * it", with two bots to narrow it to. After the window event `hold-writes`, a
  * write is answered only once `answer-writes` is sent; `hold-places` and
  * `answer-places` do the same for a search of those bots, whose words, as last
  * asked, stand on `<body data-places-asked>`.
+ *
+ * With `?many` there are 200 skills more, older than these, in a pane as the
+ * Settings window has it. Each can be turned off; a mode set on one of them
+ * makes it the newest, and a deleted one is gone.
+ *
+ * With `?crowded` a fifth skill waits, `crowded`: eight people changed it in
+ * their own Personal, where each change counts already. With `?crowded=long`
+ * their bots have long names, and the window event `ask-crowded-last` asks for
+ * the review at the last of them, as the bell does.
+ *
+ * With `?notices` the app's `Toaster` is on the page, and the window event
+ * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
+ * Skills can be added then, and `acme/skills` is found to hold one.
  *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
  * the fixture's runner host accepts, and the runner host answers the store.
  */
 
 const NOW = Date.now();
+const NOTICES = new URLSearchParams(window.location.search).has("notices");
+const MANY = new URLSearchParams(window.location.search).has("many");
+const CROWDED = new URLSearchParams(window.location.search).get("crowded");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -72,12 +91,23 @@ interface Waiting {
   readonly minutesAgo: number;
   /** The repository the change comes from; null for a bot's own. */
   readonly source: string | null;
+  readonly places: readonly object[];
 }
 
 const WAITING: readonly Waiting[] = [
-  { name: "alpha", minutesAgo: 30, source: null },
-  { name: "bravo", minutesAgo: 20, source: null },
-  { name: "imported-notes", minutesAgo: 10, source: "acme/kit" },
+  { name: "alpha", minutesAgo: 10, source: null, places: [] },
+  {
+    name: "bravo",
+    minutesAgo: 20,
+    source: null,
+    places: [{ kind: "all_users" }],
+  },
+  {
+    name: "imported-notes",
+    minutesAgo: 30,
+    source: "acme/kit",
+    places: PLACES,
+  },
 ];
 
 const settled = new Set<string>();
@@ -108,6 +138,7 @@ function listedSkill(waiting: Waiting) {
             environment: OWNER,
             gone: false,
             name,
+            places: waiting.places,
             by:
               source === null
                 ? { person: null, bot: { name: "Scribe" } }
@@ -116,6 +147,42 @@ function listedSkill(waiting: Waiting) {
             at: NOW - waiting.minutesAgo * MINUTE,
           },
         ],
+  };
+}
+
+const PEOPLE =
+  CROWDED === null
+    ? []
+    : ["Ada", "Ben", "Chidi", "Dana", "Eli", "Farah", "Gus", "Hana"];
+const BOT_OF_EACH =
+  CROWDED === "long" ? "bot for the release notes of every team" : "bot";
+
+/** A skill that everyone's Personal has, changed by each of the `PEOPLE` in their own. */
+function crowded() {
+  const places = [{ kind: "all_users" }];
+  return {
+    skillId: "crowded",
+    owner: OWNER,
+    mode: "self_evolving",
+    reviewer: true,
+    shared: "crowded-ours",
+    inUse: {
+      version: "crowded-ours",
+      name: "crowded",
+      description: "What crowded does.",
+      places,
+      changedAt: NOW - 180 * MINUTE,
+    },
+    waiting: PEOPLE.map((person, index) => ({
+      version: `crowded-${person}`,
+      environment: { kind: "user", name: person },
+      gone: false,
+      name: "crowded",
+      places,
+      by: { person, bot: { name: `${person}'s ${BOT_OF_EACH}` } },
+      reason: "Says when to stop.",
+      at: NOW - (40 + index) * MINUTE,
+    })),
   };
 }
 
@@ -166,12 +233,43 @@ function runbook() {
   };
 }
 
+/** The mode last set on one of the many, and when. */
+const modesSet = new Map<string, { mode: unknown; at: number }>();
+
+function oneOfMany(index: number) {
+  const name = `filler-${String(index).padStart(3, "0")}`;
+  const set = modesSet.get(name);
+  return {
+    skillId: name,
+    owner: OWNER,
+    mode: set?.mode ?? "supervised",
+    reviewer: true,
+    shared: `${name}-v1`,
+    inUse: {
+      version: `${name}-v1`,
+      name,
+      description: "One of many.",
+      places: PLACES,
+      changedAt: set?.at ?? NOW - (300 + index) * MINUTE,
+      on: true,
+      mayTurn: true,
+    },
+    waiting: [],
+  };
+}
+
+const MANY_SKILLS = MANY ? 200 : 0;
+
 const VERSIONS = new Map(
-  WAITING.flatMap(({ name }) =>
-    [`${name}-ours`, `${name}-next`].map(
-      (version) => [version, versionOf(version, name)] as const,
+  [
+    ...WAITING.flatMap(({ name }) =>
+      [`${name}-ours`, `${name}-next`].map((version) => ({ version, name })),
     ),
-  ),
+    ...["ours", ...PEOPLE].map((of) => ({
+      version: `crowded-${of}`,
+      name: "crowded",
+    })),
+  ].map(({ version, name }) => [version, versionOf(version, name)] as const),
 );
 
 /** A write is taken as asked: its skill no longer waits. */
@@ -184,6 +282,18 @@ function settle(operation: unknown): object {
     throw new Error("A write names its skill.");
   const skillId = String(operation.skillId);
   if ("appliesTo" in operation) return place(operation.appliesTo);
+  if ("kind" in operation && operation.kind === "turn" && "on" in operation)
+    return { outcome: "turned", skillId, on: operation.on };
+  // A decision on a waiting change carries a mode too.
+  if (
+    "kind" in operation &&
+    operation.kind === "set_mode" &&
+    "mode" in operation
+  ) {
+    modesSet.set(skillId, { mode: operation.mode, at: Date.now() });
+    const { mode } = operation;
+    return { outcome: "mode_set", skillId, mode, held: [], released: [] };
+  }
   settled.add(skillId);
   return { outcome: "live", skillId, version: `${skillId}-settled` };
 }
@@ -202,12 +312,55 @@ function place(appliesTo: unknown): object {
   return { outcome: "live", skillId: "runbook", version: runbookVersion };
 }
 
+/** What a scan of `acme/skills` finds. */
+const FOUND = {
+  outcome: "ok",
+  source: {
+    label: "acme/skills",
+    owner: "acme",
+    repo: "skills",
+    refKind: "branch",
+    ref: "main",
+    commitSha: "4f2a9c1000000000000000000000000000000000",
+    subpath: "",
+  },
+  truncated: false,
+  mayPropose: true,
+  skills: [
+    {
+      name: "deploy",
+      description: "Instructions for deploy.",
+      path: "skills/deploy",
+      alreadyHere: false,
+      reserved: false,
+    },
+  ],
+  unreadable: [],
+};
+
+/** What the routes that nothing on the page changes answer. */
+const FIXED: Partial<Record<SkillsRoute, object>> = {
+  history: { versions: [] },
+  deleted: { skills: [] },
+  log: { readAt: NOW, seenUpTo: NOW, entries: [] },
+  seen: { seenUpTo: NOW },
+  "repository/list": { repositories: [] },
+  "repository/scan": FOUND,
+};
+
 function answerTo(route: SkillsRoute, body: object): object {
   if (route === "list")
     return {
       reviewer: true,
       newSkillsMode: "supervised",
-      skills: [...WAITING.map(listedSkill), runbook()],
+      skills: [
+        ...WAITING.map(listedSkill),
+        runbook(),
+        ...(CROWDED !== null && !settled.has("crowded") ? [crowded()] : []),
+        ...Array.from({ length: MANY_SKILLS }, (_, index) =>
+          oneOfMany(index),
+        ).filter(({ skillId }) => !settled.has(skillId)),
+      ],
     };
   if (route === "version" && "version" in body) {
     const version = String(body.version);
@@ -224,10 +377,8 @@ function answerTo(route: SkillsRoute, body: object): object {
       })),
     };
   if (route === "write" && "operation" in body) return settle(body.operation);
-  if (route === "history") return { versions: [] };
-  if (route === "deleted") return { skills: [] };
-  if (route === "activity") return { readAt: NOW, seenUpTo: NOW, skills: [] };
-  if (route === "seen") return { seenUpTo: NOW };
+  const fixed = FIXED[route];
+  if (fixed !== undefined) return fixed;
   throw new Error(`The page does not ask for ${route}.`);
 }
 
@@ -315,12 +466,13 @@ function SignedInSettings(): ReactNode {
     <DialogPrimitive.Root open>
       <DialogPrimitive.Content
         aria-describedby={undefined}
+        data-settings-panel-pane={MANY ? "" : undefined}
         className="h-safe-dvh overflow-auto bg-background p-4 text-foreground"
       >
         <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
         <SkillsPage
           environment={ENVIRONMENT}
-          canAdd={false}
+          canAdd={NOTICES}
           viewsOnly={false}
         />
       </DialogPrimitive.Content>
@@ -344,10 +496,23 @@ export function Page(): ReactNode {
       >
         <ThemeProvider>
           <SignedInSettings />
+          {NOTICES ? <Toaster /> : null}
         </ThemeProvider>
       </FixtureProviders>
     </TestRouterProvider>
   );
 }
+
+window.addEventListener("ask-crowded-last", () => {
+  armSkillReviewOpenIntent({
+    environmentId: ENVIRONMENT.environmentId,
+    skillId: "crowded",
+    opens: { kind: "review", version: "crowded-Hana" },
+  });
+});
+
+window.addEventListener("raise-notice", () => {
+  toast("Something else happened.", { duration: Infinity });
+});
 
 mountFixturePage(Page);

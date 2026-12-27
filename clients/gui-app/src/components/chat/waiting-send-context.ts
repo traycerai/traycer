@@ -40,7 +40,8 @@ export const HeldSendContext = createContext<ReadonlyMap<
 /** A message still on this device, waiting for the chat to reconnect. */
 export interface ReconnectingSend {
   readonly waiting: true;
-  readonly edit: () => boolean;
+  readonly afterEarlier?: boolean;
+  readonly edit: () => boolean | Promise<boolean>;
   readonly remove: () => void;
 }
 
@@ -58,15 +59,15 @@ export interface UnsentSend {
   readonly remove: () => void;
 }
 
+export type LocalSend = UnsentSend | ReconnectingSend;
+
 /** Local messages waiting to go out or missing confirmation, by message id. */
 export const UnsentSendContext = createContext<ReadonlyMap<
   string,
-  UnsentSend | ReconnectingSend
+  LocalSend
 > | null>(null);
 
-export function useUnsentSend(
-  messageId: string,
-): UnsentSend | ReconnectingSend | undefined {
+export function useUnsentSend(messageId: string): LocalSend | undefined {
   return use(UnsentSendContext)?.get(messageId);
 }
 

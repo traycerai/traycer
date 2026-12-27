@@ -17,11 +17,18 @@ import {
 } from "@/components/chat/queued-message-stages";
 
 function renderStatus(overrides: Partial<QueuedMessageStages>) {
+  return renderWithVisibility(overrides, false);
+}
+
+function renderWithVisibility(
+  overrides: Partial<QueuedMessageStages>,
+  hide: boolean,
+) {
   return render(
     <QueuedMessageStagesContext
       value={{ ...NO_QUEUED_MESSAGE_STAGES, ...overrides }}
     >
-      <ChatReconnectClock hideReconnecting={false}>
+      <ChatReconnectClock hideReconnecting={hide}>
         <ChatComposerDeliveryStatus />
       </ChatReconnectClock>
     </QueuedMessageStagesContext>,
@@ -34,7 +41,38 @@ afterEach(() => {
 });
 
 describe("<ChatComposerDeliveryStatus />", () => {
-  it("shows the delayed reconnecting line, and not the delivery line, even with unconfirmed sends", async () => {
+  it.each(["lost", "unconfirmed"] as const)(
+    "gives %s access priority over both reconnect notices",
+    (accessDenial) => {
+      renderStatus({
+        accessDenial,
+        waitingForComputer: true,
+        streamReconnecting: true,
+        onRetryConnection: vi.fn(),
+      });
+      expect(screen.getByRole("status")).toBe(
+        screen.getByTestId("chat-composer-access-denied"),
+      );
+      expect(
+        screen.queryByTestId("chat-composer-reconnecting-spinner"),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(
+        accessDenial === "unconfirmed",
+      );
+    },
+  );
+
+  it("keeps Retry visible when a sandbox or move hides a stalled connection", () => {
+    const retry = vi.fn();
+    renderWithVisibility(
+      { streamReconnecting: true, onRetryConnection: retry },
+      true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("immediately says messages are kept when a send is unconfirmed throughout a reconnect", async () => {
     vi.useFakeTimers();
     renderStatus({
       streamReconnecting: true,
@@ -42,12 +80,15 @@ describe("<ChatComposerDeliveryStatus />", () => {
       onCheckDelivery: vi.fn(),
     });
 
+    expect(screen.getByRole("status").textContent).toContain(
+      "Still reconnecting. Your messages are kept.",
+    );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
     });
     const status = screen.getByRole("status");
     expect(status.textContent).toContain(
-      "Reconnecting. Your messages go out when the connection is back.",
+      "Still reconnecting. Your messages are kept.",
     );
     expect(screen.queryByText(/Delivery not confirmed/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Check delivery" })).toBeNull();

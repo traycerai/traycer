@@ -216,6 +216,7 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type LocalSend,
   type ReconnectingSend,
   type UnsentSend,
   useHeldSend,
@@ -1645,7 +1646,17 @@ function UserMessageDisplayView({
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
-    return () => observer.disconnect();
+    // A font swap can make the text fit exactly at the cap. The box
+    // then stays the same height, so ResizeObserver sees no change.
+    const doc = el.ownerDocument;
+    const fonts = "fonts" in doc ? doc.fonts : null;
+    if (fonts?.status === "loading") {
+      fonts.addEventListener("loadingdone", check, { once: true });
+    }
+    return () => {
+      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", check);
+    };
   }, [timesShown, batch]);
 
   const displayContent = useMemo(() => {
@@ -1798,7 +1809,7 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
 ): UserRowStatus | null {
   return held || unsent ? null : userRowStatus(message, actions);
 }
@@ -1873,7 +1884,9 @@ function EditReconnectingMessage({
         type="button"
         variant="muted"
         size="xs"
-        onClick={() => setEditFailed(!send.edit())}
+        onClick={() => {
+          void Promise.resolve(send.edit()).then((ok) => setEditFailed(!ok));
+        }}
       >
         Edit
       </Button>
@@ -1884,7 +1897,7 @@ function EditReconnectingMessage({
 export function UnsentSendActions({
   unsent,
 }: {
-  readonly unsent: UnsentSend | ReconnectingSend | undefined;
+  readonly unsent: LocalSend | undefined;
 }): ReactNode {
   if (!unsent) return null;
   const waiting = "waiting" in unsent;
@@ -1904,12 +1917,12 @@ export function UnsentSendActions({
       ) : (
         <RetryUnsentMessage unsent={unsent} />
       )}
-      {failed ? (
+      {!waiting ? (
         <Button
           type="button"
           variant="muted"
           size="xs"
-          aria-label="Edit unsent message"
+          aria-label={failed ? "Edit unsent message" : undefined}
           onClick={unsent.edit}
         >
           Edit
@@ -1992,7 +2005,7 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
 ): string {
   return cn(
     "relative min-w-0",

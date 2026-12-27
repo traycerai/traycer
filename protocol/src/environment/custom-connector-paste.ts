@@ -75,8 +75,8 @@ const PLACEHOLDER =
   /^(?:<.*>|\[.*\]|\{.*\}|\$.*|%.*%|\*+|\.+|x{3,}|(?:your|my|insert|replace|enter|example|changeme|todo|some|the)(?:[-_ ].*)?)$/i;
 /** `ACME_API_KEY`. The same words in small letters may be a password. */
 const VARIABLE_NAME = /^[A-Z]+(?:_[A-Z]+)+$/;
-const KEY_PREFIX =
-  /^(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|pat|lin|key|tok|token|ntn|secret|figd|shpat|npm|hf|api|dop|pypi)[-_]/i;
+const PROVIDER_PREFIX =
+  /^(?:(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|lin|ntn|figd|shpat|hf|dop|pypi)[-_]|npm_)/i;
 const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
 const LAUNCHER =
   /^(?:npx|uvx|bunx|pnpx|node|python3?|docker|podman|deno|uv|pnpm|yarn|npm|bun|go|cargo|dotnet|java|pipx|sh|bash|zsh)$/;
@@ -147,6 +147,13 @@ export function isPath(value: string): boolean {
   );
 }
 
+function hasKeyPrefix(word: string): boolean {
+  return (
+    PROVIDER_PREFIX.test(word) ||
+    /^(?:pat|key|tok|token|secret|npm|api)[-_]/i.test(word)
+  );
+}
+
 /** Whether one word reads as a key. */
 export function looksLikeKey(value: string): boolean {
   if (
@@ -159,8 +166,7 @@ export function looksLikeKey(value: string): boolean {
   )
     return false;
   if (TOKEN_START.test(value)) return true;
-  if (KEY_PREFIX.test(value))
-    return digitCount(value) > 0 || value.length >= 24;
+  if (hasKeyPrefix(value)) return digitCount(value) > 0 || value.length >= 24;
   if (
     value.length >= 16 &&
     /^[A-Za-z]+$/.test(value) &&
@@ -179,7 +185,7 @@ export function looksLikeKey(value: string): boolean {
 function isSurelyKey(value: string): boolean {
   if (!looksLikeKey(value)) return false;
   if (TOKEN_START.test(value)) return true;
-  if (KEY_PREFIX.test(value) && value.length >= 12) return true;
+  if (hasKeyPrefix(value) && value.length >= 12) return true;
   return (
     value.length >= 16 &&
     !/[.:]/.test(value) &&
@@ -451,10 +457,108 @@ export function hideSecretsWith(
   return marked(text, hiddenParts(text, also, at), also);
 }
 
+/** Keep the structure of an unreadable config for correction. Only show
+ * values whose position is clear, even if the last string ends mid-escape. */
+export function hideConfig(text: string): {
+  readonly text: string;
+  readonly marks: SecretMarks;
+} {
+  const parts: [number, number][] = [];
+  const containers: string[] = [];
+  let table = "";
+  let field = "";
+  const tokens =
+    /"""|'''|^\[mcp_servers\.(?:[\w.-]+|"[^"\n]+"|'[^'\n]+')(?:\.\w+)?\]?|"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/gm;
+  for (
+    let token = tokens.exec(text);
+    token !== null;
+    token = tokens.exec(text)
+  ) {
+    const raw = token[0];
+    // A line inside a multiline value can look like a new assignment.
+    if (raw === '"""' || raw === "'''") {
+      const from = tokens.lastIndex;
+      let end = from;
+      while (end < text.length && !text.startsWith(raw, end)) {
+        if (raw === '"""' && text[end] === "\\" && end + 1 < text.length) end++;
+        end++;
+      }
+      if (end > from) parts.push([from, end]);
+      tokens.lastIndex = end + raw.length;
+      field = "";
+      continue;
+    }
+    if (raw.startsWith("[mcp_servers.")) {
+      table = raw;
+      field = "";
+      continue;
+    }
+    if (raw === ":" || raw === "=") continue;
+    if (raw === "{" || raw === "[") {
+      containers.push(raw === "[" ? "array" : field);
+      if (raw !== "[" || field !== "command") field = "";
+      continue;
+    }
+    if (raw === "}" || raw === "]" || raw === ",") {
+      if (raw !== ",") containers.pop();
+      field = "";
+      continue;
+    }
+    const literal = token[1] ?? token[2];
+    const value = literal ?? raw;
+    const from = token.index + (literal === undefined ? 0 : 1);
+    const to = from + value.length;
+    const parent = containers.at(-1);
+    if (
+      parent !== "array" &&
+      field === "" &&
+      /^\s*[:=]/.test(text.slice(token.index + raw.length))
+    ) {
+      // An env variable or header called "command" is still a secret.
+      field = /(?:^|\.)(?:env|environment|headers|http_headers)\]?$/i.test(
+        parent ?? table,
+      )
+        ? "private"
+        : value;
+      continue;
+    }
+    const label = field;
+    field = "";
+    if (!value) continue;
+    if (label === "command" && /^(?!-)(?:[A-Za-z]:)?[\w./~\\-]+$/.test(value))
+      continue;
+    if (label === "name" && /^[\w .-]+$/.test(value)) continue;
+    if (label === "url") {
+      const address =
+        /^(https?:\/\/)(?:([^/?#\s]+)@)?(?:[\w.-]+|\[[\da-f:]+\])(?::\d+)?(?=[/?#]|$)/i.exec(
+          value,
+        );
+      if (address) {
+        const [origin, scheme = "", login] = address;
+        // Without a delimiter a partial host could still be a login.
+        const closed = token.index + raw.length > to;
+        const end =
+          !closed && origin.length === value.length
+            ? scheme.length
+            : origin.length;
+        if (login && end > scheme.length)
+          parts.push([
+            from + scheme.length,
+            from + scheme.length + login.length,
+          ]);
+        if (end < value.length) parts.push([from + end, to]);
+        continue;
+      }
+    }
+    parts.push([from, to]);
+  }
+  return marked(text, parts, "all");
+}
+
 function marked(
   text: string,
   parts: readonly (readonly [number, number])[],
-  endless: readonly string[],
+  endless: readonly string[] | "all",
 ): { readonly text: string; readonly marks: SecretMarks } {
   const marks: Record<string, string> = {};
   let shown = "";
@@ -462,7 +566,9 @@ function marked(
   for (const [from, to] of parts) {
     const secret = text.slice(from, to);
     const ending =
-      secret.length >= 12 && !endless.includes(secret) ? secret.slice(-4) : "";
+      secret.length >= 12 && endless !== "all" && !endless.includes(secret)
+        ? secret.slice(-4)
+        : "";
     let mark = MARK.repeat(4) + ending;
     while (Object.hasOwn(marks, mark) && marks[mark] !== secret)
       mark = MARK + mark;
@@ -660,6 +766,7 @@ function packageWord(words: readonly string[]): string {
         !word.startsWith("-") &&
         !/^(?:run|exec|tool|dlx|x|install)$/.test(word) &&
         (!before.startsWith("-") ||
+          before === "--" ||
           before.includes("=") ||
           PLAIN_OPTION.test(before)) &&
         (!container || word.includes("/"))
@@ -700,7 +807,7 @@ function webDraft(address: string, name: string): ServerDraft {
   return {
     kind: "web",
     address,
-    name: readableName(name),
+    name,
     key: "",
     wantsKey: false,
     keyHeader: null,
@@ -1002,11 +1109,10 @@ function forwardedServer(
   variables: Variables,
   name: string,
 ): ServerDraft | null {
-  const forwarder = words.findIndex((word) =>
-    /^(?:mcp-remote|supergateway)(?:@.*)?$/.test(word),
-  );
-  if (forwarder < 1) return null;
-  const rest = words.slice(forwarder);
+  if (words[0] !== "npx") return null;
+  const runner = packageWord(words);
+  if (!/^(?:mcp-remote|supergateway)(?:@.*)?$/.test(runner)) return null;
+  const rest = words.slice(words.indexOf(runner) + 1);
   const address = rest.find((word) => /^https?:\/\//.test(word));
   if (address === undefined) return null;
   const draft = headerDraft();
@@ -1040,16 +1146,32 @@ function commandServer(
       line.slice(0, line.length - words.length).map(assignment),
     ),
   };
-  const forwarded = forwardedServer(line, variables, name);
+  const forwarded = forwardedServer(words, variables, name);
   if (forwarded !== null) return forwarded;
   const [program = "", flag = "", script = ""] = words;
+  let suggested = "";
   if (
     /^(?:sh|bash|zsh)$/.test(program) &&
     /^-l?c$/.test(flag) &&
     script !== "" &&
     !hasShellOperators(script)
-  )
-    return commandServer(commandWords(script), variables, name);
+  ) {
+    // The script can suggest a name, but the shell and its positional
+    // arguments are part of the command that the person supplied.
+    const inner = commandWords(script);
+    const assigned = variablesOf(inner);
+    const names = Object.keys(assigned);
+    if (names.length > 0) {
+      variables = { ...assigned, ...variables };
+      words = [
+        program,
+        flag,
+        withoutVariables(script, names, names),
+        ...words.slice(3),
+      ];
+    }
+    if (name === "") suggested = commandName(withoutAssignments(inner));
+  }
   if (/^(?:docker|podman)$/.test(program)) {
     const container = containerVariables(words);
     words = container.words;
@@ -1058,7 +1180,7 @@ function commandServer(
   return {
     ...webDraft(commandLine(words), name),
     kind: "command",
-    name: readableName(name) || commandName(words),
+    name: name || suggested || commandName(words),
     variables: Object.keys(variables),
   };
 }
@@ -1098,6 +1220,8 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   if (!isFields(value)) return null;
   const address = firstText(value, [...ADDRESS_FIELDS, "uri"]);
   if (address !== undefined) {
+    const url = webAddress(address);
+    if (url === null) return null;
     const draft = headerDraft();
     const headers = firstFields(
       { ...value, inner: firstFields(value, ["requestInit"]).headers },
@@ -1120,30 +1244,28 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
       Boolean(value.env_http_headers)
     )
       draft.wantsKey = true;
-    return noted(
-      { ...webDraft(address, name), ...draft },
-      JSON.stringify(value),
-    );
+    return noted({ ...webDraft(url, name), ...draft }, JSON.stringify(value));
   }
   const nested = isFields(value.command) ? value.command : {};
   const command = nested.path ?? value.command;
   const args = nested.args ?? value.args;
+  if (args !== undefined && !isWordList(args)) return null;
   let words: readonly string[];
-  if (Array.isArray(command)) words = command.map(String);
+  if (isWordList(command)) words = command;
   else if (typeof command !== "string" || command === "") return null;
   // Beside its arguments, a path is one program, spaces and all.
   else
     words =
       /\s/.test(command) &&
       !(
-        Array.isArray(args) &&
-        args.length > 0 &&
+        args !== undefined &&
         /^(?:[/~]|\.\.?[\\/]|\\\\|[A-Za-z]:[\\/])/.test(command)
       )
         ? commandWords(command)
         : [command];
+  if (!words[0]) return null;
   return commandServer(
-    [...words, ...(Array.isArray(args) ? args.map(String) : [])],
+    [...words, ...(args ?? [])],
     texts(
       firstFields({ ...value, inner: nested.env }, [
         "inner",
@@ -1155,10 +1277,33 @@ function settingsServer(name: string, value: unknown): ServerDraft | null {
   );
 }
 
-function settingsServers(entries: Fields): readonly ServerDraft[] {
-  return Object.entries(entries).flatMap(
-    ([name, value]) => settingsServer(name, value) ?? [],
+function isWordList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((word) => typeof word === "string")
   );
+}
+
+/** Keep a supplied label verbatim, except when it contains a credential.
+ * Generated names use a stricter guess because they come from arbitrary text. */
+function configName(id: string): string {
+  for (const word of id.split(/[\s/=:]+/))
+    if (
+      (PROVIDER_PREFIX.test(word) || TOKEN_START.test(word)) &&
+      isSurelyKey(word)
+    )
+      return "";
+  return /[:=]/.test(id) && secretsIn(id).length > 0 ? "" : id;
+}
+
+function settingsServers(entries: Fields): readonly ServerDraft[] {
+  const servers: ServerDraft[] = [];
+  for (const [id, value] of Object.entries(entries)) {
+    const server = settingsServer(configName(id), value);
+    if (server !== null) servers.push(server);
+    else if (isFields(value) && ("command" in value || "url" in value))
+      return [];
+  }
+  return servers;
 }
 
 /** JSON as people paste it: single quotes, comments, trailing commas. */
@@ -1213,36 +1358,29 @@ function jsonServers(text: string): readonly ServerDraft[] | null {
   const quote = text.indexOf('"');
   const whole = { from: brace, json: text.slice(brace, end + 1) };
   const inner = { from: quote, json: `{${text.slice(quote, end + 1)}}` };
-  const tries = /^\s*"[^"]+"\s*:\s*\{/.test(text)
-    ? [inner, whole]
-    : [whole, inner];
-  for (const { from, json } of tries) {
-    const read = from < 0 ? null : looseJson(json);
-    if (!isFields(read)) continue;
-    const nested = isFields(read.mcp)
-      ? firstFields({ servers: read.mcp.servers, mcp: read.mcp }, [
-          "servers",
-          "mcp",
-        ])
-      : undefined;
-    const listed = [
-      read.mcpServers,
-      read.mcp_servers,
-      read.servers,
-      nested,
-    ].find(isFields);
-    const single =
-      firstText(read, ADDRESS_FIELDS) !== undefined || Boolean(read.command);
-    const servers =
-      listed === undefined && single
-        ? settingsServers({
-            [firstText(read, ["name", "server_label"]) ?? ""]: read,
-          })
-        : settingsServers(listed ?? read);
-    const around = `${text.slice(0, from)} ${text.slice(end + 1)}`;
-    if (servers.length > 0)
-      return servers.map((server) => noted(server, around));
-  }
+  const { from, json } = /^\s*"[^"]+"\s*:\s*\{/.test(text) ? inner : whole;
+  const read = from < 0 ? null : looseJson(json);
+  if (!isFields(read)) return null;
+  const nested = isFields(read.mcp)
+    ? firstFields({ servers: read.mcp.servers, mcp: read.mcp }, [
+        "servers",
+        "mcp",
+      ])
+    : undefined;
+  const listed = [read.mcpServers, read.mcp_servers, read.servers, nested].find(
+    isFields,
+  );
+  const single =
+    firstText(read, [...ADDRESS_FIELDS, "uri"]) !== undefined ||
+    Boolean(read.command);
+  const servers =
+    listed === undefined && single
+      ? settingsServers({
+          [firstText(read, ["name", "server_label"]) ?? ""]: read,
+        })
+      : settingsServers(listed ?? read);
+  const around = `${text.slice(0, from)} ${text.slice(end + 1)}`;
+  if (servers.length > 0) return servers.map((server) => noted(server, around));
   return null;
 }
 
@@ -1270,7 +1408,8 @@ function tomlValue(text: string): unknown {
   try {
     return JSON.parse(json);
   } catch {
-    return text.replace(/^['"]|['"]$/g, "");
+    if (/^'[^']*'$/.test(text)) return text.slice(1, -1);
+    return /^["'[{]/.test(text) ? undefined : text;
   }
 }
 
@@ -1314,8 +1453,11 @@ function tomlServers(text: string): readonly ServerDraft[] | null {
     if (/^\s*\[\[?[^\]]*\]\]?\s*(?:#.*)?$/.test(line)) table = null;
     const [, name, value] =
       /^\s*"?([\w-]+)"?\s*=\s*(.*\S)\s*$/.exec(line) ?? [];
-    if (table !== null && name !== undefined && value !== undefined)
-      table.set(name, tomlValue(value));
+    if (table !== null && name !== undefined && value !== undefined) {
+      const parsed = tomlValue(value);
+      if (parsed === undefined) return null;
+      table.set(name, parsed);
+    } else if (table !== null && line.trim() !== "") return null;
     else around += `${line}\n`;
   }
   const read = settingsServers(tableFields(servers));
@@ -1370,7 +1512,7 @@ function clientCommandServers(
       i += 1;
   }
   address ??= plain.find((word) => /^https?:\/\//.test(word));
-  const name = plain.find((word) => word !== address) ?? "";
+  const name = configName(plain.find((word) => word !== address) ?? "");
   if (run === null && address !== undefined)
     return [
       noted({ ...webDraft(address, name), ...draft }, commandLine(words)),
@@ -1523,7 +1665,7 @@ function keysIn(text: string, original: string): readonly PastedKey[] {
   }
   for (const word of text.split(/[\s"'`*<>(),]+/)) {
     const key = word.replace(/[.,;!?]+$/, "");
-    if (looksLikeKey(key) && (KEY_PREFIX.test(key) || key.startsWith("eyJ")))
+    if (looksLikeKey(key) && (hasKeyPrefix(key) || key.startsWith("eyJ")))
       keys.add(key);
   }
   if (keys.size === 0)
@@ -1625,7 +1767,19 @@ export function readCommand(line: string): PastedServer {
   return commandServer(commandWords(line), {}, "");
 }
 
+/** An incomplete config must not fall through to searching prose for keys or links. */
+export function isConfigText(text: string): boolean {
+  return /^(?:\{|\[mcp_servers\b|"[^"]+"\s*:\s*\{|\x60{3}(?:jsonc?|toml)\b)/i.test(
+    text.trimStart(),
+  );
+}
+
 export function readPaste(pasted: string): PasteReading {
+  // Typography fixes for copied prose must not change quoted config values.
+  if (/^\s*\{/.test(pasted)) {
+    const servers = jsonServers(pasted);
+    if (servers !== null) return serversOnly(servers);
+  }
   const text = pasted
     .replace(/[\u200b\ufeff]/g, "")
     .replace(/\u00a0/g, " ")
@@ -1662,12 +1816,14 @@ export function readPaste(pasted: string): PasteReading {
   if (command && hasShellOperators(line))
     return { servers: [], key: null, keys: [], notes: [], text: line };
 
-  const servers =
-    toolServers(body) ??
-    jsonServers(body) ??
-    tomlServers(body) ??
-    (command ? [commandServer(commandWords(line), {}, "")] : null);
-  if (servers === null) return readProse(text);
+  const servers = command
+    ? [commandServer(commandWords(line), {}, "")]
+    : (toolServers(body) ?? jsonServers(body) ?? tomlServers(body));
+  if (servers === null) {
+    if (isConfigText(text))
+      return { servers: [], key: null, keys: [], notes: [], text: pasted };
+    return readProse(text);
+  }
   const around = fenced === undefined ? "" : text.replace(fenced, " ");
   return serversOnly(servers.map((server) => noted(server, around)));
 }

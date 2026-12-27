@@ -1,3 +1,5 @@
+import { UNSENT_EDIT_PREFIX } from "@traycer-clients/shared/landing-send-operations";
+import { hasSavedEdit } from "@/stores/chats/unsent-message-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatDraftRestoreClaim,
@@ -10,6 +12,7 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
   acknowledgeDesktopDraftRestore,
+  desktopLandingSends,
   returnDesktopDraftTake,
   trackDesktopChatDraftSend,
   useLandingDraftRetirements,
@@ -26,6 +29,7 @@ import {
 import {
   readComposerDraftSnapshot,
   restoreComposerDraft,
+  restoreBrowserComposerDraft,
   useComposerDraftProjection,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -104,6 +108,25 @@ interface DraftReturn {
   } | null;
 }
 
+function waitingContent(
+  messages: readonly ChatSendRestore[],
+  content: JsonContent,
+  refusedHead: JsonContent | null,
+): JsonContent {
+  const docs = messages.map((message) => message.content);
+  // The failed-send driver may already have put the refused head back.
+  if (refusedHead !== null && sameJsonContent(content, refusedHead))
+    docs.unshift(content);
+  else if (contentHasInput(content)) docs.push(content);
+  return {
+    type: "doc",
+    content: docs.flatMap((doc, index) => [
+      ...(index === 0 ? [] : [{ type: "paragraph" }]),
+      ...(doc.content ?? []),
+    ]),
+  };
+}
+
 function restoreWaiting(batch: DraftReturn): boolean {
   const { address, owner, uncertain, refusedHead } = batch;
   const auth = useAuthStore.getState();
@@ -124,25 +147,18 @@ function restoreWaiting(batch: DraftReturn): boolean {
     .map((message) => desktopTakes.get(message))
     .find((entry) => entry !== undefined);
   const claim: ChatDraftRestoreClaim | null = take
-    ? { ...take.scope, kind: "refused-send", id: take.transferId }
+    ? {
+        ...take.scope,
+        kind: "refused-send",
+        id: UNSENT_EDIT_PREFIX + take.transferId,
+      }
     : null;
   const write = (): void => {
     const drafts = useComposerDraftStore.getState();
     const { content } = readComposerDraftSnapshot(address);
-    const docs = messages.map((message) => message.content);
-    // The failed-send driver may already have put the refused head back.
-    if (refusedHead !== null && sameJsonContent(content, refusedHead))
-      docs.unshift(content);
-    else if (contentHasInput(content)) docs.push(content);
     drafts.replaceDraft(
       address,
-      {
-        type: "doc",
-        content: docs.flatMap((doc, index) => [
-          ...(index === 0 ? [] : [{ type: "paragraph" }]),
-          ...(doc.content ?? []),
-        ]),
-      },
+      waitingContent(messages, content, refusedHead),
       null,
     );
     drafts.restoreBrowserAnnotations(
@@ -167,20 +183,75 @@ function restoreWaiting(batch: DraftReturn): boolean {
 
 /** Edit leaves the waiting row in place if its box cannot take it now. */
 export function editReconnectDraft(
-  address: ChatDraftAddress,
+  address: ChatDraftAddress & { readonly hostId: string },
   send: ParkedEvictedSend,
-): boolean {
-  const { sender } = send.row;
-  return (
-    sender.type === "user" &&
-    restoreWaiting({
-      owner: sender.userId,
-      address,
-      messages: [send.input.restore],
-      refusedHead: null,
-      uncertain: null,
-    })
-  );
+  stillWaiting: () => boolean,
+): boolean | Promise<boolean> {
+  const { row, session } = send;
+  const { sender } = row;
+  if (sender.type !== "user" || currentDraftOwner() !== sender.userId)
+    return false;
+  if (session && !desktopLandingSends()) {
+    // The browser has no main-process take. Move the waiting row into
+    // durable Edit custody before releasing it from the reconnect queue.
+    const message = {
+      ...address,
+      userId: sender.userId,
+      messageId: row.messageId,
+      content: row.content,
+      restoreContent: send.input.restore.content,
+      browserAnnotations: send.input.restore.browserAnnotations,
+      sender,
+      settings: row.settings,
+      accountContext: row.accountContext,
+      sentFromHostId: address.hostId,
+      deliveryPolicy: send.input.deliveryPolicy,
+      worktreeIntent: row.restoreWorktreeIntent,
+      sentAt: row.timestamp,
+      reason: null,
+    };
+    let committed = false;
+    return (
+      session
+        .getState()
+        .recoverUnsentMessage(row.messageId, {
+          kind: "edit",
+          waiting: { message, current: stillWaiting },
+          prepareRestore: () =>
+            !stillWaiting()
+              ? null
+              : async (claim, current) => {
+                  await restoreBrowserComposerDraft(
+                    address,
+                    (content) =>
+                      waitingContent([send.input.restore], content, null),
+                    claim,
+                    {
+                      current: () => stillWaiting() && current(),
+                      unsent: message,
+                      onCommitted: () => {
+                        committed = true;
+                      },
+                    },
+                  );
+                  return committed;
+                },
+        })
+        // A receipt survives a lost publication or a failed row deletion.
+        // A provisional marker alone cannot release the next waiting send.
+        .then(
+          () => committed,
+          () => committed,
+        )
+    );
+  }
+  return restoreWaiting({
+    owner: sender.userId,
+    address,
+    messages: [send.input.restore],
+    refusedHead: null,
+    uncertain: null,
+  });
 }
 
 /**
@@ -224,7 +295,14 @@ export function returnReconnectDrafts(
   refused: ParkedEvictedSend | null,
   uncertain: ParkedEvictedSend | null,
 ): void {
-  const byOwner = Map.groupBy(sends, ({ row }) =>
+  // A pending browser Edit already has a durable recovery source. A
+  // second handback on close would prepend it twice after journal replay.
+  const returning = sends.filter((send) => {
+    if (!hasSavedEdit(send.row.messageId)) return true;
+    releaseComposerContentImageRoots(imageRootsHolder(send));
+    return false;
+  });
+  const byOwner = Map.groupBy(returning, ({ row }) =>
     row.sender.type === "user" ? row.sender.userId : null,
   );
   for (const [owner, rows] of byOwner) {

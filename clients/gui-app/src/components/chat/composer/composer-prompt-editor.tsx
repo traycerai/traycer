@@ -44,6 +44,7 @@ import type {
   ComposerFileAttachmentAttrs,
   FileNodeSettlement,
 } from "@/lib/composer/file-attachments";
+import { noteWritingGone, noteWritten } from "@/lib/epics/writing-in-task";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
@@ -95,6 +96,7 @@ import type {
   ImageAttachmentRewrite,
 } from "./editor/extensions/image-attachment-extension";
 import type { ComposerPickerStore } from "./picker/composer-picker-store";
+import { SkillReviewCard } from "./skill-review-card";
 import {
   bumpComposerDraftGeneration,
   composerDraftGeneration,
@@ -569,9 +571,11 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const isActiveRef = useRef(isActive);
   useLayoutEffect(() => {
     isActiveRef.current = isActive;
-  }, [isActive]);
-  useEffect(() => {
+    // A picture can already be visible when Enter arrives. Use the submit
+    // gate from that commit even before passive effects have run.
     onSubmitRef.current = onSubmit;
+  }, [isActive, onSubmit]);
+  useEffect(() => {
     onDocumentChangeRef.current = onDocumentChange;
     onAuthoredDocumentChangeRef.current = onAuthoredDocumentChange;
     onUserInputRef.current = onUserInput;
@@ -1040,6 +1044,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     withEditorGuard(applyingContentRef, () => {
       editor.commands.clearContent();
     });
+    noteWritingGone(editor.view.dom);
     if (canFocusEditor(editor)) {
       focusComposerAtEnd(editor, "reveal-caret");
     }
@@ -1060,6 +1065,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       withEditorGuard(applyingContentRef, () =>
         editor.commands.setContent(normalized.content, { emitUpdate }),
       );
+      noteWritingGone(editor.view.dom);
       caretPlacedRef.current = true;
       if (normalized.selection !== null) {
         editor.commands.setTextSelection({
@@ -1333,6 +1339,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       // a string as editor content, so a transcript containing `<…>` would be
       // interpreted as markup - a text node is always inserted verbatim.
       const node = { type: "text", text: `${trimmed} ` };
+      noteWritten(editor.view.dom);
       if (editor.isFocused) {
         // Editor has the caret: insert there so segments append in order.
         authorComposerCommand(editor, () =>
@@ -1473,16 +1480,19 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   if (editor === null) return null;
 
   return (
-    <EditorContent
-      editor={editor}
-      className="relative flex-1"
-      onPaste={onPaste}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      onKeyDown={onKeyDown}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    />
+    <>
+      <SkillReviewCard editor={editor} disabled={disabled} />
+      <EditorContent
+        editor={editor}
+        className="relative flex-1"
+        onPaste={onPaste}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onBlur={onBlur}
+      />
+    </>
   );
 }
 

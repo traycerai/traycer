@@ -331,7 +331,6 @@ describe("resolveAutoOpenTarget", () => {
 
 describe("resolveIndexAutoOpenTarget", () => {
   const SETTLED: AutoOpenIndexLanding = {
-    persistedFocusPending: false,
     firstOpenable: { target: null },
   };
   const FIRST_OPENABLE = {
@@ -352,7 +351,7 @@ describe("resolveIndexAutoOpenTarget", () => {
         persistedFocus: null,
         chats: null,
       },
-      { persistedFocusPending: false, firstOpenable: null },
+      { firstOpenable: null },
     );
 
     expect(landing).toMatchObject({
@@ -361,29 +360,7 @@ describe("resolveIndexAutoOpenTarget", () => {
     });
   });
 
-  it("waits for a pending remembered focus before any chat or first openable", () => {
-    const records = [record({ id: "chat-1", type: "chat" })];
-
-    const landing = resolveIndexAutoOpenTarget(
-      {
-        records,
-        request: null,
-        persistedFocus: "spec-remembered",
-        chats: { recencyByNodeId: { "chat-1": 100 }, cloudChat: null },
-      },
-      {
-        persistedFocusPending: true,
-        firstOpenable: { target: FIRST_OPENABLE },
-      },
-    );
-
-    expect(landing).toEqual({
-      kind: "awaiting-index",
-      askFirstOpenable: false,
-    });
-  });
-
-  it("moves on from a remembered focus that is neither pending nor among the records", () => {
+  it("moves on from a remembered focus whose record has not arrived", () => {
     const records = [record({ id: "chat-1", type: "chat" })];
 
     const landing = resolveIndexAutoOpenTarget(
@@ -406,7 +383,6 @@ describe("resolveIndexAutoOpenTarget", () => {
     const landing = resolveIndexAutoOpenTarget(
       { records: [], request: null, persistedFocus: null, chats: null },
       {
-        persistedFocusPending: false,
         firstOpenable: { target: FIRST_OPENABLE },
       },
     );
@@ -441,7 +417,7 @@ describe("resolveIndexAutoOpenTarget", () => {
           cloudChat: { chatId: "cloud-chat" },
         },
       },
-      { persistedFocusPending: false, firstOpenable: null },
+      { firstOpenable: null },
     );
 
     expect(withRecords).toMatchObject({
@@ -465,7 +441,6 @@ describe("resolveIndexAutoOpenTarget", () => {
         chats: NO_CHATS,
       },
       {
-        persistedFocusPending: false,
         firstOpenable: { target: FIRST_OPENABLE },
       },
     );
@@ -490,7 +465,6 @@ describe("resolveIndexAutoOpenTarget", () => {
         chats: NO_CHATS,
       },
       {
-        persistedFocusPending: false,
         firstOpenable: null,
       },
     );
@@ -502,7 +476,6 @@ describe("resolveIndexAutoOpenTarget", () => {
     const landing = resolveIndexAutoOpenTarget(
       { records: [], request: null, persistedFocus: null, chats: NO_CHATS },
       {
-        persistedFocusPending: false,
         firstOpenable: null,
       },
     );
@@ -514,7 +487,6 @@ describe("resolveIndexAutoOpenTarget", () => {
     const answered = resolveIndexAutoOpenTarget(
       { records: [], request: null, persistedFocus: null, chats: NO_CHATS },
       {
-        persistedFocusPending: false,
         firstOpenable: { target: FIRST_OPENABLE },
       },
     );

@@ -204,7 +204,7 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     cleanUpQueueEditTileTest();
   });
 
-  it("keeps Stop and an approval's buttons through a reconnect, with no Checking access bar", async () => {
+  it("disables Stop but keeps approval controls during a reconnect", async () => {
     const stream = await openOwnerChat();
     stream.snapshot({ kind: "allowed" }, "owner", true);
     await waitFor(() => {
@@ -214,7 +214,8 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     stream.reconnect();
 
     expect(screen.queryByTestId("chat-access-pending")).toBeNull();
-    expectOwnerControls(true);
+    expect(usable(screen.getByRole("button", { name: "Stop" }))).toBe(false);
+    expect(usable(screen.getByRole("button", { name: "Approve" }))).toBe(true);
   });
 
   it("keeps Send usable through a reconnect and releases the message after owner confirmation", async () => {
@@ -252,7 +253,8 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     });
 
     stream.reconnect();
-    expectOwnerControls(true);
+    expect(usable(screen.getByRole("button", { name: "Stop" }))).toBe(false);
+    expect(usable(screen.getByRole("button", { name: "Approve" }))).toBe(true);
     stream.snapshot({ kind: "refused", code: "not-owner" }, "viewer", true);
 
     expectOwnerControls(false);

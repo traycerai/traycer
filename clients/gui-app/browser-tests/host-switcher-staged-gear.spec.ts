@@ -814,3 +814,23 @@ test("compact rows keep full accessible names, one cue and a selected-only check
     contentType: "image/png",
   });
 });
+
+for (const width of [390, 1280]) {
+  test(`a 1.x computer explains its disabled picker row and info at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${fixture("host-switcher-picker-viewport")}?demo=1&old=1`);
+    await page.getByTestId("settings-host-switcher").click();
+    await page.getByRole("button", { name: "Browse all hosts" }).click();
+    const online = hostRow(page, "connectable");
+    await expect(online.getByRole("option")).toBeDisabled();
+    await expect(hostRow(page, "offline")).toContainText("Offline");
+    await expect(online).toContainText("Update required");
+    await online.hover();
+    await online.getByRole("button", { name: "Details for Linux" }).hover();
+    const info = page.getByRole("dialog", { name: "Details for Linux" });
+    await expect(info).toContainText("Update required");
+    await expect(info).not.toContainText(/Reported reachable|Unavailable/);
+  });
+}

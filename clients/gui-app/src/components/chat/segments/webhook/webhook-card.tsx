@@ -38,7 +38,7 @@ export function WebhookCard(props: {
       aria-label={`${props.heading}: ${props.name}`}
       data-testid="webhook-card"
       data-mobile-shell-touch-scope=""
-      className="@container flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 p-3.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+      className="@container/webhook flex w-full max-w-md min-w-0 flex-col gap-3 rounded-lg border border-input bg-foreground/3 px-[clamp(0.25rem,50%_-_3rem,0.875rem)] py-3.5 text-ui-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <p
         data-find-skip=""
@@ -47,7 +47,7 @@ export function WebhookCard(props: {
         <Zap aria-hidden className="size-3.5" />
         {props.heading}
       </p>
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3 @max-[8rem]:flex-col @max-[8rem]:items-start @max-[8rem]:gap-1">
         <span
           aria-hidden
           className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/8"
@@ -56,7 +56,7 @@ export function WebhookCard(props: {
         </span>
         <div
           data-chat-find-unit={proposalFindUnitId(props.blockId)}
-          className="min-w-0 flex-1 wrap-anywhere"
+          className="min-w-0 flex-1 wrap-anywhere @max-[8rem]:w-full"
         >
           <p className="m-0 flex min-w-0 flex-wrap items-baseline gap-x-2">
             <span className="min-w-0 font-medium">{props.name}</span>
@@ -130,8 +130,11 @@ export function WebhookCardBar(props: {
   readonly action: ReactNode;
 }): ReactNode {
   return (
-    <div data-find-skip="" className="flex min-w-0 items-center gap-2">
-      <div className="min-w-0 flex-1">{props.children}</div>
+    <div
+      data-find-skip=""
+      className="flex min-w-0 flex-wrap items-center gap-2 @max-[14rem]:flex-col @max-[14rem]:items-stretch @max-[14rem]:gap-4"
+    >
+      <div className="min-w-0 flex-1 wrap-anywhere">{props.children}</div>
       {props.action}
     </div>
   );
@@ -151,8 +154,10 @@ export function WebhookCardAnswers(props: {
   );
 }
 
-/** The add on its way, whoever started it. */
-export function WebhookAdding(): ReactNode {
+/** What the card waits for, where nobody can press anything. */
+export function WebhookPending(props: {
+  readonly label: "Preparing" | "Adding";
+}): ReactNode {
   return (
     <WebhookCardAnswers>
       <Button type="button" variant="outline" size="default-touch" disabled>
@@ -162,7 +167,7 @@ export function WebhookAdding(): ReactNode {
           variant={undefined}
           tone="inherit"
         />
-        Adding
+        {props.label}
       </Button>
     </WebhookCardAnswers>
   );

@@ -362,6 +362,8 @@ const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
   degraded: "bg-warning",
   pending: "bg-warning",
   down: "bg-destructive",
+  "update-required": "bg-warning",
+  offline: "bg-muted-foreground",
   unknown: "bg-muted-foreground",
 };
 
@@ -370,6 +372,8 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   degraded: `Host connected. ${HOST_MESSAGES_DELAYED_NOTE}`,
   pending: "Host connecting",
   down: "Host unavailable",
+  "update-required": "Update required",
+  offline: "Offline",
   unknown: "No host",
 };
 
@@ -398,7 +402,7 @@ function useAccountHostReading(): AccountHostReading {
   return {
     health: nobodySignedIn
       ? "down"
-      : hostHealthOf(lease?.status ?? null, messagesPausedForLong),
+      : hostHealthOf(lease, entry, messagesPausedForLong),
     hostName: entry?.label ?? null,
   };
 }

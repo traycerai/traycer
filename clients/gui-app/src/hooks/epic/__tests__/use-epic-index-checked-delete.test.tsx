@@ -17,6 +17,10 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS } from "@traycer/protocol/host/epic/index-delete";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
@@ -27,11 +31,12 @@ import {
   type EpicIndexCheckedDeleteResult,
 } from "@/hooks/epic/use-epic-index-checked-delete";
 import type { EpicIndexSummaryAuthority } from "@/hooks/epic/use-epic-index-selection-summary";
+import type { KnownDeleteRows } from "@/hooks/epic/use-index-delete-refusal";
 import type { HostRpcRegistry } from "@/lib/host";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
@@ -103,7 +108,12 @@ interface Mounted {
   /** What the hook offers now: `null` for a press that is no longer current. */
   readonly deleteSubtrees: (
     authority: EpicIndexSummaryAuthority,
-    targets: readonly { artifactId: string; subtreeToken: string }[],
+    targets: readonly {
+      artifactId: string;
+      subtreeToken: string;
+      identityIsCurrent?: () => boolean;
+    }[],
+    picked: KnownDeleteRows,
     selectionIsCurrent: () => boolean,
   ) => CheckedAction | null;
   /** Whether the computer's delete is known, so the dialogs may offer it. */
@@ -150,10 +160,11 @@ async function mount(): Promise<Mounted> {
   });
   return {
     session,
-    deleteSubtrees: (authority, targets, selectionIsCurrent) =>
+    deleteSubtrees: (authority, targets, picked, selectionIsCurrent) =>
       view.result.current.deleteSubtrees(
         authority,
         targets,
+        picked,
         selectionIsCurrent,
       ),
     canDelete: () => view.result.current.canDelete,
@@ -175,6 +186,9 @@ function target(id: string) {
   return { artifactId: id, subtreeToken: `token-${id}` };
 }
 
+/** Roots selected with their level: the dialog has no row of theirs. */
+const NO_PICKS: KnownDeleteRows = new Map();
+
 /** Confirms the selection `ids` as the summary the person saw, and sends it. */
 function send(
   mounted: Mounted,
@@ -184,6 +198,7 @@ function send(
   return mounted.deleteSubtrees(
     authority,
     ids.map(target),
+    NO_PICKS,
     () => selection.current,
   );
 }
@@ -249,10 +264,9 @@ async function settled(
 
 describe("useEpicIndexCheckedDelete", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({
+    rig = createAttestedIndexLaneRig({
       epicId: EPIC_ID,
       tabId: "tab-checked-delete",
-      lane: true,
     });
     vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
     selection.current = true;
@@ -335,6 +349,21 @@ describe("useEpicIndexCheckedDelete", () => {
     ]);
 
     expect(results).toEqual([reply]);
+  });
+
+  it("sends nothing for a root whose row has ended before its first send", async () => {
+    rig.questions.answer("deleteSubtree", { outcome: "changed" });
+    const mounted = await mount();
+    const started = mounted.deleteSubtrees(
+      authorityOf(mounted.session),
+      [{ ...target("a-1"), identityIsCurrent: () => false }],
+      NO_PICKS,
+      () => true,
+    );
+    if (started === null) throw new Error("the confirmation had moved");
+
+    expect(await started.results).toMatchObject([{ outcome: "refused" }]);
+    expect(deleteRequests()).toHaveLength(0);
   });
 
   it("sends nothing once the confirmation the summary was read under has moved", async () => {
@@ -803,6 +832,93 @@ describe("useEpicIndexCheckedDelete", () => {
         "pending",
       ]);
     });
+
+    it.each([
+      {
+        answer: "that it is gone",
+        change: () => rig.lane.remove([markerOf("a-4")]),
+      },
+      {
+        answer: "as another creation",
+        change: () => {
+          rig.lane.remove([markerOf("a-4")]);
+          rig.lane.upsert([entryOf("a-4", { kind: "spec", createdAt: 2 })]);
+        },
+      },
+      {
+        answer: "under another parent",
+        change: () =>
+          rig.lane.upsert([
+            entryOf("a-4", { kind: "spec", createdAt: 1, parentId: "a-1" }),
+          ]),
+      },
+    ])(
+      "does not send a root still waiting for a slot once its pin answers $answer",
+      async ({ change }) => {
+        const run = await startWithFourthPinned(() => undefined);
+
+        act(change);
+        run.releaseFirstThree();
+        const results = await run.results;
+
+        expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+          "a-1",
+          "a-2",
+          "a-3",
+        ]);
+        expect(results.at(3)).toEqual({ outcome: "changed" });
+      },
+    );
+
+    it("sends a root still waiting for a slot while its pin has not answered in the present confirmation", async () => {
+      const run = await startWithFourthPinned((session) => {
+        act(() => {
+          rig.lane.setIndexConfirmed(false);
+          rig.lane.setIndexConfirmed(true);
+          rig.lane.session.hold();
+        });
+        expect(session.pinAnswerConfirmed("a-4")).toBe(false);
+      });
+
+      run.releaseFirstThree();
+      await run.results;
+
+      expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+      ]);
+    });
+
+    /** Four roots out, three of them held, the fourth with an answered pin. */
+    async function startWithFourthPinned(
+      beforePress: (session: ArtifactIndexSession) => void,
+    ) {
+      const ids = ["a-1", "a-2", "a-3", "a-4"];
+      rig.lane.upsert(
+        ids.map((id) => entryOf(id, { kind: "spec", createdAt: 1 })),
+      );
+      const holds = ids
+        .slice(0, 3)
+        .map(() => rig.questions.holdNext("deleteArtifact"));
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+      const { session } = mounted;
+      act(() => {
+        session.acquirePin("a-4", "row");
+      });
+      await waitFor(() => expect(session.pinAnswerConfirmed("a-4")).toBe(true));
+      beforePress(session);
+      const run = start(mounted, authorityOf(session), ids);
+      await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+      return {
+        results: run.results,
+        releaseFirstThree: () => {
+          for (const hold of holds) hold.release({ deleted: true });
+        },
+      };
+    }
 
     it("does not turn to the checked delete when the unchecked one fails", async () => {
       rig.questions.fail("deleteArtifact", "connection dropped");

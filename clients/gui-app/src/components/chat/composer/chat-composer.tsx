@@ -1,3 +1,4 @@
+import type { ShowTabBlocked } from "./use-draft-handover";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
 import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
@@ -28,6 +29,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -430,6 +432,8 @@ export interface ChatComposerProps {
   readonly topSlot: ReactNode | null;
   /** Why nobody sends from this box now because of its sandbox. */
   readonly sandboxSendRefusal?: string | null;
+  /** Lets transcript actions report a blocked send at this tile's message box. */
+  readonly tabBlockedRef?: RefObject<ShowTabBlocked | null>;
   /** Starts the resting sandbox with no message to hold. */
   readonly onStartSandbox?: ChatSandboxStart["start"];
   /**
@@ -455,6 +459,7 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
     subscribe: (clear: () => void) => () => void,
@@ -746,7 +751,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     toolbarStore,
     focused && input.defaultsSignedOutAccount === true,
     hostClient,
-    input.hostId,
+    { hostId: input.hostId, waitFrom: "first-list" },
   );
   const confirmedSelection = useStore(toolbarStore, (state) =>
     input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed
@@ -1265,6 +1270,7 @@ function ChatComposerImpl(
     attachImageFiles,
     attachFiles,
     dragOverlayVariant,
+    imageJobs,
     isIngestingImages,
     isResolvingFilePaths,
     isAttachingFiles,
@@ -1339,9 +1345,15 @@ function ChatComposerImpl(
     },
     [awaitsAccess, draftAddress, openingDraft, startAsleepSandbox],
   );
+  // A pending task doesn't have a stored draft revision yet. Count document
+  // edits in this editor too, including a clear followed by the same words.
+  const boxEdits = useRef(0);
+  const readBoxRevision = useCallback(() => boxEdits.current, []);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (openingDraft?.mayEdit() === false) return;
+      boxEdits.current += 1;
+      imageJobs?.cancelRemoved(content);
       if (openingDraft?.unsent !== undefined) {
         // This window's slot is all the box has: nothing is stored.
         noteUnsentEdit(content, selection);
@@ -1361,6 +1373,7 @@ function ChatComposerImpl(
       awaitsAccess,
       noteEdit,
       handleDocumentChange,
+      imageJobs,
       openingDraft,
       noteContentImages,
       deferPrestart,
@@ -1401,6 +1414,9 @@ function ChatComposerImpl(
   const { submitDraft, steerConflict, annotationPreparationPending, handover } =
     useChatComposerSubmit({
       taskId,
+      editorReadyTick,
+      activeBox: focused,
+      readBoxRevision,
       draftAddress,
       draftStored: openingDraft === undefined,
       textOnly: textOnlyBox.textOnly,
@@ -1420,6 +1436,8 @@ function ChatComposerImpl(
       sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
+      imageJobs,
+      isIngestingImages,
       attachmentPreparationPending: pastePending,
       getDraftBlobBridgeSupported,
       supplyFiles,
@@ -1433,6 +1451,15 @@ function ChatComposerImpl(
       // of the submit intent a preparation has to re-check before delivering.
       queueEditTargetId: editingQueueItemId,
     });
+  const { clear: clearHandover, onTabBlocked } = handover;
+  useImperativeHandle(props.tabBlockedRef, () => onTabBlocked, [onTabBlocked]);
+  const handleEditorInput = useCallback(
+    (wasEmpty: boolean) => {
+      clearHandover();
+      handleUserInput(wasEmpty);
+    },
+    [clearHandover, handleUserInput],
+  );
   const attachmentPending = composerAttachmentPending(
     pastePending,
     annotationPreparationPending,
@@ -1731,10 +1758,7 @@ function ChatComposerImpl(
                           onAuthoredDocumentChange={
                             handleAuthoredDocumentChange
                           }
-                          onUserInput={(wasEmpty) => {
-                            handover.clear();
-                            handleUserInput(wasEmpty);
-                          }}
+                          onUserInput={handleEditorInput}
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}

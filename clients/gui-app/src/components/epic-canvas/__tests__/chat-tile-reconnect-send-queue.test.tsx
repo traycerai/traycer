@@ -1,4 +1,5 @@
 import "./chat-tile-evicted-send-stubs";
+import { expectTypedOrder } from "./chat-tile-reconnect-delivery-support";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -9,6 +10,7 @@ import {
   FIRST_TEXT,
   SECOND_TEXT,
   TEAM_CREATOR_CHAT_SOURCE,
+  acceptMessage,
   clickSend,
   mountOnItsHost,
   openStream,
@@ -69,6 +71,10 @@ describe("sending while a chat stream reconnects", () => {
     clickSend();
     await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(2));
     expect(sendFramesOf(stream)).toEqual([]);
+    const third = "check the build";
+    putInComposer(third);
+    clickSend();
+    await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(3));
 
     act(() => {
       stream.callbacks.onConnectionStatus("open", null, null, null);
@@ -86,6 +92,11 @@ describe("sending while a chat stream reconnects", () => {
     await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
     expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
 
+    await settleLegendList();
+    expectTypedOrder();
+    expect(screen.getAllByText("Sends after the message above.")).toHaveLength(
+      2,
+    );
     const first = sendFramesOf(stream)[0];
     act(() => {
       stream.callbacks.onActionAck({
@@ -106,6 +117,8 @@ describe("sending while a chat stream reconnects", () => {
     expect(textInContent(sendFramesOf(stream)[1].content)).toBe(SECOND_TEXT);
 
     const second = sendFramesOf(stream)[1];
+    acceptMessage(stream, second);
+    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(3));
     act(() => {
       stream.callbacks.onActionAck({
         kind: "actionAck",
@@ -125,8 +138,7 @@ describe("sending while a chat stream reconnects", () => {
 
     expect(
       sendFramesOf(stream).map((frame) => textInContent(frame.content)),
-    ).toEqual([FIRST_TEXT, SECOND_TEXT]);
-    expect(sendFramesOf(stream)).toHaveLength(2);
+    ).toEqual([FIRST_TEXT, SECOND_TEXT, third]);
   });
 
   it("does not let a later message overtake a rejected first send and restores both as a separated draft", async () => {
@@ -224,10 +236,8 @@ describe("sending while a chat stream reconnects", () => {
         screen.queryAllByText("Couldn't check whether this was sent.").length,
       ).toBeGreaterThan(0);
       expect(reconnectWaitingRows()).toHaveLength(0);
-      expect(
-        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
-          ?.content,
-      ).toEqual(textOnlyDraftOf(SECOND_TEXT));
+      expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+      expect(screen.getByText(SECOND_TEXT)).toBeTruthy();
     });
 
     expect(sendFramesOf(stream)).toHaveLength(1);

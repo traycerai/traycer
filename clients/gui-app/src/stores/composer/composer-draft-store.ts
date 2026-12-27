@@ -1,3 +1,4 @@
+import { appendBlocks } from "@/lib/composer/composer-blocks";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -171,6 +172,9 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 // Desktop windows share the base while an edit is outstanding. The host
 // and the phone only ever receive the current document.
 const EDIT_BASE = Symbol("composerEditBase");
+// Only the window that authored an edit can follow its provisional id to
+// the successor main assigned. Never persist this link or infer it from text.
+const ADMITTED_EDIT = Symbol("composerAdmittedEdit");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
 const TYPED_ON = Symbol("composerBefore");
@@ -197,9 +201,60 @@ function savedEditBase(content: JsonContent): JsonContent {
   return base;
 }
 
+interface RecoveredPrompt {
+  readonly messageId: string;
+  readonly actionId: string;
+  readonly start: number;
+  readonly blocks: JsonContent;
+  readonly annotationIds: readonly string[];
+}
+
+function recoveredPrompts(value: unknown): RecoveredPrompt[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed: RecoveredPrompt[] = [];
+  for (const item of value) {
+    if (
+      !isFieldRecord(item) ||
+      typeof item.messageId !== "string" ||
+      typeof item.actionId !== "string" ||
+      typeof item.start !== "number" ||
+      !Number.isSafeInteger(item.start) ||
+      item.start < 0 ||
+      !isJsonContent(item.blocks, 0) ||
+      !Array.isArray(item.annotationIds) ||
+      !item.annotationIds.every((id: unknown) => typeof id === "string")
+    )
+      continue;
+    parsed.push({
+      messageId: item.messageId,
+      actionId: item.actionId,
+      start: item.start,
+      blocks: item.blocks,
+      annotationIds: item.annotationIds,
+    });
+  }
+  return parsed.length ? parsed : undefined;
+}
+
+function stillInDraft(part: RecoveredPrompt, content: JsonContent): boolean {
+  const blocks = part.blocks.content ?? [];
+  return sameDraftHostContent(part.blocks, {
+    type: "doc",
+    content: (content.content ?? []).slice(
+      part.start,
+      part.start + blocks.length,
+    ),
+  });
+}
+
 export interface DraftState {
+  /** Exact blocks put back by Edit, saved with the row for a late host answer. */
+  readonly recoveredPrompts?: readonly RecoveredPrompt[] | undefined;
+  readonly [ADMITTED_EDIT]?: { readonly from: string; readonly to: string };
   readonly [EDIT_BASE]?: JsonContent | undefined;
-  readonly [TYPED_ON]?: JsonContent | undefined;
+  readonly [TYPED_ON]?:
+    | { readonly content: JsonContent; readonly draftId: string | null }
+    | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
   readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
@@ -897,6 +952,7 @@ function detachedSubmittedRow(current: DraftState): DraftState {
     ...current,
     draftId: null,
     returnedDraftDeliveries: undefined,
+    recoveredPrompts: undefined,
     hostRevision: 0,
     ownerHostId: null,
     origin: null,
@@ -1588,8 +1644,38 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
   );
 }
 
+/** A same-document remap can land before the editor sees the new id. */
+export function admittedComposerDraftId(
+  row: DraftState,
+  displayed: string,
+  hostId: string | null,
+  content: JsonContent | undefined,
+): string | null {
+  const edit = row[ADMITTED_EDIT];
+  if (
+    !edit ||
+    edit.from !== displayed ||
+    edit.to !== row.draftId ||
+    hostId === null ||
+    composerDraftRowIsForeign(row, hostId) ||
+    !content ||
+    !jsonValuesEqual(row.content, content)
+  )
+    return null;
+  return edit.to;
+}
+
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
   recordComposerTransaction(address, () => undefined);
+}
+
+function admittedEdit(draft: DraftState, to: string | null) {
+  // Only a provisional id minted by this edit can follow main's successor.
+  // Another window may still be editing a retired id with identical text.
+  const from = draft.draftId;
+  return draft[TYPED_ON]?.draftId === null && from && to && from !== to
+    ? { [ADMITTED_EDIT]: { from, to } }
+    : {};
 }
 
 // React can have received a projection before the editor draws it. Use
@@ -1602,7 +1688,7 @@ export function recordComposerTransaction(
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const before = readBefore() ?? draft[TYPED_ON];
+  const before = readBefore() ?? draft[TYPED_ON]?.content;
   const authored = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
@@ -1617,17 +1703,17 @@ export function recordComposerTransaction(
     })[key];
   const joined =
     parsedJoined && withPreservedPendingBase64Images(parsedJoined, draft);
+  const sameDocument = joined && jsonValuesEqual(draft.content, joined.content);
   const next = {
     ...draft,
     ...(joined && {
+      ...(sameDocument && admittedEdit(draft, joined.draftId)),
       ...editFrom(undefined),
       ...joined,
       generation: draft.generation,
       syncedGeneration: draft.syncedGeneration,
       browserAnnotations: draft.browserAnnotations,
-      resetEpoch:
-        draft.resetEpoch +
-        Number(!jsonValuesEqual(draft.content, joined.content)),
+      resetEpoch: draft.resetEpoch + Number(!sameDocument),
       revision: draft.revision + 1,
     }),
     draftEditId: authored.draftEditId,
@@ -1677,9 +1763,16 @@ function publishRestoredComposerDraft(
 }
 
 interface BrowserDraftRestoreOptions {
+  readonly unsent?: {
+    readonly messageId: string;
+    readonly unconfirmedActionId?: string | undefined;
+    readonly browserAnnotations: readonly BrowserAnnotationRecord[];
+  };
+
   readonly current?: () => boolean;
   readonly ordinaryDeliveryCurrent?: () => boolean;
   readonly onRecovery?: () => void;
+  readonly onCommitted?: () => void;
 }
 
 function isBrowserDraftRestoreCurrent(
@@ -1689,6 +1782,8 @@ function isBrowserDraftRestoreCurrent(
   if (typeof current === "function") {
     return supportsExclusiveDraftWrites() && current();
   }
+  if (current.unsent)
+    return claim.kind === "refused-send" && current.current?.() === true;
   if (current.ordinaryDeliveryCurrent !== undefined) {
     return (
       claim.kind === "message-delivery" && current.ordinaryDeliveryCurrent()
@@ -1744,23 +1839,41 @@ export async function restoreBrowserComposerDraft(
       prior.draftId === null
         ? prior
         : forkedDraft(prior, draftId, prior.supersedes ?? prior.draftId);
-    const row: unknown = persistedDraftRow({
+    const unsent = typeof current === "function" ? undefined : current.unsent;
+    const browserAnnotations = mergeBrowserAnnotationRecords(
+      prior.browserAnnotations,
+      unsent?.browserAnnotations ?? [],
+    );
+    const restored: DraftState = {
       ...base,
       draftId,
       content,
+      browserAnnotations,
+      recoveredPrompts: retainedRecoveredPrompts(prior, content, true),
       selection: null,
       lastTouchedAt: Date.now(),
       generation: prior.generation + 1,
       revision: prior.revision + 1,
       resetEpoch: prior.resetEpoch + 1,
-    });
+    };
+    const row: unknown = persistedDraftRow(
+      unsent?.unconfirmedActionId === undefined
+        ? restored
+        : {
+            ...restored,
+            recoveredPrompts: restoredPromptParts(prior, restored, {
+              messageId: unsent.messageId,
+              actionId: unsent.unconfirmedActionId,
+            }),
+          },
+    );
     if (!isFieldRecord(row)) return null;
-    const undo = prior.browserAnnotations.some(
+    const undo = browserAnnotations.some(
       (card) => card.source.kind === "canvas",
     )
       ? prepareCanvasPromotion(lifetime, key, draftId, {
           original: prior.browserAnnotations,
-          current: prior.browserAnnotations,
+          current: browserAnnotations,
         })
       : undefined;
     return { row, undo };
@@ -1782,6 +1895,8 @@ export async function restoreBrowserComposerDraft(
           current: active,
           retry,
           onRecovery,
+          onCommitted:
+            typeof current === "function" ? undefined : current.onCommitted,
         }),
       ),
     );
@@ -2392,6 +2507,7 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      recoveredPrompts: recoveredPrompts(value.recoveredPrompts),
       returnedDraftDeliveries: desktopDraftDeliverySchema
         .array()
         .safeParse(value.returnedDraftDeliveries).data,
@@ -2425,6 +2541,180 @@ function normalizedLegacyRevision(rawDraft: unknown): number {
   return typeof revision === "number" && Number.isFinite(revision)
     ? revision
     : 0;
+}
+
+function setRecoveredPrompts(
+  address: ChatDraftAddress,
+  parts: readonly RecoveredPrompt[],
+): void {
+  const key = chatDraftKey(address);
+  useComposerDraftStore.setState((state) => {
+    const row = state.drafts[key];
+    if (!row) return state;
+    return {
+      drafts: {
+        ...state.drafts,
+        [key]: { ...row, recoveredPrompts: parts.length ? parts : undefined },
+      },
+    };
+  });
+}
+
+// Restores prepend or append. Use the original block references to distinguish
+// identical prompts, and verify persisted blocks again before removing them.
+function retainedRecoveredPrompts(
+  before: DraftState,
+  content: JsonContent,
+  merge: boolean,
+) {
+  if (!before.recoveredPrompts?.length) return undefined;
+  const blocks = content.content ?? [];
+  const prior = before.content.content ?? [];
+  const offset = blocks.length - prior.length;
+  const prepend =
+    merge &&
+    offset > 0 &&
+    blocks[0] !== prior[0] &&
+    sameDraftHostContent(before.content, {
+      ...content,
+      content: blocks.slice(offset),
+    });
+  const appended =
+    merge &&
+    blocks[0] === prior[0] &&
+    blocks[prior.length - 1] !== prior.at(-1);
+  function moved(part: RecoveredPrompt): RecoveredPrompt {
+    if (prepend) return { ...part, start: part.start + offset };
+    // appendBlocks consumes a final blank paragraph at the join.
+    if (
+      appended &&
+      part.start + (part.blocks.content?.length ?? 0) === prior.length
+    )
+      return { ...part, blocks: appendBlocks(part.blocks, []) };
+    return part;
+  }
+  const retained: RecoveredPrompt[] = [];
+  for (const part of before.recoveredPrompts) {
+    const candidate = moved(part);
+    if (stillInDraft(candidate, content)) retained.push(candidate);
+    else if (part.annotationIds.length) {
+      // Cards belong to their message independently of the editor's empty paragraph.
+      retained.push({
+        ...part,
+        start: 0,
+        blocks: { type: "doc", content: [] },
+      });
+    }
+  }
+  return retained.length ? retained : undefined;
+}
+
+export function trackRecoveredPrompt(
+  address: ChatDraftAddress,
+  before: DraftState,
+  ids: Pick<RecoveredPrompt, "messageId" | "actionId">,
+): void {
+  setRecoveredPrompts(
+    address,
+    restoredPromptParts(before, readComposerDraftSnapshot(address), ids),
+  );
+}
+
+// Store the association with the receipt. Edit owns only what it added.
+function restoredPromptParts(
+  before: DraftState,
+  restored: DraftState,
+  { messageId, actionId }: Pick<RecoveredPrompt, "messageId" | "actionId">,
+): readonly RecoveredPrompt[] {
+  const suffixBlocks = contentIsSubmittable(before.content)
+    ? (before.content.content?.length ?? 0)
+    : 0;
+  const blocks = restored.content.content ?? [];
+  const added = {
+    type: "doc",
+    content: blocks.slice(0, blocks.length - suffixBlocks),
+  };
+
+  const part = {
+    messageId,
+    actionId,
+    start: 0,
+    blocks: contentIsSubmittable(added)
+      ? stripBase64ImageNodes(added)
+      : { type: "doc", content: [] },
+    annotationIds: restored.browserAnnotations
+      .filter(
+        (record) =>
+          !before.browserAnnotations.some(
+            (existing) => existing.annotationId === record.annotationId,
+          ),
+      )
+      .map((record) => record.annotationId),
+  };
+  return [part, ...(restored.recoveredPrompts ?? [])];
+}
+
+/** A real delivery can follow Edit. Re-run the comparison over main's
+ * current row if a sibling wrote while this window was disconnected. */
+export function removeConfirmedDraftPrompts(
+  address: ChatDraftAddress,
+  owner: string | null,
+  confirmed: (messageId: string, actionId: string) => boolean,
+): void {
+  if (owner === null) return;
+  const matches = (part: RecoveredPrompt) =>
+    confirmed(part.messageId, part.actionId);
+  if (
+    !useComposerDraftStore
+      .getState()
+      .drafts[chatDraftKey(address)]?.recoveredPrompts?.some(matches) ||
+    currentDraftOwner() !== owner
+  )
+    return;
+  restoreComposerDraft(
+    address,
+    () => {
+      const draft = readComposerDraftSnapshot(address);
+      const parts = draft.recoveredPrompts ?? [];
+      const blocks = [...(draft.content.content ?? [])];
+      const keep: RecoveredPrompt[] = [];
+      const drafts = useComposerDraftStore.getState();
+      let removed = 0;
+      let removedCard = false;
+      for (const part of parts) {
+        const start = Math.max(0, part.start - removed);
+        if (!matches(part)) {
+          keep.push({ ...part, start });
+          continue;
+        }
+        if (stillInDraft(part, draft.content)) {
+          const count = part.blocks.content?.length ?? 0;
+          blocks.splice(start, count);
+          removed += count;
+        }
+        for (const id of part.annotationIds) {
+          if (
+            !draft.browserAnnotations.some((card) => card.annotationId === id)
+          )
+            continue;
+          drafts.removeBrowserAnnotation(address, id);
+          removedCard = true;
+        }
+      }
+      if (removed === 0 && !removedCard) return false;
+      if (removed > 0)
+        drafts.replaceDraft(
+          address,
+          blocks.length
+            ? { ...draft.content, content: blocks }
+            : EMPTY_COMPOSER_CONTENT,
+          null,
+        );
+      setRecoveredPrompts(address, keep);
+      return true;
+    },
+    null,
+  );
 }
 
 export function readComposerDraftSnapshot(
@@ -2641,7 +2931,10 @@ function forkedDraft(
   return {
     ...current,
     draftId,
-    [TYPED_ON]: draftHome.kind === "desktop" ? current.content : undefined,
+    [TYPED_ON]:
+      draftHome.kind === "desktop"
+        ? { content: current.content, draftId: current.draftId }
+        : undefined,
     draftEditId: undefined,
     hostRevision: 0,
     ownerHostId: null,
@@ -2721,7 +3014,14 @@ function touchLocalComposerDraft(
             ...current,
             ...started,
             [TYPED_ON]:
-              draftHome.kind === "desktop" ? current.content : undefined,
+              draftHome.kind === "desktop"
+                ? { content: current.content, draftId: current.draftId }
+                : undefined,
+            recoveredPrompts: retainedRecoveredPrompts(
+              current,
+              patch.content,
+              patch.bumpResetEpoch,
+            ),
             content: patch.content,
             selection: patch.selection,
             draftId,

@@ -352,7 +352,7 @@ describe("chat role change partial support", () => {
     await expect(pending).resolves.toEqual({ updated: true });
   });
 
-  it("fills an omitted chat result as not-known after the real Change call", async () => {
+  it("sends the parent thread and fills an omitted chat result as not-known", async () => {
     const rig = makeClient(hostRpcRegistry);
     const requiredHostMethodVersion = {
       method: "epic.previewChatRoleChange",
@@ -365,7 +365,11 @@ describe("chat role change partial support", () => {
         kind: "change",
         epicId: "epic-1",
         chatIds: ["chat-1", "chat-2"],
-        place: { kind: "bot" },
+        place: {
+          kind: "thread",
+          botChatId: "bot-1",
+          parentChatId: "thread-1",
+        },
         requestId: "123e4567-e89b-42d3-a456-426614174000",
         mark: "mark-1",
       },
@@ -381,7 +385,11 @@ describe("chat role change partial support", () => {
       kind: "change",
       epicId: "epic-1",
       chatIds: ["chat-1", "chat-2"],
-      place: { kind: "bot" },
+      place: {
+        kind: "thread",
+        botChatId: "bot-1",
+        parentChatId: "thread-1",
+      },
       requestId: "123e4567-e89b-42d3-a456-426614174000",
       mark: "mark-1",
     });

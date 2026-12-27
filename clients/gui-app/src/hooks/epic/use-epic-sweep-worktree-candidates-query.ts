@@ -26,6 +26,7 @@ import {
   isUnknownOutcomeTransportFailure,
   toastFromHostError,
 } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import { oldestResolvedAt } from "@/lib/worktree/oldest-resolved-at";
 import { sweepEligibleTier } from "@/lib/worktree/sweep-candidates";
@@ -196,7 +197,9 @@ export function useEpicSweepWorktreeCandidatesForClient(
   const refresh = async (): Promise<ReadonlyArray<EpicSweepWorktreeRow>> => {
     const result = await refetch();
     if (result.error !== null) {
-      toastFromHostError(result.error, "Couldn't refresh worktree details.");
+      overMenu(() =>
+        toastFromHostError(result.error, "Couldn't refresh worktree details."),
+      );
       throw result.error;
     }
     if (selectedEpicIds === null || result.data === undefined) return [];
@@ -396,7 +399,7 @@ async function proveSweepCandidates(input: {
       payload.holdersByPath ?? new Map(),
     );
   } catch (error) {
-    toastSweepUnchecked(error);
+    overMenu(() => toastSweepUnchecked(error));
     throw error;
   }
 }

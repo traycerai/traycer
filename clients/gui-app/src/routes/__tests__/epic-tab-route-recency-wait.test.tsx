@@ -18,6 +18,7 @@ import { routeTree } from "@/routeTree.gen";
 import { RECENCY_HOME_ANSWER_WAIT_MS } from "@/routes/epic-tab-route-components";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -236,6 +237,12 @@ vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
 vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
   ConnectorLinkBridge: () => null,
 }));
+// Always mounted by RootComponent too, and it asks the auth service about a
+// What's new tour that was opened by hand.
+vi.mock("@/hooks/whats-new/use-whats-new-by-hand", () => ({
+  useWhatsNewTold: () => false,
+  useWhatsNewByHand: () => true,
+}));
 vi.mock("@/components/connector-app-link-host", () => ({
   ConnectorAppLinkHost: () => null,
 }));
@@ -311,10 +318,6 @@ vi.mock(
     };
   },
 );
-
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
-}));
 
 vi.mock("@/providers/epic-session-provider", () => ({
   EpicSessionProvider: (props: {
@@ -548,6 +551,7 @@ describe("EpicRouteTabSync recency bounded wait (7d521991d)", () => {
     routeMutationState.useRealMutation = false;
     routeMutationState.client = null;
     useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+    useWhatsNewStore.setState({ phase: "closed" });
     seedOpenEpicTab();
     publishReadySession(SESSION_HOST_ID, null, SESSION_HOST_ID);
   });

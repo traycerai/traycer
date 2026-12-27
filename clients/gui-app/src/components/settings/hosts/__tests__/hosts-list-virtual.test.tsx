@@ -36,7 +36,7 @@ function computerRow(
     displayLabel: name,
     kind: "computer",
     isStillLocal: false,
-    isThisMac: false,
+    localLabel: null,
     platformLabel: "macOS",
     dotTone: "online",
     isOnline: true,

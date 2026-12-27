@@ -223,6 +223,17 @@ describe("ordinary Send during a connection drop", () => {
     expect(
       remainingDraft === undefined ? "" : textInContent(remainingDraft.content),
     ).toBe("");
+
+    // Two seconds have elapsed since the press, including the hand-over.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(28_000);
+    });
+    expect(
+      screen
+        .getByText("Couldn't check whether this was sent.")
+        .closest(".sr-only"),
+    ).toBeNull();
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
   });
 
   it("does not retry a hand-over after a suspended renderer passes the wall-clock deadline", async () => {

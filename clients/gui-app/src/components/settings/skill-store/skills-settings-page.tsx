@@ -43,7 +43,10 @@ function TeamSkillsSettingsPage(props: {
   );
   if (shown !== null) return <EnvironmentSkillsPage environment={shown} />;
   return (
-    <SkillsPageShell actions={<AddSkillButton onAdd={null} />}>
+    <SkillsPageShell
+      environment={null}
+      actions={<AddSkillButton onAdd={null} />}
+    >
       <CloudPageFrame
         key={props.sidebarPick.environmentId}
         section="skills"
@@ -77,7 +80,7 @@ function PersonalSkillsPendingOrFailed(props: {
   };
 }): ReactNode {
   return (
-    <SkillsPageShell actions={undefined}>
+    <SkillsPageShell environment={null} actions={undefined}>
       {props.personal.resolved ? (
         <TeamReadFailed
           message="Couldn't read Personal's skills."

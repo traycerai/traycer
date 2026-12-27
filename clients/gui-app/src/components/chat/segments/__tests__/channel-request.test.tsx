@@ -32,7 +32,9 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
   ChatOwnerContext,
@@ -82,10 +84,20 @@ import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-
 import { createAppQueryClient } from "@/lib/query-client";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  openRequestSession,
+  OWNER_ACCESS,
+  permissionRequest,
+  seatRequests,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 
 const openLink = vi.hoisted(() => vi.fn());
@@ -165,6 +177,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  disposeAllChatSessions();
   queryClient.clear();
   signOut();
   resetSlackPage();
@@ -212,7 +226,8 @@ function mount(
   server: SlackChatServer,
   segment: ToolSegment,
   view: View,
-): void {
+): { updateSegment(next: ToolSegment): void } {
+  let shownSegment = segment;
   const bot = { title: "Reviewer", chatKind: "bot" } as const;
   if (view.own) {
     warmEpic(EPIC_ID, [chatProjection(BOT_ID, { ...bot, userId: VIEWER })]);
@@ -242,7 +257,7 @@ function mount(
     hasLocalHost: false,
     traycerCli: null,
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
         <BotConnectorSettingsClientContext value={server}>
@@ -268,7 +283,7 @@ function mount(
                         <ChatExpansionTestProviders tileInstanceId="request-test">
                           <AssistantMessageBody
                             turnId={null}
-                            segments={[segment]}
+                            segments={[shownSegment]}
                             backgroundToolBlockIds={new Set<string>()}
                             runState={null}
                             messageId="assistant:request"
@@ -298,8 +313,15 @@ function mount(
           </EpicSessionContext>
         </BotConnectorSettingsClientContext>
       </RunnerHostContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const rendered = render(tree());
+  return {
+    updateSegment(next: ToolSegment): void {
+      shownSegment = next;
+      rendered.rerender(tree());
+    },
+  };
 }
 
 /** The whole of a sentence that marks a part of itself. */
@@ -327,7 +349,7 @@ function expectFoundOnce(segment: ToolSegment): void {
     `[data-chat-find-unit="${proposalFindUnitId(BLOCK_ID)}"]`,
   );
   expect([...marked].map((unit) => unit.textContent)).toEqual([
-    proposalFindText(segment, true, () => null),
+    proposalFindText(segment, () => null),
   ]);
 }
 
@@ -879,14 +901,36 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("draws nothing for a dismissed request in the Detailed view", () => {
+  it("keeps a dismissed request's closed card in the Detailed view", () => {
     mount(new SlackChatServer(NONE), proposal("slack", ASKED, true), {
       ...CONVERSATION,
       courierSkin: false,
     });
 
-    expect(screen.queryByText("Dismissed")).toBeNull();
-    expect(sentence("Add @Reviewer to Slack")).toBeNull();
+    expect(screen.getByText("Dismissed")).not.toBeNull();
+    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+  });
+
+  it("enables Dismiss again when a newer open snapshot follows a settled dismissal", async () => {
+    const server = new SlackChatServer(NONE);
+    const mounted = mount(
+      server,
+      proposal("slack", ASKED, false),
+      CONVERSATION,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(dismissals).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    mounted.updateSegment(proposal("slack", ASKED, false));
+
+    const dismiss = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Dismiss",
+    });
+    expect(dismiss.disabled).toBe(false);
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(dismissals).toHaveLength(2));
+    expect(dismissals).toEqual([DISMISSAL, DISMISSAL]);
   });
 
   it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {
@@ -1562,6 +1606,133 @@ describe("a request to add the bot to a Discord server", () => {
 });
 
 describe("a request to add the bot to Teams", () => {
+  async function waitingCard() {
+    const server = new SlackChatServer(NONE);
+    server.base.state.teamsApp = TEAMS_PAGE_STATES["first-add"].app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Adding @Reviewer");
+    return server.base;
+  }
+
+  it("shows setup as progress until Teams needs a person again", async () => {
+    const server = await waitingCard();
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+
+    server.state.teamsApp = TEAMS_PAGE_STATES.submitted.app;
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Waiting for a Teams admin");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Cancel").disabled).toBe(false);
+  });
+
+  it("offers neither a disconnect nor a dismissal on the setup card", async () => {
+    await waitingCard();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("only announces the unrelated open permission as needing attention", async () => {
+    const session = openRequestSession(true);
+    const chat = { epicId: EPIC_ID, chatId: BOT_ID, hostId: HOST_ID };
+    getChatSessionRegistry().acquire(
+      { ...chat, scopeKey: "requests" },
+      () => session.handle,
+    );
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("other", {})]);
+    render(
+      <ChatAttachmentScopeContext
+        value={{
+          ...chat,
+          servingHostId: HOST_ID,
+          computerOutOfReach: false,
+          imageWaitsFor: null,
+          hostVersion: null,
+          client: null,
+        }}
+      >
+        <OpenRequestsReader />
+      </ChatAttachmentScopeContext>,
+    );
+    await waitingCard();
+    expect(screen.getByText("1 needs you")).not.toBeNull();
+    act(() => session.handle.store.setState({ pendingRequests: [] }));
+    expect(screen.queryByText(/needs you/i)).toBeNull();
+  });
+
+  it("asks again if every team fails and closes as added after retry", async () => {
+    const server = await waitingCard();
+    const app = server.state.teamsApp;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    expect(screen.queryByText("Needs you")).toBeNull();
+    server.state.teamsApp = {
+      ...app,
+      teams: app.teams.map((team) => ({ ...team, state: "failed" })),
+    };
+    await act(() => queryClient.invalidateQueries());
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    server.state.onTeamsWrite = () => TEAMS_PAGE_STATES.on.app;
+    fireEvent.click(retry);
+    await screen.findByText("Added to Teams");
+    expect(screen.queryByText("Needs you")).toBeNull();
+  });
+
+  it("offers a retry when the next poll says the second team failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(screen.queryByText("Needs you")).toBeNull();
+
+    const [engineering, marketing] = app.teams;
+    server.base.state.teamsApp = {
+      ...app,
+      teams: [engineering, { ...marketing, state: "failed" }],
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await screen.findByText("@Reviewer can't answer in Marketing yet");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Dismiss").disabled).toBe(false);
+    expect(screen.queryByText("Added to Teams")).toBeNull();
+    fireEvent.click(button("Try again"));
+    await waitFor(() =>
+      expect(opsOf(server.base, "teams-app.teams")).toMatchObject([
+        { write: { add: [marketing.teamId], remove: [] } },
+      ]),
+    );
+  });
+
+  it("opens the ready team while another team is still adding the bot", async () => {
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText(/Traycer tells you when it's ready/)).toBeNull();
+    expect(screen.queryByText("Added to Teams")).toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(button("Open in Teams"));
+    expect(openLink.mock.calls).toEqual([[app.openUrl, "service", null]]);
+  });
+
   it.each<{ readonly page: string; readonly openUrl: string | null }>([
     { page: "with its link", openUrl: "https://teams.microsoft.com/l/a" },
     { page: "with no link where the app has no page", openUrl: null },

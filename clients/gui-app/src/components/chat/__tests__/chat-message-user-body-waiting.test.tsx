@@ -15,6 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
 import {
+  courierBubbleTimeLabel,
   courierClockLabel,
   courierWidestClockLabel,
 } from "@/components/courier/courier-time-label";
@@ -55,6 +56,15 @@ function userMessage(overrides: Partial<ChatMessage>): ChatMessage {
     senderLabel: "You",
     ...overrides,
   };
+}
+
+function expectedPersonRoom(at: number): string {
+  const label = courierBubbleTimeLabel(at, Date.now());
+  const clock = courierClockLabel(at);
+  if (label.endsWith(` at ${clock}`)) {
+    return `${label.slice(0, -clock.length)}${courierWidestClockLabel()}`;
+  }
+  return "59 minutes ago";
 }
 
 function marksFor(message: ChatMessage): CourierThreadMarks {
@@ -717,11 +727,12 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const harness = createWaitingSendHarness();
     harness.open(false);
 
+    const earlier = rowOf(harness, "message-earlier");
     const view = render(
       <Bubble
         hideTimes={false}
         waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, "message-earlier")}
+        message={earlier}
       />,
     );
 
@@ -731,7 +742,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     const room = stampFrame(view.container).style.getPropertyValue(
       "--courier-stamp",
     );
-    expect(room).toBe(JSON.stringify(courierWidestClockLabel()));
+    expect(room).toBe(JSON.stringify(expectedPersonRoom(earlier.createdAt)));
   });
 
   it("keeps the same --courier-stamp room from Sending through Waiting to stored", () => {
@@ -740,15 +751,16 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     harness.open(true);
     const sent = harness.send("Keep the corner room steady");
 
+    const sentRow = rowOf(harness, sent.messageId);
     const view = render(
       <Bubble
         hideTimes={false}
         waitingSend={waitingSendFromHarness(harness, explainWaiting)}
-        message={rowOf(harness, sent.messageId)}
+        message={sentRow}
       />,
     );
 
-    const expectedRoom = JSON.stringify(courierWidestClockLabel());
+    const expectedRoom = JSON.stringify(expectedPersonRoom(sentRow.createdAt));
     expectNoWaiting();
     expect(
       stampFrame(view.container).style.getPropertyValue("--courier-stamp"),
@@ -757,7 +769,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     harness.ack(sent.clientActionId, "accepted");
     harness.queueStatus(
       sent.messageId,
-      SENT_AT,
+      sentRow.createdAt,
       "steer_requested",
       "same_turn",
     );
@@ -778,7 +790,7 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
     ).toBe(expectedRoom);
 
     harness.queueRemove(sent.messageId);
-    harness.accept(sent.messageId, SENT_AT + 1000);
+    harness.accept(sent.messageId, sentRow.createdAt + 1000);
     view.rerender(
       <Bubble
         hideTimes={false}

@@ -231,7 +231,7 @@ export function formatKnownHostNotificationPresentation(
                 },
                 undefined,
               )
-            : "You were invited to a task",
+            : "You were invited to collaborate",
       };
     case "collab.role.changed":
       return {

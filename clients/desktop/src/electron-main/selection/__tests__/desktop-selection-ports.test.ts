@@ -1,3 +1,8 @@
+import {
+  resolveLandingPlacement,
+  type LandingPlacementTarget,
+} from "@/lib/composer/landing-placement";
+import { isSurfacePinDeposed } from "@traycer-clients/shared/host-selection/surface-pin-deposed";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -3256,7 +3261,7 @@ describe("a push never establishes that a host left the account", () => {
     const host = new FakeHostLifecycle();
     host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
     const moving = buildHostListItem("moving-host");
-    const other = buildHostListItem("other-host");
+    const other = buildHostListItem("local-host");
     let rows: HostListItem[] = [moving, other];
     const identity = new FakeIdentitySource("user-a", 0);
     const { fleet, setNow } = buildFleetSourceWithPublisher({
@@ -3665,6 +3670,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     await fleet.refresh();
 
     const coverage: boolean[] = [];
+    let adoption: Promise<void> | undefined;
     const streamClient = new FakeStreamClient(true);
     const subscription = startLocalHostInventorySubscription({
       localHost: () => ({
@@ -3680,7 +3686,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       onAuthChanged: () => () => undefined,
       openStreamClient: () => streamClient,
       onRows: (read) => {
-        void fleet.acceptPushedRows(read);
+        adoption = fleet.acceptPushedRows(read);
       },
       onLegacySnapshot: () => undefined,
       onPushActiveChanged: (active) => {
@@ -3699,6 +3705,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
 
     return {
       fleet,
+      identity,
       published,
       coverage,
       bearerReads: () => bearerReads,
@@ -3707,7 +3714,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       },
       /** One healthy snapshot from the local host, read at `fetchedAtMs`. */
       push: async (hosts: readonly HostListItem[], fetchedAtMs: number) => {
-        const before = published.length;
+        adoption = undefined;
         session.emit(
           {
             kind: "snapshot",
@@ -3718,9 +3725,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
           },
           null,
         );
-        await vi.waitFor(() => {
-          expect(published.length).toBeGreaterThan(before);
-        });
+        await adoption;
       },
       /** One 60 s tick of the cadence, its bearer read stamped at `nowMs`. */
       tick: async (nowMs: number) => {
@@ -3736,6 +3741,134 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       },
     };
   }
+
+  it("keeps a live personal pin ready when the local team computer pushes its own inventory", async () => {
+    const personal = buildHostListItem("personal-host");
+    const team = buildTeamHostListItem("local-host");
+    const wired = await wiredWithCadence([personal, team]);
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet: wired.fleet,
+      identity: wired.identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: true,
+    });
+    try {
+      const attached = engine.attach("window", {
+        attachSeq: engine.allocateAttachSeq("window"),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [
+          {
+            hostId: personal.hostId,
+            sessionId: "live",
+            transportKind: "remote-relay",
+          },
+        ],
+      });
+      if (!attached.ok) throw new Error("attach failed");
+      const client = {
+        getActiveHostId: () => personal.hostId,
+      } as LandingPlacementTarget["client"];
+      const placement = () => {
+        const { leases } = engine.snapshot();
+        const result = resolveLandingPlacement({
+          resolvedHostId: personal.hostId,
+          client,
+          hostLabel: "Personal",
+          isPinned: true,
+          namedHostDead: isSurfacePinDeposed(personal.hostId, {
+            authorityAttached: true,
+            leases,
+          }),
+        });
+        return {
+          hosts: hostIdsOf(wired.fleet),
+          lease: leases.find((entry) => entry.hostId === personal.hostId)
+            ?.status,
+          send: result.kind === "ready" ? result.kind : result.message,
+        };
+      };
+      const before = placement();
+      expect(before.send).toBe("ready");
+      await wired.push([team], 2_000);
+      expect(placement()).toEqual(before);
+      expect(wired.coverage).not.toContain(true);
+    } finally {
+      engine.dispose();
+      wired.dispose();
+    }
+  });
+
+  it("uses the current owner of the same local computer on each push", async () => {
+    const local = buildHostListItem("local-host");
+    const other = buildHostListItem("other-host");
+    const wired = await wiredWithCadence([local]);
+    try {
+      await wired.push([local, other], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([buildTeamHostListItem(local.hostId)], 3_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([local], 4_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+      expect(wired.coverage).toEqual([true, false, true]);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("ignores a push without the sender but accepts a personal computer listing only itself", async () => {
+    const local = buildHostListItem("local-host");
+    const other = buildHostListItem("other-host");
+    const wired = await wiredWithCadence([local, other]);
+    try {
+      await wired.push([], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      await wired.push([local], 3_000);
+      expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+    } finally {
+      wired.dispose();
+    }
+  });
+
+  it("the next account poll reports a personal computer offline and removes a computer that left the team", async () => {
+    const local = buildTeamHostListItem("local-host");
+    const teammate = buildTeamHostListItem("team-host");
+    const personal = buildHostListItem("personal-host");
+    const wired = await wiredWithCadence([local, teammate, personal]);
+    try {
+      await wired.push([local, teammate], 2_000);
+      expect(hostIdsOf(wired.fleet)).toEqual([
+        "local-host",
+        "personal-host",
+        "team-host",
+      ]);
+      wired.setRegistry([
+        local,
+        {
+          ...personal,
+          status: { ...personal.status, connectivity: "offline" },
+        },
+      ]);
+      await wired.tick(3_000);
+      await vi.waitFor(() => {
+        expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "personal-host"]);
+        expect(
+          lastPublishedRow(wired.published, personal.hostId)?.status
+            .connectivity,
+        ).toBe("offline");
+      });
+      wired.setRegistry([local]);
+      await wired.tick(4_000);
+      await vi.waitFor(() => {
+        expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
+      });
+    } finally {
+      wired.dispose();
+    }
+  });
 
   it("while the push covers the registry, the 60 s tick still runs the user-bearer read", async () => {
     const wired = await wiredWithCadence([

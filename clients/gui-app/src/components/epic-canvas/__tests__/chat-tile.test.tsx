@@ -1,6 +1,9 @@
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-transport/team-member-removed-close";
+import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import {
   FirstChatPane,
   FirstChatScope,
@@ -17,6 +20,14 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as backgroundTranscriptModule from "@/hooks/chats/use-background-transcript";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
+import {
+  retryClosedChatSessions,
+  subscribeChatSessionWakeRetry,
+} from "@/lib/chats/chat-session-wake-retry";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -230,12 +241,16 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
+  answerPutBlob: null as Promise<{ ok: true }> | null,
   /** How the host answers `drafts.findFiles`; `null` answers none missing. */
   answerFindFiles: null as
     | (() => Promise<{
         readonly missing: string[];
         readonly unread: string[];
       }>)
+    | null,
+  answerEnvironmentStatus: null as
+    | (() => Promise<EnvironmentStatusResponseV11>)
     | null,
   settingsWrites: [] as Array<{
     readonly hostId: string;
@@ -598,6 +613,11 @@ function requestFromHost(
       Promise.resolve({ updated: true })
     );
   }
+  if (method === "environment.status")
+    return (
+      workspaceRpcTestState.answerEnvironmentStatus?.() ??
+      new Promise<never>(() => {})
+    );
   return new Promise(() => {});
 }
 
@@ -636,7 +656,7 @@ function requestWithOptionsFromHost(
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
-  return Promise.resolve({ ok: true });
+  return workspaceRpcTestState.answerPutBlob ?? Promise.resolve({ ok: true });
 }
 
 const MOCK_HOST_CLIENT = {
@@ -650,6 +670,11 @@ const MOCK_HOST_CLIENT = {
     _signal: AbortSignal | undefined,
   ) => {
     workspaceRpcTestState.methods.push(method);
+    if (
+      method === "environment.status" &&
+      workspaceRpcTestState.answerEnvironmentStatus
+    )
+      return workspaceRpcTestState.answerEnvironmentStatus();
     return new Promise<never>(() => {});
   },
   createRequesterForHostId: (hostId: string) => ({
@@ -695,7 +720,7 @@ interface NamedChatTileRequester extends Omit<
     method: Method,
     params: RequestOfMethod<HostRpcRegistry, Method>,
     signal: AbortSignal | undefined,
-  ) => Promise<ChatLocateRowResponse>;
+  ) => Promise<ChatLocateRowResponse | EnvironmentStatusResponseV11>;
   readonly getActiveHost: () => HostDirectoryEntry | null;
 }
 
@@ -818,10 +843,12 @@ const taskSandboxTestState = vi.hoisted(
     task: TaskSandboxHost | null;
     sandboxes: SandboxSummary[] | null;
     personalEnvironmentId: string | null;
+    useRealSandboxList: boolean;
   } => ({
     task: null,
     sandboxes: null,
     personalEnvironmentId: null,
+    useRealSandboxList: false,
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
@@ -834,7 +861,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
     useSandboxList: (...args: Parameters<typeof actual.useSandboxList>) => {
       const real = actual.useSandboxList(...args);
       const sandboxes = taskSandboxTestState.sandboxes;
-      return sandboxes === null
+      return sandboxes === null || taskSandboxTestState.useRealSandboxList
         ? real
         : { ...real, data: { sandboxes }, isLoading: false };
     },
@@ -1661,12 +1688,23 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
 import { createAppQueryClient } from "@/lib/query-client";
+import { sandboxListReadSentAt } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useChatAccessDenial } from "@/components/epic-canvas/renderers/use-chat-computer-return";
 import {
   ChatTile,
   ChatTileSessionView,
 } from "@/components/epic-canvas/renderers/chat-tile";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
-import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  hostDispatchIsCurrent,
+  hostWithdrawal,
+  noteHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  ChatStreamClient,
+  PoolChatHandshakeChanged,
+} from "@traycer-clients/shared/host-transport/chat-stream-client";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
@@ -1734,6 +1772,8 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
 import {
   beginChatLiveMove,
   clearChatLiveMove,
@@ -1784,6 +1824,10 @@ import type {
   ChatRunStatus,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  environmentStatusResponseSchemaV11,
+  type EnvironmentStatusResponseV11,
+} from "@traycer/protocol/host/environment-schemas";
 import {
   effectiveChatAccessVerdict,
   unconfirmedSendActionIdsOf,
@@ -1847,7 +1891,10 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import type { TaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxListResponse,
+  SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
 import { openMessageSchema } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   pendingSendSurfaceKey,
@@ -1912,6 +1959,8 @@ import {
   group as canvasGroup,
   pane as canvasPane,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { pendingFileAttachmentIds } from "@/lib/composer/file-attachments";
+import { readFileAttachmentUploadStatus } from "@/lib/composer/file-attachment-upload";
 import { messageFiles, readDeviceFile } from "@/lib/composer/message-files";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
@@ -1920,7 +1969,7 @@ import {
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
 import { fileTransfer } from "@/lib/composer/__tests__/file-drop-fixtures";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   isRemoteHostDirectoryEntry,
@@ -2220,6 +2269,8 @@ interface ChatHarness {
     events: ReadonlyArray<ChatEvent>,
   ): void;
   installDeferred(): void;
+  client(): ChatStreamClientHandle;
+  usePersonWriteFrames(): void;
   streamCreations(): number;
   resnapshotRequests(): number;
   callbacks(): ChatStreamCallbacks;
@@ -2248,9 +2299,11 @@ const SEED: EpicHarnessSeed = {
 function createChatHarness(): ChatHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let resnapshotRequests = 0;
+  let accessPublication = true;
   let callbacks: ChatStreamCallbacks | null = null;
   const callbacksByStream: ChatStreamCallbacks[] = [];
   let streamCreations = 0;
+  let activeClient: ChatStreamClientHandle | null = null;
   const installStream = (
     snapshot: {
       readonly access: "owner" | "viewer";
@@ -2295,7 +2348,7 @@ function createChatHarness(): ChatHarness {
           },
           sameTurnSteeringProtocolSupported: () => true,
           draftBlobBridgeSupported: () => true,
-          accessPublicationProtocolSupported: () => true,
+          accessPublicationProtocolSupported: () => accessPublication,
           autoPermissionModeProtocolSupported: () => true,
           requestTranscriptRange: () => undefined,
           requestResnapshot: () => {
@@ -2304,6 +2357,7 @@ function createChatHarness(): ChatHarness {
           heldRecordsLine: () => null,
           close: () => undefined,
         };
+        activeClient = client;
         return client;
       },
     );
@@ -2346,6 +2400,13 @@ function createChatHarness(): ChatHarness {
       });
     },
     installDeferred: () => installStream(null),
+    client: () => {
+      if (!activeClient) throw new Error("missing chat client");
+      return activeClient;
+    },
+    usePersonWriteFrames: () => {
+      accessPublication = false;
+    },
     streamCreations: () => streamCreations,
     resnapshotRequests: () => resnapshotRequests,
     callbacks: () => {
@@ -2363,7 +2424,9 @@ function createChatHarness(): ChatHarness {
       __getChatSessionRegistryForTests().disposeAll();
       sent.length = 0;
       resnapshotRequests = 0;
+      accessPublication = true;
       callbacks = null;
+      activeClient = null;
       callbacksByStream.length = 0;
       streamCreations = 0;
     },
@@ -5376,6 +5439,7 @@ describe("<ChatTile />", () => {
   afterEach(() => {
     assistant.task = false;
     cleanup();
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     resetReadingPositionServiceForTests();
     resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
@@ -6983,6 +7047,112 @@ describe("<ChatTile />", () => {
       ),
     ).toHaveLength(3);
   });
+
+  it.each([
+    "returns",
+    "is missing",
+    "INCOMPATIBLE",
+    "EPIC_ACCESS_DENIED",
+    "TEAM_MEMBER_REMOVED",
+    "UNAUTHORIZED",
+    "stays silent",
+    "only the pool refuses",
+  ] as const)(
+    "waits for the owner's answer over a pool copy when the thread %s",
+    async (result) => {
+      poolChatRoutingTestState.enabled = true;
+      harness.teardown();
+      chatHarness.teardown();
+      harness.install(null, "editor");
+      chatHarness.installDeferred();
+      setLegendListScrollContainerScrollHeightOverride(700);
+      poolChatRoutingTestState.directoryEnabled = true;
+      poolChatRoutingTestState.directoryConcluded = true;
+      poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+      const authority = mountTestSelectionAuthority({
+        hosts: [fleetHost(HOST_ID, "local")],
+        localHostId: HOST_ID,
+        authenticatedSessions: true,
+        pool: "ready",
+      });
+      poolChatRoutingTestState.authority = authority;
+      authority.goCold(HOST_ID);
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+      await advanceLegendListTime(0);
+      const pool = chatHarness.callbacks();
+      act(() => {
+        pool.onConnectionStatus("open", null, null, null);
+        chatHarness
+          .callbacks()
+          .onWindowedSnapshot(poolWindowedSnapshot(undefined));
+      });
+      expect(screen.getByText("Windowed pool message")).toBeTruthy();
+
+      // Desktop selects the computer before its chat stream answers.
+      act(() => {
+        authority.succeedDial(HOST_ID);
+        authority.connectComputer(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      expect(authority.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: HOST_ID,
+      });
+      await advanceLegendListTime(0);
+      const owner = chatHarness.callbacks();
+      act(() => owner.onConnectionStatus("open", null, null, null));
+      expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      expect(screen.getByText(/Reconnecting to your computer/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+
+      if (result === "only the pool refuses") {
+        expect(pool).not.toBe(owner);
+        act(() => closeComputerStream(pool, "CHAT_NOT_VISIBLE"));
+        expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      } else if (result === "is missing") {
+        act(() => closeComputerStream(owner, "CHAT_NOT_VISIBLE"));
+        expect(screen.getByText(/no longer on this host/)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      } else if (result !== "returns") {
+        if (result === "stays silent") {
+          await advanceLegendListTime(59_999);
+          expect(
+            screen.getByText(/Reconnecting to your computer/),
+          ).toBeTruthy();
+          await advanceLegendListTime(101);
+        } else {
+          act(() => closeComputerStream(owner, result));
+        }
+        expect(
+          screen.getByText(/Showing the last published copy of this/),
+        ).toBeTruthy();
+        expect(
+          screen.queryByText(
+            /Reconnecting to your computer|no longer on this host/,
+          ),
+        ).toBeNull();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        if (result !== "stays silent") await advanceLegendListTime(60_100);
+        expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+      } else {
+        act(() =>
+          owner.onWindowedSnapshot(
+            poolWindowedSnapshot({
+              messageText: "Live after restart",
+              messageId: "live-after-restart",
+              epoch: 2,
+              hostId: HOST_ID,
+              canAct: true,
+            }),
+          ),
+        );
+        await settleLegendList();
+        expect(screen.getByText("Live after restart")).toBeTruthy();
+        expect(screen.queryByText(/no longer on this host/)).toBeNull();
+      }
+    },
+  );
 
   it("holds the pool transcript through a proven owner return while composing", async () => {
     poolChatRoutingTestState.enabled = true;
@@ -11361,7 +11531,9 @@ describe("<ChatTile />", () => {
       await read.promise;
     });
 
-    await waitFor(() => expect(send.disabled).toBe(false));
+    const currentSend = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await waitFor(() => expect(currentSend().disabled).toBe(false));
     expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
       [],
     );
@@ -11370,7 +11542,7 @@ describe("<ChatTile />", () => {
         ?.content,
     ).toEqual(editedDraft.content);
 
-    fireEvent.click(send);
+    fireEvent.click(currentSend());
     await waitFor(() =>
       expect(
         chatHarness.sent.filter((frame) => frame.kind === "send"),
@@ -12231,6 +12403,24 @@ describe("<ChatTile />", () => {
     },
   );
 
+  const otherTabWaiting =
+    "Your messages in another tab are still waiting to send.";
+
+  async function claimWaitingMessageInAnotherTab(): Promise<() => void> {
+    const sibling = createReconnectOwner();
+    onTestFinished(() => sibling.release());
+    expect(sibling.claim({ userId: "owner-1", ...CHAT_ADDRESS })).toBe(true);
+    await expect(sibling.ready()).resolves.toBe(true);
+    return sibling.release;
+  }
+
+  function expectNoticeUntilRelease(release: () => void): void {
+    const notice = screen.getByText(otherTabWaiting);
+    expect(notice.closest("[data-chat-composer]")).not.toBeNull();
+    act(release);
+    expect(screen.queryByText(otherTabWaiting)).toBeNull();
+  }
+
   describe("over a sleeping sandbox the chat's creator sends from", () => {
     const CHAT_SENDS = () =>
       Object.values(usePendingSandboxSendStore.getState().sends);
@@ -12527,6 +12717,29 @@ describe("<ChatTile />", () => {
       expect(chatHarness.sent).toHaveLength(0);
     });
 
+    it("checks another tab's waiting messages after a sleeping sandbox file is ready", async () => {
+      installFreshIndexedDb();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      const tile = await liveTile(
+        [hostUserMessage(), setupProposalAssistantMessage()],
+        true,
+      );
+      await tile.fallAsleep();
+      vi.mocked(startSandboxWake).mockClear();
+      const before = toastTexts().length;
+
+      fireEvent.click(getButtonContainingText("Ask with a file"));
+      const release = await claimWaitingMessageInAnotherTab();
+
+      await act(async () => {
+        await expect(setupAsk.answer).resolves.toBe(false);
+      });
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
+      expect(toastTexts().slice(before)).toEqual([]);
+      expectNoticeUntilRelease(release);
+    });
+
     it("says so when it does not hold a setup card's ask, as the chat holds a message already", async () => {
       installFreshIndexedDb();
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
@@ -12569,6 +12782,42 @@ describe("<ChatTile />", () => {
 
       await expect(setupAsk.answer).resolves.toBe(false);
       expect(CHAT_SENDS()).toHaveLength(0);
+    });
+
+    it("keeps a new draft behind this tab's own waiting message when its sandbox sleeps", async () => {
+      const { authority, content } = await parkOnComputer(null, true);
+      pasteComputerDraft("later draft");
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+      taskSandboxTestState.sandboxes = [
+        sandboxSummaryFixture({
+          hostId: HOST_ID,
+          environmentId: PERSONAL_SANDBOX_ENVIRONMENT,
+          state: "suspended",
+        }),
+      ];
+      await content("Cloud copy", false);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+      vi.mocked(startSandboxWake).mockClear();
+
+      const notice = vi.spyOn(toast, "info");
+      try {
+        fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+          key: "Enter",
+        });
+        expect(await screen.findByText("Not sent. Try again.")).toBeTruthy();
+        expect(notice).not.toHaveBeenCalled();
+      } finally {
+        notice.mockRestore();
+      }
+      expect(screen.queryByText(otherTabWaiting)).toBeNull();
+      expect(chatDraftPlainText()).toBe("later draft");
+      expect(CHAT_SENDS()).toHaveLength(0);
+      expect(startSandboxWake).not.toHaveBeenCalled();
     });
 
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
@@ -12651,8 +12900,17 @@ describe("<ChatTile />", () => {
         vi.mocked(startSandboxWake).mockResolvedValueOnce(null);
         const send = await screen.findByRole("button", { name: "Send" });
         await waitFor(() => expect(send).toHaveProperty("disabled", false));
-        fireEvent.click(send);
+        const release = await claimWaitingMessageInAnotherTab();
+        const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
+        fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+          key: "Enter",
+        });
+        await screen.findByText(otherTabWaiting);
+        expect(startSandboxWake).not.toHaveBeenCalled();
+        expect(readComposerDraftSnapshot(CHAT_ADDRESS).content).toEqual(draft);
+        expectNoticeUntilRelease(release);
 
+        fireEvent.click(send);
         await waitFor(() =>
           expect(
             vi
@@ -13371,16 +13629,22 @@ describe("<ChatTile />", () => {
       clientActionId: "cai-test",
       createdAt: 1,
     });
+    chatHarness.installDeferred();
     renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const callbacks = chatHarness.callbacks();
+    for (const status of ["open", "reconnecting", "open"] as const) {
+      act(() => callbacks.onConnectionStatus(status, null, null, null));
+      const opening = await screen.findByTestId("chat-stop-button");
+      expect(opening.hasAttribute("disabled")).toBe(false);
+      expect(opening.closest("[inert]")).not.toBeNull();
+      fireEvent.click(opening);
+      expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
+        [],
+      );
+    }
 
-    const opening = await screen.findByTestId("chat-stop-button");
-    expect(opening.hasAttribute("disabled")).toBe(false);
-    expect(opening.closest("[inert]")).not.toBeNull();
-    fireEvent.click(opening);
-    expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
-      [],
-    );
-
+    act(() => emitChatSnapshot(callbacks, "owner", [], null));
     await waitForChatTileLoaded();
     act(() => {
       chatHarness.callbacks().onTurnStateChanged({
@@ -17325,6 +17589,60 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(1);
   });
 
+  it("sends a later Enter after an unacknowledged initial handoff passes 30 seconds", async () => {
+    registerWaitingChatHandoff();
+    renderChatTile();
+    await advanceLegendListTime(0);
+    await waitFor(() => expect(chatHarness.sent).toHaveLength(1));
+    const earlier = chatHarness.sent[0];
+    if (earlier.kind !== "send") throw new Error("expected send frame");
+
+    await advanceLegendListTime(30_000);
+    act(() => {
+      useComposerDraftStore.getState().replaceDraft(
+        CHAT_ADDRESS,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "later text" }],
+            },
+          ],
+        },
+        null,
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "later text",
+      ),
+    );
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+      key: "Enter",
+      code: "Enter",
+    });
+    await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
+    const later = chatHarness.sent[1];
+    if (later.kind !== "send") throw new Error("expected send frame");
+    expect(earlier.messageId).not.toBe(later.messageId);
+    expect(extractPlainTextFromComposerJSONContent(later.content)).toBe(
+      "later text",
+    );
+    expect(screen.getByText("later text")).toBeTruthy();
+    expect(
+      extractPlainTextFromComposerJSONContent(
+        readComposerDraftSnapshot(CHAT_ADDRESS).content,
+      ),
+    ).toBe("");
+    expect(
+      chatHarness.sent.filter(
+        (frame) =>
+          frame.kind === "send" && frame.messageId === earlier.messageId,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("consumes an initial handoff after the send action is accepted", async () => {
     registerWaitingChatHandoff();
 
@@ -18087,44 +18405,82 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
-    poolChatRoutingTestState.enabled = true;
-    poolChatRoutingTestState.directoryEnabled = true;
-    poolChatRoutingTestState.directoryConcluded = true;
-    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
-    harness.teardown();
-    chatHarness.teardown();
-    harness.install(null, "editor");
-    chatHarness.installDeferred();
-    setLegendListScrollContainerScrollHeightOverride(700);
-    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
-    useComposerDraftStore.setState({ drafts: {} });
-    const authority = mountReadyNamedChatOwnerWithPool();
-    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
-    await advanceLegendListTime(0);
-    const content = async (messageText: string, canAct: boolean) => {
-      act(() => {
-        const callbacks = chatHarness.callbacks();
-        callbacks.onConnectionStatus("open", null, null, null);
-        callbacks.onWindowedSnapshot(
-          poolWindowedSnapshot({
-            ownerUserId: "owner-1",
-            messageText,
-            canAct,
-          }),
-        );
-      });
-      await settleLegendList();
-    };
-    await content("Computer copy", true);
+  function pasteComputerDraft(words: string) {
     fireEvent.paste(screen.getByTestId("composer-editor"), {
       clipboardData: {
         files: [],
         items: [],
         types: ["text/plain"],
-        getData: (type: string) => (type === "text/plain" ? "kept words" : ""),
+        getData: (type: string) => (type === "text/plain" ? words : ""),
       },
     });
+  }
+
+  function openChatBeforeComputerLoss(pool: boolean) {
+    return openChatOnComputer(pool, "remote", pool);
+  }
+
+  async function openChatOnComputer(
+    pool: boolean,
+    owner: "remote" | "local",
+    directoryEnabled: boolean,
+  ) {
+    poolChatRoutingTestState.enabled = pool;
+    poolChatRoutingTestState.directoryEnabled = directoryEnabled;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(pool ? null : SEED, "editor");
+    chatHarness.installDeferred();
+    setLegendListScrollContainerScrollHeightOverride(700);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    useComposerDraftStore.setState({ drafts: {} });
+    const authority = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST_ID, owner)],
+      localHostId: owner === "local" ? HOST_ID : null,
+      readyComputers: [HOST_ID],
+      authenticatedSessions: true,
+      pool: "ready",
+    });
+    poolChatRoutingTestState.authority = authority;
+    const view = renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      ownerUserId: "owner-1",
+    });
+    await advanceLegendListTime(0);
+    const snapshot = (messageText: string, canAct: boolean) => {
+      act(() => {
+        const callbacks = chatHarness.callbacks();
+
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "owner-1",
+          messageText,
+          canAct,
+        });
+        callbacks.onWindowedSnapshot({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            worktreeBinding: canAct ? testWorktreeBinding() : null,
+          },
+        });
+      });
+    };
+    const content = async (messageText: string, canAct: boolean) => {
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      snapshot(messageText, canAct);
+      await settleLegendList();
+    };
+    await content("Computer copy", true);
+    pasteComputerDraft("kept words");
+    return { authority, content, view, snapshot };
+  }
+
+  it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
     const connect = () =>
       screen.getByRole("button", { name: "Connect a computer" });
 
@@ -18142,7 +18498,2143 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Cloud copy")).toBeTruthy();
     expect(screen.queryByText("Computer copy")).toBeNull();
     expect(connect()).toBeTruthy();
+    expect(
+      screen.queryByText("Reconnecting to your computer. Sending is paused."),
+    ).toBeNull();
     expect(chatDraftPlainText()).toBe("kept words");
+  });
+
+  it("keeps approvals and dock controls active while the chat stream is still open during a restart", async () => {
+    dockChat.forced = true;
+    const { authority } = await openChatOnComputer(true, "local", true);
+    act(() => {
+      const callbacks = chatHarness.callbacks();
+      callbacks.onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        queue: { status: "running", items: [queuedBeforeFirstTurn] },
+      });
+      callbacks.onApprovalRequested({
+        kind: "approvalRequested",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        approval: approvalState("approval-1", "tool"),
+      });
+    });
+    await advanceLegendListTime(0);
+    const expectControls = () => {
+      for (const name of [
+        "Approve",
+        "Edit queued message",
+        "Delete queued message",
+      ]) {
+        expect(
+          screen.getByRole("button", { name }).hasAttribute("disabled"),
+        ).toBe(false);
+      }
+    };
+    expectControls();
+    act(() => {
+      authority.expectRestart(HOST_ID);
+      authority.loseSession(HOST_ID);
+    });
+    expect(screen.getByText("Reconnecting to your computer.")).toBeTruthy();
+    expectControls();
+  });
+
+  it.each([
+    "local",
+    "remote",
+    "missing entry",
+    "missing lease",
+    "closed with missing entry",
+  ] as const)(
+    "keeps the live owner editor through a short restart with %s",
+    async (kind) => {
+      const { authority, content } = await openChatOnComputer(
+        true,
+        kind === "remote" ? "remote" : "local",
+        true,
+      );
+      const editor = screen.getByTestId("composer-editor");
+      const check = async () => {
+        await advanceLegendListTime(0);
+        expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+        expect(editor.textContent).toContain("kept words");
+        expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Connect a computer" }),
+        ).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: "Start a sandbox" }),
+        ).toBeNull();
+        expect(
+          screen.queryByText(
+            /Read-only viewer|showing the last published copy/i,
+          ),
+        ).toBeNull();
+      };
+      act(() =>
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null),
+      );
+      // A restart announcement can end before the last socket is lost.
+      if (kind === "local") {
+        act(() => {
+          authority.expectRestart(HOST_ID);
+          authority.loseSession(HOST_ID);
+        });
+        await check();
+        act(() => {
+          authority.connectComputer(HOST_ID);
+        });
+        await check();
+      }
+      act(() => {
+        authority.loseSession(HOST_ID);
+      });
+      await check();
+      if (kind === "closed with missing entry") {
+        act(() =>
+          closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+        );
+        await check();
+      }
+      const directory =
+        kind === "missing entry" || kind === "closed with missing entry"
+          ? vi
+              .spyOn(MOCK_HOST_DIRECTORY, "findById")
+              .mockImplementation((id) =>
+                id === HOST_ID ? null : readAuthorityDirectoryEntry(id),
+              )
+          : null;
+      act(() => {
+        authority.stopComputer(
+          HOST_ID,
+          kind === "missing lease" ? "selection-first" : "snapshot",
+        );
+        publishPoolDirectoryChange();
+      });
+      expect(authority.snapshot().servingPeer?.kind).toBe("pool");
+      expect(
+        authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+          ?.status,
+      ).toBe("dead");
+      await check();
+      await advanceLegendListTime(16500);
+      await check();
+      act(() => authority.connectOtherWindowFirst(HOST_ID));
+      await check();
+      act(() => {
+        authority.advance(11_000);
+      });
+      await advanceLegendListTime(11_000);
+      await check();
+      directory?.mockRestore();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        publishPoolDirectoryChange();
+      });
+      await check();
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      await check();
+      await content("Fresh computer snapshot", true);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("allows a fresh wait for a second restart after the chat fully recovered", async () => {
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "local",
+      true,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    const lose = () => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      authority.loseSession(HOST_ID);
+    };
+    act(lose);
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.advance(20_000);
+      authority.connectComputer(HOST_ID);
+    });
+    await content("Returned between restarts", true);
+    act(() => {
+      authority.advance(65_000);
+      lose();
+      authority.stopComputer(HOST_ID, "snapshot");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.advance(5_000);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+    expect(editor.textContent).toContain("kept words");
+    act(() => {
+      authority.advance(85_000);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("releases a closed editor on time when only the other window has reconnected", async () => {
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "local",
+      true,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    const directory = vi
+      .spyOn(MOCK_HOST_DIRECTORY, "findById")
+      .mockImplementation((id) =>
+        id === HOST_ID ? null : readAuthorityDirectoryEntry(id),
+      );
+    act(() => {
+      authority.stopComputer(HOST_ID, "snapshot");
+      publishPoolDirectoryChange();
+    });
+    const advance = async (ms: number) => {
+      act(() => {
+        authority.advance(ms);
+      });
+      await advanceLegendListTime(ms);
+    };
+    await advance(16_500);
+    act(() => authority.connectOtherWindowFirst(HOST_ID));
+    await advance(73_499);
+    expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+    await advance(1);
+    expect(
+      authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
+    ).toBe("ready");
+    expect(
+      __getChatSessionRegistryForTests()
+        .listHandles()
+        .some((handle) => handle.servingHostId === POOL_HOST_ID),
+    ).toBe(true);
+    await content("Published copy after a sibling reconnects", false);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("kept words");
+    directory.mockRestore();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+      publishPoolDirectoryChange();
+    });
+    await advanceLegendListTime(0);
+    await content("Back on the computer", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it.each(["returns", "expires", "boots"] as const)(
+    "keeps the live editor when a local team computer is briefly listed as remote until it %s",
+    async (ending) => {
+      const team = { kind: "team", id: "team-1", name: "Team" } as const;
+      const listComputer = (kind: "local" | "remote") => {
+        const entry =
+          kind === "local" ? MOCK_HOST_ENTRY : remoteEntry(HOST_ID, null);
+        directoryListTestState.entries = [{ ...entry, owner: team }];
+      };
+      listComputer("local");
+      const { authority, content } = await openChatOnComputer(
+        true,
+        "local",
+        true,
+      );
+      const editor = screen.getByTestId("composer-editor");
+      const expectEditor = async () => {
+        await advanceLegendListTime(0);
+        expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+        expect(editor.textContent).toContain("kept words");
+        expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(false);
+      };
+      const publish = (kind: "local" | "remote") => {
+        listComputer(kind);
+        authority.publishFleet(
+          [{ ...fleetHost(HOST_ID, kind), teamOwned: true }],
+          kind === "local" ? HOST_ID : null,
+        );
+        publishPoolDirectoryChange();
+        expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
+          hostId: HOST_ID,
+          kind,
+          owner: team,
+        });
+      };
+      // The desktop recorded a brief expected restart, then a live session
+      // and a new loss. Discovery changed 11 ms after that loss.
+      act(() => {
+        publish("local");
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        authority.expectRestart(HOST_ID);
+        authority.loseSession(HOST_ID);
+      });
+      await expectEditor();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      await expectEditor();
+      act(() => {
+        authority.loseSession(HOST_ID);
+      });
+      await expectEditor();
+      act(() => {
+        authority.advance(11);
+        publish("remote");
+      });
+      await expectEditor();
+      // Three refusals in 252 ms, then 19 more in the next 447 ms.
+      for (const delay of [489, 55, 197]) {
+        act(() => {
+          authority.advance(delay);
+          authority.refuseDial(HOST_ID);
+        });
+        await expectEditor();
+      }
+      act(() => {
+        authority.advance(447);
+        for (let i = 0; i < 19; i++) authority.refuseDial(HOST_ID);
+      });
+      expect(
+        authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
+      ).toBe("dead");
+      await expectEditor();
+      act(() => {
+        authority.advance(9624);
+        if (ending === "boots") {
+          directoryListTestState.entries = [
+            {
+              ...MOCK_HOST_ENTRY,
+              owner: team,
+              websocketUrl: null,
+              transportDialability: "not-dialable",
+            },
+          ];
+          publishPoolDirectoryChange();
+          expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
+            kind: "local",
+            owner: team,
+            websocketUrl: null,
+            transportDialability: "not-dialable",
+          });
+        }
+        authority.publishFleet(
+          [{ ...fleetHost(HOST_ID, "local"), teamOwned: true }],
+          HOST_ID,
+        );
+        authority.connectOtherWindowFirst(HOST_ID);
+      });
+      await expectEditor();
+      // The shared ready lease arrives before this window rediscovers its local row.
+      act(() => {
+        authority.advance(1);
+      });
+      if (ending !== "returns") {
+        const remaining = 90_000 - (11 + 489 + 55 + 197 + 447 + 9624 + 1);
+        act(() => {
+          authority.advance(remaining - 1);
+        });
+        await advanceLegendListTime(89_999);
+        await expectEditor();
+        act(() => {
+          authority.advance(1);
+        });
+        await advanceLegendListTime(1);
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(true);
+        await content("Published copy after relay timeout", false);
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        expect(chatDraftPlainText()).toBe("kept words");
+        expect(chatHarness.sent).toHaveLength(0);
+        return;
+      }
+      await expectEditor();
+      act(() => {
+        publish("local");
+      });
+      await expectEditor();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      await expectEditor();
+      await content("New session after restart", true);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("falls back after three relay absence reports even during an announced restart", async () => {
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "remote",
+      true,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      authority.expectRestart(HOST_ID);
+      authority.loseSession(HOST_ID);
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      act(() => {
+        if (i !== 0) authority.advance(15_000);
+        authority.reportAbsent(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+    }
+    expect(
+      authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
+    ).toBe("restarting-expected");
+    expect(
+      __getChatSessionRegistryForTests()
+        .listHandles()
+        .some((handle) => handle.servingHostId === POOL_HOST_ID),
+    ).toBe(true);
+    await content("Copy after confirmed absence", false);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByText("Copy after confirmed absence")).toBeTruthy();
+    expect(chatDraftPlainText()).toBe("kept words");
+  });
+
+  it("ends an open editor's wait on the original session deadline even when the lease is already dead", async () => {
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "local",
+      true,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      authority.stopComputer(HOST_ID, "snapshot");
+      authority.advance(89_999);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    act(() => {
+      authority.advance(1);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy after expiry", false);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(chatDraftPlainText()).toBe("kept words");
+  });
+
+  async function restartChatComputer(drop: "reconnecting" | "closed") {
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "local",
+      true,
+    );
+    const editor = screen.getByTestId("composer-editor");
+    const expectEditor = () => {
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+      expect(
+        screen.queryByRole("button", { name: "Connect a computer" }),
+      ).toBeNull();
+    };
+
+    act(() => {
+      authority.expectRestart(HOST_ID);
+      authority.loseSession(HOST_ID);
+    });
+    expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(
+      authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+        ?.status,
+    ).toBe("restarting-expected");
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expectEditor();
+
+    act(() => {
+      if (drop === "closed")
+        closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+      else
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+    });
+    expectEditor();
+    return { authority, content, editor, expectEditor };
+  }
+
+  it("keeps an open live chat editor while its computer returns, until a fresh snapshot", async () => {
+    const { authority, content, editor, expectEditor } =
+      await restartChatComputer("closed");
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    await advanceLegendListTime(0);
+    expect(
+      authority.snapshot().leases.find((lease) => lease.hostId === HOST_ID)
+        ?.status,
+    ).toBe("ready");
+    expectEditor();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await content("Computer snapshot after return", true);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(editor.textContent).toContain("kept words");
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it.each(["directory-removed", "computer-dead", "signed-out"] as const)(
+    "ends the open chat's reconnecting state on %s",
+    async (ending) => {
+      const { authority, content } = await restartChatComputer("reconnecting");
+      act(() => {
+        if (ending === "directory-removed") authority.publishFleet([], null);
+        else if (ending === "computer-dead") authority.goCold(HOST_ID);
+        else useAuthStore.getState().setSignedOut();
+      });
+      await advanceLegendListTime(0);
+
+      if (ending === "signed-out") {
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        return;
+      }
+      await content("Pool copy after owner ended", false);
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Connect a computer" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Start a sandbox" }),
+      ).toBeTruthy();
+      expect(chatDraftPlainText()).toBe("kept words");
+    },
+  );
+
+  function closeComputerStream(
+    owner: ChatStreamCallbacks,
+    code:
+      | "CHAT_NOT_VISIBLE"
+      | "UNAUTHORIZED"
+      | "TEAM_MEMBER_REMOVED"
+      | "EPIC_ACCESS_DENIED"
+      | "TEAM_MEMBERSHIP_REQUIRED"
+      | "INCOMPATIBLE"
+      | null,
+  ) {
+    owner.onConnectionStatus(
+      "closed",
+      code !== null
+        ? {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code,
+              retryable: false,
+              reason: "The computer restarted",
+              ...(code === "TEAM_MEMBERSHIP_REQUIRED"
+                ? { doorReason: "membership_removed" as const }
+                : {}),
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          }
+        : null,
+      null,
+      null,
+    );
+  }
+
+  async function holdCopyAcrossComputerRestart(
+    code: Parameters<typeof closeComputerStream>[1],
+  ) {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = chatHarness.callbacks();
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(87);
+    act(() => closeComputerStream(owner, code));
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    const before = chatHarness.streamCreations();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    return { before, content, authority };
+  }
+
+  it("shows the returning computer's owner a reconnect notice without Clone until the live snapshot", async () => {
+    await holdCopyAcrossComputerRestart("UNAUTHORIZED");
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(screen.getByText(/Reconnecting to/u)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("keeps the returning computer's owner out of viewer mode when the next stream drops just after a snapshot", async () => {
+    const { authority, content } = await holdCopyAcrossComputerRestart(
+      "TEAM_MEMBER_REMOVED",
+    );
+    await content("First return", true);
+    const live = chatHarness.callbacks();
+    await advanceLegendListTime(8);
+    act(() => {
+      closeComputerStream(live, "TEAM_MEMBER_REMOVED");
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Second cloud copy", false);
+    const before = chatHarness.streamCreations();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    });
+    await advanceLegendListTime(5000);
+    expect(
+      screen.getByText("Reconnecting to your computer. Sending is paused."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await advanceLegendListTime(60_000);
+    const stalled = chatHarness.streamCreations();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(stalled + 1);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expectComputerWritePaused();
+    await content("Second return", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it.each([
+    "UNAUTHORIZED",
+    "TEAM_MEMBER_REMOVED",
+    "EPIC_ACCESS_DENIED",
+  ] as const)(
+    "opens a fresh stream for the returning computer after %s and restores the draft",
+    async (code) => {
+      const { before, content } = await holdCopyAcrossComputerRestart(code);
+      expect(chatHarness.streamCreations()).toBe(before + 1);
+      await content("After restart", true);
+      expect(screen.getByText("After restart")).toBeTruthy();
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("recovers a returning computer after Retry was spent before switching to the copy", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const deny = () =>
+      closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED");
+    act(deny);
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(deny);
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    const before = chatHarness.streamCreations();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    expectComputerWritePaused();
+    await content("Back on owner", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("tries a closed stream only once per returning computer even if refused again", async () => {
+    const { before } = await holdCopyAcrossComputerRestart(null);
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await settleLegendList();
+    expect(chatHarness.streamCreations()).toBe(before + 1);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(screen.queryByText(/Reconnecting to your computer/u)).toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("returns from the copy when the returning computer's old stream closes after ready", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = chatHarness.callbacks();
+    act(() => {
+      owner.onConnectionStatus("reconnecting", null, null, null);
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    act(() => {
+      owner.onConnectionStatus("open", null, null, null);
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("New live chat", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  function checkPausedComputerDraft() {
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(screen.queryByText("Read-only viewer.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+    return line;
+  }
+
+  function openOwnedComputer(pool: boolean) {
+    const auth = poolComposerActionsTestState.auth;
+    const provider = auth.getRequestContextProvider();
+    const current = vi
+      .spyOn(auth, "getRequestContextProvider")
+      .mockImplementation(() => ({
+        ...provider,
+        current: () => ({ identity: { userId: "owner-1" } }),
+      }));
+    onTestFinished(() => current.mockRestore());
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    return openChatOnComputer(pool, "remote", true);
+  }
+
+  async function parkOnComputer(continuity: "held" | null, pool: boolean) {
+    const chat = await openOwnedComputer(pool);
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, continuity),
+    );
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await advanceLegendListTime(0);
+    expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+    return chat;
+  }
+
+  async function replaceAfterRefusal() {
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+  }
+
+  const missingReceipt = "Couldn't check whether this was sent.";
+  const sentMessages = () =>
+    chatHarness.sent.filter((frame) => frame.kind === "send");
+
+  it.each(["live", "waiting"] as const)(
+    "keeps a later message behind the unchecked one across the cloud copy (%s first)",
+    async (origin) => {
+      const { authority, content } =
+        origin === "live"
+          ? await openOwnedComputer(true)
+          : await parkOnComputer(null, true);
+      const owner = chatHarness.callbacks();
+      if (origin === "live") {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        await advanceLegendListTime(0);
+      } else await content("First connection", true);
+      expect(sentMessages()).toHaveLength(1);
+      act(() => owner.onConnectionStatus("reconnecting", null, null, null));
+      await advanceLegendListTime(0);
+      pasteComputerDraft("second question");
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+      await advanceLegendListTime(30_001);
+      expect(screen.getByText(missingReceipt)).toBeTruthy();
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      await content("Cloud copy", false);
+      expect(screen.getByText("Cloud copy")).toBeTruthy();
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      act(() => {
+        owner.onConnectionStatus("open", null, null, null);
+        authority.connectComputer(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(sentMessages()).toHaveLength(1);
+      act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(3);
+      await content("Computer back", true);
+      expect(sentMessages()).toHaveLength(1);
+      expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+      const first = screen.getByText("kept words");
+      expect(
+        first.compareDocumentPosition(screen.getByText("second question")) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      const row = first.closest<HTMLElement>("[data-row-key]");
+      if (!row) throw new Error("Expected earlier message");
+      fireEvent.click(within(row).getByRole("button", { name: "Remove" }));
+      await advanceLegendListTime(0);
+      expect(
+        sentMessages().map((frame) =>
+          extractPlainTextFromComposerJSONContent(frame.content),
+        ),
+      ).toEqual(["kept words", "second question"]);
+    },
+  );
+
+  it("never asks for another snapshot on continued with only a draft", async () => {
+    await openChatBeforeComputerLoss(true);
+    const requests = chatHarness.resnapshotRequests();
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, "held"),
+    );
+    await advanceLegendListTime(3_001);
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("open", null, null, "continued"),
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.resnapshotRequests()).toBe(requests);
+    expect(chatHarness.streamCreations()).toBe(1);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it.each(["grant", "refusal"] as const)(
+    "keeps the notice through a bare open until the fresh %s",
+    async (answer) => {
+      const { snapshot } = await openChatBeforeComputerLoss(false);
+      act(() =>
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null),
+      );
+      await advanceLegendListTime(3_001);
+      const line = screen.getByTestId("chat-composer-reconnecting");
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      await advanceLegendListTime(0);
+      expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+      if (answer === "grant") {
+        snapshot("Current owner", true);
+        expect(
+          screen
+            .getByRole("button", { name: "Send" })
+            .getAttribute("aria-disabled"),
+        ).toBeNull();
+      } else {
+        act(() =>
+          chatHarness.callbacks().onAccessPublicationChanged({
+            kind: "accessPublicationChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            chatRole: { kind: "bot" },
+            accessVerdict: { kind: "refused", code: "not-owner" },
+            publication: { kind: "published" },
+          }),
+        );
+        expect(screen.getByText("Read-only viewer.")).toBeTruthy();
+      }
+      expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    },
+  );
+
+  it.each(["before the effect", "during replacement"] as const)(
+    "ignores the resumed stream's old snapshot %s and waits for fresh access after continued",
+    async (when) => {
+      const { snapshot } = await parkOnComputer("held", true);
+      await advanceLegendListTime(3_001);
+      const line = screen.getByTestId("chat-composer-reconnecting");
+      const old = chatHarness.callbacks();
+      const stale = poolWindowedSnapshot({
+        ownerUserId: "owner-1",
+        messageText: "Old answer",
+        canAct: true,
+      });
+      act(() => {
+        old.onConnectionStatus("open", null, null, "continued");
+        if (when === "before the effect") old.onWindowedSnapshot(stale);
+      });
+      await advanceLegendListTime(0);
+      expect(sentMessages()).toHaveLength(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      const fresh = chatHarness.callbacks();
+      act(() => {
+        old.onWindowedSnapshot(stale);
+        closeComputerStream(old, "TEAM_MEMBER_REMOVED");
+        fresh.onConnectionStatus("open", null, null, null);
+      });
+      await advanceLegendListTime(0);
+      if (when === "during replacement") {
+        act(() => fresh.onConnectionStatus("reconnecting", null, null, "held"));
+        await advanceLegendListTime(0);
+        act(() => fresh.onConnectionStatus("open", null, null, "continued"));
+        await advanceLegendListTime(30_001);
+      }
+      expect(chatHarness.streamCreations()).toBe(2);
+      expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+      expect(sentMessages()).toHaveLength(0);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      expect(screen.queryByText(missingReceipt)).toBeNull();
+      snapshot("Fresh computer answer", true);
+      await advanceLegendListTime(0);
+      expect(sentMessages()).toHaveLength(1);
+      expect(screen.queryByText(missingReceipt)).toBeNull();
+      expect(screen.queryByText("Sends when reconnected")).toBeNull();
+    },
+  );
+
+  it("offers one direct Retry for a continued chat held without an answer and sends only after fresh access", async () => {
+    const { snapshot } = await parkOnComputer("held", false);
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("open", null, null, "continued"),
+    );
+    await advanceLegendListTime(0);
+    const open = () =>
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+    const expectWaiting = () => {
+      expect(screen.getByText("Computer copy")).toBeTruthy();
+      const row = screen
+        .getByText("Sends when reconnected")
+        .closest<HTMLElement>("[data-row-key]");
+      if (!row) throw new Error("missing waiting message");
+      for (const name of ["Edit", "Remove"])
+        expect(within(row).getByRole("button", { name })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      expect(sentMessages()).toHaveLength(0);
+    };
+    open();
+    await advanceLegendListTime(30_000);
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expect(line.textContent).toContain(
+      "Still reconnecting. Sending is paused.",
+    );
+    const retry = () => within(line).queryByRole("button", { name: "Retry" });
+    expect(retry()).toBeNull();
+    expectWaiting();
+    await advanceLegendListTime(30_000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(chatHarness.streamCreations()).toBe(2);
+    fireEvent.click(within(line).getByRole("button", { name: "Retry" }));
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    expect(retry()).toBeNull();
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    open();
+    await advanceLegendListTime(59_999);
+    expect(retry()).toBeNull();
+    expectWaiting();
+    await advanceLegendListTime(1);
+    expect(retry()).toBeTruthy();
+    expectWaiting();
+    snapshot("Fresh access", true);
+    await advanceLegendListTime(0);
+    expect(sentMessages()).toHaveLength(1);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+  });
+
+  it("retries a closed unanswered subscription after continued when the computer returns", async () => {
+    const { content } = await parkOnComputer("held", true);
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("open", null, null, "continued"),
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(30_001);
+    expect(sentMessages()).toHaveLength(0);
+    expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    act(() => appHostDoorObserver(HOST_ID).admitted()());
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("Fresh after retry", true);
+    expect(sentMessages()).toHaveLength(1);
+  });
+
+  it.each(["closed", "queued", "written", "updating"] as const)(
+    "settles the first waiting write after a late refusal (%s)",
+    async (stage) => {
+      const { content } = await parkOnComputer(null, true);
+      const transport = new FakeStreamClient(false);
+      const client = new ChatStreamClient({
+        wsStreamClient: transport,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
+        callbacks: chatHarness.callbacks(),
+      });
+      onTestFinished(() => client.close());
+      const session = transport.sessions[0];
+      if (stage === "closed") client.close();
+      const queued = vi
+        .spyOn(session, "sendClientFrame")
+        .mockImplementation(() => undefined);
+      const action = vi
+        .spyOn(chatHarness.client(), "sendAction")
+        .mockImplementation((frame) => client.sendAction(frame));
+      await content("First answer", true);
+      expect(queued).toHaveBeenCalledTimes(stage === "closed" ? 0 : 1);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      if (stage === "updating") {
+        action.mockRestore();
+        const callbacks = chatHarness.callbacks();
+        const change = {
+          kind: "accessPublicationChanged" as const,
+          hasBinaryPayload: false as const,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          publication: { kind: "published" as const },
+        };
+        act(() => {
+          callbacks.onAccessPublicationChanged({
+            ...change,
+            chatRole: { kind: "historical", historical: { state: "updating" } },
+            accessVerdict: { kind: "refused", code: "updating" },
+          });
+          expect(hostDispatchIsCurrent(queued.mock.calls[0][0])).toBe(false);
+          callbacks.onAccessPublicationChanged({
+            ...change,
+            chatRole: { kind: "bot" },
+            accessVerdict: { kind: "allowed" },
+          });
+        });
+        await advanceLegendListTime(0);
+        expect(sentMessages()).toHaveLength(1);
+        expect(screen.queryByText(missingReceipt)).toBeNull();
+        return;
+      }
+      if (stage === "written") {
+        const signal = hostWithdrawal(queued.mock.calls[0][0]);
+        if (!signal) throw new Error("Expected a withdrawable send");
+        act(() => {
+          noteHostHandoff(signal);
+          chatHarness.sent.push(action.mock.calls[0][0]);
+        });
+        await advanceLegendListTime(0);
+        expect(screen.queryByText("Sends when reconnected")).toBeNull();
+      }
+      expect(sentMessages()).toHaveLength(stage === "written" ? 1 : 0);
+      await replaceAfterRefusal();
+      await content("Replacement answer", true);
+      if (stage === "written") {
+        expect(screen.getByText(missingReceipt)).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Send again" })).toBeTruthy();
+      } else {
+        expect(screen.queryByText(missingReceipt)).toBeNull();
+        if (stage === "queued")
+          expect(hostWithdrawal(queued.mock.calls[0][0])?.aborted).toBe(true);
+      }
+      expect(sentMessages()).toHaveLength(1);
+    },
+  );
+
+  const waitingEnds = [
+    "refusal",
+    "access denial",
+    "access denial before receipt",
+    "second refusal",
+    "sign-out",
+    "close",
+    "unmount",
+  ] as const;
+
+  async function prepareWaitingHandback(
+    copy: boolean,
+    end: (typeof waitingEnds)[number],
+  ) {
+    const { authority, content, view } = await parkOnComputer(null, true);
+    const owner = chatHarness.callbacks();
+    const dispatched = end === "access denial before receipt";
+    const expectedDraft = dispatched ? "second question" : "kept words";
+    const denied = end === "access denial" || dispatched;
+    if (denied) {
+      const instance = processReleasedHosts.currentInstance(HOST_ID);
+      const known = vi
+        .spyOn(instance, "observed", "get")
+        .mockReturnValue("original");
+      onTestFinished(() => known.mockRestore());
+    }
+    if (dispatched) {
+      pasteComputerDraft("second question");
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await advanceLegendListTime(0);
+      await content("First connection", true);
+      expect(sentMessages()).toHaveLength(1);
+      act(() => owner.onConnectionStatus("reconnecting", null, null, null));
+      await advanceLegendListTime(0);
+    }
+    if (copy) {
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      await content("Cloud copy", false);
+      expect(screen.getByText("Cloud copy")).toBeTruthy();
+    }
+    if (end === "second refusal") {
+      act(() => closeComputerStream(owner, "TEAM_MEMBER_REMOVED"));
+      await advanceLegendListTime(0);
+    }
+    if (end === "second refusal" || (copy && (end === "refusal" || denied))) {
+      const before = chatHarness.streamCreations();
+      act(() => {
+        if (copy) authority.connectComputer(HOST_ID);
+        else appHostDoorObserver(HOST_ID).admitted()();
+      });
+      await advanceLegendListTime(0);
+      if (end === "second refusal")
+        expect(chatHarness.streamCreations()).toBe(before + 1);
+    }
+    return { view, owner, expectedDraft, expectedFrames: dispatched ? 1 : 0 };
+  }
+
+  it.each(
+    (["owner", "copy"] as const).flatMap((route) =>
+      waitingEnds.map((end) => ({ route, end })),
+    ),
+  )(
+    "returns one waiting draft on $end while showing the $route",
+    async ({ route, end }) => {
+      const copy = route === "copy";
+      const { view, owner, expectedDraft, expectedFrames } =
+        await prepareWaitingHandback(copy, end);
+      const sibling = createReconnectOwner();
+      const blocked = () =>
+        sibling.blocked({
+          userId: "owner-1",
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+        });
+      expect(blocked()).toBe(true);
+      expect(chatDraftPlainText()).toBe("");
+      switch (end) {
+        case "access denial before receipt":
+        case "access denial":
+          act(() => closeComputerStream(owner, "EPIC_ACCESS_DENIED"));
+          break;
+        case "refusal":
+          act(() => closeComputerStream(owner, "TEAM_MEMBERSHIP_REQUIRED"));
+          break;
+        case "second refusal":
+          act(() =>
+            closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+          );
+          break;
+        case "sign-out":
+          await act(async () => {
+            await useSignOutConfirmStore
+              .getState()
+              .signOut(new QueryClient(), () => Promise.resolve(true));
+          });
+          break;
+        case "close":
+          act(() => {
+            window.dispatchEvent(new Event("pagehide"));
+          });
+          break;
+        case "unmount":
+          view.unmount();
+          break;
+      }
+      await advanceLegendListTime(0);
+      expect(chatDraftPlainText()).toBe(expectedDraft);
+      expect(blocked()).toBe(false);
+      if (end !== "unmount") {
+        view.unmount();
+        expect(chatDraftPlainText()).toBe(expectedDraft);
+      }
+      expect(sentMessages()).toHaveLength(expectedFrames);
+    },
+  );
+
+  it("keeps a waiting row when an ordinary reconnect becomes a returning computer access check", async () => {
+    const { content } = await parkOnComputer(null, true);
+    pasteComputerDraft("next message");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await advanceLegendListTime(3_001);
+    const line = screen.getByTestId("chat-composer-reconnecting");
+    expect(line.textContent).toContain(
+      "Your messages go out when the connection is back.",
+    );
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    act(() => {
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+    expect(line.textContent).toContain("Reconnecting. Sending is paused.");
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.getAllByText("Sends when reconnected")).toHaveLength(2);
+    expect(chatHarness.sent).toHaveLength(0);
+    await content("Computer back", true);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    const sends = () =>
+      chatHarness.sent.filter((frame) => frame.kind === "send");
+    const texts = () =>
+      sends().map((frame) =>
+        extractPlainTextFromComposerJSONContent(frame.content),
+      );
+    expect(texts()).toEqual(["kept words"]);
+    act(() => {
+      chatHarness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId: sends()[0].clientActionId,
+        action: "send",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+    await settleLegendList();
+    expect(texts()).toEqual(["kept words", "next message"]);
+  });
+
+  it("reopens the returning computer's own closed stream without a cloud copy", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(false);
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    const report = vi.fn();
+    const stop = subscribeTeamMemberRemovedClose(report);
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    stop();
+    expect(report).not.toHaveBeenCalled();
+    const paused = checkPausedComputerDraft();
+    await advanceLegendListTime(30_000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(paused);
+    expect(paused.textContent).toContain(
+      "Still reconnecting. Sending is paused.",
+    );
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(send);
+    expect(chatHarness.sent).toHaveLength(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    const waiting = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(waiting);
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(waiting.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    await content("Computer back", true);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    const ready = screen.getByRole("button", { name: "Send" });
+    expect(ready).toHaveProperty("disabled", false);
+    expect(ready.getAttribute("aria-disabled")).toBeNull();
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+
+    // A later ordinary reconnect follows the normal transport path.
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    await content("Another connection", true);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("checks the returning computer when reopening a warm closed chat after missing the entire restart", async () => {
+    const { authority, view, content } = await openChatBeforeComputerLoss(true);
+    const owner = chatHarness.callbacks();
+    const original = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((h) => h.servingHostId === HOST_ID);
+    view.unmount();
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(owner, "TEAM_MEMBER_REMOVED");
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(original?.store.getState().fatalClose?.code).toBe(
+      "TEAM_MEMBER_REMOVED",
+    );
+    expect(chatHarness.streamCreations()).toBe(1);
+    renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      instanceId: "reopened-chat",
+      ownerUserId: "owner-1",
+    });
+    await advanceLegendListTime(0);
+    expect(__getChatSessionRegistryForTests().listHandles()).toContain(
+      original,
+    );
+    expect(chatHarness.streamCreations()).toBe(2);
+    await content("Back in the same window", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it("respects a viewer verdict newer than the returning computer's owner snapshot", async () => {
+    const { authority } = await openChatBeforeComputerLoss(true);
+    act(() => {
+      chatHarness.callbacks().onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "refused", code: "not-owner" },
+        publication: { kind: "published" },
+      });
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    expect(screen.getByText("Read-only viewer.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("leaves the returning computer's own stream closed on confirmed membership removal", async () => {
+    const { authority } = await openChatBeforeComputerLoss(true);
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBERSHIP_REQUIRED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
+  it("observes an admission in the same turn as a returning computer's close", async () => {
+    const { content } = await openChatBeforeComputerLoss(false);
+    act(() => {
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    await content("Still a member", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it.each(["TEAM_MEMBER_REMOVED", "UNAUTHORIZED"] as const)(
+    "keeps the returning computer notice instead of Clone when wake wins a late %s close",
+    async (code) => {
+      const { authority, content } = await openChatBeforeComputerLoss(true);
+      const runner = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      const resume = vi.spyOn(runner, "onSystemResumed");
+      const dispose = subscribeChatSessionWakeRetry(runner);
+      onTestFinished(dispose);
+      const wake = resume.mock.calls.at(0)?.[0];
+      if (!wake) throw new Error("missing wake listener");
+      const revalidate = vi.spyOn(
+        poolComposerActionsTestState.auth,
+        "revalidateCurrentContext",
+      );
+      onTestFinished(() => revalidate.mockRestore());
+      const original = chatHarness.callbacks();
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      await content("Cloud copy", false);
+      act(() => {
+        original.onConnectionStatus("reconnecting", null, null, null);
+        wake({ backgroundedForMs: null, screenLocked: false });
+        closeComputerStream(original, code);
+        expect(chatHarness.streamCreations()).toBe(3);
+        expect(revalidate).not.toHaveBeenCalled();
+        authority.connectComputer(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      await advanceLegendListTime(0);
+      expect(
+        screen.getByText("Reconnecting to your computer. Sending is paused."),
+      ).toBeTruthy();
+      expect(screen.queryByText("Read-only viewer.")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+      await content("Actual viewer", false);
+      expect(screen.getByText("Read-only viewer.")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+    },
+  );
+
+  it.each(["focus", "admission", "Retry", "lease"] as const)(
+    "checks task access once on %s after a returning computer denies the owner",
+    async (signal) => {
+      const { content, authority } = await openChatBeforeComputerLoss(false);
+      const instance = processReleasedHosts.currentInstance(HOST_ID);
+      const known = vi
+        .spyOn(instance, "observed", "get")
+        .mockReturnValue(signal === "focus" ? null : "original");
+      onTestFinished(() => {
+        known.mockRestore();
+      });
+      act(() =>
+        closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED"),
+      );
+      await advanceLegendListTime(60000);
+      expect(
+        screen.getByText("Couldn't check your access. Sending is paused."),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(chatHarness.streamCreations()).toBe(1);
+      act(() => {
+        appHostDoorObserver("different").admitted()();
+        appHostDoorObserver(HOST_ID).admitted()();
+      });
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(1);
+      if (signal === "focus") fireEvent.focus(window);
+      if (signal === "Retry")
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      if (signal === "lease") {
+        act(() => {
+          authority.loseSession(HOST_ID);
+        });
+        await advanceLegendListTime(0);
+        act(() => {
+          authority.connectComputer(HOST_ID);
+        });
+      }
+      if (signal === "admission") {
+        known.mockReturnValue("replacement");
+        act(() => {
+          appHostDoorObserver(HOST_ID).admitted()();
+        });
+      }
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      act(() =>
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+      );
+      await advanceLegendListTime(0);
+      expectComputerWritePaused();
+      await content("Allowed again", true);
+      expect(
+        screen.queryByText("Couldn't check your access. Sending is paused."),
+      ).toBeNull();
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      expect(
+        screen
+          .getByRole("button", { name: "Send" })
+          .getAttribute("aria-disabled"),
+      ).toBeNull();
+    },
+  );
+
+  it.each(["new process", "new lease"] as const)(
+    "keeps a returning computer check for a %s when the stopping process refuses twice",
+    async (evidence) => {
+      const { content, authority } = await openChatBeforeComputerLoss(false);
+      const observed = vi
+        .spyOn(processReleasedHosts.currentInstance(HOST_ID), "observed", "get")
+        .mockReturnValue("stopping");
+      onTestFinished(() => {
+        observed.mockRestore();
+      });
+      const deny = () =>
+        closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED");
+      act(deny);
+      fireEvent.focus(window);
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(1);
+      expect(
+        screen.getByText("Couldn't check your access. Sending is paused."),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      act(deny);
+      await advanceLegendListTime(0);
+      const admit = () => {
+        appHostDoorObserver(HOST_ID).admitted()();
+      };
+      act(admit);
+      fireEvent.focus(window);
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      expect(
+        screen.getByText("You no longer have access to this task."),
+      ).toBeTruthy();
+      if (evidence === "new process") {
+        observed.mockReturnValue("replacement");
+        act(admit);
+        act(admit);
+      } else {
+        act(() => {
+          authority.loseSession(HOST_ID);
+        });
+        await advanceLegendListTime(0);
+        act(() => {
+          authority.connectComputer(HOST_ID);
+        });
+      }
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(3);
+      await content("Owner again", true);
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      expect(screen.queryByTestId("chat-composer-access-denied")).toBeNull();
+    },
+  );
+
+  it("withdraws a returning computer Retry when the task loses its editable role without an accessLost event", async () => {
+    await openChatBeforeComputerLoss(false);
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED"),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+    const [owner] = __getChatSessionRegistryForTests().listHandles();
+    if (!epic) throw new Error("Expected the open task");
+    // Read the notice independently so an unrelated tile render cannot mask a missing subscription.
+    const notice = renderHook(() => useChatAccessDenial(owner), {
+      wrapper: ({ children }) => (
+        <EpicSessionContext value={epic}>{children}</EpicSessionContext>
+      ),
+    });
+    expect(notice.result.current).toBe("unconfirmed");
+    act(() => {
+      __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.setState({
+        permissionRole: null,
+        confirmedPermissionRole: null,
+        snapshotLoaded: false,
+        accessLost: false,
+      });
+    });
+    await advanceLegendListTime(0);
+    expect(notice.result.current).toBe("lost");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(
+      screen.getByText("You no longer have access to this task."),
+    ).toBeTruthy();
+  });
+
+  it("lets the returning computer's direct Retry replace a stalled read without granting writes", async () => {
+    const { content } = await openChatBeforeComputerLoss(false);
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED"),
+    );
+    await advanceLegendListTime(0);
+    fireEvent.focus(window);
+    await advanceLegendListTime(0);
+    const opened = () =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+    act(opened);
+    await advanceLegendListTime(0);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await advanceLegendListTime(60000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    expect(chatHarness.streamCreations()).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    act(opened);
+    await advanceLegendListTime(0);
+    expectComputerWritePaused();
+    await content("Granted", true);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it.each(["task loss", "second refusal"] as const)(
+    "shows a returning computer's final access denial on %s and stops",
+    async (reason) => {
+      const { view } = await openChatBeforeComputerLoss(false);
+      const deny = () =>
+        closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED");
+      act(deny);
+      await advanceLegendListTime(0);
+      if (reason === "task loss") {
+        act(() => {
+          __getOpenEpicRegistryForTests().get(EPIC_ID)?.store.setState({
+            permissionRole: null,
+            confirmedPermissionRole: null,
+            accessLost: true,
+          });
+        });
+      } else {
+        fireEvent.focus(window);
+        await advanceLegendListTime(0);
+        expect(chatHarness.streamCreations()).toBe(2);
+        act(deny);
+      }
+      await advanceLegendListTime(0);
+      expect(
+        screen.getByText("You no longer have access to this task."),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      const editor = screen.getByTestId("composer-editor");
+      expect(editor.getAttribute("contenteditable")).toBe("false");
+      expect(editor.textContent).toContain("kept words");
+      const count = chatHarness.streamCreations();
+      act(() => {
+        retryClosedChatSessions(
+          __getChatSessionRegistryForTests().listHandles(),
+          "wake-resume",
+        );
+      });
+      if (reason === "second refusal") {
+        view.unmount();
+        renderChatTileWithNode({
+          ...CHAT_ARTIFACT,
+          instanceId: "after-task-denial",
+          ownerUserId: "owner-1",
+        });
+        await advanceLegendListTime(0);
+      }
+      act(() => {
+        appHostDoorObserver(HOST_ID).admitted()();
+      });
+      fireEvent.focus(window);
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(count);
+      expect(
+        screen.getByText("You no longer have access to this task."),
+      ).toBeTruthy();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("waits for another admission on a continuously ready returning computer and stops on a second refusal", async () => {
+    const { view } = await openChatBeforeComputerLoss(true);
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    onTestFinished(() => {
+      visibility.mockRestore();
+    });
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    act(() => {
+      appHostDoorObserver("unrelated-host").admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(1);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    const paused = checkPausedComputerDraft();
+    await advanceLegendListTime(30_000);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBe(paused);
+    expect(paused.textContent).toContain(
+      "Still reconnecting. Sending is paused.",
+    );
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    act(() => {
+      appHostDoorObserver(HOST_ID).admitted()();
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    view.unmount();
+    renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      instanceId: "after-second-refusal",
+      ownerUserId: "owner-1",
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+  });
+
+  it.each(["TEAM_MEMBERSHIP_REQUIRED", "INCOMPATIBLE"] as const)(
+    "keeps a returning computer's final %s refusal",
+    async (code) => {
+      const { before } = await holdCopyAcrossComputerRestart(code);
+      expect(chatHarness.streamCreations()).toBe(before);
+      expect(screen.queryByText(/Reconnecting to your computer/u)).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it("reads the returning computer to settle a pending send without replay to a viewer", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      owner.store.getState().sendMessage({
+        content: sendable(PENDING_DRAFT_CONTENT),
+        sender: { type: "user", userId: "owner-1" },
+        settings: SESSION_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+      });
+      authority.goCold(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    const sent = chatHarness.sent.at(-1);
+    if (sent?.kind !== "send") throw new Error("expected a sent message");
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("Access changed", false);
+    expect(owner.store.getState().pendingActions).toEqual({});
+    expect(readUnsentMessage(sent.messageId)).not.toBeNull();
+    expect(chatHarness.sent).toHaveLength(1);
+  });
+
+  function expectComputerWritePaused() {
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      expect(
+        owner.store.getState().sendMessage({
+          content: sendable(PENDING_DRAFT_CONTENT),
+          sender: { type: "user", userId: "owner-1" },
+          settings: SESSION_SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+        }),
+      ).toBeNull();
+    });
+    expect(chatHarness.sent).toHaveLength(0);
+  }
+
+  it("lets Retry replace a returning computer read held after wake started it on the copy", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(true);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    const original = chatHarness.callbacks();
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    act(() => {
+      closeComputerStream(original, "TEAM_MEMBER_REMOVED");
+      expect(retryClosedChatSessions([owner], "wake-resume")).toEqual([owner]);
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(60_000);
+    expect(screen.getByText("Cloud copy")).toBeTruthy();
+    const stalled = chatHarness.streamCreations();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(stalled + 1);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expectComputerWritePaused();
+    await content("Fresh after wake", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+  });
+
+  it.each(["TEAM_MEMBER_REMOVED", "UNAUTHORIZED"] as const)(
+    "keeps a returning computer from replaying a send to a viewer when wake retries first after %s",
+    async (code) => {
+      const { authority, content } = await openChatBeforeComputerLoss(false);
+      const owner = __getChatSessionRegistryForTests()
+        .listHandles()
+        .find((handle) => handle.servingHostId === HOST_ID);
+      if (!owner) throw new Error("missing computer");
+      act(() => {
+        owner.store.getState().sendMessage({
+          content: sendable(PENDING_DRAFT_CONTENT),
+          sender: { type: "user", userId: "owner-1" },
+          settings: SESSION_SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+        });
+        authority.loseSession(HOST_ID);
+        closeComputerStream(chatHarness.callbacks(), code);
+      });
+      const sent = chatHarness.sent.at(-1);
+      if (sent?.kind !== "send") throw new Error("expected a sent message");
+      act(() => {
+        expect(retryClosedChatSessions([owner], "wake-resume")).toEqual([
+          owner,
+        ]);
+      });
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(2);
+      await content("Access changed", false);
+      expect(chatHarness.sent).toHaveLength(1);
+      expect(owner.store.getState().pendingActions).toEqual({});
+      expect(readUnsentMessage(sent.messageId)).not.toBeNull();
+    },
+  );
+
+  async function returnWithAcceptedRestore() {
+    const { authority, content } = await openChatBeforeComputerLoss(false);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      const clientActionId = owner.store
+        .getState()
+        .restoreCheckpoint("checkpoint-1", false);
+      if (clientActionId === null) throw new Error("expected restore");
+      chatHarness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId,
+        action: "restoreCheckpoint",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    return { owner, content };
+  }
+
+  it("resumes an accepted restore on a returning computer's older person-write grant", async () => {
+    const { owner } = await returnWithAcceptedRestore();
+    chatHarness.usePersonWriteFrames();
+    const first = chatHarness.sent.at(-1);
+    const stream = chatHarness.callbacks();
+    const frame = poolWindowedSnapshot({ canAct: true });
+    const {
+      accessVerdict: _verdict,
+      chatRole: _role,
+      publication: _publication,
+      ...snapshot
+    } = frame.snapshot;
+    act(() =>
+      stream.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...snapshot,
+          chatKind: "bot",
+          personWriteRefusal: {
+            code: "CHAT_BEING_UPDATED",
+            reason: "Updating",
+          },
+        },
+      }),
+    );
+    await settleLegendList();
+    expect(owner.store.getState().accessVerdict).toEqual({
+      kind: "refused",
+      code: "updating",
+    });
+    expect(chatHarness.sent).toEqual([first]);
+    const grant = () =>
+      stream.onPersonWriteChanged({
+        kind: "personWriteChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        chatKind: "bot",
+        personWriteRefusal: null,
+      });
+    act(() => {
+      grant();
+      grant();
+    });
+    expect(chatHarness.sent).toEqual([first, first]);
+  });
+
+  it.each(["grant", "viewer", "finished"] as const)(
+    "settles a returning computer's accepted restore on a later %s without another snapshot",
+    async (answer) => {
+      const { owner } = await returnWithAcceptedRestore();
+      const first = chatHarness.sent.at(-1);
+      if (first?.kind !== "restoreCheckpoint")
+        throw new Error("expected restore");
+      const stream = chatHarness.callbacks();
+      act(() => {
+        stream.onWindowedSnapshot(
+          poolWindowedSnapshot({
+            canAct: true,
+            chatRole: { kind: "historical", historical: { state: "updating" } },
+            accessVerdict: { kind: "refused", code: "updating" },
+          }),
+        );
+      });
+      await settleLegendList();
+      expect(chatHarness.sent).toHaveLength(1);
+      expect(
+        owner.store.getState().acceptedActions[first.clientActionId],
+      ).toBeDefined();
+      if (answer === "finished") {
+        act(() =>
+          stream.onRestoreCompleted({
+            kind: "restoreCompleted",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            checkpointId: first.checkpointId,
+            finishedAt: 3,
+            results: [],
+          }),
+        );
+        expect(
+          owner.store.getState().acceptedActions[first.clientActionId],
+        ).toBeUndefined();
+      }
+      const publish = () =>
+        stream.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          chatRole: { kind: "bot" },
+          accessVerdict:
+            answer === "viewer"
+              ? { kind: "refused", code: "not-owner" }
+              : { kind: "allowed" },
+          publication: { kind: "published" },
+        });
+      act(() => {
+        publish();
+        publish();
+      });
+      expect(chatHarness.sent).toEqual(
+        answer === "grant" ? [first, first] : [first],
+      );
+      if (answer === "grant") {
+        const state = owner.store.getState();
+        expect(
+          state.acceptedActions[first.clientActionId]?.connectionEpoch,
+        ).toBe(state.connectionEpoch);
+      }
+    },
+  );
+
+  it("does not replay a checkpoint or a new press when the returning computer answers viewer", async () => {
+    const { content } = await returnWithAcceptedRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await content("Now a viewer", false);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(chatHarness.sent).toHaveLength(1);
   });
 
   it("ends the hold on a composing word when the box loses focus, with the word in the draft", async () => {
@@ -25903,6 +28395,15 @@ describe("<ChatTile />", () => {
         expect(boxText()).toBe(chat.text);
         expect(toastTexts().slice(toasts)).toEqual([]);
         expect(sendIsOff()).toBe(false);
+        const release = await claimWaitingMessageInAnotherTab();
+        vi.mocked(startSandboxWake).mockClear();
+        fireEvent.click(sendButton());
+        expect(startSandboxWake).not.toHaveBeenCalled();
+        expect(chat.edits()).toEqual([]);
+        expect(box()).toBe(editor);
+        expect(boxText()).toBe(chat.text);
+        expectNoticeUntilRelease(release);
+
         fireEvent.click(sendButton());
         await advanceLegendListTime(0);
         expect(
@@ -26170,6 +28671,36 @@ describe("<ChatTile />", () => {
         expect(line.closest("[data-mobile-shell-touch-scope]")).not.toBeNull();
       });
 
+      it("uses a toast for a refused Implement only when a full interview replaces the box", async () => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, true);
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        const frame = poolWindowedSnapshot({
+          ownerUserId: "env_team",
+          messageText: "Cloud copy",
+          additionalMessages: [
+            openMessageSchema.parse(planAssistantMessage()),
+            streamingInterviewAssistantMessage(),
+          ],
+        });
+        const activeTurn = runningActiveTurn();
+        await chat.emit(POOL_HOST_ID, {
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            access: { role: "viewer", ownerUserId: "env_team", canAct: false },
+            activeTurn,
+            runStatus: runStatusForActiveTurn(activeTurn),
+            pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+          },
+        });
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        await claimWaitingMessageInAnotherTab();
+        const before = toastTexts().length;
+        fireEvent.click(screen.getByRole("button", { name: "Implement" }));
+        expect(toastTexts().slice(before)).toEqual([otherTabWaiting]);
+        expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+      });
+
       it("keeps the box when a simple question comes to stand above it", async () => {
         const chat = await mountAwakeChat();
         const editor = box();
@@ -26337,16 +28868,49 @@ describe("<ChatTile />", () => {
       it("keeps a file that is uploading from the host's copy to the cloud's", async () => {
         attachesFilesOver(null);
         const chat = await mountAwakeChat();
+        pasteIntoBox("read this");
+        // A local copy would settle the file as soon as the sandbox sleeps.
+        const write = vi
+          .spyOn(IDBObjectStore.prototype, "put")
+          .mockImplementation(() => {
+            throw new DOMException("no room", "QuotaExceededError");
+          });
+        onTestFinished(() => write.mockRestore());
+        const put = Promise.withResolvers<{ ok: true }>();
+        workspaceRpcTestState.answerPutBlob = put.promise;
+        onTestFinished(() => {
+          workspaceRpcTestState.answerPutBlob = null;
+          put.resolve({ ok: true });
+        });
         attachToBox([
-          new File(["%PDF"], "report.pdf", { type: "application/pdf" }),
+          new File(["%PDF pending over sleep"], "report.pdf", {
+            type: "application/pdf",
+          }),
         ]);
         const file = await screen.findByLabelText("Attached file report.pdf");
+        const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
+        const [id] = pendingFileAttachmentIds(draft);
+        await waitFor(() =>
+          expect(workspaceRpcTestState.methods).toContain("drafts.putBlob"),
+        );
 
         await sandboxGoesToSleep(chat);
         await chat.cloudCopy();
 
         expect(screen.getByText("Cloud copy")).toBeTruthy();
+        const release = await claimWaitingMessageInAnotherTab();
+        expect(readFileAttachmentUploadStatus(id)).toBe("uploading");
+        vi.mocked(startSandboxWake).mockClear();
+        fireEvent.click(sendButton());
+        expect(startSandboxWake).not.toHaveBeenCalled();
         expect(screen.getByLabelText("Attached file report.pdf")).toBe(file);
+        expect(readComposerDraftSnapshot(CHAT_ADDRESS).content).toEqual(draft);
+        expect(readFileAttachmentUploadStatus(id)).toBe("uploading");
+        expectNoticeUntilRelease(release);
+        put.resolve({ ok: true });
+        await waitFor(() =>
+          expect(readFileAttachmentUploadStatus(id)).toBe("stored"),
+        );
       });
 
       /** What the viewer's list of environments says, and its read. */
@@ -26787,22 +29351,81 @@ describe("<ChatTile />", () => {
           expect(drawn()).toBe(1);
         });
 
-        it.each([
+        it("keeps the sleeping sandbox draft on Enter while another tile owns a reconnect send and still allows Resume", async () => {
+          const chat = await mountOwnSandboxChat(
+            boxRow({ state: "suspended" }),
+          );
+          await chat.cloudCopy();
+          await claimWaitingMessageInAnotherTab();
+          const draft = chatDraftPlainText();
+          expect(draft).not.toBe("");
+          vi.mocked(startSandboxWake).mockClear();
+
+          const notice = vi.spyOn(toast, "info");
+          try {
+            fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
+            expect(await screen.findByText(otherTabWaiting)).toBeTruthy();
+            expect(notice).not.toHaveBeenCalled();
+          } finally {
+            notice.mockRestore();
+          }
+          expect(chatDraftPlainText()).toBe(draft);
+          expect(boxText()).toContain(draft);
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+          expect(startSandboxWake).not.toHaveBeenCalled();
+          expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+
+          fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+          await waitFor(() =>
+            expect(chat.runSandboxVerb).toHaveBeenCalledOnce(),
+          );
+          expect(chat.runSandboxVerb.mock.calls[0]).toContain("resume");
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+        });
+
+        const offers = [
           {
             way: "a next step",
             message: nextStepsAssistantMessage,
+            stageFolder: false,
             button: () =>
               getButtonContainingText("/implementation-validation all"),
           },
           {
             way: "Implement on a plan",
             message: planAssistantMessage,
+            stageFolder: true,
             button: () =>
               screen.getByRole<HTMLButtonElement>("button", {
                 name: "Implement",
               }),
           },
-        ])(
+        ];
+
+        it.each(offers)(
+          "refuses $way on the suspended copy before a sibling's waiting message",
+          async ({ message, button, stageFolder }) => {
+            setCourierDetailedView(CHAT_ARTIFACT.id, true);
+            const chat = await mountOwnSandboxChat(
+              boxRow({ state: "suspended" }),
+            );
+            await chat.cloudCopyWith([openMessageSchema.parse(message())]);
+            if (stageFolder) stageChatWorktreeDraft("/wt/a");
+            const release = await claimWaitingMessageInAnotherTab();
+            vi.mocked(startSandboxWake).mockClear();
+            const before = toastTexts().length;
+
+            fireEvent.click(button());
+
+            expect(toastTexts().slice(before)).toEqual([]);
+            expectNoticeUntilRelease(release);
+            expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+            expect(startSandboxWake).not.toHaveBeenCalled();
+            expect(chat.runSandboxVerb).not.toHaveBeenCalled();
+          },
+        );
+
+        it.each(offers)(
           "gives the sandbox's reason for $way over the cloud's copy while the sandbox resumes",
           async ({ message, button }) => {
             setCourierDetailedView(CHAT_ARTIFACT.id, true);
@@ -27359,6 +29982,10 @@ describe("<ChatTile />", () => {
       expect(sendButton().getAttribute("aria-disabled")).toBe("true");
     }
 
+    function sentSeededFrames() {
+      return chatHarness.sent.filter((frame) => frame.kind === "send");
+    }
+
     it("brings Resume back 15 seconds after a start by typing is lost, and Resume asks again", async () => {
       const { runSandboxVerb, asleep } = sandboxWithLostStart("sbx-lost-typed");
       const { queryClient } = await mountOverSandbox(asleep);
@@ -27408,6 +30035,179 @@ describe("<ChatTile />", () => {
 
       await listAnswers(queryClient, boxRow({ state: "awake" }));
       await advanceLegendListTime(5_000);
+    });
+
+    async function startSeededSandboxSend(id: string) {
+      const { runSandboxVerb } = signInWithStartsHeldOpen();
+      recordNegotiatedHostMethods(HOST_ID, ["environment.status"]);
+      onTestFinished(resetNegotiatedManifests);
+      workspaceRpcTestState.answerEnvironmentStatus = () =>
+        Promise.resolve(
+          environmentStatusResponseSchemaV11.parse({
+            principal: { kind: "personal" },
+            reachability: "connected",
+            bindingGeneration: 1,
+            desiredRevision: 1,
+            receivedRevision: 1,
+            appliedRevision: 1,
+            receiptAgeMs: 0,
+            remoteAccess: "on",
+            pendingUploads: [],
+            setup: { stage: "done", state: "done" },
+            items: [],
+          }),
+        );
+      runSandboxVerb.mockResolvedValue({
+        kind: "ok",
+        settled: true,
+        state: "awake",
+      });
+      onTestFinished(() => {
+        workspaceRpcTestState.answerEnvironmentStatus = null;
+        composerProvidersTestState.providers = null;
+      });
+      installResolvedToolbarCatalog();
+      composerProvidersTestState.providers = [signedInTerminalCodex()];
+      const asleep = boxRow({
+        id,
+        state: "suspended",
+        restingSince: 4_000,
+        capacityWaitSupported: true,
+        wakeBudgetMs: 2_390_000,
+      });
+      seedTypedDraft();
+      const { queryClient } = await mountOverSandbox(asleep);
+      render(
+        chatTileProviders(
+          queryClient,
+          <PendingSandboxSendsDriver />,
+          CHAT_ARTIFACT.hostId,
+        ),
+      );
+      expect(chatDraftPlainText()).toBe("pending message");
+      await waitFor(() =>
+        expect(sendButton().getAttribute("aria-disabled")).not.toBe("true"),
+      );
+      fireEvent.click(sendButton());
+      await waitFor(() => {
+        expect(
+          Object.values(usePendingSandboxSendStore.getState().sends),
+        ).toHaveLength(1);
+      });
+      await waitFor(() => expect(runSandboxVerb).toHaveBeenCalledOnce());
+      taskSandboxTestState.useRealSandboxList = true;
+      onTestFinished(() => {
+        taskSandboxTestState.useRealSandboxList = false;
+      });
+      const [pendingBeforeRead] = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      );
+      expect(pendingBeforeRead).toBeDefined();
+      await advanceLegendListTime(1);
+      await listAnswers(queryClient, {
+        ...asleep,
+        state: "awake",
+        restingSince: null,
+        phase: "ready",
+        guestConfigured: true,
+        frozen: false,
+        lastTransitionAt: asleep.lastTransitionAt + 1,
+      });
+      await advanceLegendListTime(2_000);
+      const sandboxListKey = sandboxQueryKeys.list(
+        poolComposerActionsTestState.auth,
+        "owner-1",
+      );
+      await waitFor(() => {
+        const [pending] = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        const initialMessage = pending.dispatch?.input.initialMessage;
+        if (initialMessage === null || initialMessage === undefined)
+          throw new Error("expected the prepared sandbox message");
+        expect(
+          sandboxListReadSentAt(
+            queryClient.getQueryData<SandboxListResponse | null>(
+              sandboxListKey,
+            ),
+          ),
+        ).toBeGreaterThan(pending.createdAt);
+        expect(typeof initialMessage.clientActionId).toBe("string");
+        expect(typeof initialMessage.messageId).toBe("string");
+      });
+      await waitFor(() => {
+        const [pending] = Object.values(
+          usePendingSandboxSendStore.getState().sends,
+        );
+        expect(pending.dispatch?.status).toBe("sending");
+      });
+      const [claimed] = Object.values(
+        usePendingSandboxSendStore.getState().sends,
+      );
+      const claimedMessage = claimed.dispatch?.input.initialMessage;
+      if (claimedMessage === null || claimedMessage === undefined)
+        throw new Error("expected the claimed message");
+      const listedBoundary = claimed.observationRequestedAt;
+      if (listedBoundary === undefined)
+        throw new Error("expected a fresh sandbox observation request");
+      await advanceLegendListTime(1);
+      await listAnswers(queryClient, {
+        ...asleep,
+        state: "awake",
+        restingSince: null,
+        phase: "ready",
+        guestConfigured: true,
+        frozen: false,
+        lastTransitionAt: asleep.lastTransitionAt + 1,
+      });
+      await waitFor(() =>
+        expect(
+          sandboxListReadSentAt(
+            queryClient.getQueryData<SandboxListResponse | null>(
+              sandboxListKey,
+            ),
+          ),
+        ).toBeGreaterThan(listedBoundary),
+      );
+      await waitFor(() =>
+        expect(
+          sentSeededFrames().some(
+            (frame) => frame.clientActionId === claimedMessage.clientActionId,
+          ),
+        ).toBe(true),
+      );
+      const [earlier] = sentSeededFrames().filter(
+        (frame) => frame.clientActionId === claimedMessage.clientActionId,
+      );
+      expect(extractPlainTextFromComposerJSONContent(earlier.content)).toBe(
+        "pending message",
+      );
+      return earlier;
+    }
+
+    it("sends after a sandbox wake send passes 30 seconds without acknowledgement", async () => {
+      const earlier = await startSeededSandboxSend("sbx-seeded-expired");
+      await advanceLegendListTime(30_000);
+      pasteIntoBox("send after the sandbox wakes");
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+        code: "Enter",
+      });
+
+      await waitFor(() => expect(sentSeededFrames()).toHaveLength(2));
+      const [first, later] = sentSeededFrames();
+      expect(first).toBe(earlier);
+      expect(extractPlainTextFromComposerJSONContent(later.content)).toBe(
+        "send after the sandbox wakes",
+      );
+      expect(later.messageId).not.toBe(first.messageId);
+      expect(
+        sentSeededFrames().filter(
+          (frame) => frame.messageId === first.messageId,
+        ),
+      ).toHaveLength(1);
+      expect(screen.getByText("send after the sandbox wakes")).toBeTruthy();
+      expect(chatDraftPlainText()).toBe("");
     });
 
     it("shows a chat opened in mid-wake, with nothing held for it, the same box and line", async () => {

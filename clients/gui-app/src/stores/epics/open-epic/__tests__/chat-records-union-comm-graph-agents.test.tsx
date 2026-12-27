@@ -9,6 +9,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => bindingMock.current,
 }));
 
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +28,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type {
   OfficeAgentInput,
   OfficeAgentStatus,
@@ -215,10 +216,9 @@ describe("thread family in the comm graph and Office", () => {
         appearance,
       }),
     );
-    const office = partitionOfficePopulation({
+    const office = shownOfficePopulation({
       agents,
-      statusById: new Map<string, OfficeAgentStatus>(),
-      previous: null,
+      namedAgentIds: busyAgentIds(new Map<string, OfficeAgentStatus>()),
     });
 
     expect(office.hosts[0]?.hqAgentId).toBe("B");

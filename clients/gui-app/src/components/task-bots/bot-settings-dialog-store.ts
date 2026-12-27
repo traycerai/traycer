@@ -317,15 +317,15 @@ export function openBotTab(
 }
 
 export function openBotTriggers(
-  taskId: string,
-  botChatId: string,
+  bot: ConnectorBotKey,
   opener: HTMLElement,
   on: TriggersOpening | null,
 ): void {
   if (heldByAnother()) return;
   openBotView({
-    taskId,
-    botChatId,
+    taskId: bot.taskId,
+    botChatId: bot.botChatId,
+    botOwnerKey: bot.botOwnerKey,
     view: "settings",
     initialTab: "triggers",
     triggersOn: on,

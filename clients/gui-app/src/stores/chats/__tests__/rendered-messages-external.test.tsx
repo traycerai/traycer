@@ -9,7 +9,7 @@ import {
   courierThreadMarks,
   type CourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { courierDayClockLabel } from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
 import { threadPreviewLine, threadPreviewTitle } from "@/lib/bots-in-tasks";
@@ -610,15 +610,19 @@ describe("rendered external messages", () => {
 
     const late = marksFor([earlier, lateEvent, later], null);
     expect([...late.marks.dayBefore.values()]).toEqual(["Today"]);
-    expect(bubbleLabel(late, "later-text")).toBe(courierClockLabel(laterAt));
+    expect(bubbleLabel(late, "later-text")).toBe(
+      courierDayClockLabel(laterAt, laterAt),
+    );
 
     const future = marksFor([earlier, futureEvent, later], {
       after: admittedAt,
       upTo: laterAt,
     });
-    expect(bubbleLabel(future, "later-text")).toBe(courierClockLabel(laterAt));
+    expect(bubbleLabel(future, "later-text")).toBe(
+      courierDayClockLabel(laterAt, laterAt),
+    );
     expect(bubbleLabel(future, "later-text")).not.toBe(
-      courierClockLabel(tomorrowAt15),
+      courierDayClockLabel(tomorrowAt15, laterAt),
     );
     expect(future.marks.unreadFrom).toBe(rowKeyOf(future.rows, "later-text"));
   });
@@ -665,10 +669,12 @@ describe("rendered external messages", () => {
 
     expect(drawn.marks.personBubbleTime.get(personRow.model.id)).toEqual({
       at: yesterdayAt23,
-      label: courierClockLabel(yesterdayAt23),
+      label: courierDayClockLabel(yesterdayAt23, laterAt),
     });
     expect([...drawn.marks.dayBefore.values()]).toEqual(["Today"]);
-    expect(bubbleLabel(drawn, "later-text")).toBe(courierClockLabel(laterAt));
+    expect(bubbleLabel(drawn, "later-text")).toBe(
+      courierDayClockLabel(laterAt, laterAt),
+    );
     expect(drawn.marks.unreadFrom).toBe(rowKeyOf(drawn.rows, "later-text"));
   });
 

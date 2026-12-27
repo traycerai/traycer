@@ -16,8 +16,7 @@ import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UnsentSendActions, UserMessageBody } from "./chat-message-user-body";
 import {
-  type ReconnectingSend,
-  type UnsentSend,
+  type LocalSend,
   useHeldSend,
   useUnsentSend,
 } from "./waiting-send-context";
@@ -373,12 +372,17 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
 function rowStatusLabel(
   held: boolean,
-  unsent: UnsentSend | ReconnectingSend | undefined,
+  unsent: LocalSend | undefined,
   label: string | null,
 ): { status: string | null; belowBubble: boolean } {
   if (unsent) {
     if ("waiting" in unsent)
-      return { status: "Sends when reconnected", belowBubble: true };
+      return {
+        status: unsent.afterEarlier
+          ? "Sends after the message above."
+          : "Sends when reconnected",
+        belowBubble: true,
+      };
     if (unsent.deliveryUnknown)
       return {
         status: "Couldn't check whether this was sent.",

@@ -1,4 +1,6 @@
-import { use, useEffect, useState, type ReactNode } from "react";
+import { use, useState, type ReactNode } from "react";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { UnsentSendContext } from "@/components/chat/waiting-send-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,48 +11,112 @@ import {
 const CHAT_STREAM_RECONNECTING_COPY =
   "Reconnecting. Your messages go out when the connection is back.";
 
+const accessCopy = {
+  lost: "You no longer have access to this task.",
+  unconfirmed: "Couldn't check your access. Sending is paused.",
+} as const;
+
+const KEPT_COPY = "Still reconnecting. Your messages are kept.";
+
 /** Keep time above the editor, which remounts when a queue edit ends. */
 export function ChatReconnectClock(props: {
   readonly hideReconnecting: boolean;
   readonly children: ReactNode;
 }) {
   const stages = use(QueuedMessageStagesContext);
-  const active = stages.streamReconnecting && !props.hideReconnecting;
-  const [notice, setNotice] = useState<string | null>(null);
-  if (!active && notice !== null) setNotice(null);
-  useEffect(() => {
-    if (!active) return;
-    const show = setTimeout(
-      () => setNotice(CHAT_STREAM_RECONNECTING_COPY),
-      3_000,
-    );
-    const prolonged = setTimeout(
-      () => setNotice("Still reconnecting. Your messages are kept."),
-      30_000,
-    );
-    return () => {
-      clearTimeout(show);
-      clearTimeout(prolonged);
-    };
-  }, [active]);
-  return <ReconnectNotice value={notice}>{props.children}</ReconnectNotice>;
+  const sends = use(UnsentSendContext);
+  const uncertain =
+    stages.unconfirmedSendActionIds.size > 0 ||
+    (sends !== null &&
+      [...sends.values()].some(
+        (send) => "deliveryUnknown" in send && send.deliveryUnknown,
+      ));
+  const retryable = stages.onRetryConnection !== null;
+  const reconnecting =
+    (stages.streamReconnecting || stages.awaitingReconnectAccess === true) &&
+    (!props.hideReconnecting || retryable);
+  // A lease can drop while the stream still works. Keep delivery warnings
+  // visible and start the outage clock only when the stream loses access.
+  const computerNotice =
+    stages.waitingForComputer &&
+    !props.hideReconnecting &&
+    stages.unconfirmedSendActionIds.size === 0;
+  const notice = useReconnectTime(
+    reconnecting,
+    computerNotice,
+    uncertain || stages.sendingPausedForAccess,
+    retryable,
+  );
+  let message = notice;
+  if (!reconnecting && computerNotice)
+    message = "Reconnecting to your computer.";
+  else if (reconnecting && stages.sendingPausedForAccess) {
+    message =
+      notice === KEPT_COPY
+        ? "Still reconnecting. Sending is paused."
+        : "Reconnecting. Sending is paused.";
+  } else if (reconnecting && uncertain) message = KEPT_COPY;
+  return <ReconnectNotice value={message}>{props.children}</ReconnectNotice>;
+}
+
+function useReconnectTime(
+  reconnecting: boolean,
+  computerNotice: boolean,
+  immediate: boolean,
+  retryable: boolean,
+) {
+  const gracePassed = useLoadDeadline(
+    reconnecting ? "reconnecting" : null,
+    3_000,
+  );
+  // A manual retry starts a new wait without hiding the line for another grace period.
+  const prolonged = useLoadDeadline(
+    reconnecting && !retryable ? "waiting" : null,
+    30_000,
+  );
+  const [shown, setShown] = useState(false);
+  const visible =
+    computerNotice ||
+    (reconnecting && (shown || immediate || gracePassed || retryable));
+  if (shown !== visible) setShown(visible);
+  if (!visible) return null;
+  return prolonged || retryable ? KEPT_COPY : CHAT_STREAM_RECONNECTING_COPY;
 }
 
 export function ChatComposerDeliveryStatus(): ReactNode {
-  const notice = use(ReconnectNotice);
+  const stages = use(QueuedMessageStagesContext);
+  const reconnecting = use(ReconnectNotice);
+  const notice =
+    stages.accessDenial === null
+      ? reconnecting
+      : accessCopy[stages.accessDenial];
   if (notice === null) return <UnconfirmedDelivery />;
+  const connecting = stages.accessDenial === null;
+  const retry =
+    stages.accessDenial === "lost" ? null : stages.onRetryConnection;
   return (
     <div
       role="status"
-      data-testid="chat-composer-reconnecting"
+      data-testid={
+        connecting
+          ? "chat-composer-reconnecting"
+          : "chat-composer-access-denied"
+      }
       className="mb-2 flex items-center gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
-      <AgentSpinningDots
-        className={undefined}
-        testId="chat-composer-reconnecting-spinner"
-        variant={undefined}
-      />
+      {connecting ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="chat-composer-reconnecting-spinner"
+          variant={undefined}
+        />
+      ) : null}
       <span className="min-w-0 flex-1">{notice}</span>
+      {retry === null ? null : (
+        <Button type="button" variant="outline" size="xs" onClick={retry}>
+          Retry
+        </Button>
+      )}
     </div>
   );
 }
@@ -64,10 +130,7 @@ function UnconfirmedDelivery() {
       data-testid="chat-composer-delivery-unconfirmed"
       className="mb-2 flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-sm text-warning-foreground"
     >
-      <span className="min-w-0 flex-1">
-        Delivery not confirmed. The host has not acknowledged your message yet,
-        and nothing was sent again.
-      </span>
+      <span className="min-w-0 flex-1">Delivery not confirmed.</span>
       {stages.onCheckDelivery === null ? null : (
         <Button
           type="button"

@@ -16,7 +16,10 @@ import {
   artifactIndexSelectedCount,
   artifactIndexSelectionReducer,
   createArtifactIndexSelection,
+  withoutDeletedArtifactRoots,
+  withoutEndedArtifactPicks,
   type ArtifactIndexSelectionAction,
+  type ArtifactIndexSelectionState,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 import {
   artifactIndexFolderKey,
@@ -206,6 +209,33 @@ export function ArtifactIndexSelectionProvider(props: {
       return next === previous.state ? previous : { ...previous, state: next };
     });
   }, []);
+  // Not a gesture, so the revision stays: the roots left keep their authority.
+  const dropFrom = useCallback(
+    (
+      revision: number,
+      drop: (state: ArtifactIndexSelectionState) => ArtifactIndexSelectionState,
+    ) => {
+      if (selectionRevision.current !== revision) return;
+      setCurrent((previous) => {
+        if (previous.session !== session) return previous;
+        const next = drop(previous.state);
+        return next === previous.state
+          ? previous
+          : { ...previous, state: next };
+      });
+    },
+    [session],
+  );
+  const dropEndedPicks = useCallback(
+    (ended: ReadonlySet<string>, revision: number) =>
+      dropFrom(revision, (state) => withoutEndedArtifactPicks(state, ended)),
+    [dropFrom],
+  );
+  const dropDeletedRoots = useCallback(
+    (roots: ReadonlySet<string>, revision: number) =>
+      dropFrom(revision, (state) => withoutDeletedArtifactRoots(state, roots)),
+    [dropFrom],
+  );
   const expand = useCallback(
     (position: EpicIndexPosition) => {
       const key = expansionKey(position);
@@ -249,8 +279,17 @@ export function ArtifactIndexSelectionProvider(props: {
       onlySelected: artifactIndexOnlySelected(state, selectedCount),
       cancelSelection,
       readSelectionRevision,
+      dropEndedPicks,
+      dropDeletedRoots,
     }),
-    [state, selectedCount, cancelSelection, readSelectionRevision],
+    [
+      state,
+      selectedCount,
+      cancelSelection,
+      readSelectionRevision,
+      dropEndedPicks,
+      dropDeletedRoots,
+    ],
   );
   const indexTree = useMemo<SidebarIndexTree>(
     () => ({

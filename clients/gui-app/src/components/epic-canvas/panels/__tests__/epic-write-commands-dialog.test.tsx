@@ -392,6 +392,23 @@ describe("<EpicWriteCommandsDialog />", () => {
     );
   });
 
+  it("shows a waiting retry of a write that may have run as Outcome unknown, with no Retry or Dismiss", () => {
+    const waiting: CommandRecord<EpicWriteCommandIntent> = {
+      ...queuedCommand("cmd-retrying"),
+      attempts: 1,
+      mayHaveRun: true,
+    };
+    renderDialog([waiting]);
+    const row = rowFor(waiting.commandId);
+
+    expect(row.getAttribute("data-stage")).toBe("unknown-outcome");
+    expect(
+      within(row).getByTestId("epic-write-command-status").textContent,
+    ).toBe("Outcome unknown");
+    expect(within(row).queryByTestId("epic-write-command-retry")).toBeNull();
+    expect(within(row).queryByTestId("epic-write-command-discard")).toBeNull();
+  });
+
   it("offers no Dismiss on a pending record, queued or sending", () => {
     const queued = queuedCommand("cmd-queued");
     const sending = sendingCommand("cmd-sending");

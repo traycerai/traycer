@@ -1,8 +1,10 @@
-import { use, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { sharedValues } from "@/hooks/bot-triggers/shared-trigger-filters";
@@ -26,11 +28,7 @@ import { useTriggerChanges } from "@/hooks/bot-triggers/use-trigger-changes";
 import { useTaskAgentName } from "@/hooks/factory-dashboard/use-task-agent-name";
 import { OFFER_BY_RIGHT, type Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
-import {
-  TriggerProposalContext,
-  useCanEditProposals,
-  type TriggerProposalSession,
-} from "./trigger-proposal-context";
+import { useCanEditProposals, useTriggerBot } from "./trigger-proposal-context";
 import { TriggerRow } from "./trigger-row";
 import {
   hasServiceName,
@@ -70,19 +68,19 @@ interface WatchProps {
  * press.
  */
 export function TriggerWatchCard(props: WatchProps): ReactNode {
-  const session = use(TriggerProposalContext);
+  const bot = useTriggerBot();
   const canEdit = useCanEditProposals();
-  if (session === null) return <GoneTrigger {...props} />;
+  if (bot === null) return <GoneTrigger {...props} />;
   return canEdit ? (
-    <EditorsTrigger {...props} session={session} />
+    <EditorsTrigger {...props} bot={bot} />
   ) : (
-    <ListedTrigger {...props} session={session} offer="gone" />
+    <ListedTrigger {...props} bot={bot} offer="gone" />
   );
 }
 
 /** Only for someone who can edit the bot is the connector right read. */
-function EditorsTrigger(props: SessionProps): ReactNode {
-  const right = useBotConnectorRight(props.session.bot);
+function EditorsTrigger(props: BotProps): ReactNode {
+  const right = useBotConnectorRight(props.bot);
   return <ListedTrigger {...props} offer={OFFER_BY_RIGHT[right]} />;
 }
 
@@ -114,17 +112,17 @@ function drawRow(
   });
 }
 
-interface SessionProps extends WatchProps {
-  readonly session: TriggerProposalSession;
+interface BotProps extends WatchProps {
+  readonly bot: ConnectorBotKey;
 }
 
-interface ListedProps extends SessionProps {
+interface ListedProps extends BotProps {
   /** The buttons that change it, by whether the server takes that. */
   readonly offer: Offer;
 }
 
 function ListedTrigger(props: ListedProps): ReactNode {
-  const { bot } = props.session;
+  const { bot } = props;
   const list = useBotConnectorBindings(bot);
   const listed = list.data?.bindings.find(({ id }) => id === props.bindingId);
   const { originRef } = props;
@@ -176,7 +174,7 @@ interface LiveProps extends ListedProps {
 }
 
 function useWatchedPlaces(
-  { session: { bot }, binding, provider }: LiveProps,
+  { bot, binding, provider }: LiveProps,
   watching: boolean,
 ) {
   const { scopeKey, triggers, installKey } = binding;
@@ -206,12 +204,7 @@ function useWatchedPlaces(
 }
 
 function useWatchLine(props: LiveProps): string {
-  const {
-    session: { bot },
-    binding,
-    provider,
-    line,
-  } = props;
+  const { bot, binding, provider, line } = props;
   const { paused, triggers, receiverChatId } = binding;
   const watching = provider === "pagerduty" && !paused;
   const { places, named, list } = useWatchedPlaces(props, watching);
@@ -241,13 +234,13 @@ function useWatchLine(props: LiveProps): string {
 
 function LiveTrigger(props: LiveProps): ReactNode {
   const line = useWatchLine(props);
-  const { session, binding, offer } = props;
+  const { bot, binding, offer } = props;
   return drawRow(
     props,
     line,
     binding.paused,
     offer === "gone" ? null : (
-      <WatchActions session={session} binding={binding} offer={offer} />
+      <WatchActions bot={bot} binding={binding} offer={offer} />
     ),
   );
 }
@@ -266,28 +259,29 @@ function watchedServices(
 
 /** Edit and Pause; for a paused trigger, Resume alone. */
 function WatchActions(props: {
-  readonly session: TriggerProposalSession;
+  readonly bot: ConnectorBotKey;
   readonly binding: Binding;
   readonly offer: Offer;
 }): ReactNode {
   const {
-    session: { bot },
+    bot,
     binding: { id, paused },
     offer,
   } = props;
+  const canOpen = useCanOpenBotSettings(bot);
   const { applyTriggerChange, pending, failed } = useTriggerChanges(bot);
   return (
     <>
       {failed.has(id) ? (
         <FailedLine text="Couldn't save" className={undefined} />
       ) : null}
-      {paused ? null : (
+      {paused || !canOpen ? null : (
         <OfferedButton
           offer={offer}
           size="sm"
           variant="outline"
           onClick={(press) =>
-            openBotTriggers(bot.taskId, bot.botChatId, press.currentTarget, {
+            openBotTriggers(bot, press.currentTarget, {
               kind: "trigger",
               bindingId: id,
             })

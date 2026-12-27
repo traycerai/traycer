@@ -161,3 +161,24 @@ describe("chat composer reconnect notice timing", () => {
     expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
   });
 });
+
+it("keeps the visible notice when the last unchecked row is withdrawn during grace", () => {
+  const status = (ids: string[]) => (
+    <QueuedMessageStagesContext
+      value={{
+        ...NO_QUEUED_MESSAGE_STAGES,
+        streamReconnecting: true,
+        unconfirmedSendActionIds: new Set(ids),
+      }}
+    >
+      <ChatReconnectClock hideReconnecting={false}>
+        <ChatComposerDeliveryStatus />
+      </ChatReconnectClock>
+    </QueuedMessageStagesContext>
+  );
+  const view = render(status(["unchecked"]));
+  const notice = screen.getByTestId("chat-composer-reconnecting");
+  view.rerender(status([]));
+  expect(screen.getByTestId("chat-composer-reconnecting")).toBe(notice);
+  expect(notice.textContent).toContain(RECONNECTING_COPY);
+});

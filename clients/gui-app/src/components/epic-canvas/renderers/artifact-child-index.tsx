@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
+import { useStore } from "zustand";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { EpicIndexSort } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -30,7 +31,14 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { appLogger } from "@/lib/logger";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import type {
   ArtifactIndexTreeRow,
   ArtifactIndexTreeStart,
@@ -40,7 +48,10 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "@/stores/epics/artifact-index/use-artifact-index-tree";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 
 interface ArtifactChildIndexProps {
   readonly epicId: string;
@@ -74,10 +85,12 @@ const BODY_SCROLL_SELECTOR = "[data-artifact-body-scroll]";
  * "the children are the page". Renders nothing when the artifact has no
  * children. Each row mirrors the sidebar's node identity (canonical kind icon +
  * color, status dot for status-bearing kinds) and is navigation-only: clicking
- * opens the child as a preview tile in the same tab.
+ * opens the child as a preview tile in the same tab. While the index is
+ * withheld the rows last read stay, and open and drag nothing; the list asks
+ * for no others, so only a folder with rows already read expands.
  */
 export function ArtifactChildIndex(props: ArtifactChildIndexProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   if (session === null) return <ProjectedChildIndex {...props} />;
   return <IndexedChildIndex {...props} session={session} />;
 }
@@ -137,6 +150,7 @@ function ChildIndexRow(props: {
         title: treeNode.title,
         status: treeNode.status,
       }}
+      openable
     />
   );
 }
@@ -154,9 +168,13 @@ function getSkippedChildRowReason(
  * Where the child index's tree starts: the parent's own level, laid out at
  * its pinned row's child count until the lane states the level's total.
  */
-function useChildIndexStart(parentId: string): ArtifactIndexTreeStart {
-  const pin = useArtifactPin(parentId, "row");
-  const rowCount = pin?.state === "live" ? pin.row.childCount : 0;
+function useChildIndexStart(
+  session: ArtifactIndexSession,
+  parentId: string,
+): ArtifactIndexTreeStart {
+  const pin = useArtifactPinOn(session, parentId, "row");
+  const answer = pin?.state === "pending" ? pin.previous : pin;
+  const rowCount = answer?.state === "live" ? answer.row.childCount : 0;
   return useMemo(
     () => ({ position: { kind: "artifact", artifactId: parentId }, rowCount }),
     [parentId, rowCount],
@@ -179,7 +197,7 @@ function IndexedChildIndex(
     () => new Set(),
   );
   const writes = useEpicStore((state) => state.indexWrites);
-  const start = useChildIndexStart(parentId);
+  const start = useChildIndexStart(session, parentId);
   const tree = useArtifactIndexTree(
     session,
     { sort: UPDATED_DESC, expanded, writes },
@@ -268,13 +286,21 @@ function IndexedChildViewportRow(
 
 function IndexedChildRow(
   props: ArtifactChildIndexProps & {
+    readonly session: ArtifactIndexSession;
     readonly row: ArtifactIndexTreeRow;
     readonly onToggle: (row: ChildFolderTreeRow) => void;
   },
 ) {
-  const { row } = props;
+  const { session, row } = props;
+  const withheld = useArtifactIndexSession() === null;
+  const gone = useStore(
+    session.store,
+    () => row.kind === "artifact" && answeredGone(session, row.row.artifact.id),
+  );
   if (row.kind === "folder")
-    return <ChildFolderRow row={row} onToggle={props.onToggle} />;
+    return (
+      <ChildFolderRow session={session} row={row} onToggle={props.onToggle} />
+    );
   if (row.kind !== "artifact")
     return <Skeleton aria-hidden="true" className="my-1.5 h-5" />;
   const artifact = row.row.artifact;
@@ -289,15 +315,49 @@ function IndexedChildRow(
         title: artifact.title,
         status: indexArtifactStatus(artifact),
       }}
+      openable={!withheld && !gone}
     />
   );
 }
 
+/**
+ * Whether the index, as confirmed now, answered that the artifact is gone. A
+ * pin another surface holds hears so before the level that lists the row is
+ * read again. With no answer yet, or only one from before a hold, the row
+ * stands.
+ */
+function answeredGone(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): boolean {
+  const { state } = readArtifactPin(session, artifactId, "row");
+  return (
+    (state === "deleted" || state === "unknownId") &&
+    session.pinAnswerConfirmed(artifactId)
+  );
+}
+
+/**
+ * A folder of the list. It expands where its row was read at the level's
+ * latest revision or, while the index is withheld, where rows of the level it
+ * opens are held already.
+ */
 function ChildFolderRow(props: {
+  readonly session: ArtifactIndexSession;
   readonly row: ChildFolderTreeRow;
   readonly onToggle: (row: ChildFolderTreeRow) => void;
 }) {
-  const { row, onToggle } = props;
+  const { session, row, onToggle } = props;
+  const withheld = useArtifactIndexSession() === null;
+  const opens = canonicalIndexLevelKey({
+    position: row.position,
+    sort: UPDATED_DESC,
+  });
+  const retained = useStore(
+    session.store,
+    (state) => (indexLevelOf(state, opens)?.ranges.length ?? 0) > 0,
+  );
+  const expandable = withheld ? retained : row.current;
   const Chevron = row.expanded ? ChevronDown : ChevronRight;
   const FolderIcon = row.expanded ? FolderOpen : Folder;
   const count = row.row.childCount;
@@ -305,7 +365,7 @@ function ChildFolderRow(props: {
     <button
       type="button"
       aria-expanded={row.expanded}
-      disabled={!row.expanded && !row.current}
+      disabled={!row.expanded && !expandable}
       onClick={() => onToggle(row)}
       data-testid={`artifact-child-index-folder-${row.row.path}`}
       className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-muted/50 disabled:opacity-60"
@@ -333,8 +393,10 @@ function ChildArtifactLink(props: {
   readonly viewTabId: string;
   readonly hostId: string;
   readonly artifact: ChildArtifact;
+  /** Whether the row may open or be dragged now. */
+  readonly openable: boolean;
 }) {
-  const { epicId, viewTabId, hostId, artifact } = props;
+  const { epicId, viewTabId, hostId, artifact, openable } = props;
   const { id, kind, title } = artifact;
   const { openTile } = useEpicTileNavigation();
   const {
@@ -348,7 +410,7 @@ function ChildArtifactLink(props: {
     viewTabId,
     identity:
       title.length === 0 ? null : { id, type: kind, name: title, hostId },
-    enabled: title.length > 0,
+    enabled: openable && title.length > 0,
   });
   // dnd-kit reads a drag's data from its mounted source at the drop, so a
   // dragged row stays drawn for the gesture though it scrolls out of view.
@@ -356,6 +418,7 @@ function ChildArtifactLink(props: {
 
   const open = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
+      if (!openable) return;
       openTile(
         {
           node: makeOpenableNodeRef({
@@ -375,7 +438,7 @@ function ChildArtifactLink(props: {
         "user",
       );
     },
-    [kind, title, id, viewTabId, hostId, openTile],
+    [kind, title, id, viewTabId, hostId, openTile, openable],
   );
 
   return (
@@ -384,6 +447,7 @@ function ChildArtifactLink(props: {
       {...(isDraggable ? dragAttributes : undefined)}
       {...(isDraggable ? dragListeners : undefined)}
       type="button"
+      aria-disabled={!openable}
       onClick={open}
       onAuxClick={onMiddleClick(open)}
       data-testid={`artifact-child-index-row-${id}`}

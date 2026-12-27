@@ -12,35 +12,62 @@ interface LocalQueue {
 
 const localQueues = new Map<string, LocalQueue>();
 
-// Reserve room for a refusal before allowing the first send, even when
-// local storage is nearly full. Only the lock holder initializes the slot.
-const initialGeneration = "00000000-0000-0000-0000-000000000000";
-
-function readGeneration(name: string, holding: boolean): string | null {
+// The first parked press reserves a token. A refusal removes it under the
+// lock, even if quota is full. Never reuse a token for a later batch.
+function readGeneration(name: string, reserve: boolean): string | null {
   try {
     const current = window.localStorage.getItem(name);
-    if (current !== null) return current;
-    if (holding) window.localStorage.setItem(name, initialGeneration);
-    return initialGeneration;
+    if (current !== null || !reserve) return current;
+    const generation = crypto.randomUUID();
+    window.localStorage.setItem(name, generation);
+    return generation;
   } catch {
     // Without the generation we cannot rule out a refusal in another window.
     return null;
   }
 }
 
-/** Request at press time, before any asynchronous preparation can reorder sends. */
-export function reserveReconnectTurn(
-  key: {
-    readonly userId: string;
-    readonly epicId: string;
-    readonly chatId: string;
-  },
-  ready: (canSend: boolean) => void,
-): ReconnectTurn {
-  const name = scopedPersistKey(
+interface OrderKey {
+  readonly userId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
+function orderName(key: OrderKey): string {
+  return scopedPersistKey(
     "reconnect-send",
     JSON.stringify([key.userId, key.epicId, key.chatId]),
   );
+}
+
+/** A live send need not wait for a lock. Its unanswered interval must, however,
+ * precede a waiting turn requested in another window, even before a saved
+ * copy exists there. A waiting sender re-reads those copies at grant. */
+export function holdLiveSend(
+  key: OrderKey,
+  settled: () => Promise<"release" | "return">,
+): void {
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (!browser.locks) return;
+  const name = orderName(key);
+  // A read retry can clear a terminal refusal while another send still
+  // holds the lock. Observe now, but invalidate only on our own turn.
+  const decision = settled();
+  void browser.locks
+    .request(name, async () => {
+      if ((await decision) === "return") window.localStorage.removeItem(name);
+    })
+    .catch(() => {
+      // The session's own pending actions still order sends in this window.
+    });
+}
+
+/** Request at press time, before any asynchronous preparation can reorder sends. */
+export function reserveReconnectTurn(
+  key: OrderKey,
+  ready: (canSend: boolean) => void,
+): ReconnectTurn {
+  const name = orderName(key);
   const browser: { readonly locks?: LockManager } = navigator;
   const locks = browser.locks;
   const released = Promise.withResolvers<void>();
@@ -61,7 +88,7 @@ export function reserveReconnectTurn(
         if (locks === undefined) {
           const local = localQueues.get(name);
           if (local !== undefined) local.generation++;
-        } else window.localStorage.setItem(name, crypto.randomUUID());
+        } else window.localStorage.removeItem(name);
       }
     } finally {
       released.resolve();
@@ -100,12 +127,12 @@ export function reserveReconnectTurn(
   } else {
     // Only a refusal advances the generation, before releasing the lock.
     // Presses after it belong to a new batch, even if old tickets remain.
-    const generation = readGeneration(name, false);
+    const generation = readGeneration(name, true);
     try {
       void locks
         .request(name, { signal: request.signal }, () =>
           grant(
-            generation !== null && readGeneration(name, true) === generation,
+            generation !== null && readGeneration(name, false) === generation,
           ),
         )
         .catch(() => grant(false));
@@ -115,32 +142,4 @@ export function reserveReconnectTurn(
   }
 
   return { active: () => active, finish };
-}
-
-const localRetries = new Set<string>();
-
-/** A second click from a different window must not wait its turn and replay
- * a retry. The first press owns this id until the host answers. */
-export async function runExclusiveRetry(
-  messageId: string,
-  send: () => Promise<void>,
-): Promise<void> {
-  const browser: { readonly locks?: LockManager } = navigator;
-  if (browser.locks !== undefined) {
-    await browser.locks.request(
-      scopedPersistKey("retry-unsent", messageId),
-      { ifAvailable: true },
-      async (lock) => {
-        if (lock !== null) await send();
-      },
-    );
-    return;
-  }
-  if (localRetries.has(messageId)) return;
-  localRetries.add(messageId);
-  try {
-    await send();
-  } finally {
-    localRetries.delete(messageId);
-  }
 }

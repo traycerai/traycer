@@ -169,6 +169,7 @@ import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
+  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -179,11 +180,12 @@ import {
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import { reachedServer } from "./connector-reach";
+import { McpToolPolling } from "./connector-tool-reads";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
-  teamsAwaited,
   teamsBots,
   teamsDisconnectReach,
   type TeamsRowConnection,
@@ -1082,7 +1084,7 @@ function EnvironmentMcpServers({
   const serviceViewAllowed = services.isViewAllowed;
   const refetchConnectorServices = services.refetch;
   const query = useConfigurationMcpServersQuery(false);
-  const providers = useMcpProviders();
+  const { providers, known: reachProviders } = useMcpProviders();
   const canEdit = useCanEditConfiguration();
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
@@ -1253,6 +1255,7 @@ function EnvironmentMcpServers({
     services,
     name,
   );
+  const listedTeams = teamsForList(allListings, teamsRead);
   const listings = ownAppsListings(allListings, teamsRead.connection);
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
@@ -1872,6 +1875,7 @@ function EnvironmentMcpServers({
     },
     environmentId,
     rows: combined,
+    reachProviders,
     slack,
     firstBotPicker,
     disconnectingKey: disconnectSlot.key,
@@ -1941,7 +1945,7 @@ function EnvironmentMcpServers({
           <GithubConnectWindows connection={github} />
           <ConnectorsReadNotice
             services={servicesNotice}
-            teams={teamsRead}
+            teams={listedTeams}
             name={name}
           />
           <EmptyConnectorHostLine
@@ -1950,6 +1954,9 @@ function EnvironmentMcpServers({
               listings.filter(({ folded }) => folded !== undefined).length
             }
             providers={providers}
+          />
+          <McpToolPolling
+            providers={askedProviders(listings, reachProviders)}
           />
           <EnvironmentConnectorList
             onSuggest={(suggestion) => {
@@ -1962,7 +1969,7 @@ function EnvironmentMcpServers({
             github={githubListing}
             addingKey={addingKey}
             offersServices={!combinedUnavailable}
-            teamsUnread={teamsAwaited(teamsRead)}
+            teams={listedTeams}
             saved={savedRow.count}
             search={search}
             onSearch={setSearch}
@@ -1973,6 +1980,17 @@ function EnvironmentMcpServers({
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
+  );
+}
+
+/** The providers some row asks whether its server answers. */
+function askedProviders(
+  listings: readonly ConnectorListing[],
+  providers: readonly ProviderId[],
+): readonly ProviderId[] {
+  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
+  return providers.filter((provider) =>
+    servers.some((server) => providersUsing(server, [provider]).length > 0),
   );
 }
 
@@ -2010,14 +2028,22 @@ function GithubMessage(props: { readonly message: string | null }): ReactNode {
   );
 }
 
+/** Check the original list, before an unread Teams connection hides its row. */
+function teamsForList(
+  listings: readonly ConnectorListing[],
+  read: TeamsListingRead,
+) {
+  return listings.some(({ key }) => key === "teams") ? read : null;
+}
+
 /** One notice, whichever of the page's reads failed. */
 function ConnectorsReadNotice(props: {
   readonly services: ReactNode;
-  readonly teams: TeamsListingRead;
+  readonly teams: TeamsListingRead | null;
   readonly name: string;
 }): ReactNode {
   const { services, teams, name } = props;
-  if (services !== null || !teams.failed) return services;
+  if (services !== null || !teams?.failed) return services;
   return (
     <TeamReadFailed
       message={connectorsReadFailed(name)}

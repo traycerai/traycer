@@ -52,6 +52,7 @@
 import {
   normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type EditorRecovery,
   type HostLeaseSnapshot,
   type HostSignIn,
   type LiveSessionAnnouncement,
@@ -81,6 +82,7 @@ import { type SelectionEvidenceTarget } from "./transport-evidence";
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   /**
@@ -494,8 +496,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, null);
+    this.reportRefusal(hostId, attemptId, transportKind, null, beforeRelayOpen);
   }
 
   /**
@@ -508,7 +511,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     parkId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, parkId);
+    this.reportRefusal(hostId, attemptId, transportKind, parkId, false);
   }
 
   /**
@@ -552,6 +555,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     attemptId: string,
     transportKind: SelectionTransportKind,
     absentParkId: string | null,
+    beforeRelayOpen: boolean,
   ): void {
     const report = (): void => {
       void this.options.client.reportEvidence({
@@ -559,6 +563,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
         hostId,
         attemptId,
         outcome: "confirmed-refusal",
+        ...(beforeRelayOpen ? { beforeRelayOpen } : {}),
         absentParkId,
         transportKind,
         at: this.options.now(),
@@ -851,6 +856,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       ...(change.returnWatchHostIds === undefined
         ? {}
         : { returnWatchHostIds: change.returnWatchHostIds }),
+      ...(change.editorRecoveries === undefined
+        ? {}
+        : { editorRecoveries: change.editorRecoveries }),
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
@@ -894,6 +902,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const returnWatchHostIds = selectionIsFresher
       ? snapshot.returnWatchHostIds
       : this.current.returnWatchHostIds;
+    const editorRecoveries = selectionIsFresher
+      ? snapshot.editorRecoveries
+      : this.current.editorRecoveries;
     const fleetMembership = selectionIsFresher
       ? snapshot.fleetMembership
       : this.current.fleetMembership;
@@ -901,6 +912,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       attached: true,
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
       ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
+      ...(editorRecoveries === undefined ? {} : { editorRecoveries }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
       targetHostId: selectionIsFresher
         ? snapshot.targetHostId

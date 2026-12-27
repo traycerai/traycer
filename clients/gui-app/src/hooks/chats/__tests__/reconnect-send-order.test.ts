@@ -1,14 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import {
   installFakeWebLocks,
   nextFakeWebLocksClient,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
 import {
+  holdLiveSend,
   reserveReconnectTurn,
-  runExclusiveRetry,
   type ReconnectTurn,
 } from "../reconnect-send-order";
+
+import { runExclusiveRecovery } from "@/stores/chats/unsent-message-recovery";
 
 const CHAT = { userId: "person-a", epicId: "epic-a", chatId: "chat-a" };
 
@@ -114,6 +124,31 @@ describe("reserveReconnectTurn", () => {
     nextBatch.finish("accepted");
   });
 
+  it("returns only the waiting batch if a live sender loses access with storage full", async () => {
+    const settled = Promise.withResolvers<"return">();
+    holdLiveSend(CHAT, () => settled.promise);
+    nextFakeWebLocksClient();
+    const waiting = readySignal();
+    const turn = reserveReconnectTurn(CHAT, waiting.ready);
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    onTestFinished(() => {
+      full.mockRestore();
+    });
+    settled.resolve("return");
+    const granted = await waiting.result;
+    full.mockRestore();
+    turn.finish("removed");
+    expect(granted).toBe(false);
+    const again = readySignal();
+    const next = reserveReconnectTurn(CHAT, again.ready);
+    expect(await again.result).toBe(true);
+    next.finish("accepted");
+  });
+
   it("allows separate accounts to hold independent turns", async () => {
     const anotherAccount = {
       userId: "person-b",
@@ -155,7 +190,7 @@ describe("reserveReconnectTurn", () => {
   });
 });
 
-describe("runExclusiveRetry", () => {
+describe("runExclusiveRecovery", () => {
   it("drops a sibling retry while the first waits for its acknowledgement, then allows a later press", async () => {
     const acknowledgement = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
@@ -163,12 +198,12 @@ describe("runExclusiveRetry", () => {
       started.resolve();
       await acknowledgement.promise;
     };
-    const first = runExclusiveRetry("message-a", firstSend);
+    const first = runExclusiveRecovery("message-a", firstSend);
     await started.promise;
 
     nextFakeWebLocksClient();
     let siblingSendCalls = 0;
-    await runExclusiveRetry("message-a", () => {
+    await runExclusiveRecovery("message-a", () => {
       siblingSendCalls++;
       return Promise.resolve();
     });
@@ -179,7 +214,7 @@ describe("runExclusiveRetry", () => {
 
     nextFakeWebLocksClient();
     let laterSendCalls = 0;
-    await runExclusiveRetry("message-a", () => {
+    await runExclusiveRecovery("message-a", () => {
       laterSendCalls++;
       return Promise.resolve();
     });

@@ -14,8 +14,8 @@ export interface QueuedMessageStages {
   /** Rows with a mutation the host has not answered, by `queueItemId`. */
   readonly inFlight: ReadonlyMap<string, QueueItemInFlight>;
   /**
-   * `clientActionId`s of sends that have passed the display deadline on an open
-   * stream with no ack. Never evidence that a send failed.
+   * `clientActionId`s of sends that have passed the display deadline
+   * with no ack. Never evidence that a send failed.
    */
   readonly unconfirmedSendActionIds: ReadonlySet<string>;
   /** Asks the host what became of those sends; `null` where nothing can ask. */
@@ -26,6 +26,13 @@ export interface QueuedMessageStages {
    * reachability: a host can be reachable while this chat's stream is down.
    */
   readonly streamReconnecting: boolean;
+  /** Keep the notice visible without telling file uploads the socket is down. */
+  readonly awaitingReconnectAccess?: boolean;
+  readonly sendingPausedForAccess: boolean;
+  /** Keep the editor visible during computer recovery, even before the stream closes. */
+  readonly waitingForComputer: boolean;
+  readonly accessDenial: "unconfirmed" | "lost" | null;
+  readonly onRetryConnection: (() => void) | null;
   /**
    * This chat's stream status, or `null` where no session backs the surface.
    * Read for diagnostics only (the log line of a refused submit); the UI keys
@@ -39,6 +46,10 @@ export const NO_QUEUED_MESSAGE_STAGES: QueuedMessageStages = {
   unconfirmedSendActionIds: new Set(),
   onCheckDelivery: null,
   streamReconnecting: false,
+  sendingPausedForAccess: false,
+  waitingForComputer: false,
+  accessDenial: null,
+  onRetryConnection: null,
   connectionStatus: null,
 };
 

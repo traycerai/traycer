@@ -27,7 +27,7 @@ const START = Date.UTC(2026, 0, 1);
 function resetStores(): void {
   window.localStorage.clear();
   useAuthStore.setState({ status: "signed-in", contextMetadata: null });
-  useOnboardingStore.setState({ completedAt: START - 60 * DAY_MS, step: 0 });
+  useOnboardingStore.setState({ completedAt: START - 60 * DAY_MS });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
   useShareOnXNudgeStore.setState({

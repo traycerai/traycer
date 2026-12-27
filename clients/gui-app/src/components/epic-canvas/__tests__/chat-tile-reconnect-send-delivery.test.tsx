@@ -1,10 +1,17 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  asSnapshotMessage,
+  installDeliveryFixture,
+} from "./chat-tile-reconnect-delivery-support";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
   FIRST_TEXT,
   HOST_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
@@ -13,32 +20,14 @@ import {
   openStream,
   pendingRows,
   putInComposer,
-  resetEvictedSendFixture,
   sendFramesOf,
-  settleEvictedSendHostTier,
   snapshotMessages,
   streams,
-  teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
-
-function asSnapshotMessage(frame: SendFrame) {
-  return {
-    role: "user" as const,
-    messageId: frame.messageId,
-    sender: frame.sender,
-    message: {
-      kind: "user" as const,
-      content: frame.content,
-      browserAnnotations: frame.browserAnnotations,
-    },
-    timestamp: 4,
-    sessionAnchor: null,
-  };
-}
 
 async function dispatchFirstSend(): Promise<SendFrame> {
   putInComposer(FIRST_TEXT);
@@ -64,19 +53,7 @@ async function reopenWithoutMessage(): Promise<void> {
   });
 }
 
-beforeAll(settleEvictedSendHostTier);
-
-beforeEach(resetEvictedSendFixture);
-
-beforeEach(() => {
-  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-});
-
-afterEach(() => {
-  teardownEvictedSendFixture();
-  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-});
-
+installDeliveryFixture();
 describe("an unanswered send through reconnect", () => {
   it("treats the prompt reappearing in the fresh snapshot as delivered without another send", async () => {
     await mountOnItsHost(
@@ -103,6 +80,51 @@ describe("an unanswered send through reconnect", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
   });
 
+  it("shows the original send as unconfirmed at 30s even when the next snapshot is late", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    putInComposer(FIRST_TEXT);
+    vi.useFakeTimers();
+    const stream = streams[0];
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, "held");
+      await vi.advanceTimersByTimeAsync(10_000);
+      stream.callbacks.onConnectionStatus("open", null, null, "continued");
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+      await vi.advanceTimersByTimeAsync(19_999);
+    });
+    const unknown = "Couldn't check whether this was sent.";
+    expect(pendingRows()).toHaveLength(1);
+    expect(screen.queryByText(unknown)).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByText(unknown).closest(".sr-only")).toBeNull();
+    expect(
+      screen.getByText("Still reconnecting. Your messages are kept."),
+    ).toBeTruthy();
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(
+      screen
+        .getByRole("button", { name: "Send again" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+    snapshotMessages.push(asSnapshotMessage(sendFramesOf(stream)[0]));
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    expect(screen.queryByText(unknown)).toBeNull();
+    expect(sendFramesOf(stream)).toHaveLength(1);
+  });
+
   it("keeps an absent prompt uncertain across five reconnects and retries only after Send again", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
@@ -119,7 +141,10 @@ describe("an unanswered send through reconnect", () => {
     expect(sendFramesOf(streams[0])).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(2));
-    expect(textInContent(sendFramesOf(streams[0])[1].content)).toBe(FIRST_TEXT);
+    const [first, retry] = sendFramesOf(streams[0]);
+    expect(textInContent(retry.content)).toBe(FIRST_TEXT);
+    expect(retry.messageId).toBe(first.messageId);
+    expect(retry.clientActionId).toBe(first.clientActionId);
   });
 
   it("lets the person remove an uncertain send without retrying it", async () => {
@@ -132,6 +157,12 @@ describe("an unanswered send through reconnect", () => {
     expect(sendFramesOf(streams[0])).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(
+      useComposerDraftStore
+        .getState()
+        .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(textInContent)
+        .join("") ?? "",
+    ).toBe("");
 
     expect(
       screen.queryByText("Couldn't check whether this was sent."),
@@ -183,5 +214,18 @@ describe("an unanswered send through reconnect", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     expect(sendFramesOf(streams[0])).toHaveLength(1);
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
   });
 });
