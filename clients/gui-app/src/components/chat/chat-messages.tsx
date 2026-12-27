@@ -988,12 +988,13 @@ export type ChatScrollRequestOutcome = "landed" | "exhausted" | "cancelled";
  * not hydrated yet.
  */
 interface PendingScrollRequestLanding {
+  readonly holdAt?: (ordinal: number | null) => void;
+  readonly nextProbe?: (rows: CourierUnreadLine["probeRows"]) => boolean;
   readonly waitingForUnread?: CourierUnreadLine["showing"];
   /** Keep a cold New target resident only for the life of this request. */
   readonly unread?: {
     readonly blockId: string;
     readonly showing: CourierUnreadLine["showing"];
-    readonly holdAt?: (ordinal: number | null) => void;
   };
   readonly kind: "message" | "boundary";
   /**
@@ -1095,6 +1096,45 @@ function unreadPressDestination(
   return report;
 }
 
+function continueUnreadProbe(
+  initialKey: string,
+  holdAt: (ordinal: number | null) => void,
+): NonNullable<PendingScrollRequestLanding["nextProbe"]> {
+  const checked = new Set<string>();
+  let active = initialKey;
+  return (rows) => {
+    const current = rows?.find((row) => row.key === active);
+    if (current) {
+      holdAt(current.ordinal);
+      return true;
+    }
+    checked.add(active);
+    const next = rows?.find((row) => !checked.has(row.key));
+    if (!next) return false;
+    active = next.key;
+    holdAt(next.ordinal);
+    return true;
+  };
+}
+
+function unreadProbeLanding(
+  line: CourierUnreadLine,
+  hold: ChatMessagesProps["holdTranscriptOrdinal"],
+  base: PendingScrollRequestLanding,
+): PendingScrollRequestLanding | null {
+  const firstProbe = line.probeRows?.[0];
+  if (firstProbe && hold) {
+    const holdAt = holdUnreadReply(hold, firstProbe.ordinal);
+    return {
+      ...base,
+      waitingForUnread: line.showing,
+      holdAt,
+      nextProbe: continueUnreadProbe(firstProbe.key, holdAt),
+    };
+  }
+  return null;
+}
+
 function unreadLanding(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
@@ -1112,6 +1152,8 @@ function unreadLanding(
     state: "pending",
   };
   if (line.pending) return { ...base, waitingForUnread: line.showing };
+  const probe = unreadProbeLanding(line, hold, base);
+  if (probe !== null) return probe;
   // Keep the host identity on the request, even when New is on the fold.
   const row = rows.find((candidate) => candidate.key === line.rowKey);
   const blockId = line.target?.firstBlockId;
@@ -1122,7 +1164,8 @@ function unreadLanding(
   if (ordinal === null || !hold) return null;
   return {
     ...base,
-    unread: { ...unread, holdAt: holdUnreadReply(hold, ordinal) },
+    unread,
+    holdAt: holdUnreadReply(hold, ordinal),
   };
 }
 
@@ -5754,7 +5797,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
-      pending.unread?.holdAt?.(null);
+      pending.holdAt?.(null);
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
@@ -5765,7 +5808,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (pending?.unread) settleScrollRequest(pending.requestId, "cancelled");
+      if (pending?.source === "new-line")
+        settleScrollRequest(pending.requestId, "cancelled");
     },
     [settleScrollRequest],
   );
@@ -9036,7 +9080,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // Numbered below zero, apart from every owner's request.
   const nextUnreadLineLandingIdRef = useRef(-1);
-  // A press requests only the first unread row. Until its body arrives
+  // While a press locates the first reply or waits for its body,
   // the ordinary request owner handles cancellation by input or a newer jump.
   const landOnUnreadLine = useCallback(
     (line: CourierUnreadLine): boolean => {
@@ -9108,12 +9152,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (destination === "wait") {
-      unread?.holdAt?.(null);
+      pending.holdAt?.(null);
       return;
     }
     if (waitingForUnread) {
+      if (pending.nextProbe?.(destination.probeRows)) return;
       dropUnreadLineLanding();
-      landOnUnreadLine(destination);
+      landOnUnreadLine(
+        pending.nextProbe
+          ? { ...destination, probeRows: undefined }
+          : destination,
+      );
       return;
     }
     if (!unread) return;
@@ -9125,7 +9174,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       dropUnreadLineLanding();
       return;
     }
-    unread.holdAt?.(
+    pending.holdAt?.(
       skeletonOrdinalByRowId(rowSkeleton).get(messageId) ?? target.ordinal,
     );
   }, [
