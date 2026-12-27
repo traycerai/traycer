@@ -43,7 +43,12 @@ describe("threads under workers in the Bots panel", () => {
       hostId: "thread-host",
       firstMessageAt: null,
     };
-    mountBotsList([bot("bot-1", 3), worker, child]);
+    mountBotsList([
+      bot("bot-1", 3),
+      worker,
+      child,
+      { ...thread("unwritten-bot-thread", "bot-1", 1), firstMessageAt: null },
+    ]);
 
     expect(screen.getAllByTestId("task-panel-thread-row")).toHaveLength(1);
     expect(
