@@ -2,10 +2,12 @@ import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { useTileFindStore } from "@/stores/tile-find/tile-find-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { mountFindFixture } from "./page-find-harness";
 import "@/index.css";
 
 /**
@@ -165,10 +167,7 @@ export function Fixture() {
 
   useLayoutEffect(() => {
     window.__chatFindScrollProbe = {
-      // The fixture has no global Cmd+F keybinding wired (that lives in the
-      // app shell, out of scope here); this is the one programmatic step -
-      // the bar's own input, Enter and Next button are driven as real user
-      // input from the spec from here on.
+      // The scroll cases open the bar directly, without the app shell.
       openFind: () => {
         useTileFindStore.getState().openForTile(INSTANCE_ID);
       },
@@ -217,6 +216,15 @@ export function Fixture() {
   );
 }
 
-const container = document.querySelector("#root");
-if (container === null) throw new Error("probe root missing");
-createRoot(container).render(<Fixture />);
+const view = new URLSearchParams(window.location.search).get("view");
+if (view !== null) {
+  mountFindFixture(() => (
+    <CourierSkinContext value={view === "conversation"}>
+      <Fixture />
+    </CourierSkinContext>
+  ));
+} else {
+  const container = document.querySelector("#root");
+  if (container === null) throw new Error("probe root missing");
+  createRoot(container).render(<Fixture />);
+}
