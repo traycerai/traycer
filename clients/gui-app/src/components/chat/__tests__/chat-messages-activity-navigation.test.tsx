@@ -170,7 +170,7 @@ describe("revealing activity inside the chat", () => {
     },
   );
 
-  it("marks one arrival, clears at the end, then marks ten joining the same closed line", async () => {
+  it("marks arrivals as activity until a reply arrives, then keeps the reply visible", async () => {
     const view = mount(scene(null, beforeActivity));
     await settle();
     await scrollAwayFromEnd();
@@ -179,23 +179,38 @@ describe("revealing activity inside the chat", () => {
     const one = [...beforeActivity, activityArrival(30)];
     view.update({ messages: one });
     await settle();
-    expect(newReplyPillShown()).toBe(true);
+    expect(newReplyPillShown()).toBe(false);
     fireEvent.click(
-      screen.getByRole("button", { name: "New reply, jump to latest" }),
+      screen.getByRole("button", { name: "New activity, jump to latest" }),
     );
     await settle();
     await scrollAwayFromEnd();
     expect(newReplyPillShown()).toBe(false);
 
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
     const ten = Array.from({ length: 10 }, (_, index) =>
       activityArrival(31 + index),
     );
     view.update({ messages: [...one, ...ten] });
     await settle();
-    expect(newReplyPillShown()).toBe(true);
+    expect(newReplyPillShown()).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "New activity, jump to latest" }),
+    ).toBeTruthy();
     expect(screen.getByTestId("scroll-to-end-pill-new-reply-dot")).toBeTruthy();
     expect(screen.queryByTestId("outside-activity-cards")).toBeNull();
-    view.update({ messages: [...one, ...ten, userRow(50, "Later", 160)] });
+    const later = [...one, ...ten, userRow(50, "Later", 160)];
+    view.update({ messages: later });
+    await settle();
+    expect(newReplyPillShown()).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "New activity, jump to latest" }),
+    ).toBeTruthy();
+    const answered = [...later, bubbleRow(51, "A reply for you", 170, false)];
+    view.update({ messages: answered });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+    view.update({ messages: [...answered, activityArrival(80)] });
     await settle();
     expect(newReplyPillShown()).toBe(true);
   });
@@ -246,13 +261,19 @@ describe("revealing activity inside the chat", () => {
     await settle();
     view.update({ transcriptWindow: window(17, true, false) });
     await settle();
-    expect(newReplyPillShown()).toBe(true);
+    expect(newReplyPillShown()).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "New activity, jump to latest" }),
+    ).toBeTruthy();
     view.update({
       messages: [...beforeActivity, working],
       transcriptWindow: window(17, true, true),
     });
     await settle();
-    expect(newReplyPillShown()).toBe(true);
+    expect(newReplyPillShown()).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "New activity, jump to latest" }),
+    ).toBeTruthy();
   });
 
   it("does not signal an older event loaded above or an event already seen at the end", async () => {

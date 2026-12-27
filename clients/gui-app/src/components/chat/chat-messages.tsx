@@ -5461,7 +5461,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
   // A connector arrival remains news even while the bot starts another
   // turn. An ordinary completion still yields to the working indicator.
-  const [unseenReply, setUnseenReply] = useState<
+  const [unseenUpdate, setUnseenUpdate] = useState<
     "completion" | "arrival" | null
   >(null);
   const [unreadReport, setUnreadReport] = useState<CourierUnreadReport>(null);
@@ -5531,7 +5531,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         setShowScrollToBottom(false);
         // Reaching the tail "sees" everything.
-        setUnseenReply(null);
+        setUnseenUpdate(null);
       }
       setScrollMode(next);
     },
@@ -10933,7 +10933,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // is already at the tail (nothing to signal).
     if (timelineScrollModeRef.current === "following-end") return;
     if (newestCompletionFolded.current) return;
-    setUnseenReply((prior) => prior ?? "completion");
+    setUnseenUpdate("completion");
   }, [announcement]);
 
   const sourceTail = useRef<OutsideArrivalTail | null>(null);
@@ -10952,7 +10952,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!arrived && transcriptWindow && !everyRowIsNamed) return;
     sourceTail.current = { key, baselineEpoch };
     if (arrived && timelineScrollModeRef.current !== "following-end")
-      setUnseenReply("arrival");
+      setUnseenUpdate((prior) => prior ?? "arrival");
   }, [
     activityTargets,
     baselineEpoch,
@@ -10990,8 +10990,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [landOnUnreadLine]);
   const scrollToEndPillState = resolveScrollToEndPillState({
     visible: showScrollToBottom,
-    turnRunning: turnRunning && unseenReply !== "arrival",
-    unseenCompletion: unseenReply !== null,
+    turnRunning,
+    unseenUpdate,
     workingVerb,
   });
   // The rail navigates the transcript, which an open-as-chat view covers; it
