@@ -42,7 +42,10 @@ import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/publ
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
-import { cachePublicationTargets } from "@/lib/chats/__tests__/publication-lookup-fixture";
+import {
+  cachePublicationTargets,
+  holdPublicationLookup,
+} from "@/lib/chats/__tests__/publication-lookup-fixture";
 import { queryClient } from "@/lib/query-client";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -50,6 +53,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { openInBotsPane } from "@/lib/bots-in-tasks/open-task-pane";
 import { isEpicParked } from "@/lib/epics/epic-parking";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
@@ -611,6 +615,32 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
   });
 
+  /** The task's session at the chat's own computer, which reads its copy. */
+  function serveTaskFromTheChatsComputer() {
+    Object.assign(canvas.session, { hostId: OWNER_NODE.hostId });
+    canvas.sessionClientHostId = OWNER_NODE.hostId;
+    return holdPublicationLookup(TASK_ID, OWNER_NODE.hostId);
+  }
+
+  /** The row the task lists, which an open tab of the chat answers first. */
+  async function pressTaskRow(chatId: string): Promise<void> {
+    act(() =>
+      openBotTab(
+        TASK_ID,
+        {
+          id: chatId,
+          title: OWNER_NODE.name,
+          hostId: OWNER_NODE.hostId,
+          userId: "u-1",
+          pendingMove: false,
+        },
+        canvas.session.hostId,
+        null,
+      ),
+    );
+    await advanceLegendListTime(0);
+  }
+
   describe("a chat that carried on under a second id, beside another owner's tab", () => {
     // The harness's published chat is the second id; the task lists the chat
     // under its first, which Traycer cloud holds nothing for.
@@ -737,6 +767,51 @@ describe("TabGroupView with the live and published chat renderers", () => {
       });
 
       await expectTheOwnersTranscriptBesideTheirTab();
+    });
+
+    it("gives the copy's tab to the chat once their tab is gone and the task's row of it is pressed", async () => {
+      await openTheirTabAtTheFirstId();
+      cachePublicationTargets({
+        hostId: OWNER_NODE.hostId,
+        epicId: TASK_ID,
+        chatIds: [firstId],
+        viewerUserId: "u-1",
+        redirected: [{ chatId: firstId, publicationChatId: secondId }],
+      });
+      onTestFinished(() => queryClient.clear());
+      serveTaskFromTheChatsComputer();
+      renderCanvas();
+      await advanceLegendListTime(0);
+      await pressTaskRow(firstId);
+      await expectTheOwnersTranscriptBesideTheirTab();
+      const panes = () =>
+        collectPanes(
+          useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root ?? null,
+        );
+      // The task's bots have a pane of their own, on the left.
+      const [copys, theirs] = panes();
+      act(() =>
+        useEpicCanvasStore
+          .getState()
+          .closeCanvasTab(TAB_ID, theirs.id, "their-tab-at-the-first-id"),
+      );
+      await advanceLegendListTime(0);
+
+      await pressTaskRow(firstId);
+
+      expect(panes().map((pane) => pane.id)).toEqual([copys.id]);
+      expect(
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+            ?.tilesByInstanceId ?? {},
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          type: "chat",
+          id: firstId,
+          hostId: OWNER_NODE.hostId,
+        }),
+      ]);
     });
   });
 
@@ -1258,11 +1333,25 @@ describe("TabGroupView with the live and published chat renderers", () => {
     }
 
     it.each([
-      { again: "its row is pressed", open: pressRow },
-      { again: "the copy itself is opened", open: openCopyItself },
+      { again: "its row is pressed", open: pressRow, servedByOwner: false },
+      {
+        again: "the copy itself is opened",
+        open: openCopyItself,
+        servedByOwner: false,
+      },
+      {
+        again: "the task's row of it is pressed",
+        open: () => pressTaskRow(OWNER_NODE.id),
+        servedByOwner: false,
+      },
+      {
+        again: "the task's row of it is pressed, on the chat's own computer,",
+        open: () => pressTaskRow(OWNER_NODE.id),
+        servedByOwner: true,
+      },
     ])(
       "waits beside the other tab, and takes the chat's live tab in its place once $again with that tab gone",
-      async ({ open }) => {
+      async ({ open, servedByOwner }) => {
         createCanvasAuthority("ready");
         act(() => {
           __getOpenEpicRegistryForTests().acquire(
@@ -1270,6 +1359,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
             () => canvas.session,
           );
         });
+        if (servedByOwner) serveTaskFromTheChatsComputer().answer([]);
         onTestFinished(() => __getOpenEpicRegistryForTests().disposeAll());
         openCanvasChat(theirs);
         renderCanvasWithCloudChatRow(true);

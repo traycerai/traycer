@@ -47,13 +47,18 @@ export interface ChatPlaceQuestion {
   readonly fresh: boolean;
   /** Its computer cannot be read, so its copy is asked for. */
   readonly asksCopy: boolean;
-  /** Any tab of it that is open is wanted, live or copy, before a new one. */
+  /**
+   * Any tab of it that is open is wanted, live or copy, before a new one: a
+   * copy only until its computer is {@link connected}.
+   */
   readonly openTabFirst: boolean;
   /**
    * It takes its copy's tab also where the live tile names no owner: the
    * opener knows it opens live.
    */
   readonly takesCopysTab: boolean;
+  /** Its computer is connected, and serves the asker its chats. */
+  readonly connected: boolean;
   /** Its computer can be asked which id its copy is under. */
   readonly canAsk: boolean;
 }
@@ -97,7 +102,7 @@ export type ChatPlacement =
  * - Another owner's tab holds the address, or its copy is asked for: the copy
  *   under the id it is published under. One owner's tab holds an address, and
  *   another owner's chat opens beside it read-only.
- * - Else the live open.
+ * - Else the live open, which can take the tab of a copy that is open.
  *
  * Whose a tab is: {@link chatTabStanding}. One that names one owner and shows
  * another's chat is another owner's to both, and each gets the copy.
@@ -117,11 +122,16 @@ export function placeChat(
   const own = fresh ? undefined : tabToOpen(tabs, question);
   if (own !== undefined)
     return openLive(
-      { kind: "open", tile: own.tile, besideAnother },
+      { kind: "open", tile: own.tile, besideAnother, forItsCopy: false },
       chat,
       question,
     );
-  const opensLive = { kind: "live", tile: live, besideAnother } as const;
+  const opensLive = {
+    kind: "live",
+    tile: live,
+    besideAnother,
+    forItsCopy: openTabFirst && question.connected,
+  } as const;
   // While the task is not open, nothing serves a copy.
   if (readingHostId === null) return openLive(opensLive, chat, question);
   const copies = fresh ? [] : openCopiesOf(chat, ownerUserId, question.canvas);
@@ -129,7 +139,10 @@ export function placeChat(
   const copyDue = asksCopy || besideAnother;
   if (copyDue && chat.publication.kind === "unanswered" && question.canAsk)
     return { kind: "ask-first" };
-  if (current !== undefined && (copyDue || openTabFirst))
+  if (
+    current !== undefined &&
+    (copyDue || (openTabFirst && !question.connected))
+  )
     return { kind: "open-copy", tile: current, takes: [] };
   if (!copyDue) return openLive(opensLive, chat, question);
   const copy = makePublishedChatTileRef({
@@ -169,17 +182,19 @@ function openLive(
     readonly kind: "open" | "live";
     readonly tile: EpicArtifactRef;
     readonly besideAnother: boolean;
+    /** Opened for the tab of its copy, which its computer can now replace. */
+    readonly forItsCopy: boolean;
   },
   chat: RequestedChat,
   question: ChatPlaceQuestion,
 ): ChatPlacement {
-  const { kind, tile, besideAnother } = opened;
+  const { kind, tile, besideAnother, forItsCopy } = opened;
   // The tile of a chat with nothing in Traycer cloud names no owner, and may
   // have nothing to show where its copy still has.
   const takesCopy =
     !question.fresh &&
     !besideAnother &&
-    (question.takesCopysTab || tile.ownerUserId !== undefined);
+    (forItsCopy || question.takesCopysTab || tile.ownerUserId !== undefined);
   const copies =
     takesCopy && chat.ownerUserId !== null
       ? openCopiesOf(chat, chat.ownerUserId, question.canvas)

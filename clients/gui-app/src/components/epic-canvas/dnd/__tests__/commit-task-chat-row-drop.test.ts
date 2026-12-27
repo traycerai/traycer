@@ -283,6 +283,8 @@ beforeEach(() => {
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   openTaskSession().store.setState((state) => ({
+    snapshotLoaded: true,
+    artifactRecordMode: WHOLE_LIST_MODE,
     chats: { ...state.chats, byId: { ...state.chats.byId, [CHAT_ID]: CHAT } },
     chatMigration: { ...state.chatMigration, result: null },
   }));
@@ -598,6 +600,7 @@ describe("committing a task chat row onto the canvas", () => {
     ({ ownerUserId, beside }) => {
       const canvasStore = useEpicCanvasStore.getState();
       const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+      publishMountedSidebarTask(EPIC_ID, tabId);
       const theirs: EpicCanvasTileRef = {
         id: CHAT_ID,
         instanceId: "their-tab",
@@ -725,8 +728,6 @@ describe("an artifact row dragged on a task with no index session", () => {
 
   beforeEach(() => {
     openTaskSession().store.setState((state) => ({
-      snapshotLoaded: true,
-      artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         byId: {
           ...state.artifacts.byId,

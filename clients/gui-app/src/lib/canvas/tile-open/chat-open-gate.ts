@@ -247,12 +247,11 @@ function chatOnCanvas(
       asksCopy: opening.asksCopy === true,
       openTabFirst: opening.openTabFirst === true,
       takesCopysTab: opening.takesCopysTab === true,
+      get connected() {
+        return owned !== null && canAskChatPublication(owned);
+      },
       get canAsk() {
-        return (
-          opening.publication === undefined &&
-          owned !== null &&
-          canAskChatPublication(owned)
-        );
+        return opening.publication === undefined && this.connected;
       },
     },
   };
