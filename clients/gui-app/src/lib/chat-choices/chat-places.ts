@@ -90,10 +90,10 @@ export function standingChats(
   const standing = new Map<string, StandingChat>();
   for (const [chatId, { parentChatId }] of chats) {
     const place = placeOf(chatId, chats, choices);
-    const standsAlone = place === null || place.kind === "bot";
     standing.set(chatId, {
       place,
-      parentChatId: standsAlone ? null : parentChatId,
+      // A thread stands under its bot, also when it was started in another one.
+      parentChatId: place?.kind === "agent" ? parentChatId : botIn(place),
     });
   }
   if (answer?.kind === "choices")
