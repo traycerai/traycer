@@ -225,6 +225,40 @@ function measureOwnLine(node: Element): OwnLine {
   };
 }
 
+test("a bot reply keeps its last line when a dated stamp changes typeface", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const font = await holdFont(page);
+  await page.goto(
+    fixture("chat-scroll-model") +
+      "?line=windowed&view=bots&turns=1&botSends=1&botSendLines=3",
+    { waitUntil: "commit" },
+  );
+  const reply = page.locator('[data-row-key="assistant:turn-bot-send-0"]');
+  const stamp = reply.getByTestId("courier-bubble-stamp");
+  await expect(stamp).toBeVisible();
+  await expect.poll(() => font.requests()).toBeGreaterThan(0);
+  await drawFrames(page, 3);
+  const measure = () =>
+    stamp.evaluate((node) => {
+      const time = node.querySelector("time");
+      const row = node.closest("[data-row-key]");
+      if (!time || !row) throw new Error("Missing bot reply");
+      return {
+        room: node.getBoundingClientRect().width,
+        label: time.getBoundingClientRect().width,
+        height: row.getBoundingClientRect().height,
+      };
+    });
+  const before = await measure();
+  await arrive(page, font);
+  const after = await measure();
+  expect(Math.abs(after.label - before.label)).toBeGreaterThan(0.5);
+  expect(after.room).toBeCloseTo(before.room, 1);
+  expect(after.height).toBeCloseTo(before.height, 1);
+});
+
 test("a message that fits exactly after the font loads loses Show more", async ({
   page,
 }) => {

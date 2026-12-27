@@ -1645,7 +1645,7 @@ describe("external reply status across Detailed and Courier surfaces", () => {
 });
 
 describe("AssistantMessageBody, the time inside a bot's bubble", () => {
-  const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+  const SENT_AT = Date.now();
   const MARKS: CourierThreadMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map([
@@ -1711,7 +1711,7 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(screen.queryByTestId("courier-sending-bar")).toBeNull();
   });
 
-  it("keeps no least room for its time: the bot's frame has a zero minimum, as it always did", () => {
+  it("keeps a recent bot stamp only as wide as its relative time", () => {
     const { container } = render(<Bubble skin hidden={false} />);
 
     const frame = container.querySelector<HTMLElement>(

@@ -33,6 +33,17 @@ const PERSON_STAMP_MIN = "9.2em";
 const WIDEST_RELATIVE_LABEL = "59 minutes ago";
 
 /**
+ * A dated stamp can shrink by 30px as the chat font arrives. Keep room for
+ * a full date and clock ("Dec 31, 2026 at 12:59 PM" takes 15.1em including
+ * padding in the fallback), with a margin for the reply's last word, which
+ * can narrow too. Cap the minimum at the available width in nested text.
+ */
+function stampMinimum(side: "bot" | "person", room: string): string {
+  if (side === "person") return PERSON_STAMP_MIN;
+  return room.includes(" at ") ? "min(17em, 100%)" : "0";
+}
+
+/**
  * A bubble's content with its time in the bubble's bottom-right corner, in
  * small type. The time shares the last line of text when the line has room for
  * it and takes a short line of its own inside the bubble when it does not, or
@@ -115,8 +126,7 @@ export function CourierStampedBubble(props: {
           ? undefined
           : ({
               "--courier-stamp": JSON.stringify(room),
-              "--courier-stamp-min":
-                props.side === "person" ? PERSON_STAMP_MIN : "0",
+              "--courier-stamp-min": stampMinimum(props.side, room),
             } as CSSProperties)
       }
     >
@@ -162,9 +172,8 @@ const WAITING_LABEL = "Waiting";
  * `WIDEST_RELATIVE_LABEL` while `waiting` draws the bar in place of a time
  * (whatever `createdAt` the queued row carries) and for any relative time, or
  * the day with the widest clock this device writes once a day-and-clock time
- * is drawn; on the bot's, whose times do not change, its own. With times
- * hidden only the waiting bar draws a corner, in the room of the word it
- * stands for.
+ * is drawn. The bot keeps its current label. With times hidden only the
+ * waiting bar draws a corner, in the room of the word it stands for.
  */
 function roomLabel(
   side: "bot" | "person",
