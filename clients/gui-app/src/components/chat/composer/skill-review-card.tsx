@@ -87,6 +87,7 @@ function AttachedCard(props: {
           <button
             ref={card}
             type="button"
+            data-skill-review-card=""
             className="flex min-w-0 items-center gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             onKeyDown={takeOffByKey}
           >
