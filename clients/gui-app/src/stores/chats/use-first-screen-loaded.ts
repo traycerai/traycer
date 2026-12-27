@@ -10,9 +10,11 @@ import {
   foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
+  isTailHydrated,
   MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
   type OrdinalRange,
@@ -137,6 +139,28 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
+      const ahead = state.openingTranscript;
+      // A mixed row can be the only body needed to draw the opening
+      // transcript. The list cannot hold it until this screen is ready.
+      if (
+        !state.snapshotLoaded &&
+        ahead !== null &&
+        !ahead.frozen &&
+        ahead.transcriptWindow.outsideView !== undefined &&
+        ahead.transcriptWindow.skeletonComplete
+      ) {
+        // The store already asks for the tail. Reporting it as a moving
+        // viewport would also fetch an older page before the list appears.
+        if (!isTailHydrated(ahead.transcriptWindow)) return notHereYet(false);
+        const screen = firstScreenOf(
+          { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
+          view,
+          null,
+        );
+        return screen.loaded
+          ? notHereYet(false)
+          : { ...screen, chatLoaded: false };
+      }
       const screen = firstScreenOf(state, view, held);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
@@ -342,7 +366,11 @@ function firstScreenOf(
   if (ordinals === null) return unknown;
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };
-  if (index === "detailed")
+  const outsideView = outsideActivityView(
+    transcript.outsideView === "worker",
+    index === "focused",
+  );
+  if (outsideView === undefined)
     return detailedScreenOf(state, opening, {
       from: Math.min(
         ordinals[0],
@@ -350,9 +378,34 @@ function firstScreenOf(
       ),
       last,
     });
+  return foldedScreenOf(state, opening, ordinals, last);
+}
+
+function foldedScreenOf(
+  { snapshotLoaded: chatLoaded, transcriptWindow: transcript }: HeldTranscript,
+  opening: ViewOpening,
+  ordinals: readonly number[],
+  last: number,
+): FirstScreen {
+  const unknown = notHereYet(chatLoaded);
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
+  if (
+    lastGap >= 0 &&
+    transcript.outsideView !== undefined &&
+    !transcript.skeletonComplete
+  )
+    return unknown;
+  if (
+    lastGap >= 0 &&
+    (transcript.outsideView === "worker" ||
+      (transcript.outsideView === "focused" &&
+        opening.savedPlace?.mode === "free-scrolling") ||
+      last - ordinals[0] + 1 > ordinals.length)
+  ) {
+    return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
+  }
   return {
     ...unknown,
     loaded: chatLoaded && lastGap < 0,
@@ -425,7 +478,10 @@ function oldestHeldOf(
 /** Whether no range serves the row a body, nor did one it was rewritten from. */
 function lacksBody(transcript: TranscriptWindow, ordinal: number): boolean {
   const row: OrdinalRange = { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
-  if (transcriptHydrationGaps(transcript, row).length === 0) return false;
+  // The opening view has already chosen this row. Detailed can share a
+  // full index with Focused, which did not need the same row's body.
+  if (transcriptHydrationGaps(transcript, { ...row, runs: [row] }).length === 0)
+    return false;
   const rowId = transcript.skeleton[ordinal]?.rowId;
   return (
     rowId === undefined ||

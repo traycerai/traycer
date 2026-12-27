@@ -2,7 +2,6 @@ import type {
   BackgroundEventEnding,
   ChatMessage,
 } from "@/stores/composer/chat-store";
-import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { buildRowKeyToIndex } from "./chat-messages-scroll-helpers";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
@@ -168,6 +167,8 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Written once with the row, so carried by reference.
   questionAnswers: (a, b) => a.questionAnswers === b.questionAnswers,
   slackMessage: (a, b) => a.slackMessage === b.slackMessage,
+  excludedOutside: (a, b) => a.excludedOutside === b.excludedOutside,
+  outsideInputs: (a, b) => a.outsideInputs === b.outsideInputs,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
   finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,
   announcement: (a, b) => a.announcement === b.announcement,
@@ -342,7 +343,7 @@ export function isTranscriptListRowUnchanged(
   if (a.ordinal !== b.ordinal) return false;
   if (a.kind === "hydrated") {
     if (b.kind !== "hydrated") return false;
-    if (!jsonValuesEqual(a.outsideFold, b.outsideFold)) return false;
+    if (a.activity !== b.activity) return false;
     if (a.part === null || b.part === null) {
       // One side splits and the other does not: the row changed shape, so it
       // is never unchanged however its fields compare.
