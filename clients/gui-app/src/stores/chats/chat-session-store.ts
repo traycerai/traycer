@@ -13734,6 +13734,27 @@ function buildChatSessionStore(
       );
     };
 
+    const seatSnapshotForView = (
+      previous: TranscriptWindow,
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+    ): TranscriptWindow => {
+      const snapshotWindow = seatWindowedSnapshot(
+        previous,
+        snapshot,
+        // The STORE's active turn, not the frame's: the held-copy
+        // preference is about the client's current delta-rewrite state,
+        // and a completion snapshot whose frame already settled the turn
+        // must still not displace a fresher held copy while the store is
+        // mid-handoff.
+        get().activeTurn?.turnId ?? null,
+      );
+      if (snapshotWindow === previous) return previous;
+      const outsideView = outsideViewOf(snapshot);
+      return snapshotWindow.outsideView === outsideView
+        ? snapshotWindow
+        : { ...snapshotWindow, outsideView };
+    };
+
     /**
      * The read out for the rows of `openingTranscript`. One at a time: what
      * else is on screen is asked for once it is answered.
@@ -16178,26 +16199,12 @@ function buildChatSessionStore(
         // asking for ranges accumulates every completed turn's tail without
         // the budget ever running.
         const windowBeforeSnapshot = heldWindowIn(focusedIndex);
-        const snapshotWindow = seatWindowedSnapshot(
-          windowBeforeSnapshot,
-          frame.snapshot,
-          // The STORE's active turn, not the frame's: the held-copy
-          // preference is about the client's current delta-rewrite state,
-          // and a completion snapshot whose frame already settled the turn
-          // must still not displace a fresher held copy while the store is
-          // mid-handoff.
-          get().activeTurn?.turnId ?? null,
-        );
+        const seated = seatSnapshotForView(windowBeforeSnapshot, frame.snapshot);
         // The fold returns its input BY IDENTITY when it refuses the frame (a
         // stale-epoch snapshot with a concrete revision, a same-epoch
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
-        const snapshotAccepted = snapshotWindow !== windowBeforeSnapshot;
-        const outsideView = outsideViewOf(frame.snapshot);
-        const seated =
-          snapshotAccepted && snapshotWindow.outsideView !== outsideView
-            ? { ...snapshotWindow, outsideView }
-            : snapshotWindow;
+        const snapshotAccepted = seated !== windowBeforeSnapshot;
         if (snapshotAccepted) advancePoolWindow(windowBeforeSnapshot, seated);
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,

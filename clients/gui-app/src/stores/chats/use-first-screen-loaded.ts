@@ -374,6 +374,16 @@ function firstScreenOf(
       ),
       last,
     });
+  return foldedScreenOf(state, opening, ordinals, last);
+}
+
+function foldedScreenOf(
+  { snapshotLoaded: chatLoaded, transcriptWindow: transcript }: HeldTranscript,
+  opening: ViewOpening,
+  ordinals: readonly number[],
+  last: number,
+): FirstScreen {
+  const unknown = notHereYet(chatLoaded);
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
