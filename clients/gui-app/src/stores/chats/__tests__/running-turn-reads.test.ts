@@ -1,3 +1,7 @@
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { buildTranscriptRecordLookup } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { afterEach, expect, it, vi } from "vitest";
 import { isOrdinalSeated } from "../transcript-window";
 import {
@@ -452,3 +456,113 @@ it("replans the opening on a complete index before a held partial read returns",
   });
   expect(askAt(stream, -1).toOrdinal).toBe(52);
 });
+
+function repairHost(split: boolean, blocksVersion: number | undefined) {
+  const messages = Array.from(host.lookup.messagesById.values()).flatMap(
+    (m): Message[] => {
+      if (m.role !== "assistant") return [m];
+      const next = {
+        ...m,
+        blocksVersion,
+        usage: split
+          ? m.usage
+          : { inputTokens: 2, outputTokens: 4, totalTokens: 6 },
+        blocks: m.blocks.map((b) =>
+          b.type === "text" && b.blockId === "after-s-3"
+            ? { ...b, text: "s-3more" }
+            : b,
+        ),
+      };
+      return split
+        ? [
+            { ...next, blocks: next.blocks.slice(0, 11) },
+            {
+              ...next,
+              messageId: "new-turn:cont:2",
+              blocks: next.blocks.slice(11),
+            },
+          ]
+        : [next];
+    },
+  );
+  const input = {
+    messages,
+    events: [],
+    activeTurnId: "t-new",
+    chatId: CHAT_ID,
+  };
+  return {
+    rows: projectTranscriptRows(input),
+    entries: buildRowSkeleton(input, () => "", null),
+    lookup: buildTranscriptRecordLookup(messages, []),
+  };
+}
+
+it.each([
+  { split: false, version: 2 },
+  { split: false, version: 1 },
+  { split: false, version: undefined },
+  { split: true, version: 2 },
+  { split: true, version: 1 },
+  { split: true, version: undefined },
+])(
+  "installs a repair before the usage echo for a sibling (split $split, version $version)",
+  ({ split, version }) => {
+    const { stream, state, callbacks, reply, seated } = opening(host);
+    const repair = repairHost(split, version);
+    function change(indexRevision: number, ordinals: number[]) {
+      callbacks.onIndexChanged(
+        indexChanged({
+          epoch: 1,
+          indexRevision,
+          rowCount: 54,
+          changes: [
+            {
+              type: "updated",
+              entries: ordinals.map((ordinal) => ({
+                ordinal,
+                entry: repair.entries[ordinal],
+              })),
+            },
+          ],
+        }),
+      );
+    }
+    change(1, split ? [41, 43, 45, 47, 49, 51, 53] : [47]);
+    reply();
+    state().reportVisibleTranscriptRange({ fromOrdinal: 43, toOrdinal: 54 });
+    expect(seated(47)).toBe(false);
+    const read = askAt(stream, -1);
+    const target = split ? 53 : 47;
+    expect(read).toMatchObject({ fromOrdinal: target, toOrdinal: target });
+    const count = stream.ranges.length;
+    callbacks.onRange(hostAnswer(repair, read, 1));
+    function check() {
+      const messages = state().messages;
+      const blocks = messages.flatMap((m) =>
+        m.role === "assistant" ? m.blocks : [],
+      );
+      expect(blocks.filter((b) => b.blockId === "after-s-3")).toMatchObject([
+        { text: "s-3more" },
+      ]);
+      expect(blocks.filter((b) => b.blockId === "after-s-6")).toHaveLength(1);
+      expect(
+        blocks.filter((b) => b.type === "steer" && b.messageId === "s-6"),
+      ).toHaveLength(1);
+      const entries = buildRowSkeleton(
+        { messages, events: [], activeTurnId: "t-new", chatId: CHAT_ID },
+        () => "",
+        null,
+      );
+      const entry = entries.find((e) => e.rowId === repair.entries[47].rowId);
+      expect(entry?.bodyDigest).toBe(repair.entries[47].bodyDigest);
+      expect(seated(target)).toBe(true);
+      expect(
+        stream.ranges.slice(count).filter((r) => r.fromOrdinal === target),
+      ).toHaveLength(0);
+    }
+    check();
+    if (!split) change(2, [53]);
+    check();
+  },
+);

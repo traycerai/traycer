@@ -7552,6 +7552,10 @@ function runningRecord(window: TranscriptWindow, turnId: string) {
     !assistant.blocks.some((block) => block.type === "steer")
   )
     return null;
+  // A continuation can be seated in a different span. Only one whole
+  // assistant record may speak for all of the turn’s slices.
+  for (const { record } of window.records.messages.values())
+    if (record !== assistant && belongs(record)) return null;
   return { assistant, events: spanEvents(window, span) };
 }
 
@@ -7733,10 +7737,27 @@ function runningProof({ messages, events }: RunningRows) {
   );
 }
 
-// A repair can forfeit live-copy preference even on a version tie. Never
-// let its shared assistant erase a seat that still matches the index.
+function provesServedSlice(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+  start: number,
+  proof: readonly RowSkeletonEntry[],
+): boolean {
+  if (response.fromOrdinal < start || response.incompleteRowIds?.length)
+    return false;
+  return response.rowIds.every((id, index) => {
+    const at = response.fromOrdinal + index;
+    const row = proof.at(at - start);
+    return row?.rowId === id && sameRunningRow(window.skeleton[at], row);
+  });
+}
+
+// An older prefix must not erase a later seat. Override normal selection
+// only for a single assistant that already proves the entire served slice.
+// A newer version, a real repair or a change of representation wins as usual.
 function preserveMatchingSlices(
   window: TranscriptWindow,
+  response: OpenChatRangeResponse,
   message: OpenMessage,
 ): OpenMessage {
   if (message.role !== "assistant" || message.turnId === null) return message;
@@ -7744,17 +7765,33 @@ function preserveMatchingSlices(
   if (
     held?.role !== "assistant" ||
     held === message ||
-    held.turnId !== message.turnId
+    held.turnId !== message.turnId ||
+    heldCopyIsBehindServed(held, message) ||
+    response.messages.filter(assistantMessageOfTurn(message.turnId)).length !==
+      1
   )
     return message;
   const previous = runningRows(window, message.turnId, null);
   if (!previous) return message;
+  const before = runningProof(previous);
+  if (!provesServedSlice(window, response, previous.start, before))
+    return message;
   const next = runningRows(window, message.turnId, message);
   if (!next) return message;
-  const before = runningProof(previous);
+  return losesMatchingSeat(window, previous.start, before, next)
+    ? held
+    : message;
+}
+
+function losesMatchingSeat(
+  window: TranscriptWindow,
+  start: number,
+  before: readonly RowSkeletonEntry[],
+  next: RunningRows,
+): boolean {
   const after = runningProof(next);
   for (const [offset, row] of before.entries()) {
-    const at = previous.start + offset;
+    const at = start + offset;
     const indexed = window.skeleton[at];
     const replacement = at < next.start ? undefined : after.at(at - next.start);
     if (
@@ -7762,9 +7799,9 @@ function preserveMatchingSlices(
       sameRunningRow(indexed, row) &&
       (!replacement || !sameRunningRow(indexed, replacement))
     )
-      return held;
+      return true;
   }
-  return message;
+  return false;
 }
 
 function retireUnprovedRows(
@@ -10811,7 +10848,7 @@ function seatCompleteRangeResponse(
   );
   const selected = servedOnly
     ? preferredCopies.map((message) =>
-        preserveMatchingSlices(servedWindow, message),
+        preserveMatchingSlices(servedWindow, response, message),
       )
     : preferredCopies;
   const interviewAuthority =

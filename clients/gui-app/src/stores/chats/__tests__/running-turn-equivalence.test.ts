@@ -59,7 +59,16 @@ function answer(
   fromOrdinal: number,
   toOrdinal: number,
 ) {
-  const { rows, lookup } = projection([message, ...steers]);
+  return rangeFor([message, ...steers], epoch, fromOrdinal, toOrdinal);
+}
+
+function rangeFor(
+  messages: readonly Message[],
+  epoch: number,
+  fromOrdinal: number,
+  toOrdinal: number,
+) {
+  const { rows, lookup } = projection(messages);
   const served = sliceTranscriptRange(
     rows,
     lookup,
@@ -327,4 +336,122 @@ it.each([undefined, 1])(
     ).window;
     expect(retireRunningRows(torn, turnId, { dropped: [] })).toBeNull();
   },
+);
+
+function checkRepair(
+  current: TranscriptWindow,
+  split: boolean,
+  blockId: string,
+  random: number,
+) {
+  const assistant = current.records.messages.get(initial.messageId)?.record;
+  if (
+    assistant?.role !== "assistant" ||
+    assistant.blocks.length !== (split ? 11 : 13) ||
+    !assistant.blocks.some(
+      (b) =>
+        b.type === "text" &&
+        b.blockId === blockId &&
+        b.text === "edited " + random,
+    )
+  )
+    throw new Error("lost repair for " + blockId + " at " + random);
+}
+
+// Cold answers have no live-copy preference. Retire the entire turn on the
+// reference side so no fresh sibling can influence selection of its repair.
+function repairSequence(start: number, split: boolean) {
+  let random = start;
+  function next(n: number) {
+    random = (Math.imul(1664525, random) + 1013904223) >>> 0;
+    return Math.floor((random / 4294967296) * n);
+  }
+  const authority = { servedOnly: true, preferHeldTurnId: null } as const;
+  for (let epoch = 1; epoch <= 100; epoch++) {
+    const at = next(6) * 2;
+    const anchor = next(13);
+    const blockId = at === 0 ? "head" : "after-s-" + at / 2;
+    const version = next(3);
+    const update = {
+      ...initial,
+      blocksVersion: version || undefined,
+      usage: split
+        ? initial.usage
+        : { inputTokens: epoch, outputTokens: 3, totalTokens: epoch + 3 },
+      blocks: initial.blocks.map((b) =>
+        b.type === "text" && b.blockId === blockId
+          ? { ...b, text: "edited " + random }
+          : b,
+      ),
+    };
+    const messages = split
+      ? [
+          { ...update, blocks: update.blocks.slice(0, 11) },
+          {
+            ...update,
+            messageId: "new-turn:cont:2",
+            blocks: update.blocks.slice(11),
+          },
+          ...steers,
+        ]
+      : [update, ...steers];
+    const { entries } = projection(messages);
+    let reference = opened(initial, epoch);
+    let current = opened(initial, epoch);
+    const delayed = answer(initial, epoch, at, at);
+    const target = split ? 12 : at;
+    const repair = rangeFor(messages, epoch, target, target);
+    function both(step: string, fn: (w: TranscriptWindow) => TranscriptWindow) {
+      reference = fn(reference);
+      current = fn(current);
+      const expected = presentation(reference, anchor);
+      const actual = presentation(current, anchor);
+      if (expected !== actual)
+        expect(actual, step + " epoch " + epoch).toBe(expected);
+    }
+    function echo(ordinals: number[]) {
+      both("index", (w) =>
+        applyIndexChange(w, {
+          epoch,
+          indexRevision: w.indexRevision + 1,
+          rowCount: entries.length,
+          activeTurnId: turnId,
+          changes: [
+            {
+              type: "updated",
+              entries: ordinals.map((ordinal) => ({
+                ordinal,
+                entry: entries[ordinal],
+              })),
+            },
+          ],
+        }),
+      );
+    }
+    echo(split ? [0, 2, 4, 6, 8, 10, 12] : [at]);
+    both("overtaken reply", (w) =>
+      applyRangeResponse(w, delayed, authority, null),
+    );
+    reference = refreshDeferredTurn(reference, turnId);
+    current =
+      retireRunningRows(current, turnId, { dropped: [] }) ??
+      refreshDeferredTurn(current, turnId);
+    both("repair pending", (w) => w);
+    if (epoch % 3 === 0) echo([12]);
+    both("served-only repair", (w) =>
+      applyRangeResponse(w, repair, authority, null),
+    );
+    checkRepair(current, split, blockId, random);
+    echo([12]);
+    const old =
+      version === 2 && !split ? delayed : { ...delayed, epoch: epoch - 1 };
+    both("late reply", (w) => applyRangeResponse(w, old, authority, null));
+    checkRepair(current, split, blockId, random);
+  }
+}
+
+it.each(
+  Array.from({ length: 20 }, (_, i) => [seed + 20 + i, i % 2 === 1] as const),
+)("compares served-only repairs, seed %i, split %s", (start, split) =>
+  repairSequence(start, split),
 );
