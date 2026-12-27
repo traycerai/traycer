@@ -304,7 +304,15 @@ export class ChatPartDecoder {
       packet.transfer === current.retired.transfer
     )
       return;
-    if (bound && "transfer" in packet && packet.transfer !== bound.transfer) {
+    // A bootstrap begin must match its immutable identity before either
+    // receipt can be repeated. A suffix needs only the bound generation
+    // and transfer. Neither replay carries a reducer acknowledgement.
+    if (
+      bound &&
+      "transfer" in packet &&
+      (packet.transfer !== bound.transfer ||
+        (packet.type === "fragment" && !packet.begin))
+    ) {
       const terminal = current.budget.terminal(packet.transfer);
       if (terminal) {
         this.control(attempt, {
@@ -342,12 +350,15 @@ export class ChatPartDecoder {
           return;
       } else if (begin?.purpose.type === "snapshot") {
         if (bound) {
-          if (bound.identity === identity)
+          if (bound.identity === identity) {
             this.control(attempt, {
               type: "began",
               generation,
               bootstrap: transfer,
             });
+            if (current.budget.terminal(transfer) === "finished")
+              this.control(attempt, { type: "finished", generation, transfer });
+          }
           return;
         }
         this.retireOpening(current);
