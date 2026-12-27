@@ -90,12 +90,10 @@ export function subscribeTaskListRecovery<
       )
         continue;
       const attempt = query.promise;
+      // The companion signal can arrive after this pool's retry has failed.
+      if (attempt !== undefined && startedHere?.has(attempt)) continue;
       if (query.state.fetchStatus === "idle") retry(query);
-      else if (
-        attempt !== undefined &&
-        !waiting.has(attempt) &&
-        !startedHere?.has(attempt)
-      ) {
+      else if (attempt !== undefined && !waiting.has(attempt)) {
         waiting.add(attempt);
         // A read sent before the network returned may fail just after it.
         // Let that attempt settle, and never replace a newer read.

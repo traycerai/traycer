@@ -321,6 +321,42 @@ it("does not retry a recovery read again when the same pool also announces avail
   expect(list.state.status).toBe("error");
 });
 
+it.each(["ready first", "availability first"])(
+  "a settled failure consumes only the current pool recovery (%s)",
+  async (order) => {
+    const { result, network, read, binding } = openPanel();
+    await advanceEnvironmentTime(10);
+    network.offline = true;
+    await read("epic.listCloudChats");
+    expect(network.chatReads).toBe(2);
+
+    const ready = () => {
+      poolState.ready = true;
+      poolState.signal();
+    };
+    const available = () =>
+      binding.hostClient.notifyHostAvailabilityRecovered("pool", "reconnect");
+    const [first, second] =
+      order === "ready first" ? [ready, available] : [available, ready];
+    first();
+    await advanceEnvironmentTime(10);
+    expect(network.chatReads).toBe(3);
+    expect(result.current).toBe("failed");
+
+    second();
+    await advanceEnvironmentTime(10);
+    expect(network.chatReads).toBe(3);
+
+    poolState.ready = false;
+    poolState.signal();
+    network.offline = false;
+    ready();
+    await advanceEnvironmentTime(10);
+    expect(network.chatReads).toBe(4);
+    expect(result.current).toBe("complete");
+  },
+);
+
 it.each([
   "online then pool",
   "online then verified",
