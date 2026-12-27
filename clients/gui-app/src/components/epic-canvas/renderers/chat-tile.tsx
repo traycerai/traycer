@@ -564,7 +564,10 @@ import {
   type ChatLocateRowArgs,
 } from "@/hooks/chats/use-chat-locate-row";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  isMachineHostDirectoryEntry,
+  type ChatServingKey,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -7143,7 +7146,14 @@ function useChatTileSessionViewModel(
     renderedDisplayContext,
   );
   const chatSettingsSeed = state.chat?.settings ?? null;
+  const computer = useHostDirectoryEntry(chatHostId);
   const modelScope = useChatModelScope({
+    personalComputer:
+      computer !== null &&
+      isMachineHostDirectoryEntry(computer) &&
+      computer.owner?.kind === "user" &&
+      computer.owner.id === currentUserId,
+    online: state.connectionStatus === "open",
     current: state.currentComposerSettings,
     stillAuthorized: useCallback(() => {
       const live = handle.store.getState();

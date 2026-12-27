@@ -6301,6 +6301,10 @@ describe("<HarnessModelPicker />", () => {
         <ChatModelContext
           value={{
             key: look.key,
+            personalComputer: false,
+            online: true,
+            dismissed: false,
+            dismissLastSignIn: () => undefined,
             saved: look,
             current: null,
             stillAuthorized: () => true,

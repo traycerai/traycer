@@ -9,6 +9,7 @@ import {
   appLocalNotificationCompletionReceiptPrefix,
   appLocalNotificationsKey,
   composerHarnessMemoryKey,
+  computerModelLookKey,
   composerRunSettingsKey,
   deliveryRestoreAckKey,
   epicCanvasKey,
@@ -244,6 +245,12 @@ describe("persist key builders — output-preserving against current source", ()
       }),
     ).toBe(
       "traycer-gui-app:delivery-restore-ack-by-task:account%2F1:host%2F1:epic%2F1:chat%2F1",
+    );
+  });
+
+  it("separates model hints by viewer, computer and catalogue", () => {
+    expect(computerModelLookKey("a:b", "c:d", "e:f")).toBe(
+      "traycer-gui-app:computer-model-look:a%3Ab:c%3Ad:e%3Af",
     );
   });
 

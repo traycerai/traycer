@@ -10,6 +10,7 @@ import {
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
 import { ReasoningBarsGlyph } from "@/components/home/pickers/reasoning-bars-glyph";
+import type { LastSignIn } from "@/components/chat/computer-model-look";
 import type { ProfileAccentDotInput } from "@/components/providers/provider-profile-model";
 import type { ModelStyle, UltracodeStyle } from "@/lib/layout/layout-values";
 import { cn } from "@/lib/utils";
@@ -44,6 +45,7 @@ interface HarnessModelTriggerProps extends Omit<
    *  `null` unless the provider has multiple profiles and the selection's
    *  profileId matches a known profile. */
   profileAccentDot: ProfileAccentDotInput | null;
+  lastSignIn?: LastSignIn | null;
   isLoading: boolean;
   disabled: boolean;
   /**
@@ -83,6 +85,22 @@ function triggerSummary(input: {
     .join(", ");
 }
 
+function triggerAccount({
+  profileLabel,
+  profileAccentDot,
+  lastSignIn,
+}: HarnessModelTriggerProps) {
+  const previous =
+    profileAccentDot === null && profileLabel === null ? lastSignIn : null;
+  const dot = previous
+    ? { profileId: "", label: previous.initial, accentColor: previous.color }
+    : profileAccentDot;
+  return {
+    dot,
+    name: previous ? `Last known sign-in: ${previous.initial}` : profileLabel,
+  };
+}
+
 export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
   const {
     selection,
@@ -94,8 +112,6 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     serviceTierActive,
     ultracode,
     maxModeRequired,
-    profileLabel,
-    profileAccentDot,
     isLoading,
     disabled,
     labelDisplay,
@@ -113,6 +129,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     reasoningLabel,
     reasoningStep,
   );
+  const { dot, name } = triggerAccount(props);
   const summary = triggerSummary({
     label,
     reasoningLabel,
@@ -120,7 +137,7 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     serviceTierActive,
     ultracode,
     maxModeRequired,
-    profileLabel,
+    profileLabel: name,
   });
 
   return (
@@ -169,11 +186,11 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
         ) : (
           <HarnessIcon harnessId={selection.harnessId} />
         )}
-        {profileAccentDot === null ? null : (
+        {dot === null ? null : (
           <AccentDot
-            profileId={profileAccentDot.profileId}
-            accentColor={profileAccentDot.accentColor}
-            label={profileAccentDot.label}
+            profileId={dot.profileId}
+            accentColor={dot.accentColor}
+            label={dot.label}
             variant="corner"
             size="compact"
             className={undefined}
