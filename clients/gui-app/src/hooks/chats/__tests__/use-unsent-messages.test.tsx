@@ -272,8 +272,7 @@ function mountUnsentWith(
       draftTarget,
       isQueueEditOpen,
       supplyFiles,
-      send: ({ messageId }, content) =>
-        harness.handle.store.getState().retryUnsentMessage(messageId, content),
+      send: (_message, content, dispatch) => dispatch(content),
     });
     return { ids: messages.map(({ messageId }) => messageId), offers };
   });

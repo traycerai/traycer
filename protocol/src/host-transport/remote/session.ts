@@ -1,4 +1,5 @@
-import { hostDispatchIsCurrent } from "../dispatch-lifetime";
+import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
+import { hostDispatchIsCurrent, hostWithdrawal } from "../dispatch-lifetime";
 import type { RemoteDialInterest } from "../dial-priority";
 import {
   CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
@@ -1327,6 +1328,7 @@ interface ActiveConnection {
    * negotiated.
    */
   readonly ledger: ResumeLedger;
+  readonly withdrawable: WithdrawableStreamWrites;
   /** Per-frame authorization guards for retained state SUBSCRIBE writes. */
   readonly stateDeclarationWrites: Map<number, GuardedStateDeclaration>;
   /** Both peers advertised `SESSION_CAPABILITY_RESUME`; set at `openAck`. */
@@ -1964,6 +1966,10 @@ export class RemoteSession<
    * edits; cleared on any inbound frame for that stream or connection teardown.
    */
   private readonly outboundFrameDeadlines = new Map<number, TimerHandle>();
+  private readonly withdrawableReplies = new Map<
+    number,
+    { stop: AbortController; remaining: number }
+  >();
 
   /**
    * Throttled connect-loop failure logging (see `dial-failure-log.ts`). The
@@ -3377,24 +3383,36 @@ export class RemoteSession<
       // Fixed-per-stream class (per-stream FIFO invariant); a large binary is
       // still chunked at 64 KiB but stays this stream's class (the chunk
       // source overrides >1 MiB bodies to BULK).
-      this.enqueueMessage(connection, {
+      const signal =
+        this.dial.kind === "relay" ? hostWithdrawal(envelope) : undefined;
+      if (signal?.aborted) return;
+      const message: OutboundMessage = {
         type: MuxFrameType.STREAM_FRAME,
-        dispatchIsCurrent: () => hostDispatchIsCurrent(envelope),
+        dispatchIsCurrent: () =>
+          !signal?.aborted && hostDispatchIsCurrent(envelope),
         streamId,
         qos: stream.qos,
         json: { ...envelope },
         binary: binaryPayload,
-      });
-      if (
-        streamFrameExpectsResponse(stream.method, envelope) &&
-        !this.outboundFrameDeadlines.has(streamId)
-      ) {
-        this.armOutboundFrameDeadline(
-          connection.generation,
+      };
+      if (signal && connection.resumeNegotiated) {
+        this.enqueueMessageWithSeq(
+          connection,
+          message,
+          connection.withdrawable.track(signal, connection.ledger, () =>
+            this.nextSeq(streamId),
+          ),
+        );
+      } else {
+        this.enqueueMessage(connection, message);
+      }
+      if (streamFrameExpectsResponse(stream.method, envelope)) {
+        this.expectStreamReply(
+          connection,
           streamId,
           stream.method,
           envelope.kind,
-          SESSION_SILENCE_TIMEOUT_MS,
+          signal,
         );
       }
     } catch (error) {
@@ -4217,6 +4235,7 @@ export class RemoteSession<
       unsentBearers: new Map(),
       writtenChunkBearers: new Map(),
       stateDeclarationWrites: new Map(),
+      withdrawable: new WithdrawableStreamWrites(),
       cloudVerdictUpdateSupported: false,
       idempotencyKeySupported: false,
       bodyCompressionSupported: false,
@@ -6007,6 +6026,47 @@ export class RemoteSession<
    * `SESSION_SILENCE_TIMEOUT_MS`, re-arming for the remainder if another stream
    * spoke in the meantime, and raises the existing liveness probe when silent.
    */
+  private expectStreamReply(
+    connection: ActiveConnection,
+    streamId: number,
+    method: string,
+    kind: string,
+    signal: AbortSignal | undefined,
+  ): void {
+    if (this.options.livenessProbe === null) return;
+    if (!this.outboundFrameDeadlines.has(streamId)) {
+      this.armOutboundFrameDeadline(
+        connection.generation,
+        streamId,
+        method,
+        kind,
+        SESSION_SILENCE_TIMEOUT_MS,
+      );
+      if (signal)
+        this.withdrawableReplies.set(streamId, {
+          stop: new AbortController(),
+          remaining: 0,
+        });
+    }
+    // A shared silence deadline remains owed while any other request waits.
+    const replies = this.withdrawableReplies.get(streamId);
+    if (!replies) return;
+    if (!signal) {
+      replies.stop.abort();
+      this.withdrawableReplies.delete(streamId);
+      return;
+    }
+    replies.remaining++;
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (--replies.remaining === 0)
+          this.clearOutboundFrameDeadline(streamId);
+      },
+      { once: true, signal: replies.stop.signal },
+    );
+  }
+
   private armOutboundFrameDeadline(
     generation: number,
     streamId: number,
@@ -6017,7 +6077,6 @@ export class RemoteSession<
     if (this.options.livenessProbe === null) {
       return;
     }
-    this.clearOutboundFrameDeadline(streamId);
     const timer = setTimeout(() => {
       this.outboundFrameDeadlines.delete(streamId);
       if (!this.subscriptions.has(streamId)) {
@@ -6058,6 +6117,7 @@ export class RemoteSession<
         );
         return;
       }
+      this.clearOutboundFrameDeadline(streamId);
       this.raiseSilenceCandidate(
         generation,
         `outbound:${method}#${streamId}:${kind}`,
@@ -6067,6 +6127,8 @@ export class RemoteSession<
   }
 
   private clearOutboundFrameDeadline(streamId: number): void {
+    this.withdrawableReplies.get(streamId)?.stop.abort();
+    this.withdrawableReplies.delete(streamId);
     const timer = this.outboundFrameDeadlines.get(streamId);
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -6079,6 +6141,9 @@ export class RemoteSession<
       clearTimeout(timer);
     }
     this.outboundFrameDeadlines.clear();
+    for (const replies of this.withdrawableReplies.values())
+      replies.stop.abort();
+    this.withdrawableReplies.clear();
   }
 
   private openSubscription(
@@ -6989,6 +7054,7 @@ export class RemoteSession<
       return;
     }
     connection.ledger.trimReceived(received);
+    connection.withdrawable.prune(connection.ledger);
     this.pruneStateDeclarationWrites(connection);
     this.clearResumeAckTimer();
     exchange.answered = true;
@@ -8968,6 +9034,7 @@ export class RemoteSession<
     // the scheduler runs one write at a time, so ring order is wire order, and
     // a write that fails below leaves the frame in the gap rather than nowhere.
     const index = connection.ledger.append(plaintext);
+    connection.withdrawable.prune(connection.ledger);
     if (index !== null && declaration !== null)
       connection.stateDeclarationWrites.set(index, declaration);
     if (connection.stateDeclarationWrites.size > 0)
@@ -8988,6 +9055,7 @@ export class RemoteSession<
       null,
       declaration,
       reportWritten,
+      index,
     );
   }
 
@@ -9021,6 +9089,7 @@ export class RemoteSession<
         { exchange, replacesIndex: null },
         connection.stateDeclarationWrites.get(index) ?? null,
         null,
+        index,
       );
       return;
     }
@@ -9045,6 +9114,7 @@ export class RemoteSession<
       reportSent,
       undefined,
       { exchange, replacesIndex: rewritten ? index : null },
+      null,
       null,
       null,
     );
@@ -9255,6 +9325,7 @@ export class RemoteSession<
     resume: { exchange: ResumeExchange; replacesIndex: number | null } | null,
     declaration: GuardedStateDeclaration | null,
     reportWritten: (() => void) | null,
+    index: number | null,
   ): Promise<void> {
     const exchange = resume?.exchange ?? null;
     const replacesIndex = resume?.replacesIndex ?? null;
@@ -9273,6 +9344,19 @@ export class RemoteSession<
     if (!inSendersStep) {
       try {
         sealed = await connection.channel.encrypt(muxFrame);
+        if (index !== null && current()) {
+          const replacement = connection.withdrawable.replace(
+            index,
+            muxFrame,
+            connection.ledger,
+          );
+          if (replacement !== null) {
+            // A withdrawal can arrive during either the initial seal or a
+            // resume seal. The unused ciphertext never reaches the socket.
+            muxFrame = replacement;
+            sealed = await connection.channel.encrypt(replacement);
+          }
+        }
       } catch (cause) {
         if (!current()) {
           return;
@@ -9382,7 +9466,11 @@ export class RemoteSession<
     );
     // The first pull is this grant's send. A gap replay seals the same
     // CREDIT again and must not take the next grant off the queue.
-    if (exchange === null && muxFrame[1] === MuxFrameType.CREDIT) {
+    if (
+      exchange === null &&
+      muxFrame[1] === MuxFrameType.CREDIT &&
+      decodeMuxFrame(muxFrame).streamId === SESSION_CONTROL_STREAM_ID
+    ) {
       this.noteInboundCreditSent();
     }
     if (!connection.socket.sendData(sealed)) {

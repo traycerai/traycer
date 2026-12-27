@@ -318,9 +318,12 @@ it("keeps one copy after a deferred setup failure until Send again, then keeps i
   const sends = () =>
     renderer.session.sent.filter((frame) => frame.kind === "send");
   expect(sends()).toHaveLength(1);
-  act(() => {
+  await act(async () => {
     expect(
-      store.getState().retryUnsentMessage(messageId, sendable(MESSAGE_CONTENT)),
+      await store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(MESSAGE_CONTENT)),
+      }),
     ).toBe(true);
   });
   expect(sends()).toHaveLength(2);

@@ -7958,6 +7958,7 @@ function useChatTileSessionViewModel(
     (
       message: UnsentMessage,
       content: SendableContent,
+      dispatch: (content: SendableContent) => boolean,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
         submit: {
@@ -7975,9 +7976,7 @@ function useChatTileSessionViewModel(
           !personWriteBlockedNow() &&
           evictedSendAccessDisposition(handle.store.getState()) === "allow" &&
           !reconnectChatClosed(handle.store.getState()) &&
-          handle.store
-            .getState()
-            .retryUnsentMessage(message.messageId, content),
+          dispatch(content),
         refusal: NO_LIVE_SEND_REFUSAL,
         folders: {
           kind: "unsent",

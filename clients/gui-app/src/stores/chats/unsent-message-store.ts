@@ -40,6 +40,8 @@ import {
 export interface UnsentMessage {
   /** Retain the original action for unknown delivery. A confirmed refusal needs a new action. */
   readonly unconfirmedActionId?: string;
+  /** Main may already have put this message in the draft. Only finish that Edit. */
+  readonly editing?: true;
   readonly messageId: string;
   readonly userId: string | null;
   /** The computer the chat was on, which `worktreeIntent` names folders of. */
@@ -200,16 +202,54 @@ export function unsentOfferCurrent(message: UnsentMessage): boolean {
   const { messages, unsavedIds } = useUnsentMessageStore.getState();
   if (messages[messageId] !== message) return false;
   if (unsavedIds.has(messageId)) return true;
+  if (storedOffer(messageId) === JSON.stringify(message)) return true;
+  void useUnsentMessageStore.persist.rehydrate();
+  return false;
+}
+
+function storedOffer(messageId: string): string | null {
   const key = recordMapStorageKey(
     persistKey(STORE_KEYS.unsentMessages),
     messageId,
   );
-  const stored = desktopUndeliveredSends()
+  return desktopUndeliveredSends()
     ? readUndeliveredSend(key)
     : localStorage.getItem(key);
-  if (stored === JSON.stringify(message)) return true;
+}
+
+/** Keep the text until the draft receipt is committed. A crash between the
+ * two stores must leave an offer that can only finish the same transfer. */
+export function beginUnsentEdit(message: UnsentMessage): boolean {
+  const state = useUnsentMessageStore.getState();
+  if (message.editing || state.unsavedIds.has(message.messageId)) return true;
+  const editing = { ...message, editing: true as const };
+  if (
+    saved({
+      messages: { ...state.messages, [message.messageId]: editing },
+      unsavedIds: state.unsavedIds,
+    }) &&
+    unsentOfferCurrent(editing)
+  )
+    return true;
   void useUnsentMessageStore.persist.rehydrate();
   return false;
+}
+
+/** Confirm a user withdrawal against storage, including fenced desktop writes.
+ * On failure refresh the projection before retrying the same row only. */
+export function withdrawUnsentMessage(messageId: string): void {
+  const { unsavedIds } = useUnsentMessageStore.getState();
+  const before = readUnsentMessage(messageId);
+  if (before === null) return;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    dropUnsentMessages([messageId]);
+    if (unsavedIds.has(messageId)) return;
+    const stored = storedOffer(messageId);
+    if (stored === null || stored === "null") return;
+    void useUnsentMessageStore.persist.rehydrate();
+    if (stored !== JSON.stringify(before)) break;
+  }
+  throw new Error("The saved message could not be removed");
 }
 
 /** Drops each of these the store holds: sent after all, edited or deleted. */

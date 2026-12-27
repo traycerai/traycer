@@ -116,31 +116,3 @@ export function reserveReconnectTurn(
 
   return { active: () => active, finish };
 }
-
-const localRetries = new Set<string>();
-
-/** Retry, Edit and Remove compete for the same saved copy. Never queue
- * a losing press to run after a different window has already used it. */
-export async function runExclusiveRecovery(
-  messageId: string,
-  act: () => Promise<void> | void,
-): Promise<void> {
-  const browser: { readonly locks?: LockManager } = navigator;
-  if (browser.locks !== undefined) {
-    await browser.locks.request(
-      scopedPersistKey("retry-unsent", messageId),
-      { ifAvailable: true },
-      async (lock) => {
-        if (lock !== null) await act();
-      },
-    );
-    return;
-  }
-  if (localRetries.has(messageId)) return;
-  localRetries.add(messageId);
-  try {
-    await act();
-  } finally {
-    localRetries.delete(messageId);
-  }
-}

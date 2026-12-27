@@ -474,9 +474,10 @@ it.each(["keep", "withdraw", "retry then withdraw", "retry"] as const)(
     if (retry) {
       vi.advanceTimersByTime(30_000);
       expect(
-        handle.store
-          .getState()
-          .retryUnsentMessage(sent.messageId, sendable(content)),
+        await handle.store.getState().recoverUnsentMessage(sent.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(content)),
+        }),
       ).toBe(true);
       expect(transport.frames).toHaveLength(2);
     }

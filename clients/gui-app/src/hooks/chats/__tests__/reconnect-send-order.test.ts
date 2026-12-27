@@ -6,9 +6,10 @@ import {
 } from "@/lib/persist/test-support/fake-web-locks";
 import {
   reserveReconnectTurn,
-  runExclusiveRecovery,
   type ReconnectTurn,
 } from "../reconnect-send-order";
+
+import { runExclusiveRecovery } from "@/stores/chats/unsent-message-recovery";
 
 const CHAT = { userId: "person-a", epicId: "epic-a", chatId: "chat-a" };
 

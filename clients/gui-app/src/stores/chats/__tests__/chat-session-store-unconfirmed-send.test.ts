@@ -261,7 +261,7 @@ describe("a typed send at the end of the relay mask", () => {
     { outcome: "missing with access denied", present: false, allowed: false },
   ])(
     "never replays a dispatched prompt on reconnect when $outcome",
-    ({ present, allowed }) => {
+    async ({ present, allowed }) => {
       harness = openHarness();
       const send = sendAtMaskBoundary(harness);
       // The same transcript and process can outlive the host's action journal.
@@ -279,14 +279,15 @@ describe("a typed send at the end of the relay mask", () => {
         unconfirmedActionId: send.clientActionId,
       });
       const retry = () =>
-        harness?.handle.store
-          .getState()
-          .retryUnsentMessage(send.messageId, sendable(CONTENT));
-      expect(retry()).toBe(allowed);
+        harness?.handle.store.getState().recoverUnsentMessage(send.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(CONTENT)),
+        });
+      expect(await retry()).toBe(allowed);
       if (!allowed) {
         expect(sendFrames(harness)).toHaveLength(1);
         emitSnapshot(harness, null, true);
-        expect(retry()).toBe(true);
+        expect(await retry()).toBe(true);
       }
       expect(sendFrames(harness)).toHaveLength(2);
       expect(sendFrames(harness)[1]).toMatchObject(send);
@@ -295,7 +296,7 @@ describe("a typed send at the end of the relay mask", () => {
 
   it.each(["anchor", "newer", "present"])(
     "requires a press for an absent prompt with a windowed tail ending in %s",
-    (tail) => {
+    async (tail) => {
       harness = openHarness();
       const send = sendAtMaskBoundary(harness);
       const frame = windowedSnapshotWith(
@@ -327,9 +328,12 @@ describe("a typed send at the end of the relay mask", () => {
       );
       if (tail !== "present") {
         expect(
-          harness.handle.store
+          await harness.handle.store
             .getState()
-            .retryUnsentMessage(send.messageId, sendable(CONTENT)),
+            .recoverUnsentMessage(send.messageId, {
+              kind: "retry",
+              prepare: (dispatch) => dispatch(sendable(CONTENT)),
+            }),
         ).toBe(true);
         expect(sendFrames(harness)[1]).toMatchObject(send);
       }
@@ -413,9 +417,12 @@ describe("a send unanswered at the display deadline", () => {
     const { store } = harness.handle;
     vi.advanceTimersByTime(UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS);
     const retry = () =>
-      store.getState().retryUnsentMessage(send.messageId, sendable(CONTENT));
-    expect(retry()).toBe(true);
-    expect(retry()).toBe(false);
+      store.getState().recoverUnsentMessage(send.messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(CONTENT)),
+      });
+    expect(await retry()).toBe(true);
+    expect(await retry()).toBe(false);
     expect(sendFrames(harness)).toHaveLength(2);
     expect(sendFrames(harness)[1]).toMatchObject(send);
     const waiting = chatSendSettled(store, send.messageId, "retry");
@@ -427,7 +434,7 @@ describe("a send unanswered at the display deadline", () => {
       unconfirmedSendActionIdsOf(store.getState()).has(send.clientActionId),
     ).toBe(true);
     ackSend(harness, send, "accepted");
-    expect(retry()).toBe(false);
+    expect(await retry()).toBe(false);
     expect(sendFrames(harness)).toHaveLength(2);
   });
 

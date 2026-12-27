@@ -607,17 +607,17 @@ describe("a resent message refused for its missing image", () => {
     emitOwnerSnapshot(target.callbacks(), []);
   }
 
-  function retryLostImage(target: Harness, hash: string) {
+  async function retryLostImage(target: Harness, hash: string) {
     const original = sendHashOnlyMessage(target, hash);
     reconnect(target);
     expect(target.sent).toHaveLength(1);
     expect(
-      target.handle.store
+      await target.handle.store
         .getState()
-        .retryUnsentMessage(
-          original.messageId,
-          sendable(hashOnlyContent(hash)),
-        ),
+        .recoverUnsentMessage(original.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(hashOnlyContent(hash))),
+        }),
     ).toBe(true);
     expect(target.sent).toHaveLength(2);
     const retry = target.sent[1];
@@ -639,7 +639,7 @@ describe("a resent message refused for its missing image", () => {
     const target = createHarness();
     harness = target;
     emitOwnerSnapshot(target.callbacks(), []);
-    const { clientActionId, messageId } = retryLostImage(target, hash);
+    const { clientActionId, messageId } = await retryLostImage(target, hash);
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
     await vi.waitFor(() => expect(target.sent).toHaveLength(3));
     const retry = target.sent[2];
@@ -747,9 +747,12 @@ describe("a resent message refused for its missing image", () => {
       inline.clientActionId,
     );
     expect(
-      target.handle.store
+      await target.handle.store
         .getState()
-        .retryUnsentMessage(original.messageId, sendable(inline.content)),
+        .recoverUnsentMessage(original.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(inline.content)),
+        }),
     ).toBe(true);
     expect(target.sent[2]).toMatchObject({
       clientActionId: inline.clientActionId,
@@ -784,9 +787,10 @@ describe("a resent message refused for its missing image", () => {
     const { messageId } = sendMessageWithContent(target, unsent, unsent);
     reconnect(target);
     expect(
-      target.handle.store
-        .getState()
-        .retryUnsentMessage(messageId, sendable(unsent)),
+      await target.handle.store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(unsent)),
+      }),
     ).toBe(true);
     reconnect(target);
     // This image retry has no saved copy, so the close hands it to Drafts.
@@ -794,9 +798,10 @@ describe("a resent message refused for its missing image", () => {
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
     await vi.waitFor(() => expect(target.sent).toHaveLength(4));
     expect(
-      target.handle.store
-        .getState()
-        .retryUnsentMessage(messageId, sendable(unsent)),
+      await target.handle.store.getState().recoverUnsentMessage(messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(unsent)),
+      }),
     ).toBe(true);
 
     target.handle.dispose();
@@ -814,7 +819,7 @@ describe("a resent message refused for its missing image", () => {
     const target = createHarness();
     harness = target;
     emitOwnerSnapshot(target.callbacks(), []);
-    const { clientActionId, messageId } = retryLostImage(target, hash);
+    const { clientActionId, messageId } = await retryLostImage(target, hash);
     rejectMissingAttachmentBytes(target, clientActionId, "not-on-host");
     const recoveries = () =>
       Object.keys(target.handle.store.getState().hashOnlyRecoveries);

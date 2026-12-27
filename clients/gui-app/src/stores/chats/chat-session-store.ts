@@ -33,6 +33,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import {
   composerShowsHandBack,
+  removeConfirmedDraftPrompts,
   useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
 import type {
@@ -46,7 +47,10 @@ import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { WaitingTriggers } from "./waiting-triggers";
 import { SavedSecrets } from "./saved-secrets";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  withHostWithdrawal,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   chatRecoveryDraftId,
   parseMirroredDraftRow,
@@ -424,7 +428,11 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { createMessageRecovery } from "./unsent-message-recovery";
 import {
+  beginUnsentEdit,
+  unsentOfferCurrent,
+  withdrawUnsentMessage,
   dropUnsentMessages,
   keepUnsentMessage,
   readUnsentMessage,
@@ -1360,6 +1368,8 @@ export interface InterviewDeliveryRetryIdentity {
 }
 
 export interface PendingChatAction {
+  /** Local to one typed attempt. A later press can reuse both wire ids. */
+  readonly withdrawal?: AbortController;
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
@@ -2970,12 +2980,25 @@ export interface ChatSessionState {
    * the chat is away goes out by itself, once, when the chat is back.
    */
   keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
-  /**
-   * Sends a "Not sent" message again as it first went out, with `content` its
-   * document and image bytes. It stays saved until the host has it. Answers
-   * whether it went out.
-   */
-  retryUnsentMessage: (messageId: string, content: SendableContent) => boolean;
+  /** All three controls on a recoverable row share one store-owned grant. */
+  recoverUnsentMessage: (
+    messageId: string,
+    action:
+      | {
+          readonly kind: "retry";
+          readonly prepare: (
+            dispatch: (content: SendableContent) => boolean,
+            message: UnsentMessage,
+          ) => boolean | Promise<boolean>;
+        }
+      | {
+          readonly kind: "edit";
+          readonly prepareRestore: (
+            message: UnsentMessage,
+          ) => ((claim: ChatDraftRestoreClaim | null) => boolean) | null;
+        }
+      | { readonly kind: "remove" },
+  ) => Promise<boolean>;
   /**
    * Gives a seeded message that is not to be sent back to the composer, the way
    * a refused send comes back.
@@ -4834,6 +4857,9 @@ export function retireSendReturnedToDraft(
   store: ChatSessionStoreHandle["store"],
   messageId: string,
 ): void {
+  for (const pending of Object.values(store.getState().pendingActions)) {
+    if (pending.messageId === messageId) pending.withdrawal?.abort();
+  }
   store.setState((state) => withoutLocalSendCopies(state, messageId));
   dropUnsentMessages([messageId]);
 }
@@ -5373,8 +5399,15 @@ function buildChatSessionStore(
   };
   const noteSendAck = (
     action: PendingChatAction | null,
-    status: "accepted" | "rejected",
+    frame: ChatActionAckFrame,
   ): void => {
+    const { status } = frame;
+    if (frame.action === "send" && frame.status === "accepted")
+      removeConfirmedDraftPrompts(
+        options,
+        ownerUserId,
+        (_id, actionId) => actionId === frame.clientActionId,
+      );
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
@@ -5396,6 +5429,9 @@ function buildChatSessionStore(
     ];
     observeDesktopChatDraftSends(chatDraftScope, shown);
     dropUnsentMessages(shown);
+    removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
+      shown.includes(id),
+    );
     if (!sendTimings.enabled) return;
     for (const message of messages)
       sendTimings.mark(message.messageId, "transcript_received");
@@ -5979,15 +6015,36 @@ function buildChatSessionStore(
     const typed = input.frame.kind === "send" && !pending.spoken;
     if (!typed && input.transportIsCurrent === undefined) return input.frame;
     const { clientActionId, submittedAt } = pending;
-    return guardHostDispatch({ ...input.frame }, () => {
-      if (typed && !stillPending(input.get, clientActionId, submittedAt))
+    return withHostWithdrawal(
+      guardHostDispatch({ ...input.frame }, () => {
+        if (typed && !stillPending(input.get, clientActionId, submittedAt))
+          return false;
+        if (input.transportIsCurrent?.() !== false) return true;
+        // The scheduler drops the frame unsent. Settle the expired account
+        // write outside its queue scan so a subscriber cannot end the stream.
+        queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
         return false;
-      if (input.transportIsCurrent?.() !== false) return true;
-      // The scheduler drops the frame unsent. Settle the expired account
-      // write outside its queue scan so a subscriber cannot end the stream.
-      queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
-      return false;
-    });
+      }),
+      pending.withdrawal?.signal,
+    );
+  };
+
+  const stampPendingAction = (
+    input: SendActionInput,
+    worktreeWriteLifetime: AccountWriteLifetime,
+  ): PendingChatAction => {
+    return {
+      ...input.pending,
+      ...(input.frame.kind === "send" && !input.pending.spoken
+        ? { withdrawal: new AbortController() }
+        : {}),
+      restore:
+        input.pending.restore === null
+          ? null
+          : stampChatRestore(input.pending.restore, worktreeWriteLifetime),
+      connectionEpoch,
+      worktreeWriteLifetime,
+    };
   };
 
   const sendAction = (input: SendActionInput): string | null => {
@@ -6035,15 +6092,7 @@ function buildChatSessionStore(
             ),
             worktreeWriteLifetime,
           };
-    const pending: PendingChatAction = {
-      ...input.pending,
-      restore:
-        input.pending.restore === null
-          ? null
-          : stampChatRestore(input.pending.restore, worktreeWriteLifetime),
-      connectionEpoch,
-      worktreeWriteLifetime,
-    };
+    const pending = stampPendingAction(input, worktreeWriteLifetime);
     input.set((state) => ({
       unconfirmedSendActionIds: withoutUnconfirmedSend(
         state.unconfirmedSendActionIds,
@@ -8001,11 +8050,18 @@ function buildChatSessionStore(
       const { clientActionId } = send;
       if (get().pendingActions[clientActionId] !== send) return false;
       const submittedAt = source === "manual" ? Date.now() : send.submittedAt;
-      if (source === "manual") {
+      const withdrawal = source === "manual" ? new AbortController() : null;
+      if (withdrawal !== null) {
+        send.withdrawal?.abort();
         set((state) => ({
           pendingActions: {
             ...state.pendingActions,
-            [clientActionId]: { ...send, submittedAt, resent: true },
+            [clientActionId]: {
+              ...send,
+              submittedAt,
+              resent: true,
+              withdrawal,
+            },
           },
           unconfirmedSendActionIds: withoutUnconfirmedSend(
             state.unconfirmedSendActionIds,
@@ -8014,21 +8070,24 @@ function buildChatSessionStore(
         }));
       }
       client.sendAction(
-        guardHostDispatch(
-          {
-            ...sentWith,
-            kind: "send",
-            hasBinaryPayload: false,
-            epicId: options.epicId,
-            chatId: options.chatId,
-            clientActionId,
-            content: wireContent,
-            worktreeIntent: send.restoreWorktreeIntent,
-            browserAnnotations: [...restoreAnnotationsOf(restore)],
-          },
-          () =>
-            source === "speech" ||
-            stillPending(get, clientActionId, submittedAt),
+        withHostWithdrawal(
+          guardHostDispatch(
+            {
+              ...sentWith,
+              kind: "send",
+              hasBinaryPayload: false,
+              epicId: options.epicId,
+              chatId: options.chatId,
+              clientActionId,
+              content: wireContent,
+              worktreeIntent: send.restoreWorktreeIntent,
+              browserAnnotations: [...restoreAnnotationsOf(restore)],
+            },
+            () =>
+              source === "speech" ||
+              stillPending(get, clientActionId, submittedAt),
+          ),
+          withdrawal?.signal,
         ),
       );
       armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
@@ -8086,6 +8145,101 @@ function buildChatSessionStore(
         resent,
       });
       return sent !== null;
+    };
+
+    function recoveryClaim(
+      offer: UnsentMessage,
+      saved: UnsentMessage | null,
+    ): ChatDraftRestoreClaim | null {
+      if (!desktopLandingSends() || offer.userId === null) return null;
+      return {
+        kind: "refused-send",
+        accountId: offer.userId,
+        hostId: saved?.hostId ?? offer.hostId,
+        epicId: offer.epicId,
+        chatId: offer.chatId,
+        id: "unsent:" + offer.messageId,
+      };
+    }
+
+    const withRecovery = createMessageRecovery((id) =>
+      chatSendSettled(store, id, "custody"),
+    );
+
+    const recoverUnsentMessage: ChatSessionState["recoverUnsentMessage"] = (
+      messageId,
+      action,
+    ) => {
+      const lifetime = captureAccountWriteLifetime();
+      const pendingForId = () =>
+        Object.values(get().pendingActions).find(
+          (entry) => entry.action === "send" && entry.messageId === messageId,
+        );
+      const pending = pendingForId();
+      const saved = readUnsentMessage(messageId);
+      const local = pending && recoverableSend(pending, null);
+      const offer = local
+        ? {
+            ...local,
+            userId: options.userId,
+            hostId: options.hostId,
+            epicId: options.epicId,
+            chatId: options.chatId,
+          }
+        : saved;
+      if (
+        !offer ||
+        offer.userId !== options.userId ||
+        offer.epicId !== options.epicId ||
+        offer.chatId !== options.chatId
+      )
+        return Promise.resolve(false);
+
+      return withRecovery(messageId, (owns) => {
+        // A lost ack can become a new saved offer under the very same wire ids.
+        // Never spend consent for a pending frame on that replacement.
+        const current = () =>
+          owns() &&
+          liveChatSessionStores.has(store) &&
+          accountWriteLifetimeCurrent(lifetime) &&
+          pendingForId() === pending &&
+          (!pending ||
+            unconfirmedSendActionIdsOf(get()).has(pending.clientActionId)) &&
+          !Object.values(get().hashOnlyRecoveries).some(
+            (entry) => entry.messageId === messageId,
+          ) &&
+          !chatSendConfirmed(get(), messageId) &&
+          (saved === null
+            ? readUnsentMessage(messageId) === null
+            : unsentOfferCurrent(saved));
+        if (!current()) return false;
+
+        if (action.kind === "retry") {
+          if (saved?.editing) return false;
+          return action.prepare(
+            (content) => current() && sendUnsent(messageId, content, true),
+            offer,
+          );
+        }
+
+        let claim: ChatDraftRestoreClaim | null = null;
+        if (action.kind === "edit") {
+          const restore = action.prepareRestore(offer);
+          if (!restore || !current()) return false;
+          claim = recoveryClaim(offer, saved);
+          if (claim && saved && !beginUnsentEdit(saved))
+            throw new Error("The draft transfer could not be saved");
+          if (!restore(claim)) return false;
+        }
+        if (pending) {
+          pending.withdrawal?.abort();
+          store.setState((state) => withoutLocalSendCopies(state, messageId));
+          observeDesktopChatDraftSends(chatDraftScope, [messageId]);
+        }
+        withdrawUnsentMessage(messageId);
+        if (claim) acknowledgeDesktopDraftRestore(claim);
+        return true;
+      });
     };
 
     /**
@@ -17061,7 +17215,7 @@ function buildChatSessionStore(
         if (acknowledgedByCard(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
-          frame.status,
+          frame,
         );
         if (frame.action === "queueEdit")
           settleDesktopQueueEditDraft(
@@ -17401,6 +17555,11 @@ function buildChatSessionStore(
           true,
         );
         dropUnsentMessages([frame.message.messageId]);
+        removeConfirmedDraftPrompts(
+          options,
+          ownerUserId,
+          (id) => id === frame.message.messageId,
+        );
         flushBlockDeltas();
         set((state) => {
           const pendingUserMessages = state.pendingUserMessages.filter(
@@ -18995,7 +19154,12 @@ function buildChatSessionStore(
       observeSweptForLiveConsumers,
     );
     const stopResumedHandBackReview = useComposerDraftProjection.subscribe(
-      reviewPendingResumedHandBacks,
+      () => {
+        reviewPendingResumedHandBacks();
+        removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
+          chatSendConfirmed(get(), id),
+        );
+      },
     );
     const stopDisplacedRecovery = desktopLandingSends()
       ? useLandingSendStamps.subscribe(({ view }, previous) => {
@@ -19396,8 +19560,7 @@ function buildChatSessionStore(
       },
 
       keepSpokenMessage,
-      retryUnsentMessage: (messageId, content) =>
-        sendUnsent(messageId, content, true),
+      recoverUnsentMessage,
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (

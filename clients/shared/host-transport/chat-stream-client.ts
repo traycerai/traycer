@@ -28,6 +28,8 @@ import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-tran
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   guardHostDispatch,
+  hostWithdrawal,
+  withHostWithdrawal,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
@@ -659,7 +661,10 @@ export class ChatStreamClient {
     this.session.sendClientFrame(
       projected === frame
         ? projected
-        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+        : withHostWithdrawal(
+            guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+            hostWithdrawal(frame),
+          ),
       null,
     );
   }

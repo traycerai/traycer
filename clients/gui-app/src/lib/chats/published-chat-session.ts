@@ -517,7 +517,7 @@ export function publishedChatSessionState(
     transcriptReadsSettled: true,
     sendMessage: () => null,
     keepSpokenMessage: () => undefined,
-    retryUnsentMessage: () => false,
+    recoverUnsentMessage: () => Promise.resolve(false),
     returnSeededUserMessage: () => undefined,
     sendSeededUserMessage: () => null,
     deleteMessageSuffix: () => null,

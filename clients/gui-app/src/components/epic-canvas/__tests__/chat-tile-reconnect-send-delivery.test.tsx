@@ -1,4 +1,5 @@
 import "./chat-tile-evicted-send-stubs";
+import { hostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   afterEach,
   beforeAll,
@@ -184,49 +185,86 @@ describe("an unanswered send through reconnect", () => {
     expect(retry.clientActionId).toBe(first.clientActionId);
   });
 
-  it("edits an unanswered prompt above newer text and retires it before a late snapshot", async () => {
-    await mountOnItsHost(
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_CREATOR_CHAT_SOURCE,
-    );
-    const stream = streams[0];
-    putInComposer(FIRST_TEXT);
-    vi.useFakeTimers();
-    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    const [frame] = sendFramesOf(stream);
-    expect(frame).toBeDefined();
-    act(() => {
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null);
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const draft = () =>
-      useComposerDraftStore
-        .getState()
-        .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(textInContent)
-        .join("\n")
-        .trimEnd();
-    expect(draft()).toBe(FIRST_TEXT + "\n\n" + SECOND_TEXT);
-    expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
-    snapshotMessages.push(asSnapshotMessage(frame));
-    openStream(
-      stream,
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      undefined,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-    expect(draft()).toBe(FIRST_TEXT + "\n\n" + SECOND_TEXT);
-    expect(sendFramesOf(stream)).toHaveLength(1);
-    expect(pendingRows()).toHaveLength(0);
-  });
+  it.each(["original", "edited", "removed"] as const)(
+    "reconciles the %s prompt above newer text on late confirmation",
+    async (variant) => {
+      await mountOnItsHost(
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        TEAM_CREATOR_CHAT_SOURCE,
+      );
+      const stream = streams[0];
+      putInComposer(FIRST_TEXT);
+      vi.useFakeTimers();
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const [frame] = sendFramesOf(stream);
+      expect(hostWithdrawal(frame)?.aborted).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      act(() => {
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(21_000);
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: variant === "removed" ? "Remove" : "Edit",
+        }),
+      );
+      expect(hostWithdrawal(frame)?.aborted).toBe(true);
+      const draft = () =>
+        useComposerDraftStore
+          .getState()
+          .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(
+            textInContent,
+          )
+          .join("\n")
+          .trimEnd();
+      expect(draft()).toBe(
+        variant === "removed" ? SECOND_TEXT : FIRST_TEXT + "\n\n" + SECOND_TEXT,
+      );
+      expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+      if (variant === "edited") {
+        const row =
+          useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
+        if (!row) throw new Error("expected the recovered draft");
+        act(() =>
+          useComposerDraftStore.getState().setSnapshot(
+            CHAT_ADDRESS,
+            {
+              type: "doc",
+              content: [
+                ...(textOnlyDraftOf("new version").content ?? []),
+                ...(row.content.content?.slice(1) ?? []),
+              ],
+            },
+            null,
+          ),
+        );
+      }
+      snapshotMessages.push(asSnapshotMessage(frame));
+      openStream(
+        stream,
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      expect(draft()).toBe(
+        variant === "edited" ? "new version\n\n" + SECOND_TEXT : SECOND_TEXT,
+      );
+      expect(sendFramesOf(stream)).toHaveLength(1);
+      expect(pendingRows()).toHaveLength(0);
+    },
+  );
 
   it("lets the person remove an uncertain send without retrying it", async () => {
     await mountOnItsHost(

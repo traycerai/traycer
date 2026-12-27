@@ -197,7 +197,55 @@ function savedEditBase(content: JsonContent): JsonContent {
   return base;
 }
 
+interface RecoveredPrompt {
+  readonly messageId: string;
+  readonly actionId: string;
+  readonly start: number;
+  readonly blocks: JsonContent;
+  readonly annotationIds: readonly string[];
+}
+
+function recoveredPrompts(value: unknown): RecoveredPrompt[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed: RecoveredPrompt[] = [];
+  for (const item of value) {
+    if (
+      !isFieldRecord(item) ||
+      typeof item.messageId !== "string" ||
+      typeof item.actionId !== "string" ||
+      typeof item.start !== "number" ||
+      !Number.isSafeInteger(item.start) ||
+      item.start < 0 ||
+      !isJsonContent(item.blocks, 0) ||
+      !Array.isArray(item.annotationIds) ||
+      !item.annotationIds.every((id: unknown) => typeof id === "string")
+    )
+      continue;
+    parsed.push({
+      messageId: item.messageId,
+      actionId: item.actionId,
+      start: item.start,
+      blocks: item.blocks,
+      annotationIds: item.annotationIds,
+    });
+  }
+  return parsed.length ? parsed : undefined;
+}
+
+function stillInDraft(part: RecoveredPrompt, content: JsonContent): boolean {
+  const blocks = part.blocks.content ?? [];
+  return sameDraftHostContent(part.blocks, {
+    type: "doc",
+    content: (content.content ?? []).slice(
+      part.start,
+      part.start + blocks.length,
+    ),
+  });
+}
+
 export interface DraftState {
+  /** Exact blocks put back by Edit, saved with the row for a late host answer. */
+  readonly recoveredPrompts?: readonly RecoveredPrompt[] | undefined;
   readonly [EDIT_BASE]?: JsonContent | undefined;
   readonly [TYPED_ON]?: JsonContent | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
@@ -897,6 +945,7 @@ function detachedSubmittedRow(current: DraftState): DraftState {
     ...current,
     draftId: null,
     returnedDraftDeliveries: undefined,
+    recoveredPrompts: undefined,
     hostRevision: 0,
     ownerHostId: null,
     origin: null,
@@ -2392,6 +2441,7 @@ function parsePersistedComposerDrafts(
       publication: null,
       chatTitle: normalizedTitle(value.chatTitle),
       epicTitle: normalizedTitle(value.epicTitle),
+      recoveredPrompts: recoveredPrompts(value.recoveredPrompts),
       returnedDraftDeliveries: desktopDraftDeliverySchema
         .array()
         .safeParse(value.returnedDraftDeliveries).data,
@@ -2425,6 +2475,112 @@ function normalizedLegacyRevision(rawDraft: unknown): number {
   return typeof revision === "number" && Number.isFinite(revision)
     ? revision
     : 0;
+}
+
+function setRecoveredPrompts(
+  address: ChatDraftAddress,
+  parts: readonly RecoveredPrompt[],
+): void {
+  const key = chatDraftKey(address);
+  useComposerDraftStore.setState((state) => {
+    const row = state.drafts[key];
+    if (!row) return state;
+    return {
+      drafts: {
+        ...state.drafts,
+        [key]: { ...row, recoveredPrompts: parts.length ? parts : undefined },
+      },
+    };
+  });
+}
+
+/** Called inside the restore, so main saves the receipt and this association
+ * together. Only the blocks and annotations actually added belong to Edit. */
+export function trackRecoveredPrompt(
+  address: ChatDraftAddress,
+  before: DraftState,
+  suffixBlocks: number,
+  { messageId, actionId }: Pick<RecoveredPrompt, "messageId" | "actionId">,
+): void {
+  const restored = readComposerDraftSnapshot(address);
+  const blocks = restored.content.content ?? [];
+  const count = blocks.length - suffixBlocks;
+  const prior = before.recoveredPrompts ?? [];
+  const part = {
+    messageId,
+    actionId,
+    start: 0,
+    blocks: stripBase64ImageNodes({
+      type: "doc",
+      content: blocks.slice(0, count),
+    }),
+    annotationIds: restored.browserAnnotations
+      .filter(
+        (record) =>
+          !before.browserAnnotations.some(
+            (existing) => existing.annotationId === record.annotationId,
+          ),
+      )
+      .map((record) => record.annotationId),
+  };
+  setRecoveredPrompts(address, [
+    part,
+    ...prior.map((entry) => ({ ...entry, start: entry.start + count })),
+  ]);
+}
+
+/** A real delivery can follow Edit. Re-run the comparison over main's
+ * current row if a sibling wrote while this window was disconnected. */
+export function removeConfirmedDraftPrompts(
+  address: ChatDraftAddress,
+  owner: string | null,
+  confirmed: (messageId: string, actionId: string) => boolean,
+): void {
+  if (owner === null) return;
+  const matches = (part: RecoveredPrompt) =>
+    confirmed(part.messageId, part.actionId);
+  if (
+    !useComposerDraftStore
+      .getState()
+      .drafts[chatDraftKey(address)]?.recoveredPrompts?.some(matches) ||
+    currentDraftOwner() !== owner
+  )
+    return;
+  restoreComposerDraft(
+    address,
+    () => {
+      const draft = readComposerDraftSnapshot(address);
+      const parts = draft.recoveredPrompts ?? [];
+      const blocks = [...(draft.content.content ?? [])];
+      const keep: RecoveredPrompt[] = [];
+      const drafts = useComposerDraftStore.getState();
+      let removed = 0;
+      for (const part of parts) {
+        if (!stillInDraft(part, draft.content)) continue;
+        const start = part.start - removed;
+        if (!matches(part)) {
+          keep.push({ ...part, start });
+          continue;
+        }
+        const count = part.blocks.content?.length ?? 0;
+        blocks.splice(start, count);
+        removed += count;
+        for (const id of part.annotationIds)
+          drafts.removeBrowserAnnotation(address, id);
+      }
+      if (removed === 0) return false;
+      drafts.replaceDraft(
+        address,
+        blocks.length
+          ? { ...draft.content, content: blocks }
+          : EMPTY_COMPOSER_CONTENT,
+        null,
+      );
+      if (keep.length) setRecoveredPrompts(address, keep);
+      return true;
+    },
+    null,
+  );
 }
 
 export function readComposerDraftSnapshot(
@@ -2722,6 +2878,11 @@ function touchLocalComposerDraft(
             ...started,
             [TYPED_ON]:
               draftHome.kind === "desktop" ? current.content : undefined,
+            recoveredPrompts: patch.bumpResetEpoch
+              ? undefined
+              : current.recoveredPrompts?.filter((part) =>
+                  stillInDraft(part, patch.content),
+                ),
             content: patch.content,
             selection: patch.selection,
             draftId,
