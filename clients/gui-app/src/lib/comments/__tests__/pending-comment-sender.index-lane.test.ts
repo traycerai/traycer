@@ -3,7 +3,14 @@
  * in the task's index, and goes out once, under the same ids, when a fresh
  * answer for it arrives.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
@@ -207,6 +214,15 @@ async function openTask(serve: (() => void) | null) {
   );
   return view;
 }
+
+it("follows a task opened after the comment control mounted outside its provider", async () => {
+  const control = renderHook(() => useCommentTargetStands(TARGET));
+  expect(control.result.current).toBe(true);
+  await openTask(null);
+  act(() => rig.lane.setIndexConfirmed(false));
+  expect(screen.getByTestId("stands").textContent).toBe("false");
+  expect(control.result.current).toBe(false);
+});
 
 describe("a background comment across a hold of the task's index", () => {
   it.each(["stays mounted", "is gone before the index returns"])(
