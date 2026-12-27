@@ -43,6 +43,7 @@ import {
   InputGroupAddon,
   InputGroupInput,
 } from "@/components/ui/input-group";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -203,7 +204,7 @@ function Content(props: {
           </p>
         ) : null}
       </NowView>
-      <DialogFooter>
+      <DialogFooter ref={keepNoticesAbove}>
         <Button type="button" onClick={onClose}>
           Done
         </Button>

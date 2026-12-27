@@ -18,6 +18,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
 } from "@/components/ui/dropdown-menu";
+import { noticeLift } from "@/components/ui/notice-clearance";
 import {
   asBot,
   chooseFor,
@@ -463,6 +464,37 @@ describe("the bots, threads and workers task window", () => {
     await waitFor(() =>
       expect(rig.chatRecord("other worker")?.chatKind).toBe("bot"),
     );
+  });
+
+  it("lifts a bottom notice above Done and clears the lift when the window closes", async () => {
+    vi.stubGlobal("innerWidth", 1200);
+    vi.stubGlobal("innerHeight", 800);
+    try {
+      const parent = roleChangeChat("parent", {
+        chatKind: "bot",
+        createdAt: 1,
+      });
+      const worker = roleChangeChat("worker", {
+        chatKind: "agent",
+        parentChatId: "parent",
+        parentKind: "chat",
+        createdAt: 2,
+      });
+      const { onClose } = await openTaskChats([parent, worker]);
+      const done = screen.getByRole("button", { name: "Done" });
+      const footer = done.parentElement;
+      if (footer === null) throw new Error("Done has no footer");
+      vi.spyOn(footer, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(820, 700, 180, 60),
+      );
+
+      expect(noticeLift("bottom-right")).toBe(108);
+      fireEvent.click(done);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(noticeLift("bottom-right")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("uses Escape to dismiss the change list, clear the selection, then close", async () => {

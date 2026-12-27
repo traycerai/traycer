@@ -13,7 +13,7 @@ import {
   stoppedResult,
 } from "./several-chats-support";
 
-describe("stops and questions during several chat changes", () => {
+describe("stops during several chat changes", () => {
   it.each([
     {
       reason: "on-another-computer",
