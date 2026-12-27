@@ -155,9 +155,16 @@ describe("the channel list", () => {
     await user.keyboard("{Escape}");
     gate.resolve();
 
-    await screen.findByRole("button", { name: "Resume" });
-    expect(screen.getByText("Paused")).toBeTruthy();
-    expect(opsOf(server, "places.pause")).toHaveLength(1);
+    await user.click(await screen.findByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(opsOf(server, "places.pause")).toHaveLength(2));
+    expect(opsOf(server, "places.pause")[1]?.write).toMatchObject({
+      ...BOT,
+      provider: "slack",
+      paused: false,
+    });
+    await waitFor(() => expect(screen.queryByText("Paused")).toBeNull());
+    expect(screen.getByText("@Triage Bot")).toBeTruthy();
+    expect(opsOf(server, "places.pause")).toHaveLength(2);
   });
 
   it("shows Paused without Resume to someone who cannot change levels", async () => {
