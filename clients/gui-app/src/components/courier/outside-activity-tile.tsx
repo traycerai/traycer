@@ -58,7 +58,8 @@ import {
 import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
-import { foldOutsideActivity } from "./courier-outside-folds";
+import { createActivityProjection } from "./courier-outside-folds";
+import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { CourierChatScopeContext } from "./courier-chat-scope";
 import { useCourierChatScopeValue } from "./use-courier-chat-scope";
 import {
@@ -247,8 +248,19 @@ function RestoredActivity({
     [profile, identify],
   );
   const input = useStore(store, useShallow(selectTranscript));
+  const liveAssistantMessage = useFocusedLiveMessage(
+    input.liveAssistantMessage,
+    courier,
+  );
   const messages = useRenderedMessages(
-    { ...input, epicId, ownerId: chatId, ownerKind: "chat", viewTabId },
+    {
+      ...input,
+      liveAssistantMessage,
+      epicId,
+      ownerId: chatId,
+      ownerKind: "chat",
+      viewTabId,
+    },
     display,
   );
   const window = useStore(store, (s) =>
@@ -328,15 +340,19 @@ function RestoredActivity({
       ),
     [rows, mixed],
   );
+  const project = useMemo(() => createActivityProjection(), []);
   const line = useMemo(
     () =>
-      foldOutsideActivity({
+      project({
         rows,
         turnEvents: outsideEvents,
         skeleton: window?.skeleton ?? [],
+        carried: window?.carriedSkeleton,
+        awaitingIndex:
+          window !== null && window.rowCount > 0 && !window.skeletonComplete,
         opened: NONE,
       }).lines.get(lineId),
-    [rows, outsideEvents, window, lineId],
+    [project, rows, outsideEvents, window, lineId],
   );
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,
