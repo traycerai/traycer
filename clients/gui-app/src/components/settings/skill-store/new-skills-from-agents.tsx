@@ -51,7 +51,9 @@ export function NewSkillsFromAgents(props: {
   return (
     <div className="flex min-w-0 text-ui-sm leading-6 text-muted-foreground">
       <p className="grid min-w-0 *:[grid-area:1/1]">
+        {/* Made anew as it goes out of sight: its list or tooltip could be open, as somebody else turns the switch. */}
         <span
+          key={String(agentsAdd)}
           aria-hidden={!agentsAdd}
           className={cn("min-w-0", !agentsAdd && "invisible")}
         >
