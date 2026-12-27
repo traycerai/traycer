@@ -3,6 +3,8 @@
  * task runtime, as the task's lanes move underneath it: while its archive is
  * still being built, and pressed afresh between two authorities.
  */
+import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
+import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -28,6 +30,7 @@ import {
 const exporting = vi.hoisted(() => ({
   create: vi.fn(),
   save: vi.fn(),
+  browserPicker: false,
 }));
 
 // The lane driver serves no artifact body, so the export is handed one.
@@ -44,9 +47,17 @@ vi.mock("@/lib/artifacts/artifact-export", async (importOriginal) => ({
   createArtifactExport: exporting.create,
   serializeArtifactMarkdown: () => "# Spec",
 }));
-vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
-  saveBlobToDisk: exporting.save,
+vi.mock("@/hooks/files/use-file-save-host", () => ({
+  useFileSaveHost: () =>
+    exporting.browserPicker
+      ? null
+      : {
+          saveFile: exporting.save,
+          saveRoute: "download",
+          openSavedFile: null,
+          downloadFile: null,
+          downloadUrl: null,
+        },
 }));
 
 const ROW = laneArtifactRecord({
@@ -129,9 +140,10 @@ async function nameNextAuthority(task: ServedList): Promise<void> {
 }
 
 /** Exports `row` and stops inside the archive builder. */
-async function pressExport(
+function beginExport(
   { handle }: ServedList,
   row: { readonly id: string; readonly title: string },
+  includeNested: boolean,
 ) {
   const building = Promise.withResolvers<void>();
   const archive = Promise.withResolvers<{
@@ -158,9 +170,9 @@ async function pressExport(
       {
         artifacts: [{ id: row.id, title: row.title }],
         format: "markdown",
-        archive: false,
+        archive: includeNested,
         archiveTitle: null,
-        includeNested: false,
+        includeNested,
       },
       {
         onSuccess: () => outcome.resolve("success"),
@@ -168,24 +180,38 @@ async function pressExport(
       },
     );
   });
-  // A refused press never reaches the builder.
-  await act(() => Promise.race([building.promise, outcome.promise]));
-  return async (): Promise<string> => {
-    await act(async () => {
-      archive.resolve({ blob: new Blob(["# Spec"]), suggestedName: "a.md" });
-      await outcome.promise;
-    });
-    return outcome.promise;
+  return {
+    buildingOrOutcome: Promise.race([building.promise, outcome.promise]),
+    release: async (): Promise<string> => {
+      await act(async () => {
+        archive.resolve({ blob: new Blob(["# Spec"]), suggestedName: "a.md" });
+        await outcome.promise;
+      });
+      return outcome.promise;
+    },
   };
+}
+
+async function pressExport(
+  task: ServedList,
+  row: { readonly id: string; readonly title: string },
+  includeNested: boolean,
+) {
+  const pending = beginExport(task, row, includeNested);
+  // A refused press never reaches the builder.
+  await act(() => pending.buildingOrOutcome);
+  return pending.release;
 }
 
 beforeEach(() => {
   exporting.create.mockReset();
+  exporting.browserPicker = false;
   exporting.save.mockReset();
   exporting.save.mockResolvedValue(null);
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   opened?.dispose();
   opened = null;
@@ -194,7 +220,7 @@ afterEach(() => {
 describe("an export whose archive is built after its task's lanes moved", () => {
   it("saves it across a status hold under the same authority", async () => {
     const task = await serveList();
-    const release = await pressExport(task, ROW);
+    const release = await pressExport(task, ROW, false);
     await act(async () => {
       task.lanes
         .statusCallbacks()
@@ -209,7 +235,7 @@ describe("an export whose archive is built after its task's lanes moved", () => 
 
   it("saves nothing once another authority's list has replaced the one it read", async () => {
     const task = await serveList();
-    const release = await pressExport(task, ROW);
+    const release = await pressExport(task, ROW, false);
     const { store } = task.handle;
     const loaded: boolean[] = [];
     const stop = store.subscribe((state) => {
@@ -239,7 +265,7 @@ describe("an export pressed while its task moves to another authority", () => {
     const { artifacts } = task.handle.store.getState();
     expect(artifacts.allIds).toEqual([ROW.id]);
 
-    const release = await pressExport(task, ROW);
+    const release = await pressExport(task, ROW, false);
 
     expect(await release()).toBe("success");
     expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
@@ -260,7 +286,7 @@ describe("an export pressed while its task moves to another authority", () => {
     expect(state.artifactRecordMode).toBeNull();
     expect(state.artifactRecordDisplayMode?.authorityEpoch).toBe("epoch-1");
 
-    const release = await pressExport(task, NEXT_ROW);
+    const release = await pressExport(task, NEXT_ROW, false);
 
     expect(await release()).toBe("success");
     expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
@@ -272,4 +298,146 @@ describe("an export pressed while its task moves to another authority", () => {
     );
     expect(exporting.save).toHaveBeenCalledTimes(1);
   });
+});
+
+it("does not enumerate a nested export from a held whole list", async () => {
+  const task = await serveList();
+  await act(async () => {
+    task.lanes
+      .statusCallbacks()
+      .onConnectionStatus("reconnecting", null, null, "held");
+    await task.handle.flush();
+  });
+  expect(task.handle.store.getState().artifactRecordMode).toBeNull();
+  const release = await pressExport(task, ROW, true);
+
+  expect(await release()).toBe("The export was interrupted.");
+  expect(exporting.create).not.toHaveBeenCalled();
+  expect(exporting.save).not.toHaveBeenCalled();
+});
+
+async function serveResumedList(): Promise<ServedList> {
+  const task = await serveList();
+  const retainedStream = task.lanes.stateCallbacks();
+  const resumed = epicStateSubscribeServerFrameSchemaV11.parse({
+    kind: "resumed",
+    hasBinaryPayload: false,
+    authorityEpoch: "epoch-1",
+    position: 0,
+    reconciledWithCloud: true,
+  });
+  if (resumed.kind !== "resumed") throw new Error("expected a resume");
+  await act(async () => {
+    retainedStream.onConnectionStatus("reconnecting", null, null, "held");
+    retainedStream.onNegotiatedMajor?.(1);
+    retainedStream.onConnectionStatus("open", null, null, "held");
+    retainedStream.onResumed(resumed);
+    await task.handle.flush();
+  });
+  expect(task.handle.store.getState().artifactRecordMode?.pair).toBe("state1");
+  expect(task.handle.store.getState().artifactMembershipNeedsSnapshot).toBe(
+    true,
+  );
+  return task;
+}
+
+it("enumerates nested documents after a fresh list replaces resumed rows", async () => {
+  const task = await serveResumedList();
+  const retainedStream = task.lanes.stateCallbacks();
+  const pending = beginExport(task, ROW, true);
+  await act(() => task.handle.flush());
+  expect(exporting.create).not.toHaveBeenCalled();
+  expect(task.lanes.stateCallbacks()).not.toBe(retainedStream);
+
+  const child = { ...NEXT_ROW, parentId: ROW.id };
+  await act(async () => {
+    const replacement = task.lanes.stateCallbacks();
+    replacement.onNegotiatedMajor?.(1);
+    replacement.onConnectionStatus("open", null, null, null);
+    replacement.onSnapshot(
+      laneStateSnapshot({
+        authorityEpoch: "epoch-1",
+        basis: "cold",
+        position: 1,
+        title: "Lane task",
+        artifactRecords: [ROW, child],
+        deletedArtifacts: [],
+        commentThreads: [],
+      }),
+    );
+    await task.handle.flush();
+  });
+  await act(() => pending.buildingOrOutcome);
+  expect(await pending.release()).toBe("success");
+  expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      artifacts: [
+        expect.objectContaining({ id: ROW.id }),
+        expect.objectContaining({ id: child.id }),
+      ],
+    }),
+  );
+});
+
+it("ends a waiting nested export when the computer refuses the fresh list", async () => {
+  const task = await serveResumedList();
+  const retainedStream = task.lanes.stateCallbacks();
+  const pending = beginExport(task, ROW, true);
+  await act(() => task.handle.flush());
+  const replacement = task.lanes.stateCallbacks();
+  expect(replacement).not.toBe(retainedStream);
+  await act(async () => {
+    replacement.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: STATE_STREAM_VERSION_UNAVAILABLE,
+          reason: "The line is not available",
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+    await task.handle.flush();
+  });
+
+  expect(await pending.release()).toBe("The export was interrupted.");
+  expect(exporting.create).not.toHaveBeenCalled();
+  expect(exporting.save).not.toHaveBeenCalled();
+});
+
+it("writes nothing when the task changes authority while the browser picker is open", async () => {
+  const task = await serveList();
+  exporting.browserPicker = true;
+  const openedPicker = Promise.withResolvers<void>();
+  const write = vi.fn(() => Promise.resolve());
+  const createWritable = vi.fn(() =>
+    Promise.resolve({
+      write,
+      close: () => Promise.resolve(),
+      abort: () => Promise.resolve(),
+    }),
+  );
+  const picked = Promise.withResolvers<{
+    name: string;
+    createWritable: typeof createWritable;
+  }>();
+  vi.stubGlobal("showSaveFilePicker", () => {
+    openedPicker.resolve();
+    return picked.promise;
+  });
+  const release = await pressExport(task, ROW, false);
+  const outcome = release();
+  await openedPicker.promise;
+  await nameNextAuthority(task);
+  await listNextAuthority(task);
+  picked.resolve({ name: "export.zip", createWritable });
+
+  expect(await outcome).toBe("The export was interrupted.");
+  expect(createWritable).not.toHaveBeenCalled();
 });

@@ -59,11 +59,11 @@ vi.mock("@/lib/artifacts/artifact-export", () => ({
   serializeArtifactMarkdown,
 }));
 
-const saveBlobToDisk = vi.hoisted(() => vi.fn());
+const saveBlobToDiskWithAdmission = vi.hoisted(() => vi.fn());
 const pauseReason = vi.hoisted(() => ({ current: null as string | null }));
 
 vi.mock("@/lib/files/save-blob-to-disk", () => ({
-  saveBlobToDisk,
+  saveBlobToDiskWithAdmission,
   openSavedFile: vi.fn(),
   hasSeparateDownloadRoute: () => false,
 }));
@@ -107,8 +107,8 @@ describe("useEpicExportArtifacts", () => {
     pauseReason.current = null;
     vi.mocked(toast.warning).mockReset();
     artifactTree.current = { rootIds: [], childrenByParent: {}, nodeById: {} };
-    saveBlobToDisk.mockReset();
-    saveBlobToDisk.mockResolvedValue(null);
+    saveBlobToDiskWithAdmission.mockReset();
+    saveBlobToDiskWithAdmission.mockResolvedValue(null);
     track.mockReset();
     acquireResidentArtifactBodyLease.mockReset();
     getArtifactFragment.mockReset();
@@ -277,7 +277,10 @@ describe("useEpicExportArtifacts", () => {
       ticket: { kind: "ticket", title: "Ticket" },
     };
     serializeArtifactMarkdown.mockImplementation(() => "# body");
-    saveBlobToDisk.mockResolvedValue({ name: "Spec.zip", path: null });
+    saveBlobToDiskWithAdmission.mockResolvedValue({
+      name: "Spec.zip",
+      path: null,
+    });
     const { result } = renderHook(() => useEpicExportArtifacts(), {
       wrapper: makeWrapper(),
     });
@@ -414,7 +417,10 @@ describe("useEpicExportArtifacts", () => {
             ? null
             : new Y.Doc().getXmlFragment("body"),
         );
-        saveBlobToDisk.mockResolvedValue({ name: "Epic.zip", path: null });
+        saveBlobToDiskWithAdmission.mockResolvedValue({
+          name: "Epic.zip",
+          path: null,
+        });
         const { result } = renderHook(() => useEpicExportArtifacts(), {
           wrapper: makeWrapper(),
         });
