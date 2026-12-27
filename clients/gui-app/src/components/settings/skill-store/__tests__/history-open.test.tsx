@@ -304,7 +304,7 @@ describe("what a press on a row of History opens", () => {
     ).toBeTruthy();
   });
 
-  it("lists the skills of a press on several, each opening its own change below it, and says what became of each where it differs", async () => {
+  it("lists the skills of a press on several by name, each opening its own change below it, and says what became of each where it differs", async () => {
     const shell = shellWithVersions({
       v1: "old notes",
       v2: "new notes",
@@ -356,8 +356,8 @@ describe("what a press on a row of History opens", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([
-      "notesChange from Scribe · Change from Maya Chen declined",
       "freshNew skill from Scribe",
+      "notesChange from Scribe · Change from Maya Chen declined",
       "runbookDeleted",
     ]);
     const skill = (name: string) =>

@@ -18,7 +18,6 @@ import {
   type ListedSkill,
   PICKER_NAME,
   whoGetsItButtonName,
-  whoChoice,
 } from "./skill-store-test-support";
 import { ADMINS_ONLY } from "./skill-settings-test-support";
 import {

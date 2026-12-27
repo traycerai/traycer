@@ -590,7 +590,7 @@ describe("History's rows", () => {
       ),
       press(
         6,
-        byWorkerOf(release, { kind: null, name: "Older" }),
+        byWorkerOf(release, { kind: undefined, name: "Older" }),
         skillLine("f", textEdit("v1", "v2")),
       ),
       press(
