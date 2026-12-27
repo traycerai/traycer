@@ -1,8 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import {
-  GITHUB_ACCOUNT_COPY as COPY,
-  type GithubConnectorSummary,
-} from "@traycer/protocol/environment/connector-installs";
+import { GITHUB_ACCOUNT_COPY as COPY } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY,
   githubConnectMessage,
@@ -47,14 +44,13 @@ const LISTED_NAMES = 10;
 /** The accounts the person's GitHub user can connect here. */
 interface GithubAccountListProps {
   readonly connection: GithubConnection;
-  readonly row: GithubConnectorSummary;
   readonly scope: GithubOperationScope;
 }
 
 export function GithubAccountListDialog(
   props: GithubAccountListProps,
 ): ReactNode {
-  if (props.row.github.signIn?.status === "ended" && !props.connection.waiting)
+  if (props.connection.listNeedsSignIn && !props.connection.waiting)
     return <SignInEnded connection={props.connection} />;
   return <AccountList {...props} />;
 }
@@ -76,7 +72,7 @@ function AccountList(props: GithubAccountListProps): ReactNode {
   if (data === undefined)
     return (
       <GithubListNotice
-        {...unreadList(list.isFetching, list.error, () => {
+        {...unreadList(connection, list.isFetching, list.error, () => {
           void list.refetch();
         })}
         onClose={connection.closeList}
@@ -198,16 +194,21 @@ interface ListNotice {
 
 /** Why the list has no accounts yet, and the way on. */
 function unreadList(
+  connection: GithubConnection,
   reading: boolean,
   error: Error | null,
   retry: () => void,
 ): ListNotice {
-  if (reading || error === null)
-    return { tone: "busy", line: COPY.loadingAccounts, action: null };
+  const loading = reading || error === null;
   return {
-    tone: "failed",
-    line: COPY.accountsFailed,
-    action: <TryAgain onPress={retry} />,
+    tone: loading ? "busy" : "failed",
+    line: loading ? COPY.loadingAccounts : COPY.accountsFailed,
+    action: (
+      <div className="flex flex-wrap items-center gap-2">
+        {loading ? null : <TryAgain onPress={retry} />}
+        <SwitchUser connection={connection} />
+      </div>
+    ),
   };
 }
 

@@ -472,6 +472,21 @@ describe("GitHub beside the tools read", () => {
     },
   );
 
+  it("keeps New bot in GitHub's menu without offering Add a bot for a hand-added server", async () => {
+    const { harness } = legacyHarness({ accounts: [], item: true });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    renderPage(harness);
+
+    const github = await githubItem();
+    await within(github).findByText("Legacy GitHub");
+
+    expect(
+      within(github).queryByRole("button", { name: "Add a bot" }),
+    ).toBeNull();
+    expect(menuOf(github)).toContain("New bot");
+  });
+
   it("gives a viewer no Turn on or Disconnect on a switched-off legacy token server", async () => {
     const off = declaredServer({ ...legacy, item: null });
     const world = newWorld([]);

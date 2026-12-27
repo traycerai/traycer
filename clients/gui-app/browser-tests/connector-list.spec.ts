@@ -779,14 +779,29 @@ test("opening GitHub accounts from the menu stays in the chooser when the linked
   page,
 }) => {
   await open(page, "githubLinkedEmpty");
-  await buttonIn(page, "github", "More for GitHub").click();
-  await item(page, "Use another account").click();
+  await buttonIn(page, "github", "More for GitHub").press("Enter");
+  await expect(item(page, "Use another account")).toBeFocused();
+  await page.keyboard.press("Enter");
 
   const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
   await expect(chooser).toBeVisible();
-  await expect(
-    chooser.getByRole("button", { name: "Switch user" }),
-  ).toBeVisible();
+  const switchUser = chooser.getByRole("button", { name: "Switch user" });
+  await expect(switchUser).toBeVisible();
+  for (let tab = 0; tab < 10; tab += 1) {
+    if (
+      await switchUser.evaluate((button) => button === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(switchUser).toBeFocused();
+  const scrollBody = chooser.locator("div.overflow-y-auto").first();
+  const bodyBox = await boxOf(scrollBody);
+  const focusBox = await boxOf(switchUser);
+  expect(focusBox.y - bodyBox.y).toBeGreaterThanOrEqual(3);
+  expect(
+    bodyBox.y + bodyBox.height - (focusBox.y + focusBox.height),
+  ).toBeGreaterThanOrEqual(3);
   await expect(
     chooser.getByRole("button", { name: "Install on another account" }),
   ).toBeVisible();

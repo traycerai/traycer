@@ -12,7 +12,10 @@ import {
   type GithubConnectorSummary,
   type GithubConnectTrip,
 } from "@traycer/protocol/environment/connector-installs";
-import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
+import {
+  githubHeadView,
+  type GithubAccountAction,
+} from "@traycer/protocol/environment/github-account-view";
 import {
   dismissFailedReturn,
   returnActions,
@@ -124,6 +127,8 @@ export interface GithubStarts {
 }
 
 export interface GithubConnection extends GithubStarts {
+  /** The current user cannot list accounts after sign-in ends or they unlink. */
+  readonly listNeedsSignIn: boolean;
   /** The row menu also offers a choice of user after sign-in ends. */
   readonly anotherAccount: () => void;
   readonly row: GithubConnectorSummary | undefined;
@@ -172,6 +177,16 @@ interface ConnectNotice {
 }
 
 const NO_NOTICE: ConnectNotice = { line: null, askers: [] };
+
+function accountListNeedsSignIn(
+  row: GithubConnectorSummary | undefined,
+): boolean {
+  if (row === undefined) return false;
+  return (
+    row.github.signIn?.status === "ended" ||
+    githubHeadView(row.github).signsInFor !== null
+  );
+}
 
 export function useGithubConnect(
   services: ConnectorServicesResult,
@@ -543,9 +558,11 @@ export function useGithubConnect(
     };
   }
 
+  const listNeedsSignIn = accountListNeedsSignIn(row);
   return {
+    listNeedsSignIn,
     anotherAccount: () => {
-      if (row?.github.signIn?.status === "ended") choose(null, []);
+      if (listNeedsSignIn) choose(null, []);
       else chooseAny([]);
     },
     connect: () => startsFor([]).connect(),

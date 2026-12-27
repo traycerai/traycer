@@ -223,6 +223,43 @@ describe("the GitHub account list", () => {
     });
   });
 
+  it.each(["pending indefinitely", "generic error"] as const)(
+    "keeps Switch user reachable and starts its trip while the account list is %s",
+    async (state) => {
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      const { harness, wire } = await mountList({
+        status: "known",
+        list: () => listAnswer([]),
+      });
+      harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+        state === "pending indefinitely"
+          ? held.promise
+          : json(500, { error: "The account list is unavailable." }),
+      );
+      const list =
+        state === "pending indefinitely"
+          ? await openList()
+          : await openLoaded(harness, "Couldn’t load GitHub accounts");
+
+      if (state === "pending indefinitely")
+        await within(list).findByText("Loading accounts");
+      else
+        expect(
+          within(list).getByRole("button", { name: "Try again" }),
+        ).toBeTruthy();
+      expect(
+        within(list).getByRole("button", { name: "Switch user" }),
+      ).toBeTruthy();
+
+      press(list, "Switch user");
+
+      await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+      expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+        trip: "switch",
+      });
+    },
+  );
+
   it("keeps Switch user available after the GitHub sign-in ends", async () => {
     const world = newWorld([githubAccount(1, {})]);
     world.signIn = signedInAs("ended", "octocat", false);
