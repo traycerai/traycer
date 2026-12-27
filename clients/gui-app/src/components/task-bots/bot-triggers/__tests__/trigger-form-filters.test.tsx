@@ -34,6 +34,7 @@ import {
   closeMenu,
   openFilter,
   rulesAnswer,
+  rulesPage,
   sentryRow,
   type AlertRule,
 } from "./sentry-trigger-test-support";
@@ -411,6 +412,73 @@ describe("the rules of an alert", () => {
     ).toBeTruthy();
     expect(reads).toBe(2);
   });
+
+  it.each<{
+    readonly when: string;
+    readonly saved: readonly string[] | null;
+    readonly held: number;
+    readonly summary: string;
+  }>([
+    {
+      when: "the first of several pages is read",
+      saved: null,
+      held: 0,
+      summary: "Any rule · 1 of 3",
+    },
+    {
+      when: "the trigger's own row reads a later page",
+      saved: ["id:7:Payment failures"],
+      held: 1,
+      summary: "Payment failures",
+    },
+  ])(
+    "reads every page once more after a return while $when",
+    async ({ saved, held, summary }) => {
+      const early = deferred();
+      const pages: number[] = [];
+      let rules = NONE_OF_THREE;
+      async function readPage(page: number) {
+        const last = page === rules.length - 1;
+        const answer = rulesPage([rules[page]], last ? null : String(page + 1));
+        pages.push(page);
+        if (pages.length === held + 1) await early.promise;
+        return answer;
+      }
+      const server = createServer({
+        options: PROJECTS,
+        bindings: [alertRow(saved)],
+        intercept: (request) =>
+          request.op === "options.list" && request.query.scopeKind === "alert"
+            ? readPage(Number(request.query.cursor ?? "0"))
+            : null,
+      });
+      const user = userEvent.setup();
+      mount(server, { ...BASE, services: [SENTRY_FORM] });
+      await editAlert(user);
+      await waitFor(() => {
+        expect(pages).toHaveLength(held + 1);
+      });
+
+      rules = ONE_OF_THREE;
+      fireEvent.focus(window);
+      early.resolve();
+
+      await openFilter(user, "Rule");
+      await screen.findByRole("menuitem", { name: "Refresh" });
+      await waitFor(() => {
+        expect(pages).toStrictEqual([0, 1, 2, 0, 1, 2]);
+      });
+      expect(
+        await screen.findByRole("menuitem", {
+          name: /^Slow checkout.*Not sent to Traycer/,
+        }),
+      ).toBeTruthy();
+      closeMenu();
+      expect(
+        await screen.findByRole("button", { name: `Rule: ${summary}` }),
+      ).toBeTruthy();
+    },
+  );
 
   it("reads no more once the form is closed", async () => {
     const early = deferred();

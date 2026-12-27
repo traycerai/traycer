@@ -537,16 +537,19 @@ export function useBotTriggerWholeOptions(input: {
   // A read still running may have been asked before the person's change, so one
   // more follows it, unless the surface is gone by then.
   const owesReadRef = useRef(false);
+  const { refetch } = query;
+  // Also between two pages: the read of the next one and a read of them all
+  // would join each other, and one of the two would be lost.
+  const reading = query.isFetching || (query.hasNextPage && !query.isError);
   useReadOnReturn(async (options) => {
-    if (query.isFetching) owesReadRef.current = true;
-    else await query.refetch(options);
+    if (reading) owesReadRef.current = true;
+    else await refetch(options);
   }, enabled && input.rereads);
-  const { isFetching, refetch } = query;
   useEffect(() => {
-    if (isFetching || !owesReadRef.current) return;
+    if (reading || !owesReadRef.current) return;
     owesReadRef.current = false;
     void refetch({ cancelRefetch: false });
-  }, [isFetching, refetch]);
+  }, [reading, refetch]);
   const status = wholeStatus(enabled, query);
   const refreshing =
     query.isFetching && !query.isPending && !query.isFetchingNextPage;
