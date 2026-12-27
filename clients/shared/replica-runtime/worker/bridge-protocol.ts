@@ -240,8 +240,10 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
  * field may show with no peer's edit, for main to judge the write on. Its
  * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
+ *
+ * Version 41 adds the artifact membership refresh command and its projection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 40;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
 
 /**
  * The runtime facts main's books read between settlements.

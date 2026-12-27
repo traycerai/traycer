@@ -157,6 +157,7 @@ export interface EpicLaneArmSources {
   readonly onRoomEvent: (event: EpicRoomEvent, bodyMoved: boolean) => void;
   /** A control frame proves the status lane can serve this connection. */
   readonly onProbeSucceeded: () => void;
+  readonly onMembershipTransportClosed?: () => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -197,7 +198,7 @@ export interface EpicLaneArm {
   openTransport(): void;
   /** Re-open only the records subscription under the current resume policy. */
   reopenRecordsTransport(): void;
-  refreshArtifactMembership(): void;
+  refreshArtifactMembership(restart: boolean): boolean;
   /** Re-evaluate a selected state line when the effective offer changes. */
   syncTaskStateSelection(): void;
   /**
@@ -484,16 +485,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return true;
   }
 
-  function refreshArtifactMembership(): void {
-    if (
-      readingArtifactMembership ||
-      !recordsOpen ||
-      !statusOpen ||
-      stateMajor !== 1
-    )
-      return;
+  function refreshArtifactMembership(restart: boolean): boolean {
+    if (readingArtifactMembership && !restart) return true;
+    if (!recordsOpen || !statusOpen || stateMajor !== 1) return false;
     readingArtifactMembership = true;
-    if (!refreshRecordsTransport()) readingArtifactMembership = false;
+    if (refreshRecordsTransport()) return true;
+    readingArtifactMembership = false;
+    return false;
   }
 
   function noteRecordsConnection(
@@ -502,6 +500,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     recordsOpen = connection === "open";
     if (connection === "reconnecting" || connection === "closed")
       readingArtifactMembership = false;
+    if (connection === "closed") sources.onMembershipTransportClosed?.();
   }
 
   function refuseMissingIndex(): boolean {

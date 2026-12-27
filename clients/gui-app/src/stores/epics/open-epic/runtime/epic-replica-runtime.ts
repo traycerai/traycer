@@ -41,6 +41,7 @@ import type {
   ReplicaResetCause,
   ReplicaTransitionToken,
   RuntimeEnvironment,
+  RuntimeTimer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
 import {
@@ -542,6 +543,9 @@ export function createEpicReplicaRuntime(
   let statusAuthority: string | null = null;
   let recordsAuthority: string | null = null;
   let artifactMembershipNeedsSnapshot = false;
+  let artifactMembershipRefreshFailure = 0;
+  let membershipRefreshTimeout: RuntimeTimer | null = null;
+  const deletesAwaitingMembership = new Set<string>();
   let needsRecordsAfterSecurityReset = false;
   let taskReady = false;
   let poolOpenRecordsDenied = false;
@@ -856,6 +860,7 @@ export function createEpicReplicaRuntime(
       },
       onResolved: (command) => {
         const wentOut = !unsentPoolCommands.has(command.commandId);
+        deletesAwaitingMembership.delete(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
           command.commandId,
@@ -892,7 +897,8 @@ export function createEpicReplicaRuntime(
           command.intent.confirmedWitness !== undefined &&
           command.mayHaveRun !== true
         ) {
-          refreshArtifactMembership();
+          if (!requestArtifactMembership()) return refusedUnsent(command);
+          deletesAwaitingMembership.add(command.commandId);
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (!laneModeHolds(command) || !prepareWriteSend(command)) {
@@ -1754,6 +1760,14 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
+    onMembershipTransportClosed: () => {
+      const pending = membershipRefreshTimeout;
+      if (pending === null) return;
+      // Let the lane publish its close before removing the head of the queue.
+      environment.scheduler.scheduleMicrotask(() => {
+        if (membershipRefreshTimeout === pending) failArtifactMembership();
+      });
+    },
     onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
@@ -1764,7 +1778,10 @@ export function createEpicReplicaRuntime(
           artifactMembershipNeedsSnapshot = membershipNeedsSnapshot;
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
-        if (!resumed) records.publishLaneSnapshotLoaded();
+        if (!resumed) {
+          clearArtifactMembershipRefresh();
+          records.publishLaneSnapshotLoaded();
+        }
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
           legacyRecordsAuthority = authorityEpoch;
@@ -1939,6 +1956,13 @@ export function createEpicReplicaRuntime(
     if (onPool) applyPoolLaneStatus(event);
     else if (laneAccessRefused(event) && !notFoundBeforeOpen(event))
       applyControlEvent({ kind: "permission-changed", role: null });
+    if (
+      event.status === "closed" &&
+      event.ownsControlCycle &&
+      membershipRefreshTimeout !== null
+    ) {
+      failArtifactMembership();
+    }
   }
 
   /**
@@ -2530,9 +2554,44 @@ export function createEpicReplicaRuntime(
     });
   }
 
+  function clearArtifactMembershipRefresh(): void {
+    membershipRefreshTimeout?.cancel();
+    membershipRefreshTimeout = null;
+    deletesAwaitingMembership.clear();
+  }
+
+  function failArtifactMembership(): void {
+    const stopped = [...deletesAwaitingMembership];
+    clearArtifactMembershipRefresh();
+    delivery.batch(() => {
+      artifactMembershipRefreshFailure += 1;
+      delivery.publish({ artifactMembershipRefreshFailure });
+      commandQueue.resolveAll(
+        stopped.map((commandId) => ({
+          commandId,
+          resolution: { kind: "abandoned" },
+        })),
+      );
+    });
+  }
+
+  function requestArtifactMembership(): boolean {
+    if (disposed || transportDetached || taskFenced || laneRefused)
+      return false;
+    const starting = membershipRefreshTimeout === null;
+    if (!laneArm.refreshArtifactMembership(starting)) {
+      if (starting) failArtifactMembership();
+      return !starting;
+    }
+    membershipRefreshTimeout ??= environment.scheduler.schedule(
+      30_000,
+      failArtifactMembership,
+    );
+    return true;
+  }
+
   function refreshArtifactMembership(): void {
-    if (artifactMembershipNeedsSnapshot && !transportDetached && !taskFenced)
-      laneArm.refreshArtifactMembership();
+    if (artifactMembershipNeedsSnapshot) requestArtifactMembership();
   }
 
   /**
@@ -2597,6 +2656,7 @@ export function createEpicReplicaRuntime(
   function detachTransport(): void {
     if (disposed || transportDetached) return;
     transportDetached = true;
+    if (membershipRefreshTimeout !== null) failArtifactMembership();
     stopRefusalProbe?.();
     tier.cancelCarryWaiters(undefined);
     rooms.cancelTakeoverSeedReads();
@@ -3087,6 +3147,7 @@ export function createEpicReplicaRuntime(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      clearArtifactMembershipRefresh();
       stopRefusalProbe?.();
       // Transport first, replica second - the closure's order. Nothing may be
       // decoded into a doc that is about to be destroyed, and while the guards

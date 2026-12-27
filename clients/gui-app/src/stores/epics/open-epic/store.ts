@@ -674,6 +674,7 @@ export interface OpenEpicState {
   readonly poolTaskStatus: EpicRuntimeProjection["poolTaskStatus"];
   readonly artifactRecordMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly artifactMembershipNeedsSnapshot: boolean;
+  readonly artifactMembershipRefreshFailure: number;
   /** The last selected record source for drawing during a lane hold. */
   readonly artifactRecordDisplayMode: EpicRuntimeProjection["artifactRecordMode"];
   readonly poolTaskUnserved: EpicRuntimeProjection["poolTaskUnserved"];
@@ -7829,6 +7830,7 @@ export function createOpenEpicStore(
           ...INITIAL_CONTROL_PROJECTION,
           artifactRecordMode: null,
           artifactMembershipNeedsSnapshot: false,
+          artifactMembershipRefreshFailure: 0,
           artifactRecordDisplayMode: null,
           // Not on the control slice, so it has its own seed. `null` is "no arm
           // selected yet", which is what every reader already treats it as.
