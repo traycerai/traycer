@@ -366,6 +366,83 @@ describe("landing draft settings", () => {
     },
   );
 
+  it.each([
+    { local: "missing", followsDefault: true },
+    { local: "automatic Local", followsDefault: true },
+    { local: "missing", followsDefault: false },
+  ])(
+    "moves before the saved record recovers (window: $local, automatic: $followsDefault)",
+    async ({ local, followsDefault }) => {
+      const key = "traycer-gui-app:composer-run-settings";
+      const id = "moving-draft";
+      const settings = { ...ALICE_DRAFT, profileId: "saved-profile" };
+      const first = await DesktopStateTestMain.create();
+      await first.writeRecord(ALICE, key, {
+        version: 2,
+        state: {
+          landingRunSettingsByDraftId: { [id]: { settings, followsDefault } },
+        },
+      });
+      await first.quit();
+      let failed = false;
+      const main = await DesktopStateTestMain.createIn(
+        first.directory,
+        new DesktopStateTestAuthSession(),
+        {
+          ...nodeDesktopStateFs,
+          async readFile(path) {
+            if (!failed && path.includes("composer-run-settings.")) {
+              failed = true;
+              throw Object.assign(new Error("read failed"), { code: "EIO" });
+            }
+            return nodeDesktopStateFs.readFile(path);
+          },
+        },
+      );
+      try {
+        await openDesktopPreferences(main.bridge);
+        useLandingDraftStore.getState().createDraftWithId(id, null);
+        render(
+          <AccountPreferencesGate>
+            <DraftPick draftId={id} />
+          </AccountPreferencesGate>,
+        );
+        await switchAccount(main, ALICE);
+        expect(failed).toBe(true);
+        expect(shownPick()).toBeNull();
+        await act(async () => {
+          if (local === "automatic Local") {
+            useComposerRunSettingsStore
+              .getState()
+              .setLandingDraftRunSelection(id, {
+                settings: SETTINGS,
+                followsDefault: true,
+                onlyIfMissing: true,
+              });
+          }
+          releaseAutomaticDraftProfile(id);
+          await main.flush();
+        });
+        const expected = followsDefault
+          ? { ...settings, profileId: null }
+          : settings;
+        const records = await freshAccountRecords(main, ALICE);
+        expect(records?.records[key].value).toMatchObject({
+          state: {
+            landingRunSettingsByDraftId: {
+              [id]: { settings: expected, followsDefault },
+            },
+          },
+        });
+        await waitFor(() => expect(shownPick()).toEqual(expected));
+      } finally {
+        cleanup();
+        bindAccountPreferences(null);
+        await main.close();
+      }
+    },
+  );
+
   it("shows the signed-in account's pick when the same saved draft crosses accounts", async () => {
     const main = await DesktopStateTestMain.create();
     try {

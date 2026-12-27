@@ -504,9 +504,30 @@ function landingRunOwnerIsCurrent(
 }
 
 interface DraftSettingsEdit {
+  readonly draftId: string;
+  readonly forked: boolean;
   readonly key: string;
   readonly owner: string;
   readonly lifetime: AccountWriteLifetime;
+}
+
+// The runtime and its in-place fork keep the exact edited document across
+// a remount. A restored or mirrored copy has no pending save in this window.
+const draftSettingsEdits = new WeakMap<JsonContent, DraftSettingsEdit>();
+
+function forkWithDraftSettings(sourceId: string): string | null {
+  const nextId = forkLandingDraftInPlace(sourceId);
+  const row = findLandingDraft(nextId);
+  if (row) {
+    const edit = draftSettingsEdits.get(row.content);
+    if (edit?.draftId === sourceId && !edit.forked)
+      draftSettingsEdits.set(row.content, {
+        ...edit,
+        draftId: row.id,
+        forked: true,
+      });
+  }
+  return nextId;
 }
 
 /** Only this window's edit can seed a desktop draft. Opening a replica,
@@ -517,12 +538,11 @@ function useRememberDraftSettings(input: {
   readonly accountId: string | null | undefined;
   readonly hostId: string | null;
   readonly active: boolean;
-  readonly hasContent: boolean;
+  readonly content: JsonContent;
   readonly accountReady: boolean;
 }) {
   const { toolbarStore, draftId, accountId, hostId } = input;
   const ready = input.active && input.accountReady;
-  const [edit, setEdit] = useState<DraftSettingsEdit | null>(null);
   const installed = useSyncExternalStore(
     subscribeAccountPreferences,
     installedAccountPreferences,
@@ -538,7 +558,7 @@ function useRememberDraftSettings(input: {
       state.sandboxRunTarget === null,
   );
   const save = useCallback(
-    (pending: DraftSettingsEdit, id: string) => {
+    (pending: DraftSettingsEdit, content: JsonContent) => {
       if (
         !ready ||
         !settled ||
@@ -550,11 +570,11 @@ function useRememberDraftSettings(input: {
         return;
       const toolbar = toolbarStore.getState();
       if (toolbar.accountChosen || !catalogSettledFor(toolbar, hostId)) return;
-      const store = useLandingDraftStore.getState();
-      const row = store.drafts.find((draft) => draft.id === id);
+      const row = findLandingDraft(pending.draftId);
       if (!row || row.closed || (row.runSettingsKey ?? row.id) !== pending.key)
         return;
       if (!landingRunOwnerIsCurrent(accountId)) return;
+      draftSettingsEdits.delete(content);
       useComposerRunSettingsStore
         .getState()
         .setLandingDraftRunSelection(pending.key, {
@@ -567,16 +587,14 @@ function useRememberDraftSettings(input: {
   );
 
   useLayoutEffect(() => {
-    if (edit !== null && input.hasContent && draftId !== null)
-      save(edit, draftId);
-  }, [edit, input.hasContent, draftId, save]);
+    const edit = draftSettingsEdits.get(input.content);
+    if (edit && edit.draftId === draftId) save(edit, input.content);
+  }, [input.content, draftId, save]);
 
   return useCallback(
-    (id: string) => {
+    (id: string, content: JsonContent) => {
       if (accountId === undefined || accountId === null) return;
-      const row = useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === id);
+      const row = findLandingDraft(id);
       if (!row) return;
       // An early edit can precede the account's first admission.
       const lifetime =
@@ -584,14 +602,16 @@ function useRememberDraftSettings(input: {
           ? captureStagedHandoffLifetime()
           : captureAccountWriteLifetime();
       const pending = {
+        draftId: id,
+        forked: false,
         key: row.runSettingsKey ?? id,
         owner: accountId,
         lifetime,
       };
       // A foreign draft forks and can remount synchronously in noteEdit.
       // Save the displayed selection before losing this toolbar.
-      if (landingRowIsForeign(row)) save(pending, id);
-      setEdit(pending);
+      draftSettingsEdits.set(content, pending);
+      if (landingRowIsForeign(row)) save(pending, content);
     },
     [accountId, save],
   );
@@ -1304,7 +1324,7 @@ function ComputerLandingComposer(
   }, [draftId]);
   const forkDraft = useCallback((): void => {
     if (draftId === null) return;
-    forkWithStartPageOpening(draftId, () => forkLandingDraftInPlace(draftId));
+    forkWithStartPageOpening(draftId, () => forkWithDraftSettings(draftId));
   }, [draftId]);
   const { noteEdit } = useDraftAuthorityControl({
     isForeign: isForeignDraft,
@@ -1510,7 +1530,7 @@ function ComputerLandingComposer(
     accountId: seedAccountId,
     hostId: activeHostId,
     active: activityEnabled,
-    hasContent: hasSubmittableContent,
+    content: runtimeState.content,
     accountReady: defaultAccountReady,
   });
   // Its message is out: the page draws the chat it starts, and this composer
@@ -2162,7 +2182,7 @@ function ComputerLandingComposer(
           props.initialSettings === null &&
           contentIsSubmittable(content)
         )
-          rememberOnEdit(draftId);
+          rememberOnEdit(draftId, content);
         if (!runtime.acceptsEdits()) return;
         // After the write, in the same handler: a fork flushes the runtime
         // first, so the copy carries this keystroke, and the old row (never
@@ -2179,7 +2199,7 @@ function ComputerLandingComposer(
       }));
       if (!contentIsSubmittable(content)) return;
       const id = ensureBoundDraftId();
-      rememberOnEdit(id);
+      rememberOnEdit(id, content);
       useLandingDraftStore.getState().setDraftContent(id, content, selection);
     },
     [
