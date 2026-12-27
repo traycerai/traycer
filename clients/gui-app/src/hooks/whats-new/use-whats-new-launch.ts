@@ -12,17 +12,19 @@ import {
 export const WHATS_NEW_ANNOUNCEMENT = "whats-new-2.0";
 
 /**
- * Whether this install still owes the tour: not before the setup is over, and
- * never twice. `unknown` until both records are served.
+ * Whether this install still owes the tour: never twice, and with the setup
+ * still ahead only to somebody signed in, who does it in the tour. `unknown`
+ * until both records are served.
  */
 export function useWhatsNewOwed(): "unknown" | "owed" | "not-owed" {
   const setup = useOnboardingOutcome();
+  const signedIn = useAuthStore(({ status }) => status === "signed-in");
   const served = useFeatureAnnouncementsServed();
   const seen = useFeatureAnnouncementsStore((state) =>
     isFeatureAnnouncementConsumed(state.consumed, WHATS_NEW_ANNOUNCEMENT),
   );
   if (setup === "unknown" || !served) return "unknown";
-  return setup === "finished" && !seen ? "owed" : "not-owed";
+  return !seen && (setup === "finished" || signedIn) ? "owed" : "not-owed";
 }
 
 /**
@@ -34,7 +36,7 @@ export type WhatsNewLaunch = "none" | "wait" | "tour";
 
 export function useWhatsNewLaunch(input: {
   readonly admitted: boolean;
-  /** The window opens on the setup or on Settings, which come first. */
+  /** The window opens on Settings, which come first. */
   readonly busy: boolean;
 }): WhatsNewLaunch {
   const phase = useWhatsNewStore((state) => state.phase);

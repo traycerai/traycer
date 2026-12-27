@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { BeforeNowWait } from "@/components/migration-lesson/before-now-view";
+import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
 import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
 import { waitPairs } from "@/components/migration-lesson/wait-pairs";
 import {
@@ -9,7 +10,6 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -43,14 +43,14 @@ export function MigrationWaitContent(props: {
         onStateChange={onViewChange}
         spoken={props.spoken}
       />
-      <DialogFooter className="flex-row flex-wrap items-center justify-end">
+      <MigrationFooter>
         {props.line === null ? null : (
           <p className="mr-auto text-muted-foreground max-sm:basis-full">
             {props.line}
           </p>
         )}
         {props.children}
-      </DialogFooter>
+      </MigrationFooter>
     </>
   );
 }

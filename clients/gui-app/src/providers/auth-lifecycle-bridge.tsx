@@ -30,6 +30,7 @@ import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
+import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { retireOnboardingReminder } from "@/lib/toast/onboarding-reminder-toast";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
 import { clearAllBrowserPeekFrames } from "@/lib/browser-view/sessions/peek-frame-cache";
@@ -186,6 +187,8 @@ export function EpicSessionLifecycleBridge(
       // The move reminder survives navigation, but its host belongs to the
       // outgoing identity. Retire the toast and any retained action callback.
       retireOnboardingReminder();
+      // The first task's guide lists the outgoing account's imported tasks.
+      useFirstTaskGuideStore.getState().prepare();
       // Chat/artifact blob-cache keys omit the account. Drop in-memory
       // maps so remount grace cannot join the outgoing fetch, then drop
       // the outgoing IndexedDB partition.
