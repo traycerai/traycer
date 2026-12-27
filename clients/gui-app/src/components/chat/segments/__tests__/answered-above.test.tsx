@@ -268,9 +268,10 @@ describe("AnsweredAbove", () => {
   );
 
   it("follows the bot's chat when the task tells of the bot only later", () => {
-    warm([worker("w", "bot")]);
+    // All on one computer: only the chat to follow changes, not its computer.
+    warmTaskServedBy("host-b", [worker("w", "bot")]);
     seedRows([approvalRow("w")]);
-    const bot = holdSession("bot", "host-a", []);
+    const bot = holdSession("bot", "host-b", []);
     renderCardIn("w", true);
     expect(approve()).not.toBeNull();
 
@@ -281,7 +282,7 @@ describe("AnsweredAbove", () => {
           chats: {
             ...state.chats,
             allIds: ["bot", ...state.chats.allIds],
-            byId: { ...state.chats.byId, bot: BOT },
+            byId: { ...state.chats.byId, bot: { ...BOT, hostId: "host-b" } },
           },
         }));
     });
