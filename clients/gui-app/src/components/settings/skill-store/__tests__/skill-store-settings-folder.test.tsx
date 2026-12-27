@@ -8,7 +8,6 @@ import { folderRepository, writableRepository } from "./skill-repository-world";
 import {
   FOLDER,
   NO_ANSWER,
-  UNREACHABLE,
   isSpinning,
   moreFor,
   openMore,
@@ -17,6 +16,7 @@ import {
   settingsSent,
   shellWith,
 } from "./skill-settings-test-support";
+import { MAY_BE_MADE, NO_REACH } from "./skill-store-lost-answers-test-support";
 import {
   ENVIRONMENT_ID,
   findNotice,
@@ -357,7 +357,7 @@ describe("SO3: the folder new skills go to", () => {
     expect(field(await openFolder(user)).value).toBe("ops");
   });
 
-  it("says that it could not be saved where Traycer gives no answer, and keeps the window", async () => {
+  it("says the change may have been made where Traycer gives no answer, and keeps the window", async () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("settings", NO_ANSWER);
     await openSources(shell, "admin");
@@ -367,8 +367,8 @@ describe("SO3: the folder new skills go to", () => {
 
     await user.click(apply(dialog));
 
-    const notice = await findNotice("Couldn't change how new skills start.");
-    expect(within(notice).getByText(UNREACHABLE)).toBeTruthy();
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(MAY_BE_MADE)).toBeTruthy();
     expect(screen.getByRole("dialog", { name: FOLDER })).toBeTruthy();
     expect(field(dialog).value).toBe("ops");
   });

@@ -29,6 +29,7 @@ import {
   openNeedsApproval,
   openPageTab,
 } from "./skill-store-test-support";
+import { MAY_BE_MADE, NO_REACH } from "./skill-store-lost-answers-test-support";
 import {
   notes,
   shellWith,
@@ -355,7 +356,7 @@ describe("the page keeps itself true", () => {
     expect(await findListRow("notes")).toBeTruthy();
   });
 
-  it("leaves a failed action's dialog and search as they were when there is no network", async () => {
+  it("closes the window of a decision that got no answer, and leaves the search as it was, when there is no network", async () => {
     const shell = shellWith(notes({ mode: "supervised", waiting: [CHANGE] }));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -375,16 +376,14 @@ describe("the page keeps itself true", () => {
 
     await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-    // Nothing can tell whether it was made.
-    expect((await within(review).findByRole("alert")).textContent).toBe(
-      "Couldn't reach Traycer. The change may have been made.",
-    );
+    // Nothing can tell whether it was made, so the window goes and the notice stays.
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(MAY_BE_MADE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await act(async () => {
       await listReadFailed;
     });
-    const open = screen.getByRole("dialog");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
-    await user.click(within(open).getByRole("button", { name: "Close" }));
     await openPageTab("Shared");
     expect(searchBoxText()).toBe("not");
   });

@@ -2,8 +2,13 @@ import { act, waitFor } from "@testing-library/react";
 import type { SkillsRoute } from "@traycer-clients/shared/host-client/skills-request";
 import { toast } from "sonner";
 import { expect } from "vitest";
-import { NO_ANSWER, UNREACHABLE } from "./skill-settings-test-support";
-import { versionOf, type SkillStoreShell } from "./skill-store-test-support";
+import { NO_ANSWER } from "./skill-settings-test-support";
+import type { SkillStoreShell } from "./skill-store-test-support";
+
+/** The first line about a write whose answer was lost, whatever it was. */
+export const NO_REACH = "Couldn't reach Traycer.";
+export const MAY_BE_MADE = "The change may have been made.";
+export const SOME_MAY_BE_MADE = "Some of the changes may have been made.";
 
 /**
  * From here on the calls to `route` are lost before they arrive, so that
@@ -28,44 +33,41 @@ export function loseAnswersOnly(
 }
 
 /**
- * Puts `version` in the store with `text` as its `SKILL.md`, by the fingerprint
- * the store would give it, which the page compares with its own.
+ * Loses the answer of the first call to `route` alone, which `arrives` or does
+ * not. Call it before the page is mounted, which binds the shell.
  */
-export async function storeVersion(
+export function loseTheFirst(
   shell: SkillStoreShell,
-  version: string,
-  name: string,
-  text: string,
-): Promise<void> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  const sha256 = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  shell.versions.set(version, {
-    ...versionOf(version, { "SKILL.md": text }, { name }),
-    files: [{ path: "SKILL.md", sha256 }],
-  });
+  route: SkillsRoute,
+  arrives: boolean,
+): void {
+  const answer = shell.request;
+  let lost = false;
+  shell.request = async (called, body) => {
+    if (called !== route || lost) return answer(called, body);
+    lost = true;
+    if (arrives) await answer(called, body);
+    else
+      shell.calls.push({
+        route: called,
+        body: Object.fromEntries(Object.entries(body)),
+      });
+    return NO_ANSWER;
+  };
 }
 
-/** Says `line` and why, wherever the page puts a failure. */
-export async function saysFailed(line: string): Promise<void> {
-  await waitFor(() => {
-    expect(document.body.textContent).toContain(line);
-    expect(document.body.textContent).toContain(UNREACHABLE);
-  });
-}
-
-/** Says that nobody knows what became of it, and asks for no second try. */
+/**
+ * Says that nobody knows what became of it: no line that a named action failed,
+ * and no asking for a second try.
+ */
 export async function saysNotKnown(): Promise<void> {
   await waitFor(() => {
-    expect(document.body.textContent).toContain("Couldn't reach Traycer.");
-    expect(document.body.textContent).toContain(
-      "The change may have been made.",
-    );
+    expect(document.body.textContent).toContain(NO_REACH);
+    expect(document.body.textContent).toContain(MAY_BE_MADE);
   });
+  expect(document.body.textContent).not.toMatch(
+    /Couldn't (add|approve|change|decline|delete|follow|import|open|restore|save|stop|turn|update)/,
+  );
   expect(document.body.textContent).not.toContain("Try again");
 }
 

@@ -29,6 +29,7 @@ import {
   type Place,
   openNeedsApproval,
 } from "./skill-store-test-support";
+import { MAY_BE_MADE, NO_REACH } from "./skill-store-lost-answers-test-support";
 import { deletion, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -213,19 +214,15 @@ describe("an offline restore of a loaded version", () => {
 
     pressTwiceWhileEnabled(restore);
 
-    const notice = await findNotice("Couldn't restore notes.");
-    expect(
-      within(notice).getByText(
-        "Couldn't reach Traycer. Try again in a moment.",
-      ),
-    ).toBeTruthy();
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(MAY_BE_MADE)).toBeTruthy();
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(harness.queryClient.isFetching()).toBe(0);
     });
 
     expect(shell.writes()).toHaveLength(1);
-    expect(notices("Couldn't restore notes.")).toHaveLength(1);
+    expect(notices(NO_REACH)).toHaveLength(1);
     expect(
       within(dialog)
         .getByRole("button", { name: /First draft/ })
@@ -270,7 +267,7 @@ describe("an offline restore of a loaded version", () => {
 
     release();
 
-    await findNotice("Restored");
+    await findNotice(NO_REACH);
     await waitFor(() => {
       expect(harness.queryClient.isMutating()).toBe(0);
       expect(harness.queryClient.isFetching()).toBe(0);
@@ -280,7 +277,7 @@ describe("an offline restore of a loaded version", () => {
     });
     expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
     expect(shell.writes()).toHaveLength(1);
-    expect(notices("Couldn't restore notes.")).toHaveLength(0);
+    expect(notices("Restored")).toHaveLength(0);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   PINNED_COMMIT,
   branchSkillSource,
   importedSkill,
+  PINNED_SCAN_SOURCE,
   pinnedSkillSource,
 } from "./skill-repository-import-test-support";
 import {
@@ -45,16 +46,6 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(() => {
   unmountSkillsPage();
 });
-
-const PINNED_SCAN_SOURCE = {
-  label: "acme/skills",
-  owner: "acme",
-  repo: "skills",
-  refKind: "pinned" as const,
-  ref: PINNED_COMMIT,
-  commitSha: PINNED_COMMIT,
-  subpath: "",
-};
 
 function skillMarkdownFor(name: string): string {
   return `---\nname: ${name}\ndescription: Dropped by hand.\n---\nSteps.\n`;
