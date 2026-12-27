@@ -640,3 +640,57 @@ test.describe("a font that arrives while the track is held", () => {
     await expectHeldThroughFont(page, before, point, loadedTrack);
   });
 });
+
+test.describe("a resize while the track is held", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  const WIDTHS = [600, 240, 800];
+
+  test("lays the bar out anew, and asks for the message at the pointer's place in it", async ({
+    page,
+  }) => {
+    await openBar(page, "");
+    const boxes = [];
+    for (const width of WIDTHS) {
+      await resizeBar(page, width);
+      boxes.push(await boxOf(track(page)));
+    }
+    // An x that is on the track at every width.
+    const x =
+      (Math.max(...boxes.map((box) => box.x)) +
+        Math.min(...boxes.map((box) => box.x + box.width))) /
+      2;
+    // What the bar shows, and asks for at x, at each width without a drag.
+    const shown = [];
+    for (const width of WIDTHS) {
+      await resizeBar(page, width);
+      const at = await boxOf(track(page));
+      await page.mouse.click(x, at.y + at.height / 2);
+      await expect(asked(page)).not.toHaveText("live");
+      shown.push({
+        width,
+        asked: await asked(page).innerText(),
+        track: await boxOf(track(page)),
+        marks: await markPlaces(page),
+      });
+    }
+    expect(new Set(shown.map((at) => at.asked)).size).toBeGreaterThan(1);
+
+    await openBar(page, "");
+    const start = await boxOf(track(page));
+    const y = start.y + start.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await expect(asked(page)).toHaveText(shown[WIDTHS.length - 1].asked);
+
+    for (const [index, at] of shown.entries()) {
+      await resizeBar(page, at.width);
+      expect(await boxOf(track(page))).toEqual(at.track);
+      expect(await markPlaces(page)).toEqual(at.marks);
+      // The pointer is captured, so it asks from above or below the track too.
+      await page.mouse.move(x, y + (index % 2 === 0 ? 1 : 0));
+      await expect(asked(page)).toHaveText(at.asked);
+    }
+    await page.mouse.up();
+  });
+});
