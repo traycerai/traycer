@@ -611,6 +611,7 @@ function createDirtyEpicHandle(
     snapshotMeta: null,
     permissionRole: null,
     confirmedPermissionRole: null,
+    statusAuthorityEpoch: null,
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
@@ -685,7 +686,12 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
-    dispatchLaneWrite: () => null,
+    laneWriteStanding: () => "send",
+    laneWriteHandedOff: () => undefined,
+    writeCommandFailure: () => ({
+      ok: false,
+      failure: { kind: "unknown-outcome", reason: "" },
+    }),
     laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
@@ -907,6 +913,32 @@ function resetStores(): void {
 }
 
 describe("<DesktopDialogHost />", () => {
+  it("shows the latest task activity as a compact time in Open task in New Window", async () => {
+    const now = Date.now();
+    const calls: {
+      openInNewWindow: Array<{
+        readonly epicId: string;
+        readonly title: string;
+        readonly tabId: string;
+      }>;
+    } = { openInNewWindow: [] };
+    setDesktopEpicOwnershipBridge(createDesktopWindowsBridgeForTests(calls));
+    cloudEpicTasks.data = [
+      Object.assign(
+        buildEpicTask("e-activity", "Activity task", now - 9 * 60 * 60_000),
+        { recentAt: now - (3 * 60 + 5) * 60_000 },
+      ),
+    ];
+    useDesktopDialogStore.getState().openEpicInNewWindow();
+
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+
+    const row = await screen.findByTestId(
+      "open-epic-new-window-row-e-activity",
+    );
+    expect(row.querySelector("time")?.textContent).toBe("3h");
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     resetStores();

@@ -99,6 +99,8 @@ export interface CardPageView {
   readonly live: HtmlArtifactVersionSelection | null;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  /** Whether the card may open the artifact in a tile now. */
+  readonly openable: boolean;
 }
 
 /** A chosen version that cannot be shown, with the picker to choose again. */
@@ -288,7 +290,10 @@ function CardPage(props: {
     name: stamp.title,
     hostId: scope.hostId,
   };
-  const open = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const openInTile = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const open = (): void => {
+    if (view.openable) openInTile();
+  };
   const cut = previewHeight !== null && props.height > previewHeight;
   const height = cut ? previewHeight : props.height;
   const openArtifact = (
@@ -296,6 +301,7 @@ function CardPage(props: {
       epicId={scope.epicId}
       artifact={artifact}
       htmlVersion={selected}
+      openable={view.openable}
       onOpen={open}
     />
   );
@@ -512,6 +518,7 @@ function OpenArtifactButton(props: {
   readonly artifact: CardArtifact;
   /** The version the tile opens on when the button is dragged to a pane. */
   readonly htmlVersion: HtmlArtifactVersionSelection | null;
+  readonly openable: boolean;
   readonly onOpen: () => void;
 }) {
   const { artifact } = props;
@@ -524,7 +531,7 @@ function OpenArtifactButton(props: {
       epicId: props.epicId,
       viewTabId,
       identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
-      enabled: !expanded,
+      enabled: !expanded && props.openable,
     });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
@@ -545,6 +552,7 @@ function OpenArtifactButton(props: {
         size={look.size}
         className={isDraggable ? grabCursor : undefined}
         aria-label={look.label}
+        disabled={!props.openable}
         onClick={props.onOpen}
       >
         <PanelsTopLeft className="size-4" />

@@ -14,10 +14,12 @@ import {
   TASK_EPIC_ID,
   disposeIndexLaneTask,
   indexLaneWith,
+  onTheLane,
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
   openProjectedSidebarNodeInTabWhenAvailable,
@@ -136,6 +138,41 @@ describe("openProjectedSidebarNodeInTabWhenAvailable through the index lane", ()
     expect(unpinned(lane)).toEqual(["gone"]);
     await act(() => vi.advanceTimersByTimeAsync(30_000));
     expect(result.unavailable).toHaveLength(1);
+  });
+
+  it("opens on a deleted answer from before the index was last confirmed, and gives up once this confirmation says so", async () => {
+    const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
+    await taskOnTheLane(lane);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    const release = session.acquirePin("doc", "row");
+    onTheLane(() => lane.remove([{ ...markerOf("doc"), title: "Design doc" }]));
+    await waitFor(() =>
+      expect(readArtifactPin(session, "doc", "row").state).toBe("deleted"),
+    );
+    lane.mode = "queued";
+    onTheLane(() => lane.setIndexConfirmed(false));
+    onTheLane(() => lane.setIndexConfirmed(true));
+    await act(() => Promise.resolve());
+    expect(session.pinAnswerConfirmed("doc")).toBe(false);
+    const stale = outcome();
+
+    stale.start("doc");
+
+    expect(stale.opened).toEqual([
+      expect.objectContaining({ id: "doc", type: "spec", name: "Design doc" }),
+    ]);
+    expect(stale.unavailable).toEqual([]);
+
+    onTheLane(() => lane.flush());
+    await waitFor(() => expect(session.pinAnswerConfirmed("doc")).toBe(true));
+    const current = outcome();
+    current.start("doc");
+
+    expect(current.opened).toEqual([]);
+    expect(current.unavailable).toHaveLength(1);
+    release();
   });
 
   it("keeps waiting on unknownId until the 30 second give-up, then releases the pin", async () => {

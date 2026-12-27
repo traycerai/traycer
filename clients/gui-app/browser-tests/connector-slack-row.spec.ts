@@ -12,7 +12,7 @@ const status = (page: Page): Locator =>
   slack(page).locator("[data-connector-status]").locator("..");
 const add = (page: Page): Locator =>
   slack(page).getByRole("button", {
-    name: "Add to a bot",
+    name: "Add a bot",
     exact: true,
   });
 const bots = (page: Page, connector: string): Locator =>
@@ -114,7 +114,7 @@ for (const size of SIZES) {
     }) => {
       await open(page, "all");
       const places: number[] = [];
-      // GitHub's stands beside "Add account", which no other row has.
+      // GitHub has no separate Add account button in the row header.
       await expect(bots(page, "github")).toBeVisible();
       for (const id of ["slack", "sentry", "webhook"]) {
         await expect(bots(page, id)).toBeVisible();
@@ -140,16 +140,10 @@ for (const size of SIZES) {
       await expect(status(page)).toHaveText("Connected · Acme");
       await more(page).click();
       await expect(page.getByRole("menuitem")).toHaveText([
-        "Add a bot to Slack",
         "Disconnect for Acme Team",
       ]);
       await expectFits(page);
       await picture(page, `conn-menu-${size.name}`);
-      await item(page, "Add a bot to Slack").press("ArrowRight");
-      await expect(page.getByRole("menu")).toHaveCount(2);
-      await expect(item(page, "Triage")).toBeVisible();
-      await expectFits(page);
-      await picture(page, `conn-menu-pick-${size.name}`);
     });
 
     test("conn-pick: the open task's bots that aren't in Slack", async ({
@@ -168,8 +162,14 @@ for (const size of SIZES) {
 
     test("conn-after: connected with no bot yet", async ({ page }) => {
       await open(page, "adding");
+      await expect(bots(page, "slack")).toHaveText("0 bots");
       await expect(status(page)).toHaveText("Connected · Acme · No bots yet");
       await expect(add(page)).toBeVisible();
+      await expect(add(page)).toHaveCount(1);
+      await bots(page, "slack").click();
+      await expect(slack(page)).toContainText("No bots yet");
+      await expect(add(page)).toBeVisible();
+      await bots(page, "slack").click();
       const box = async (target: Locator) => {
         const bounds = await target.boundingBox();
         if (bounds === null) throw new Error("not drawn");

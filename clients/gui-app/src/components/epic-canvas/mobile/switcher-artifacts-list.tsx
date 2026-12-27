@@ -53,11 +53,10 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
-import {
-  projectionDisplaysArtifactRecords,
-  projectionHasArtifactRecords,
-} from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { renameBaselineOf } from "@/hooks/epic/use-opened-artifact";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useArtifactIndexDisplaySession,
@@ -146,8 +145,7 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   const active = useArtifactIndexSession();
   const projected = useEpicStore(projectionDisplaysArtifactRecords);
   const hasSource = session !== null || projected;
-  const hasCurrentSource =
-    useEpicStore(projectionHasArtifactRecords) || active !== null;
+  const hasCurrentSource = projected || active !== null;
   const canMutate = isEditableRole(useEpicPermissionRole());
   // Read once here: a subscription per row adds up in a long list.
   const pressOpensMenu = useCoarsePointer();
@@ -204,8 +202,9 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           ) : null
         }
         action={
-          hasCurrentSource && canMutate ? (
+          (session !== null || hasCurrentSource) && canMutate ? (
             <SwitcherNewArtifactMenu
+              held={!hasCurrentSource}
               epicId={epicId}
               tabId={tabId}
               onClose={onClose}
@@ -314,6 +313,8 @@ function IndexedSwitcherArtifacts(
 
   const renderHit = (
     hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
+    rowBaseline: LaneWriteBaseline | undefined,
+    nameUnconfirmed: boolean,
   ) => (
     <IndexedSwitcherArtifactRow
       key={hit.artifactId}
@@ -330,13 +331,18 @@ function IndexedSwitcherArtifacts(
       openArtifact={openArtifact}
       openDisabled={openDisabled || searchQuery !== debouncedQuery}
       pressOpensMenu={props.pressOpensMenu}
+      // The index answers a Type result's title. It does not answer a search.
+      nameUnconfirmed={nameUnconfirmed}
+      rowBaseline={rowBaseline}
     />
   );
   if (typeActive) {
     return (
       <ArtifactTypePage page={page}>
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
-          {page.results.map(renderHit)}
+          {page.results.map((hit) =>
+            renderHit(hit, renameBaselineOf(hit), !page.resultsAnswered),
+          )}
         </div>
       </ArtifactTypePage>
     );
@@ -356,7 +362,7 @@ function IndexedSwitcherArtifacts(
   const hits = search.results;
   return (
     <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
-      {hits.map(renderHit)}
+      {hits.map((hit) => renderHit(hit, undefined, true))}
     </SwitcherArtifactSearchResults>
   );
 }
@@ -670,6 +676,9 @@ function IndexedSwitcherTreeItem(
               </div>
             }
             onSelect={() => props.openArtifact(row.row.artifact.id)}
+            rowBaseline={renameBaselineOf(row.row.artifact)}
+            // Delete reads its title from a present answer.
+            nameUnconfirmed
           />
         )}
       </SwitcherTreeRow>
@@ -1147,6 +1156,8 @@ interface SwitcherArtifactRowProps {
   readonly onSelect: () => void;
   readonly openDisabled: boolean;
   readonly pressOpensMenu: boolean;
+  readonly nameUnconfirmed?: boolean;
+  readonly rowBaseline?: LaneWriteBaseline;
 }
 
 function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
@@ -1198,6 +1209,8 @@ function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
                 nodeId={record.id}
                 name={record.name}
                 artifactType={record.type}
+                nameUnconfirmed={props.nameUnconfirmed}
+                rowBaseline={props.rowBaseline}
                 pressHandle={pressOpensMenu ? menuRef : null}
               />
             }

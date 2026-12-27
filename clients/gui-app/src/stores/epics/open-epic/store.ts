@@ -77,6 +77,7 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
+  ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -122,9 +123,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import type {
   AdoptedCommand,
   CommandRecord,
-  CommandResolution,
 } from "@traycer-clients/shared/replica-runtime";
-import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
@@ -265,9 +264,15 @@ import type {
 } from "./runtime/epic-runtime-projection";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
+  attemptDidNotRun,
+  classifyEpicWriteCommandFailure,
+  epicWriteCommandOwesWork,
   isLaneWriteIntent,
   isUnconfirmedWriteExpiry,
+  REFUSED_RETRY_IN_DOUBT,
+  writeMayHaveRun,
   type EpicWriteCommandIntent,
+  type LaneWriteStanding,
 } from "./runtime/epic-write-command";
 import {
   epicSessionEndedWriteMessage,
@@ -684,13 +689,14 @@ export interface OpenEpicState {
    * poll included, unless a later copy of it comes back (a chat moved away and
    * back), which also takes it out of here. So an in-flight
    * `epic.listChatRecords` that was issued before the retraction cannot
-   * resurrect the row seconds after the tab announced it was gone. The cost is
-   * the re-share case - a chat unshared and then shared again stays hidden
-   * until the epic session is disposed and rebuilt (closing and reopening the
-   * epic) - which is the contract the stream declares ("removal is terminal and
-   * absorbing; no later upsert resurrects the row on this client") and is
-   * strictly preferable to a tile that flickers back to life after saying it
-   * was revoked.
+   * resurrect the row seconds after the tab announced it was gone.
+   *
+   * `revoked` alone can end, because access can come back: a list answer
+   * issued AFTER the removal that still carries the chat takes it out of here,
+   * and the open tab shows the chat again. An upsert never does that by itself
+   * ("removal is terminal and absorbing; no later upsert resurrects the row on
+   * this client"); it asks for that list read. `deleted` never ends that
+   * way.
    */
   readonly chatRetractions: ChatRetractions;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
@@ -766,6 +772,8 @@ export interface OpenEpicState {
   readonly permissionRole: PermissionRole | null;
   /** See `EpicControlProjection.confirmedPermissionRole`. */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.statusAuthorityEpoch`. */
+  readonly statusAuthorityEpoch: string | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -978,18 +986,37 @@ export interface OpenEpicState {
     send: Promise<WriteCommandOutcome>,
   ) => void;
   /**
-   * The last check on an attempt of a write, as main hands it to the
-   * transport: `null` sends it, and for a lane write tells the write queue
-   * this attempt went out; otherwise the write settles with the resolution
-   * and nothing is sent.
+   * Whether a write may go out as things stand now. Main asks before it makes
+   * the request, and again wherever the request still waits to leave.
+   * `fieldValues` is every value a lane write's field may show with no peer's
+   * edit, as its request says, `null` where that is not known.
    */
-  dispatchLaneWrite: (
+  laneWriteStanding: (
+    commandId: string,
+    intent: EpicWriteCommandIntent,
+    fieldValues: readonly (string | number | null)[] | null,
+  ) => LaneWriteStanding;
+  /**
+   * The transport took an attempt of a write to send it, so from now on it may
+   * run: for a lane write, tells the write queue so.
+   */
+  laneWriteHandedOff: (
     commandId: string,
     attempt: number,
     intent: EpicWriteCommandIntent,
-  ) => CommandResolution | null;
+  ) => void;
   /**
-   * The host applied an attempt `dispatchLaneWrite` let go: main's sighting
+   * What an attempt of a write that ended in `cause` fails as, and whether it
+   * may have run: for a lane write, whether any attempt of it may have. Such a
+   * lane write is never ended as unsent (`REFUSED_RETRY_IN_DOUBT`).
+   */
+  writeCommandFailure: (
+    commandId: string,
+    intent: EpicWriteCommandIntent,
+    cause: unknown,
+  ) => WriteCommandOutcome;
+  /**
+   * The host applied an attempt the transport took: main's sighting
    * of a lane write's artifact for its reply to carry, `null` for any other.
    */
   laneWriteApplied: (
@@ -2472,6 +2499,7 @@ export function createOpenEpicStore(
       replacement?: Promise<CommandRecord<EpicWriteCommandIntent>>;
     }
   >();
+
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
     string,
@@ -7439,6 +7467,12 @@ export function createOpenEpicStore(
         storeApi = api;
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
+        /**
+         * The removals above that only took access away, each with the refs
+         * counter from before it. The removal's own ref delta advances that
+         * counter, so only a list asked afterwards carries a higher one.
+         */
+        const mainThreadRevocations = new Map<string, number>();
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
@@ -7609,6 +7643,32 @@ export function createOpenEpicStore(
               : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
+        /** Ends each revocation that a list asked after it shows to be over. */
+        const endMainThreadRevocations = (
+          rows: readonly CompatibleChatRecordSummary[],
+          refsIssuedAtSeq: number | null,
+        ): void => {
+          if (mainThreadRevocations.size === 0 || refsIssuedAtSeq === null) {
+            return;
+          }
+          for (const row of rows) {
+            if (row.ownerEpoch === null) continue;
+            const key = chatRecordKey(
+              row.ownerUserId,
+              row.originHostId,
+              row.chatId,
+            );
+            const revokedAfterSeq = mainThreadRevocations.get(key);
+            if (
+              revokedAfterSeq === undefined ||
+              refsIssuedAtSeq <= revokedAfterSeq
+            ) {
+              continue;
+            }
+            mainThreadRevocations.delete(key);
+            mainThreadRemovalWatermarks.delete(key);
+          }
+        };
         const admitMainThreadRemoval = (removal: {
           readonly ownerUserId: string;
           readonly originHostId: string;
@@ -7617,6 +7677,7 @@ export function createOpenEpicStore(
             CompatibleChatRecordSummary["ownerEpoch"],
             null
           >;
+          readonly reason: ChatRecordRemovalReasonV112;
         }): string | null => {
           const key = chatRecordKey(
             removal.ownerUserId,
@@ -7628,6 +7689,12 @@ export function createOpenEpicStore(
           if (removedRank !== undefined && rank < removedRank) return null;
           const heldRank = mainThreadRowWatermarks.get(key);
           if (heldRank !== undefined && rank < heldRank) return null;
+          // Lost access never softens a delete or a move of the same copy.
+          if (removal.reason !== "revoked") {
+            mainThreadRevocations.delete(key);
+          } else if (removedRank !== rank || mainThreadRevocations.has(key)) {
+            mainThreadRevocations.set(key, get().chatRecordRefs.seq);
+          }
           mainThreadRemovalWatermarks.set(key, rank);
           mainThreadRowWatermarks.delete(key);
           const droppedEvicted = mainThreadEvictedByKey.delete(key);
@@ -7863,6 +7930,9 @@ export function createOpenEpicStore(
             }
           },
           submitWriteCommand: (intent) => {
+            if (laneWrites?.dependsOnPendingMove(intent) === true) {
+              return Promise.resolve(null);
+            }
             const key = writeFieldKeyForIntent(intent);
             if (key === null) return get().enqueueWriteCommand(intent);
             if (sessionEndedReason !== null) return Promise.resolve(null);
@@ -8031,18 +8101,47 @@ export function createOpenEpicStore(
           retainWriteCommandSend: (commandId, send) => {
             commandWaiters.set(commandId, { send });
           },
-          dispatchLaneWrite: (commandId, attempt, intent) => {
+          laneWriteStanding: (commandId, intent, fieldValues) => {
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
-              return null;
+              return "send";
             }
-            return laneWrites?.dispatch(
-              commandId,
-              attempt,
-              intent,
-              intent.lane,
-            ) === true
-              ? null
-              : { kind: "abandoned" };
+            const { accessLost, epicDeleted, permissionRole } = get();
+            if (accessLost || epicDeleted !== null) return "refuse";
+            const standing =
+              laneWrites?.standing(
+                commandId,
+                intent,
+                intent.lane,
+                fieldValues,
+              ) ?? "refuse";
+            // As the queue's own gate, a role not answered yet holds a write
+            // that is otherwise free to go.
+            return standing === "send" &&
+              !isWritablePermissionRole(permissionRole)
+              ? "hold"
+              : standing;
+          },
+          laneWriteHandedOff: (commandId, attempt, intent) => {
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) return;
+            laneWrites?.handedOff(commandId, attempt, intent, intent.lane);
+          },
+          writeCommandFailure: (commandId, intent, cause) => {
+            const failure = classifyEpicWriteCommandFailure(cause);
+            const mayRun = writeMayHaveRun(cause);
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
+              return { ok: false, failure, mayHaveRun: mayRun };
+            }
+            const mayHaveRun = laneWrites?.failed(commandId, mayRun) ?? mayRun;
+            const endsUnsent =
+              failure.kind === "rejected" &&
+              failure.resolution.kind !== "rejected";
+            return {
+              ok: false,
+              failure:
+                mayHaveRun && endsUnsent ? REFUSED_RETRY_IN_DOUBT : failure,
+              mayHaveRun,
+              attemptDidNotRun: attemptDidNotRun(cause),
+            };
           },
           laneWriteApplied: (commandId, attempt) =>
             laneWrites?.applied(commandId, attempt) ?? null,
@@ -8182,6 +8281,7 @@ export function createOpenEpicStore(
               refsIssuedAtSeq,
               publicIdStated,
             );
+            endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
@@ -9218,7 +9318,7 @@ export function createOpenEpicStore(
       return (
         state.snapshotLoaded &&
         !state.isDirty &&
-        !state.writeCommands.some(commandOwesWork) &&
+        !state.writeCommands.some(epicWriteCommandOwesWork) &&
         state.hostTransportStatus === "open" &&
         !hasUnprovenArtifactBody(
           state.artifactRooms,

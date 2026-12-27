@@ -68,13 +68,10 @@ async function foundIn(
     { wrapper },
   );
   await waitFor(() => expect(view.result.current.list.isSuccess).toBe(true));
-  return view.result.current.words(
-    {
-      id: "webhook-block",
-      webhook: stamp({}),
-    },
-    true,
-  );
+  return view.result.current.words({
+    id: "webhook-block",
+    webhook: stamp({}),
+  });
 }
 
 describe("find in a webhook's card", () => {

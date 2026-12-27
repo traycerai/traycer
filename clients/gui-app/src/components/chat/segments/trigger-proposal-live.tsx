@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskTriggerAgain } from "./ask-again";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -121,6 +122,11 @@ export function TriggerProposalLive(props: CardProps) {
         blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
+        reopen={
+          canEdit && session !== null ? (
+            <AskTriggerAgain blockId={props.blockId} />
+          ) : null
+        }
         eventLabel={proposedEventLabel(props.proposal, undefined)}
         disconnected={false}
         status={null}
@@ -494,8 +500,6 @@ function useProposalWrites(
     scopeGone:
       allow.error instanceof BotConnectorSettingsError &&
       allow.error.failure.kind === "not_found",
-    dismissed:
-      dismiss.data?.kind === "proposal" && dismiss.data.proposal.dismissed,
     dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
     canDismiss: client !== null && dismissSupported,
     inFlight: () => queries.isMutating({ mutationKey }) > 0,
@@ -738,7 +742,6 @@ function EditableCard(props: EditableProps) {
     slot,
     duplicate,
     scopeGone,
-    dismissed,
     dismissFailed,
     canDismiss,
     inFlight,
@@ -761,7 +764,7 @@ function EditableCard(props: EditableProps) {
   if (row !== null && view.action === "manage") {
     return <AddedCard card={props} provider={row} binding={view.binding} />;
   }
-  if (dismissed || isReplaced(proposal, view)) {
+  if (isReplaced(proposal, view)) {
     return (
       <ProposalCard
         bot={bot}
@@ -769,7 +772,7 @@ function EditableCard(props: EditableProps) {
         replaced={replacedWhenAsked(proposal)}
         blockId={props.blockId}
         renderRequest={props.renderRequest}
-        proposal={{ ...proposal, dismissed }}
+        proposal={proposal}
         eventLabel={label}
         disconnected={false}
         status={null}
@@ -925,6 +928,7 @@ function AllowButtons(props: {
           size="sm"
           variant="outline"
           disabled={disabled}
+          className={className}
           onClick={(press) => edit(press.currentTarget)}
         >
           Edit
@@ -988,7 +992,7 @@ function ProposalActions({
   readonly always: AlwaysAnswer | null;
   readonly retrying: boolean;
 }) {
-  const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
+  const target = REQUEST_PROPOSAL_TARGET;
   const askAdmin = offer === "gone" && adds(view);
   return (
     <>
@@ -1014,11 +1018,11 @@ function ProposalActions({
           beside them wraps under them, so it moves none. */}
       <div
         className={cn(
-          "ml-auto flex min-w-0 flex-row-reverse flex-wrap items-center gap-2",
+          "ml-auto flex min-w-0 flex-row-reverse flex-wrap items-center gap-2 @max-md:w-full",
           askAdmin && "grow",
         )}
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 @max-md:w-full">
           {decline === null ? null : (
             <DeclineProposal
               focused={focused}

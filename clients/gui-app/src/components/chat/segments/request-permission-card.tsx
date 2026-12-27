@@ -1032,7 +1032,7 @@ function OpenChildButton(props: {
       className={REQUEST_TARGET}
       onClick={forChild.onOpen}
     >
-      Open {forChild.name}
+      <span className="min-w-0 wrap-anywhere">Open {forChild.name}</span>
     </Button>
   );
 }

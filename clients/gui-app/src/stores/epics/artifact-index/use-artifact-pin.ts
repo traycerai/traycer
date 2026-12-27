@@ -40,7 +40,7 @@ import type { ArtifactIndexSession } from "./artifact-index-session";
 import {
   indexPinOf,
   withoutAnswerContent,
-  type ArtifactPinAnswer,
+  type DrawnPinAnswer,
   type IndexPin,
   type IndexPinContentWithRefs,
 } from "./artifact-index-store";
@@ -48,7 +48,7 @@ import {
 export type ArtifactPinView =
   | {
       readonly state: "pending";
-      readonly previous: ArtifactPinAnswer | null;
+      readonly previous: DrawnPinAnswer | null;
       readonly retained: IndexPinContentWithRefs | null;
     }
   | {
@@ -77,11 +77,12 @@ export function artifactPinView(
   // A content holder waits through a row-grade answer for its content.
   if (
     answer === null ||
+    answer.state === "held" ||
     (grade === "content" &&
       answer.state === "live" &&
       pin.answeredGrade !== "content")
   ) {
-    const previous = answer ?? pin.previous;
+    const previous = answer?.state === "live" ? answer : pin.previous;
     // A row holder draws no content, whatever an earlier answer carried.
     const drawn =
       previous === null || grade === "content"
@@ -112,7 +113,7 @@ export function artifactPinView(
 function retainedFor(
   pin: IndexPin,
   grade: EpicIndexPinGrade,
-  answer: ArtifactPinAnswer | null,
+  answer: DrawnPinAnswer | null,
 ): IndexPinContentWithRefs | null {
   if (grade !== "content") return null;
   const content = answer?.state === "live" ? answer.content : null;

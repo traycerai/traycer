@@ -1,3 +1,5 @@
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 /**
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
@@ -18,9 +20,12 @@ import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/art
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
 import {
   ARIA_DISABLED_TRIGGER_CLASS,
-  resolveDisabledPresentation,
+  resolveMenuDisabledPresentation,
 } from "@/lib/disabled-presentation";
-import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
+import {
+  ADDABLE_TYPES,
+  ARTIFACT_PANEL_EXCLUDED_TYPES,
+} from "@/components/epic-canvas/add-node-options";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -1035,6 +1040,7 @@ interface ArtifactNodeProps {
 
 interface ArtifactSidebarRowFacts {
   readonly title: string;
+  readonly renameBaseline?: LaneWriteBaseline;
   readonly kind: EpicNodeKind;
   readonly status: number | null;
   readonly fileLayout: boolean;
@@ -1119,7 +1125,9 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
 
   const {
     isRenaming,
+    renameSent,
     renameValue,
+    renameHeld,
     setRenameValue,
     renameInputRef,
     startRename,
@@ -1132,7 +1140,14 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     changeConfirmDeleteOpen,
     deletePending,
     renameBusy,
-  } = useArtifactRenameDelete({ epicId, tabId, nodeId, nodeName, canMutate });
+  } = useArtifactRenameDelete({
+    epicId,
+    tabId,
+    nodeId,
+    nodeName,
+    canMutate,
+    rowBaseline: props.facts.renameBaseline,
+  });
   const openableType: OpenableEpicNodeKind | null = isOpenableEpicNodeKind(
     artifactType,
   )
@@ -1341,11 +1356,15 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     pendingChildRealId: null,
     createArtifactPending: createArtifact.isPending,
   });
-  // The list unmounts a row scrolled out of view. A rename draft, an open or
-  // running delete and a child create in flight all live in this row, so the
-  // row stays mounted while any of them lasts.
+  // The list unmounts a row scrolled out of view. A rename draft, typed or
+  // sent, an open or running delete and a child create in flight all live in
+  // this row, so the row stays mounted while any of them lasts.
   useOverlayAnchorHold(
-    isRenaming || confirmDeleteOpen || deletePending || addChildIsPending,
+    isRenaming ||
+      renameSent ||
+      confirmDeleteOpen ||
+      deletePending ||
+      addChildIsPending,
   );
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
@@ -1377,6 +1396,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       canEdit={canEdit}
       canMutate={canMutate}
       renameBusy={renameBusy || props.renameAvailable === false}
+      renameIdentity={props.facts.renameBaseline?.identity ?? null}
       isDisconnected={isDisconnected}
       showAdd={showAdd}
       openableType={openableType}
@@ -1386,6 +1406,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       isRenaming={isRenaming}
       renameInputRef={renameInputRef}
       renameValue={renameValue}
+      renameHeld={renameHeld}
       onRenameValueChange={setRenameValue}
       onCommitRename={commitRename}
       onRenameKeyDown={handleRenameKeyDown}
@@ -1428,6 +1449,7 @@ interface ArtifactNodeShellProps {
   readonly canEdit: boolean;
   readonly canMutate: boolean;
   readonly renameBusy: boolean;
+  readonly renameIdentity: LaneArtifactIdentity | null;
   readonly isDisconnected: boolean;
   readonly showAdd: boolean;
   readonly openableType: OpenableEpicNodeKind | null;
@@ -1437,6 +1459,7 @@ interface ArtifactNodeShellProps {
   readonly isRenaming: boolean;
   readonly renameInputRef: React.RefObject<HTMLInputElement | null>;
   readonly renameValue: string;
+  readonly renameHeld: boolean;
   readonly onRenameValueChange: (value: string) => void;
   readonly onCommitRename: () => void;
   readonly onRenameKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -1503,6 +1526,7 @@ function ArtifactNodeShellContent(
     isRenaming,
     renameInputRef,
     renameValue,
+    renameHeld,
     onRenameValueChange,
     onCommitRename,
     onRenameKeyDown,
@@ -1538,6 +1562,7 @@ function ArtifactNodeShellContent(
     artifactType,
     canMutate,
     renameBusy,
+    renameIdentity: props.renameIdentity,
     exportPending: exportArtifacts.isPending,
     onExport: exportArtifacts.mutate,
     onShare: () => {
@@ -1586,6 +1611,7 @@ function ArtifactNodeShellContent(
             iconStyle={iconStyle}
             renameInputRef={renameInputRef}
             renameValue={renameValue}
+            readOnly={renameHeld}
             onRenameValueChange={onRenameValueChange}
             onBlur={onCommitRename}
             onKeyDown={onRenameKeyDown}
@@ -1624,6 +1650,7 @@ function ArtifactNodeShellContent(
           <ArtifactAddChildButton
             nodeId={nodeId}
             canMutate={canMutate}
+            held={renameHeld}
             addChildIsPending={addChildIsPending}
             isDisconnected={isDisconnected}
             onAdd={onAddChild}
@@ -1653,7 +1680,8 @@ function ArtifactNodeShellContent(
         <ArtifactRowDeleteDialog
           tabId={tabId}
           nodeId={nodeId}
-          title={`Delete ${artifactType} "${nodeName}"?`}
+          name={nodeName}
+          titleOf={(name) => `Delete ${artifactType} "${name}"?`}
           open={confirmDeleteOpen}
           onOpenChange={onConfirmDeleteOpenChange}
           isPending={deletePending}
@@ -1707,6 +1735,7 @@ interface ArtifactRenameRowProps {
   readonly iconStyle: { color: string | undefined } | undefined;
   readonly renameInputRef: React.RefObject<HTMLInputElement | null>;
   readonly renameValue: string;
+  readonly readOnly: boolean;
   readonly onRenameValueChange: (value: string) => void;
   readonly onBlur: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -1722,6 +1751,7 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
     iconStyle,
     renameInputRef,
     renameValue,
+    readOnly,
     onRenameValueChange,
     onBlur,
     onKeyDown,
@@ -1750,6 +1780,7 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
       <input
         ref={renameInputRef}
         value={renameValue}
+        readOnly={readOnly}
         onChange={(e) => {
           onRenameValueChange(e.target.value);
         }}
@@ -1961,20 +1992,24 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
 interface ArtifactAddChildButtonProps {
   readonly nodeId: string;
   readonly canMutate: boolean;
+  /** The row is read through an index that cannot take a write now. */
+  readonly held: boolean;
   readonly addChildIsPending: boolean;
   readonly isDisconnected: boolean;
   readonly onAdd: (type: EpicNodeKind) => void;
 }
 
 function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
-  const { nodeId, canMutate, addChildIsPending, isDisconnected, onAdd } = props;
+  const { nodeId, canMutate, held, addChildIsPending, isDisconnected, onAdd } =
+    props;
   const disabled = !canMutate || addChildIsPending;
+  // Held, the button keeps its focus and a menu that is already open, and
+  // neither opens nor adds anything.
+  const holdsMenu = held && !isDisconnected && !addChildIsPending;
   const disabledTooltip = isDisconnected ? "Reconnect to make changes." : null;
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
-  const { ariaDisabled, nativeDisabled } = resolveDisabledPresentation(
-    disabled,
-    disabledTooltip,
-  );
+  const { closesMenu, ariaDisabled, nativeDisabled } =
+    resolveMenuDisabledPresentation(disabled, holdsMenu, disabledTooltip);
   const {
     mounted,
     open,
@@ -1984,7 +2019,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
     onPointerDown,
     onKeyDown,
     onClick,
-  } = useSidebarRowDropdownMount(disabled);
+  } = useSidebarRowDropdownMount(closesMenu);
   const onCloseAutoFocus = useMenuAnchorHold(open);
   const dropdownTriggerProps = disabled
     ? {}
@@ -2009,7 +2044,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       data-own-hit-area={revealed ? "" : undefined}
       {...dropdownTriggerProps}
       aria-label="Add child artifact"
-      aria-disabled={ariaDisabled ? true : undefined}
+      aria-disabled={ariaDisabled}
       data-testid={`epic-sidebar-add-${nodeId}`}
       className={cn(
         "absolute",
@@ -2030,7 +2065,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       )}
     </Button>
   );
-  if (disabled) {
+  if (closesMenu) {
     if (disabledTooltip === null) return trigger;
     return (
       <LazySidebarTooltipWrapper
@@ -2047,13 +2082,13 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
   return (
     <AddNodeDropdown
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => setOpen(next && !holdsMenu)}
       menuPlacement="row"
       menuTestId={`epic-sidebar-add-menu-${nodeId}`}
       itemTestId={(t) => `epic-sidebar-add-${t}-${nodeId}`}
       onAdd={onAdd}
       excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
-      disabledTypes={undefined}
+      disabledTypes={holdsMenu ? ADDABLE_TYPES : undefined}
       disabled={false}
       disabledTooltip={disabledTooltip}
       onCloseAutoFocus={onCloseAutoFocus}

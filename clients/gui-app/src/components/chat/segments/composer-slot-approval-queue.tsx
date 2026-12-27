@@ -13,6 +13,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { REQUEST_TARGET } from "./request-look";
 import { RequestCommand } from "@/components/chat/segments/request-shell";
 import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
@@ -156,7 +157,7 @@ export function ComposerSlotApprovalQueue(
       className={cn(
         // A request the agent is blocked on is a bot bubble, as every
         // request is (`RequestShell`).
-        "flex flex-col gap-2 text-ui-sm",
+        "@container flex min-w-0 flex-col gap-2 text-ui-sm",
         COURIER_BOT_BUBBLE,
       )}
       data-testid="approval-prompt"
@@ -200,10 +201,11 @@ export function ComposerSlotApprovalQueue(
                   </span>
                 </>
               ) : null}
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center gap-2 @max-md:w-full">
                 <Button
                   type="button"
                   size="sm"
+                  className={REQUEST_TARGET}
                   variant="outline"
                   disabled={!canAct}
                   onClick={() => {
@@ -218,6 +220,7 @@ export function ComposerSlotApprovalQueue(
                 <Button
                   type="button"
                   size="sm"
+                  className={REQUEST_TARGET}
                   variant="default"
                   disabled={!canAct || bulkApprovable.length === 0}
                   onClick={() => {
@@ -402,10 +405,11 @@ function ApprovalRow(props: ApprovalRowProps) {
         />
       ) : null}
       {reviewing === null ? (
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="outline"
             disabled={!canAct}
             onClick={() => {
@@ -418,6 +422,7 @@ function ApprovalRow(props: ApprovalRowProps) {
           <Button
             type="button"
             size="sm"
+            className={REQUEST_TARGET}
             variant="default"
             disabled={!canAct}
             onClick={() => {

@@ -69,7 +69,7 @@ export function useGitlabConnect(args: {
   readonly hostId: string;
   /** GitLab isn't connected yet, and this person may edit the bot. */
   readonly enabled: boolean;
-  readonly connected: () => void;
+  readonly connected: (installKey: string) => void;
   /** Why a press opened nothing. */
   readonly refused: (line: string) => void;
 }): GitlabConnect {
@@ -123,12 +123,7 @@ export function useGitlabConnect(args: {
               lifetime,
               captured: rendered,
               row,
-              forBot: {
-                bot,
-                ended: (end) => {
-                  if (end === "connected") connected();
-                },
-              },
+              forBot: { bot, approvedInstall: connected },
               // A failed attempt stays on the row with a line of its own.
               refused: (code, failed) => {
                 if (failed === null) refused(connectRefusalLine(code));

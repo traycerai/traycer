@@ -6,6 +6,7 @@ import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-cat
 import { useDirectConnectorDisconnect } from "@/hooks/environment/use-direct-connector-action";
 import {
   useConnectorAction,
+  useConfigurationMcpServerMutations,
   useFencedMcpServerSetEnabled,
   useFencedMcpServerRemove,
 } from "@/hooks/environment/team/use-mcp-servers";
@@ -296,9 +297,9 @@ describe("direct saves hand over", () => {
       },
     },
   ])(
-    "a connector $name settles while the host's answer is still out",
+    "a connector $name waits for the computer only on disconnect",
     async ({ path, action }) => {
-      const { answerWrite, hostSent } = holdAnswers();
+      const { answerWrite, answerHost, hostSent } = holdAnswers();
       const { result } = renderHook(() => useConnectorAction(() => undefined), {
         wrapper,
       });
@@ -310,9 +311,57 @@ describe("direct saves hand over", () => {
       );
       answerWrite(jsonResponse(201, { server }));
       await hostSent;
+      if (action.kind === "disconnect") {
+        expect(client.isMutating()).toBe(1);
+        answerHost({ applied: true });
+      }
       expect(await mutation).toEqual({ reason: null, sent: true });
     },
   );
+
+  it("finishes an accepted Disconnect when the computer is offline", async () => {
+    write = () =>
+      Promise.resolve(jsonResponse(200, { status: "disconnected" }));
+    const request = vi
+      .spyOn(runtime.binding.hostClient, "request")
+      .mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(useDirectConnectorDisconnect, { wrapper });
+    await result.current.mutateAsync({
+      environmentId: "env-personal",
+      catalogueId: "gitlab",
+      actionSnapshot,
+      read: null,
+      viewCurrent: () => true,
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-personal",
+    });
+    expect(client.isMutating()).toBe(0);
+  });
+
+  it("keeps a saved Turn off when the computer cannot answer readNow", async () => {
+    fencedItem = true;
+    write = () => Promise.resolve(jsonResponse(200, { server }));
+    const request = vi
+      .spyOn(runtime.binding.hostClient, "request")
+      .mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(useConfigurationMcpServerMutations, {
+      wrapper,
+    });
+    await expect(
+      result.current.setEnabled.mutateAsync({
+        environmentId: "env-personal",
+        serverId: fencedId,
+        enabled: false,
+      }),
+    ).resolves.toMatchObject({
+      outcome: "saved",
+      itemWritten: { method: "DELETE" },
+    });
+    expect(request).toHaveBeenCalledExactlyOnceWith("environment.readNow", {
+      environmentId: "env-personal",
+    });
+  });
 
   it.each(["switch", "remove", "disconnect"] as const)(
     "hands a catalogue %s to the computer only after authn accepts it",

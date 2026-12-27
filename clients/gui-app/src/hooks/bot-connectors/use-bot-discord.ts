@@ -45,6 +45,25 @@ const ADMIN_POLL_MS = 15 * 60_000;
 /** Null: this server puts no bots into Discord servers. */
 export type DiscordRead = DiscordServersResponse | null;
 
+/** The bot's live servers in Discord's order, with their own names and channels. */
+export function discordMemberships(read: DiscordRead | undefined) {
+  return (read?.servers ?? []).flatMap(
+    ({ bots, openUrl, serverId, install }) => {
+      const live = bots.find(({ state }) => state === "live");
+      return live === undefined
+        ? []
+        : [
+            {
+              serverId,
+              name: live.name,
+              url: openUrl,
+              installKey: install.installKey,
+            },
+          ];
+    },
+  );
+}
+
 /** How soon Discord or somebody there can change what was read. */
 function pollMs(read: DiscordRead | undefined): number | null {
   if (!read) return null;
@@ -83,20 +102,37 @@ const FOLLOWS_DISCORD: Pick<
   refetchInterval: ({ state }) => pollMs(state.data) ?? false,
 };
 
+function botDiscordOptions(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return queryOptions<DiscordRead>({
+    queryKey: botConnectorQueryKeys.discord(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: () => readDiscord(viewer, bot),
+    enabled: viewer.ready,
+  });
+}
+
+/** A closed card shares the server list without polling or rereading on scroll. */
+export function useBotDiscordHistoryQuery(
+  bot: ConnectorBotKey,
+): UseQueryResult<DiscordRead> {
+  const viewer = useBotConnectorViewer();
+  return useQuery({
+    ...botDiscordOptions(viewer, bot),
+    retry: retryBotConnectorRead,
+    staleTime: Infinity,
+    retryOnMount: false,
+  });
+}
+
 /** The Discord servers of the bot's environment, with this bot only. */
 export function useBotDiscordQuery(
   bot: ConnectorBotKey,
 ): UseQueryResult<DiscordRead> {
   const viewer = useBotConnectorViewer();
-  const query = useQuery(
-    queryOptions<DiscordRead>({
-      queryKey: botConnectorQueryKeys.discord(viewer, bot),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: () => readDiscord(viewer, bot),
-      enabled: viewer.ready,
-      ...FOLLOWS_DISCORD,
-    }),
-  );
+  const query = useQuery({
+    ...botDiscordOptions(viewer, bot),
+    ...FOLLOWS_DISCORD,
+  });
   useReadOnFocus(query, query.data !== null);
   return query;
 }

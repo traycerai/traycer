@@ -225,6 +225,33 @@ function measureOwnLine(node: Element): OwnLine {
   };
 }
 
+test("a message that fits exactly after the font loads loses Show more", async ({
+  page,
+}) => {
+  const font = await holdFont(page);
+  await page.goto(
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=670`,
+    { waitUntil: "commit" },
+  );
+  await page.waitForFunction(
+    () => window.__courierBubbleLineRoom?.ready === true,
+  );
+  await page.addStyleTag({
+    content:
+      '[data-courier-stamp-text] { font-family: "Figtree Variable", monospace; }',
+  });
+  const bubble = page
+    .locator("[data-user-message-display]")
+    .filter({ hasText: "btw its better" });
+  const toggle = bubble.getByRole("button", { name: "Show more" });
+  await expect(toggle).toBeVisible();
+  const body = bubble.locator("[data-courier-stamp-text]");
+  const height = await body.evaluate((node) => node.clientHeight);
+  await arrive(page, font);
+  expect(await body.evaluate((node) => node.scrollHeight)).toBe(height);
+  await expect(toggle).toHaveCount(0);
+});
+
 for (const { name, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);

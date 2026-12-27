@@ -95,6 +95,7 @@ vi.mock(
       typeof import("@/hooks/environment/use-environment-cloud")
     >()),
     useEnvironmentHandOver: () => connectorHandOver,
+    useHandOverAwaitingBoth: () => connectorHandOver,
   }),
 );
 const redialRemoteSessionsFor = vi.hoisted(() => vi.fn());

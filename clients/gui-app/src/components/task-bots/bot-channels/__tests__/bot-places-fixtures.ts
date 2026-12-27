@@ -65,6 +65,10 @@ export interface PlacesState {
   placeUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each places.update until it settles. */
   placeUpdateGate: Promise<void> | null;
+  /** Fails each places.pause with this, storing nothing. */
+  placePauseFailure: BotConnectorSettingsFailure | null;
+  /** Holds each places.pause until it settles. */
+  placePauseGate: Promise<void> | null;
 }
 
 export const NO_PLACES: PlacesState = {
@@ -75,17 +79,23 @@ export const NO_PLACES: PlacesState = {
   placesGate: null,
   placeUpdateFailure: null,
   placeUpdateGate: null,
+  placePauseFailure: null,
+  placePauseGate: null,
 };
 
 export type PlacesRequest = Extract<
   BotConnectorSettingsRequest,
-  { op: "places.list" | "places.update" }
+  { op: "places.list" | "places.update" | "places.pause" }
 >;
 
 export function isPlacesRequest(
   request: BotConnectorSettingsRequest,
 ): request is PlacesRequest {
-  return request.op === "places.list" || request.op === "places.update";
+  return (
+    request.op === "places.list" ||
+    request.op === "places.update" ||
+    request.op === "places.pause"
+  );
 }
 
 export function placesGateFor(
@@ -93,6 +103,7 @@ export function placesGateFor(
   request: PlacesRequest,
 ): Promise<void> | null {
   if (request.op === "places.update") return state.placeUpdateGate;
+  if (request.op === "places.pause") return state.placePauseGate;
   return (
     state.placesGate ??
     (request.query.view === "all" ? state.allPlacesGate : null)
@@ -109,6 +120,22 @@ export function answerPlaces(
     const page =
       view === "set" ? state.places : state.allPlaces[cursor ?? "root"];
     return { kind: "ok", answer: { op: request.op, page: page ?? null } };
+  }
+  if (request.op === "places.pause") {
+    if (state.placePauseFailure !== null) return state.placePauseFailure;
+    const paused = request.write.paused
+      ? { at: "2026-12-20T10:00:00.000Z", byName: "Ana" }
+      : null;
+    const update = (page: ConnectorPlacesResponse): ConnectorPlacesResponse =>
+      page.paused === undefined ? page : { ...page, paused };
+    if (state.places !== null) state.places = update(state.places);
+    state.allPlaces = Object.fromEntries(
+      Object.entries(state.allPlaces).map(([cursor, page]) => [
+        cursor,
+        update(page),
+      ]),
+    );
+    return { kind: "ok", answer: { op: "places.pause", paused } };
   }
   if (state.placeUpdateFailure !== null) return state.placeUpdateFailure;
   const { place, thread, level } = request.write;

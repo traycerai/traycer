@@ -334,7 +334,7 @@ export function YourConnectors(props: {
       {props.count === null ? null : (
         <ListHeading title={COPY.yours} count={props.count} />
       )}
-      <ul className="overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
+      <ul className="connected-services overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
         {props.children}
       </ul>
     </div>

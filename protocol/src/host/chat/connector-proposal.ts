@@ -17,9 +17,16 @@ const chatConnectorProposalRequestSchemaV10 = lazySchema(() =>
 );
 
 /** `added`: GitHub reports the repository the proposal asks for. */
-export const chatConnectorProposalRequestSchema = lazySchema(() =>
+const chatConnectorProposalRequestSchemaV11 = lazySchema(() =>
   chatConnectorProposalRequestSchemaV10.extend({
     action: z.enum(["dismiss", "added"]),
+  }),
+);
+
+/** Reopen the same dismissed block without adding a card or a chat turn. */
+export const chatConnectorProposalRequestSchema = lazySchema(() =>
+  chatConnectorProposalRequestSchemaV11.extend({
+    action: z.enum(["dismiss", "added", "reopen"]),
   }),
 );
 export type ChatConnectorProposalRequest = z.infer<
@@ -52,7 +59,7 @@ export const chatConnectorProposalV10 = defineRpcContract({
 export const chatConnectorProposalV11 = defineRpcContract({
   method: "chat.connectorProposal",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: chatConnectorProposalRequestSchema,
+  requestSchema: chatConnectorProposalRequestSchemaV11,
   responseSchema: chatConnectorProposalResponseSchema,
 });
 
@@ -62,6 +69,23 @@ export const chatConnectorProposalUpgradeV10ToV11 = defineUpgradePath<
 >({
   from: chatConnectorProposalV10.schemaVersion,
   to: chatConnectorProposalV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const chatConnectorProposalV12 = defineRpcContract({
+  method: "chat.connectorProposal",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: chatConnectorProposalRequestSchema,
+  responseSchema: chatConnectorProposalResponseSchema,
+});
+
+export const chatConnectorProposalUpgradeV11ToV12 = defineUpgradePath<
+  typeof chatConnectorProposalV11,
+  typeof chatConnectorProposalV12
+>({
+  from: chatConnectorProposalV11.schemaVersion,
+  to: chatConnectorProposalV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

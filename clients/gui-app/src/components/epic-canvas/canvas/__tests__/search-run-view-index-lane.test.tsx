@@ -27,6 +27,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { serveWholeList } from "@/lib/host/test-support/serve-whole-list";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -418,6 +419,7 @@ describe("SearchRunView's artifact target on a task that reads its own artifacts
     spies.results = [hit("tickets/gone", 1)];
 
     renderView();
+    serveWholeList(EPIC_ID);
     await screen.findByRole("option");
     clickRow(0);
 
