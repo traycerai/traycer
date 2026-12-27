@@ -238,7 +238,7 @@ describe("the route pushed to the annotate layer", () => {
     ]);
   });
 
-  it("draws the assistant task's bot in ink", async () => {
+  it("draws the assistant task's bot plain", async () => {
     signInFor("user-1");
 
     const { pushedRoute } = await startAnnotation(

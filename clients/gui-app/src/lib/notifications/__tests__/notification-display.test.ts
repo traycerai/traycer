@@ -276,7 +276,7 @@ describe("notification display", () => {
       },
     );
 
-    it("sends the assistant task's bot plain, in ink", async () => {
+    it("sends the assistant task's bot plain", async () => {
       signInFor("user-1");
       const epicId = assistantTaskIdFor("user-1");
       warmEpic(epicId, [chatProjection("chat-1", { chatKind: "bot" })]);

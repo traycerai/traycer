@@ -77,7 +77,6 @@ const pictureState = vi.hoisted(() => ({
 vi.mock("electron", () => ({
   BrowserWindow: FakeBrowserWindow,
   Notification: FakeNotification,
-  nativeTheme: { shouldUseDarkColors: false },
   nativeImage: {
     createFromBuffer: (png: Buffer): FakeImage => {
       pictureState.created.push(png);

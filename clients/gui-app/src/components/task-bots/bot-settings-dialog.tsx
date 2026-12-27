@@ -200,7 +200,6 @@ import {
 } from "@/lib/task-bots/bot-appearance";
 import {
   MASCOT_DEFAULT_COLORS,
-  MASCOT_INK,
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
@@ -1738,11 +1737,6 @@ function useProfileSave(input: {
   const maySave = useLiveFlag(canEditTask);
   const maySaveOwn = useLiveFlag(canWriteOwn);
   const stored = chat.appearance ?? null;
-  // Ink stands for no saved colour, and is saved as none.
-  const mascot: ChatAppearance =
-    sent.mascot.color === MASCOT_INK
-      ? { ...sent.mascot, color: null }
-      : sent.mascot;
   // A bot with no saved look has its generated one saved along the way. That
   // waits on the bot's computer, which a removed sandbox no longer has.
   const writesLook =
@@ -1764,7 +1758,7 @@ function useProfileSave(input: {
         return writes.map((item) => item.field);
       const failed = await unsavedFields(writes, async () =>
         connectors?.channels.sendPicture({
-          appearance: writesLook ? mascot : stored,
+          appearance: writesLook ? sent.mascot : stored,
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
@@ -1799,7 +1793,7 @@ function useProfileSave(input: {
         field: MASCOT_FIELD,
         write: () =>
           setAppearance
-            .mutateAsync({ ...target, appearance: mascot })
+            .mutateAsync({ ...target, appearance: sent.mascot })
             .then((answer) => answer.updated),
       });
     }

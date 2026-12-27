@@ -1,7 +1,7 @@
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
-import { chatMascotColor, MASCOT_INK } from "@/lib/task-bots/mascot-mark";
+import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
 
 /**
  * OKLab lightness ceilings/floors that keep any sRGB hue at least 4.5:1
@@ -140,10 +140,10 @@ export function courierQuoteColorPair(hex: string): CourierQuoteColorPair {
 /**
  * The CSS colour value for `--qc` (the quote author's name): `light-dark(...)`
  * over the contrast-clamped pair for a mascot colour, or `var(--foreground)`
- * for ink and when there is no colour.
+ * when there is no colour.
  */
 export function courierQuoteColor(hex: string | null): string {
-  if (hex === null || hex === MASCOT_INK) return "var(--foreground)";
+  if (hex === null) return "var(--foreground)";
   const { light, dark } = courierQuoteColorPair(hex);
   return `light-dark(${light}, ${dark})`;
 }

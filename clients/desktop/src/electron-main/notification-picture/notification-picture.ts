@@ -1,4 +1,4 @@
-import { nativeImage, nativeTheme, type NativeImage } from "electron";
+import { nativeImage, type NativeImage } from "electron";
 import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import { log } from "../app/logger";
 import { resolveDesktopConfig } from "../config/desktop-config";
@@ -51,12 +51,11 @@ function cornerBadge(): RgbaRaster | null {
 export function notificationPicture(
   mark: NotificationSenderMark,
 ): NativeImage | null {
-  const ink = nativeTheme.shouldUseDarkColors ? "#ffffff" : "#000000";
-  const key = JSON.stringify([mark, ink]);
+  const key = JSON.stringify(mark);
   const cached = pictures.get(key);
   if (cached !== undefined) return cached;
   try {
-    const raster = senderMarkRaster(mark, ink);
+    const raster = senderMarkRaster(mark);
     const badge = cornerBadge();
     const image = nativeImage.createFromBuffer(
       encodePng(badge === null ? raster : withCornerBadge(raster, badge)),

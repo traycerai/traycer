@@ -1,10 +1,8 @@
-import { formatHex } from "culori";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import {
   readAssistantTaskId,
   useIsAssistantTask,
 } from "@/hooks/epic/use-is-assistant-task";
-import { readCssVar } from "@/lib/css-color";
 import { plainChatAppearance } from "@/lib/task-bots/mascot-mark";
 
 /**
@@ -24,9 +22,4 @@ export function readBotAppearance<Saved extends ChatAppearance | null>(
   saved: Saved,
 ): Saved | ChatAppearance {
   return taskId === readAssistantTaskId() ? plainChatAppearance(saved) : saved;
-}
-
-/** The theme's text colour now, for a mascot drawn in ink off the page. */
-export function readThemeInk(): string {
-  return formatHex(readCssVar(document, "--foreground")) ?? "#000000";
 }

@@ -141,9 +141,9 @@ it.each([
   ["plain in a saved colour", null, BLUE, { ...PLAIN_LOOK, color: BLUE.color }],
 ])("draws a bot %s", (_name, taskId, saved, drawn) => {
   signInFor("user-1");
-  const plain = mascotMarkup(BOT_ID, PLAIN_LOOK, "sm");
-  expect(plain.match(/fill="[^"]*"/g)).toEqual(['fill="currentColor"']);
-  expect(mascotMarkup(BOT_ID, null, "sm")).not.toBe(plain);
+  expect(mascotMarkup(BOT_ID, null, "sm")).not.toBe(
+    mascotMarkup(BOT_ID, PLAIN_LOOK, "sm"),
+  );
 
   const { getByTestId } = render(
     <MarkTask handle={warmTask(ASSISTANT, markChats(null))}>

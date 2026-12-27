@@ -24,11 +24,7 @@ import {
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import {
-  chatMascot,
-  inkedMascot,
-  savedChatAppearance,
-} from "@/lib/task-bots/mascot-mark";
+import { chatMascot, savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 
 const BLUE = savedLook("#6aa7f5");
 const AMBER = savedLook("#e3ad55");
@@ -170,7 +166,7 @@ describe("a naming that lands after its Save went on without it", () => {
   });
 });
 
-it("draws the assistant task's bot, with no saved look, plain in a grey", async () => {
+it("draws the assistant task's bot, with no saved look, plain", async () => {
   const server = createServer({});
   const viewer = viewerOf(server);
   const bot = { ...BOT, taskId: assistantTaskIdFor("user-1") };
@@ -178,9 +174,8 @@ it("draws the assistant task's bot, with no saved look, plain in a grey", async 
   const saved = { appearance: null };
   await sendBotPicture({ viewer, bot, saved, wanted: () => true });
 
-  const plain = chatMascot(BOT.botChatId, PLAIN_LOOK);
   expect(opsOf(server, "picture.stage")[0].upload.pngBase64).toBe(
-    encodeBase64(mascotPng(inkedMascot(plain, "#9a9a9a"))),
+    encodeBase64(mascotPng(chatMascot(BOT.botChatId, PLAIN_LOOK))),
   );
 });
 

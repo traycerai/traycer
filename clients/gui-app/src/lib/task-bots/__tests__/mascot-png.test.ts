@@ -33,7 +33,6 @@ const HEX_LOOK: MascotLook = {
     tones: ["#102030", "#304050", "#506070", "#708090", "#90a0b0"],
     eye: "#112233",
     white: "#f0f1f2",
-    lens: "#0a0b0c",
   },
   eyewear: "none",
   accessory: "none",

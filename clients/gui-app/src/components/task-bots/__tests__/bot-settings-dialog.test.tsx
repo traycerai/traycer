@@ -665,16 +665,15 @@ describe("the assistant task's bot with no saved look", () => {
     fireEvent.click(screen.getByRole("button", { name }));
 
   it.each([
-    ["no colour after a rename", [], null],
+    ["teal after a rename", [], "#4fc3c8"],
     ["a picked colour", ["Mascot: Blue"], "#6aa7f5"],
   ])("saves the plain parts with %s", async (_name, picks, color) => {
     signInFor("assistant-viewer");
     const mounted = mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
-    const swatches = screen.getAllByRole("button", { name: /^Mascot: / });
-    for (const swatch of swatches) {
-      expect(swatch.getAttribute("aria-pressed")).toBe("false");
-    }
+    expect(
+      screen.getAllByRole("button", { name: /^Mascot: /, pressed: true }),
+    ).toEqual([screen.getByRole("button", { name: "Mascot: Teal" })]);
     picks.forEach(press);
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Release captain" },

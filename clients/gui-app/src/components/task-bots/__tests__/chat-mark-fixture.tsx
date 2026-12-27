@@ -39,7 +39,7 @@ export const OWN_LOOK: ChatAppearance = {
 /** How the assistant task's bot that saved no look is drawn. */
 export const PLAIN_LOOK: ChatAppearance = {
   mark: { kind: "mascot", shape: "blob" },
-  color: "currentColor",
+  color: "#4fc3c8",
   eyewear: "none",
   accessory: "none",
 };

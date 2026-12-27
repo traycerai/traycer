@@ -6,11 +6,9 @@ const electron = vi.hoisted(() => ({
   createFromBuffer: vi.fn(),
   createFromPath: vi.fn(),
   emptyBuffers: false,
-  theme: { shouldUseDarkColors: false },
 }));
 
 vi.mock("electron", () => ({
-  nativeTheme: electron.theme,
   nativeImage: {
     createFromBuffer: electron.createFromBuffer,
     createFromPath: electron.createFromPath,
@@ -44,7 +42,6 @@ beforeEach(() => {
   vi.resetModules();
   electron.created = [];
   electron.emptyBuffers = false;
-  electron.theme.shouldUseDarkColors = false;
   electron.createFromBuffer.mockReset();
   electron.createFromPath.mockReset();
   electron.createFromBuffer.mockImplementation((png: Buffer) => {
@@ -106,24 +103,6 @@ describe("notificationPicture", () => {
     expect(second).toBe(first);
     expect(other).not.toBe(first);
     expect(electron.createFromBuffer).toHaveBeenCalledTimes(2);
-  });
-
-  it("draws a mascot in ink again once the theme flips", async () => {
-    stubPlatform("darwin");
-    const { notificationPicture } = await load();
-    const appearance = { mark: null, color: "currentColor" };
-    const mark = { kind: "bot", botChatId: "bot", appearance } as const;
-
-    notificationPicture(mark);
-    electron.theme.shouldUseDarkColors = true;
-    notificationPicture(mark);
-
-    const inks = electron.created.map(({ png }) => {
-      const { data } = decodePng(png);
-      const solid = data.findIndex((v, at) => at % 4 === 3 && v === 255);
-      return data[solid - 1];
-    });
-    expect(inks).toEqual([0, 255]);
   });
 
   it("returns null for an empty image and does not cache it", async () => {
