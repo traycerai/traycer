@@ -238,6 +238,8 @@ function hasDefaultTier(
 }
 
 const testState = vi.hoisted(() => ({
+  /** Whose skills the stubbed picker was last asked to list. */
+  agentSkills: undefined as object | null | undefined,
   createChat: vi.fn<
     (request: {
       readonly hostId: string;
@@ -939,7 +941,9 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
   workspaceComposerCanStart: () => true,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
-  useComposerPickerItems: () => undefined,
+  useComposerPickerItems: (params: { readonly agentSkills: object | null }) => {
+    testState.agentSkills = params.agentSkills;
+  },
 }));
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
   useProviderPackGateForClient: () => ({
@@ -1472,6 +1476,23 @@ afterEach(() => {
 });
 
 describe("new-conversation modal shares the composer's placement semantics", () => {
+  it.each([
+    {
+      box: "a new bot's",
+      parentId: null,
+      chat: { kind: "new", botChatId: null },
+    },
+    {
+      box: "a child's",
+      parentId: "parent-chat",
+      chat: { kind: "existing", chatId: "parent-chat" },
+    },
+  ])("lists the skills of its agent in $box box", ({ parentId, chat }) => {
+    renderModalHost({ hostId: null, parentId });
+
+    expect(testState.agentSkills).toEqual({ epicId: "epic-1", chat });
+  });
+
   it("keeps the picked computer when it dies, stages no sandbox, holds Send, and frees it when the computer returns", async () => {
     const old = "last-computer";
     const key = newConversationSurfaceKey("epic-1");

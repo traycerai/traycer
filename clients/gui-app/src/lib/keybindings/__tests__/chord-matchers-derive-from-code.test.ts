@@ -142,6 +142,7 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter and Space activate a folded agent row's `role="button"` text (#2441):
   // a button's own activation keys, named, not a registered chord.
   "gui-app/src/components/chat/queued-message-surface.tsx": 2,
+  "gui-app/src/components/chat/segments/browser-session-row.tsx": 2,
   "gui-app/src/components/chat/segments/pending-interview/use-interview-card.ts": 5,
   "gui-app/src/components/chat/segments/revert-on-edit-dialog.tsx": 1,
   // Question rows match the digit printed on the badge, including a digit

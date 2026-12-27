@@ -4,7 +4,8 @@ import { swipeHorizontally } from "./support/touch.ts";
 
 /**
  * The open iPhone Duo on its side: 952 x 669 with an 84pt status column. The
- * sidebar is hidden, its button docks it, and an edge swipe slides it over.
+ * sidebar is hidden, and its button or an edge swipe docks it. Beside a second
+ * tile, which leaves it no room, both slide it over.
  */
 test.use({
   viewport: { width: 952, height: 669 },
@@ -34,6 +35,19 @@ async function turn(page: Page, upright: boolean): Promise<void> {
   );
   await page.setViewportSize(
     upright ? { width: 669, height: 952 } : { width: 952, height: 669 },
+  );
+}
+
+/** Shows a second tile, which leaves the docked sidebar no room, or takes it away. */
+async function setSecondTile(page: Page, open: boolean): Promise<void> {
+  await page.evaluate(
+    (next) =>
+      (
+        window as Window & {
+          __sideTabStripProbe?: { setSecondTile: (open: boolean) => void };
+        }
+      ).__sideTabStripProbe?.setSecondTile(next),
+    open,
   );
 }
 
@@ -162,9 +176,60 @@ test("a finger that lands on the rows' side of the edge's middle still drags it"
   await expect.poll(() => stripWidth(page)).toBe(320);
 });
 
-test("a swipe carries the sidebar over the content and a task pick closes it", async ({
+test("a finger held on the edge has no text to select", async ({ page }) => {
+  await showButton(page).tap();
+  await expect.poll(() => stripWidth(page)).toBe(240);
+  const selectable = await page
+    .getByTestId("phone-strip-resize-handle")
+    .evaluate((handle) =>
+      [handle, ...handle.children].map(
+        (node) => getComputedStyle(node).userSelect,
+      ),
+    );
+  expect(selectable).toEqual(["none", "none"]);
+});
+
+test("a long unread name leaves the task list nothing to scroll sideways", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("side-tab-strip")}?edge=left&shell=duo&viewer=1&tasks=marks&names=1&unread=1`,
+  );
+  await showButton(page).tap();
+  const name = strip(page).locator(
+    '[data-testid="mobile-nav-task-name"][data-unread]',
+  );
+  await expect(name).toBeVisible();
+  // Longer than the sidebar is wide.
+  await name.evaluate((node) => {
+    node.prepend("A task name that runs on past the sidebar's far edge, ");
+  });
+  const moved = await page
+    .getByTestId("mobile-nav-task-scroller")
+    .evaluate((scroller) => {
+      scroller.scrollLeft = 200;
+      return scroller.scrollLeft;
+    });
+  expect(moved).toBe(0);
+});
+
+test("a swipe docks the sidebar beside the content, as the button does", async ({
   page,
 }, testInfo) => {
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(strip(page)).toBeInViewport();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await contentWidth(page)).toBe(628);
+  await page.screenshot({ path: testInfo.outputPath("swiped.png") });
+
+  await page.getByTestId("side-tab-strip-collapse").tap();
+  await expect(showButton(page)).toBeVisible();
+});
+
+test("beside a second tile, a swipe carries the sidebar over the content and a task pick closes it", async ({
+  page,
+}, testInfo) => {
+  await setSecondTile(page, true);
   const cdp = await page.context().newCDPSession(page);
   const touch = (type: "touchStart" | "touchMove" | "touchEnd", x: number) =>
     cdp.send("Input.dispatchTouchEvent", {
@@ -197,22 +262,23 @@ test("a swipe carries the sidebar over the content and a task pick closes it", a
   await touch("touchEnd", 40);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
 
-  await swipeHorizontally(page, 8, 200, 400);
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
-  await taskRows(page).nth(2).tap();
-  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
-  await expect(showButton(page)).toBeVisible();
-
   // The task already on screen, whose pick changes no surface.
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
   await strip(page).locator("[data-open-task]").tap();
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
+
+  await swipeHorizontally(page, 8, 200, 400);
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+  await taskRows(page).nth(2).tap();
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
+  await expect(showButton(page)).toBeVisible();
 });
 
 test("a turn upright under the finger leaves the sidebar closed on the way back", async ({
   page,
 }) => {
+  await setSecondTile(page, true);
   const cdp = await page.context().newCDPSession(page);
   const touchPoints = [{ x: 8, y: 400 }];
   await cdp.send("Input.dispatchTouchEvent", {
@@ -256,20 +322,10 @@ test("New Task is on the rail in both states, once", async ({ page }) => {
 test("a second tile hides the docked sidebar, and the button slides it over", async ({
   page,
 }) => {
-  const secondTile = (open: boolean) =>
-    page.evaluate(
-      (next) =>
-        (
-          window as Window & {
-            __sideTabStripProbe?: { setSecondTile: (open: boolean) => void };
-          }
-        ).__sideTabStripProbe?.setSecondTile(next),
-      open,
-    );
   await showButton(page).tap();
   expect(await contentWidth(page)).toBe(628);
 
-  await secondTile(true);
+  await setSecondTile(page, true);
   await expect(showButton(page)).toBeVisible();
   expect(await contentWidth(page)).toBe(868);
   await showButton(page).tap();
@@ -278,7 +334,7 @@ test("a second tile hides the docked sidebar, and the button slides it over", as
   await page.touchscreen.tap(600, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "closed");
 
-  await secondTile(false);
+  await setSecondTile(page, false);
   await expect(strip(page)).toBeInViewport();
   expect(await contentWidth(page)).toBe(628);
 });

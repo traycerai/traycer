@@ -51,7 +51,76 @@ function traycerRow(
   };
 }
 
+function taskRow(
+  kind: string,
+  id: string,
+  parameters: ConnectorBindingWrite["triggers"][number]["parameters"],
+  instruction: string | undefined,
+) {
+  return {
+    ...traycerRow(id, parameters, undefined),
+    triggers: [{ kind, parameters }],
+    instruction,
+  };
+}
+
 describe("Traycer's triggers", () => {
+  it("shows what to do on a work row, struck through while it is removed", async () => {
+    const instruction = "Check the delivery.\nTell me what is left.";
+    const told = taskRow(
+      "work",
+      "w1",
+      { changes: ["delivered", "reported"] },
+      instruction,
+    );
+    const untold = taskRow("work", "w2", { startedByMe: true }, undefined);
+    const added = taskRow("task.created", "w3", {}, undefined);
+    const server = createServer({
+      bindings: [told, untold, added],
+      intercept: (request) => {
+        if (request.op === "bindings.remove") {
+          server.state.bindings = [untold, added];
+          return Promise.resolve({
+            kind: "ok",
+            answer: { op: "bindings.remove", restorable: true },
+          });
+        }
+        if (request.op === "bindings.restore") {
+          server.state.bindings = [told, untold, added];
+          return Promise.resolve({
+            kind: "ok",
+            answer: { op: "bindings.restore", binding: told },
+          });
+        }
+        return null;
+      },
+    });
+    const user = userEvent.setup();
+    mount(server, MOUNT);
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    const rows = () => within(list).getAllByRole("listitem");
+    const struck = () =>
+      within(list)
+        .getByText("What to do")
+        .nextElementSibling?.classList.contains("line-through");
+
+    expect(rows().map((row) => row.textContent)).toEqual([
+      `TraycerAll tasks you own · Work itemDelivered, ReportedWhat to do${instruction}From chat`,
+      "TraycerTasks Tracy started · Work itemAll changesFrom chat",
+      "TraycerAll tasks you own · Task createdFrom chat",
+    ]);
+    expect(struck()).toBe(false);
+
+    await user.click(
+      within(rows()[0]).getByRole("button", { name: /^Remove Traycer/ }),
+    );
+    const undo = await screen.findByRole("button", { name: /^Undo: Traycer/ });
+    expect(struck()).toBe(true);
+
+    await user.click(undo);
+    await waitFor(() => expect(struck()).toBe(false));
+  });
+
   it("says each row clearly, to pause or remove but not edit or add", async () => {
     const server = createServer({
       bindings: [

@@ -158,6 +158,52 @@ describe("swapping a moved task's tabs", () => {
     ).toBe(false);
   });
 
+  it("keeps the public ID on the swapped tab so an open of its new record reuses it", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("task-1", "Task");
+    store.openTileInTab(tabId, {
+      id: "chat-a",
+      publicId: "claimed-chat-a",
+      instanceId: "personal-chat",
+      type: "chat",
+      name: "Chat",
+      hostId: "host-laptop",
+    });
+
+    expect(
+      swapMovedTaskTabs({
+        epicId: "task-1",
+        move: MOVE,
+        titles: new Map(),
+        records: HOSTS,
+        hostLineage: NO_LINEAGE,
+        recordsLoaded: true,
+      }),
+    ).toBe(true);
+    const swapped = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    )[0];
+    if (swapped?.type !== "chat") throw new Error("expected a swapped chat");
+    expect(swapped).toMatchObject({
+      hostId: "host-box",
+      ownerUserId: "env-acme",
+      publicId: "claimed-chat-a",
+    });
+
+    store.openTileInTab(tabId, {
+      ...swapped,
+      instanceId: "opened-from-row",
+      publicId: "claimed-chat-a",
+    });
+    expect(
+      Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ),
+    ).toEqual([swapped.instanceId]);
+  });
+
   it("ends a moved chat's session left on its old computer, and keeps one on its new computer or of a chat that stayed", () => {
     warmChatSession("chat-a", "host-laptop");
     warmChatSession("chat-b", "host-box");

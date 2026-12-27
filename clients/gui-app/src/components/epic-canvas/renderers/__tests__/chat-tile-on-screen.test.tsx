@@ -75,6 +75,10 @@ const COMMANDS = {
   harnessId: "claude" as const,
   profileId: null,
   workingDirectories: ["/repo"],
+  agentSkills: {
+    epicId: "task-1",
+    chat: { kind: "existing" as const, chatId: "chat-1" },
+  },
 };
 
 const BINDING = { entries: [liveChatFolder("/repo").entry] };
@@ -281,7 +285,19 @@ describe("what a chat's tile does while it is on screen", () => {
     expect(refreshMissingWorktreePaths).toHaveBeenLastCalledWith(["/repo"]);
   });
 
+  it("asks for its chat's own skills beside the commands, for what its replies name", async () => {
+    keptChatsHost.offerAgentSkills();
+    renderTile(FOCUSED, CHAT);
+    expect(await asked()).toEqual([
+      "agent.gui.listAgentSkills",
+      COMMANDS_READ,
+      ACCOUNTS_READ,
+      FOLDERS_READ,
+    ]);
+  });
+
   it("asks for no commands as the unfocused half of a split", async () => {
+    keptChatsHost.offerAgentSkills();
     renderTile(BESIDE, CHAT);
     expect(await asked()).toEqual([ACCOUNTS_READ, FOLDERS_READ]);
   });

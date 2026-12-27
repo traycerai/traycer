@@ -1,3 +1,4 @@
+import { closeCopiesBesideTheirChat } from "../replace-published-copy-tabs";
 /**
  * Opening a teammate's chat takes over the tab that still holds its published
  * copy, so one chat has one tab. A copy of another person's chat, or of the
@@ -90,6 +91,34 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
     expect(tabKinds(tabId)).toEqual(["chat:Their bot", "chat:Neighbour"]);
   });
 
+  it("reuses the copy through the same reader after the owner computer changes", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    const copy = savedCopy(OWNER_ID, "old-owner-computer");
+    store.openTileInTab(tabId, copy);
+    store.openTileInTab(tabId, NEIGHBOUR);
+
+    openTileWithNavigation(
+      tileIntent(
+        { ...savedCopy(OWNER_ID, OWNER_HOST_ID), publicId: "claimed-copy" },
+        { tabId },
+        "explicit",
+        "direct_ui",
+      ),
+      (_epicId, _tabId, prepare) => prepare(),
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(canvas?.tilesByInstanceId).toEqual({
+      [copy.instanceId]: copy,
+      [NEIGHBOUR.instanceId]: NEIGHBOUR,
+    });
+    expect(
+      collectPanes(canvas?.root ?? null).map((pane) => pane.activeTabId),
+    ).toEqual([copy.instanceId]);
+  });
+
   it("closes a copy saved beside the chat's own tab", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(EPIC_ID, "Task");
@@ -105,15 +134,35 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
     {
       copy: "another person's chat",
       owner: "someone-else",
-      host: "their-host",
+      host: OWNER_HOST_ID,
+      publicId: "another-public-chat",
     },
-    { copy: "the chat on another computer", owner: OWNER_ID, host: "old-host" },
-  ])("keeps a copy of $copy", ({ owner, host }) => {
+    {
+      copy: "the chat on another computer",
+      owner: OWNER_ID,
+      host: "old-host",
+      publicId: null,
+    },
+  ])("keeps a copy of $copy", ({ owner, host, publicId }) => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(EPIC_ID, "Task");
-    store.openTileInTab(tabId, savedCopy(owner, host));
+    store.openTileInTab(tabId, { ...savedCopy(owner, host), publicId });
 
     openTheirChat();
+
+    expect(tabKinds(tabId).toSorted()).toEqual([
+      "chat:Their bot",
+      "published-chat:Their bot",
+    ]);
+  });
+
+  it("keeps a saved copy of another owner while neither of the restored tabs states a public ID", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    store.openTileInTab(tabId, savedCopy("someone-else", OWNER_HOST_ID));
+    store.openTileInTab(tabId, THEIR_CHAT);
+
+    closeCopiesBesideTheirChat(tabId);
 
     expect(tabKinds(tabId).toSorted()).toEqual([
       "chat:Their bot",
@@ -130,6 +179,7 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
       instanceId: "instance-other-owner",
       name: "Another owner's",
       ownerUserId: "someone-else",
+      publicId: "other-owner-public-id",
     });
     const before = tabKinds(tabId);
 

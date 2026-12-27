@@ -370,6 +370,24 @@ function slackChannelMention(
   return slackChannelName(form, row) ?? "a Slack channel";
 }
 
+function SlackGuidance({
+  form,
+}: {
+  readonly form: BotChannelsForm;
+}): ReactNode {
+  const { slackRefusal, slackFallback } = form;
+  if (slackRefusal === null || slackRefusal === "handle_taken") return null;
+  if (slackFallback !== null)
+    return (
+      <p className="text-ui-xs text-muted-foreground">{slackFallback.reason}</p>
+    );
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {SLACK_REFUSAL_COPY[slackRefusal]}
+    </p>
+  );
+}
+
 function SlackPicker(props: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
@@ -391,14 +409,13 @@ function SlackPicker(props: {
       onChange={form.setHandleText}
     />
   );
+  const handleControl = (
+    <SlackHandle form={form} locked={locked} field={handleField} />
+  );
   return (
     <>
-      {onRules !== null ? handleField : null}
-      {refusal !== null && refusal !== "handle_taken" ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {SLACK_REFUSAL_COPY[refusal]}
-        </p>
-      ) : null}
+      {onRules !== null ? handleControl : null}
+      <SlackGuidance form={form} />
       {form.channelList === "outage" ? (
         <LoadFailed
           fetching={form.channelListFetching}
@@ -426,9 +443,7 @@ function SlackPicker(props: {
           removeLocked={props.removeLocked}
         />
       ) : null}
-      {onRules === null ? (
-        <SlackHandle form={form} locked={locked} field={handleField} />
-      ) : null}
+      {onRules === null ? handleControl : null}
       {form.channelList === "ready" && onRules !== null ? (
         <>
           {form.rows.length > 0 ? (
@@ -1487,14 +1502,6 @@ function placeOf(provider: ListedService["provider"]): number {
   return SERVICE_ORDER.indexOf(provider);
 }
 
-function handleTextOf(handle: string): {
-  readonly text: string;
-  readonly copy: string;
-} {
-  const text = `@${handle.replace(/^@/u, "")}`;
-  return { text, copy: text };
-}
-
 /** A bot on a Slack handle: the handle, its channels and the switch. */
 function SlackRowControls(props: {
   readonly entry: SlackConnectedChannel;
@@ -1514,7 +1521,9 @@ function SlackRowControls(props: {
     <>
       {on ? (
         <ChannelRowDetails>
-          {shown === "" ? null : <TypedText {...handleTextOf(shown)} />}
+          {shown === "" ? null : (
+            <TypedText text={form.slackFallback?.address ?? `@${shown}`} />
+          )}
           {form.rows.map((row) => (
             <span
               key={row.id}
@@ -1812,11 +1821,16 @@ function SlackHandle({
     onError: null,
   });
   const handle = handleOfInput(form.handleText);
-  const text = `@${handle}`;
-  if (editing || !isValidHandle(handle) || form.slackRefusal !== null)
+  const phone = useBotEditorSheet();
+  const fallback =
+    form.slackRefusal === "handle_taken" ? null : form.slackFallback;
+  if (phone && fallback === null) return field;
+  const text = fallback?.address ?? `@${handle}`;
+  const needsField = form.slackRefusal !== null && fallback === null;
+  if (editing || !isValidHandle(handle) || needsField)
     return (
       <div
-        ref={editing || form.slackRefusal !== null ? focusHandle : undefined}
+        ref={editing || needsField ? focusHandle : undefined}
         onFocusCapture={() => setEditing(true)}
       >
         {field}
@@ -1837,7 +1851,7 @@ function SlackHandle({
         </button>
         <Button
           type="button"
-          size="icon-xs"
+          size={phone ? "icon-sm-touch" : "icon-xs"}
           variant="ghost"
           aria-label={clipboard.copied ? "Copied" : "Copy text"}
           onClick={() => clipboard.copy(text)}

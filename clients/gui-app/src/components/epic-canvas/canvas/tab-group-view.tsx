@@ -82,7 +82,7 @@ import { useHeldArtifactRecordIds } from "@/components/epic-canvas/hooks/use-hel
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeBoundChatTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { verifiedPublishedCloneSource } from "@/hooks/chats/use-clone-source-listing";
 import {
   ChatDeadTileBannerContainer,
@@ -2528,6 +2528,7 @@ function resolveNotVisibleMovedHost(input: {
   const movedHostId = resolveMovedChatOwnerHostId({
     epicId: input.epicId,
     chatId: input.activeTab.id,
+    publicId: input.activeTab.publicId,
     tileHostId: input.activeTab.hostId,
     tileOwnerUserId: openedChatOwnerUserId(input.activeTab) ?? undefined,
     viewerUserId: input.viewerUserId,
@@ -2608,6 +2609,7 @@ function useMovedChatRedirectOnNotVisible(input: {
       replaceMovedChatTabsInEpic({
         epicId,
         chatId: activeTab.id,
+        publicId: activeTab.publicId,
         ownerHostId: movedHostId,
         sourceHostId: activeTab.hostId,
         ownerUserId: openedChatOwnerUserId(activeTab) ?? undefined,
@@ -3233,9 +3235,12 @@ function usePublishedFallbackTileRef(args: {
   return useMemo(
     () =>
       substitute && ownerUserId !== null && readingHostId !== null
-        ? makePublishedChatTileRef({
+        ? makeBoundChatTileRef({
+            type: "published-chat",
             taskId: epicId,
             chatId: activeTab.id,
+            publicId:
+              activeTab.type === "chat" ? activeTab.publicId : undefined,
             ownerUserId,
             ownerHostId: activeTab.hostId,
             name: activeTab.name,

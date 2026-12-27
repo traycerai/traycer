@@ -173,6 +173,7 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
       if (params.localCommands === actual.NO_LOCAL_SLASH_COMMANDS) {
         tileSlashLookups.push({
           workingDirectories: params.workingDirectories,
+          agentSkills: params.agentSkills,
         });
       }
       return actual.useSlashCommandsRead(...args);

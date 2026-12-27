@@ -8,7 +8,7 @@ export type UnreadLineSide = "above" | "below";
 
 interface UnreadLineChipProps {
   /** How many bubbles are new, of those that are loaded. */
-  readonly count: number;
+  readonly count: number | null;
   /** Rows not loaded may hold more: the count is shown as a floor. */
   readonly more: boolean;
   readonly side: UnreadLineSide;
@@ -27,7 +27,8 @@ export function UnreadLineChip({
   side,
   onClick,
 }: UnreadLineChipProps) {
-  const label = `${String(count)}${more ? "+" : ""} new`;
+  const label =
+    count === null ? "New" : `${String(count)}${more ? "+" : ""} new`;
   const Arrow = side === "above" ? ArrowUp : ArrowDown;
   const handleClick = (event: MouseEvent<HTMLButtonElement>): void => {
     event.currentTarget.blur();

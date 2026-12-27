@@ -4,7 +4,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 const EMPTY_HINT = "Enter a handle like triage-bot.";
 const RULES_HINT =
   "Start with a letter or number. Use only letters, numbers, dots, underscores and hyphens.";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   isChecked,
   BOT,
@@ -167,6 +168,74 @@ async function addSlackAndSave(user: UserEvent): Promise<void> {
   await user.click(slackSwitch());
   await user.click(buttonNamed("Save"));
 }
+
+describe("Slack without a user group", () => {
+  afterEach(() => setPhoneLayoutOnly(false));
+
+  it.each([
+    {
+      refusal: "admin_usergroups_required",
+      handle: "scout",
+      guidance: "Ask a Slack admin to allow managing user groups.",
+      phone: false,
+    },
+    {
+      refusal: "paid_plan_required",
+      handle: "launch-notes",
+      guidance: "It needs a paid Slack plan.",
+      phone: true,
+    },
+  ] as const)(
+    "copies the saved handle through Traycer for $refusal until Slack accepts it",
+    async ({ refusal, handle, guidance, phone }) => {
+      setPhoneLayoutOnly(phone);
+      const accepted = { ...ENABLED_SLACK, handle };
+      const server = createServer({
+        channels: [{ ...accepted, groupId: null, refusal }],
+      });
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+
+      const address = `@Traycer ${handle}`;
+      expect(screen.getByText(address)).not.toBeNull();
+      await user.click(buttonNamed(`Copy ${address}`));
+      expect(await navigator.clipboard.readText()).toBe(address);
+
+      const slack = within(await openSlack(user));
+      const reason = `Slack didn't allow @${handle}. ${guidance}`;
+      expect(
+        slack.getByText(reason).classList.contains("text-muted-foreground"),
+      ).toBe(true);
+      expect(slack.getByText("Type")).not.toBeNull();
+      expect(
+        slack.getByRole("button", { name: "Edit handle" }).textContent,
+      ).toBe(address);
+      await navigator.clipboard.writeText("");
+      await user.click(slack.getByRole("button", { name: "Copy text" }));
+      expect(await navigator.clipboard.readText()).toBe(address);
+
+      server.state.channels = [accepted];
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "channels"],
+        });
+      });
+      await waitFor(() => expect(slack.queryByText(reason)).toBeNull());
+      expect(slack.queryByText(address)).toBeNull();
+      if (phone) expect(handleInput().value).toBe(handle);
+      else
+        expect(
+          slack.getByRole("button", { name: "Edit handle" }).textContent,
+        ).toBe(`@${handle}`);
+      await user.click(
+        slack.getByRole("button", { name: phone ? "Done" : "Close Slack" }),
+      );
+      expect(screen.getByText(`@${handle}`)).not.toBeNull();
+      expect(screen.queryByText(address)).toBeNull();
+    },
+  );
+});
 
 describe("adding Slack", () => {
   it("offers the handle made from the bot's name, and enables Slack only on Save", async () => {

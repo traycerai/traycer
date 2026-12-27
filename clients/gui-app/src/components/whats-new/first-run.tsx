@@ -243,7 +243,7 @@ function SetupInTheBuilding(props: {
   const usable = onboardingHostIsUsable(picker);
   const { data } = useProvidersList({ enabled: true, subscribed: true });
   const providers = usable && data !== undefined ? data.providers : [];
-  useLeaveOutAgentsThatAreOff(providers, scan);
+  useLeaveOutAgentsThatAreOff(scope.hostId, providers, scan);
   // Left out when there is nothing to bring along, but never taken from under
   // somebody who is on it.
   const hasWork =
@@ -311,17 +311,25 @@ function SetupInTheBuilding(props: {
 /**
  * The sessions of an agent that is off start unticked, whichever of the two is
  * known first. Only a change to the agent counts: what the person ticked
- * themselves stays.
+ * themselves stays, until they pick another computer.
  */
 function useLeaveOutAgentsThatAreOff(
+  hostId: string | null,
   providers: readonly ProviderCliState[],
   { state, dispatch }: SessionImportScanHandle,
 ): void {
   const { scannedProviders, disabledHarnesses } = state;
   /** The agents whose sessions were left out here. */
   const leftOut = useRef<ReadonlySet<GuiHarnessId>>(new Set());
+  const readHostId = useRef(hostId);
   useEffect(() => {
     const next = new Set(leftOut.current);
+    if (readHostId.current !== hostId) {
+      readHostId.current = hostId;
+      for (const harness of leftOut.current) {
+        if (!disabledHarnesses.has(harness)) next.delete(harness);
+      }
+    }
     for (const { providerId, enabled } of providers) {
       const harness = providerIdToGuiHarnessId(providerId);
       if (!scannedProviders.includes(harness)) continue;
@@ -332,7 +340,7 @@ function useLeaveOutAgentsThatAreOff(
         dispatch({ kind: "providerScopeToggled", harness });
     }
     leftOut.current = next;
-  }, [providers, scannedProviders, disabledHarnesses, dispatch]);
+  }, [hostId, providers, scannedProviders, disabledHarnesses, dispatch]);
 }
 
 function AgentsPanel(props: {

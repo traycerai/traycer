@@ -3,8 +3,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The composer's one row on the keyboard focus layout: on the iPhone 17 in
-// landscape 194 is left above the keyboard, so the row has to be its 44 for Send
-// to clear it. Only a layout engine can read that off the real `ChatComposer`.
+// landscape 194 is left above the keyboard, so an empty row has to be its 44 for
+// Send to clear it, and a long draft may take a third of what is left. Only a layout engine can read that off the real `ChatComposer`.
 // Which composer draws the row is decided in jsdom next to the composer.
 
 const COMPOSER = "[data-chat-composer]";
@@ -67,6 +67,22 @@ async function expectOneLine(
   expect(previousEnd).toBeLessThanOrEqual(composer.x + composer.width + 0.5);
 }
 
+/** Attaches an image to the draft, as a paste does. */
+async function pasteImage(page: Page): Promise<void> {
+  await page.locator(EDITOR).evaluate((editor, png) => {
+    const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
+    const data = new DataTransfer();
+    data.items.add(new File([bytes], "probe.png", { type: "image/png" }));
+    editor.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, ONE_PIXEL_PNG);
+}
+
 /** A press at (x, y), dragged `travel` down (negative is up), then released. */
 async function pullFrom(
   page: Page,
@@ -102,25 +118,59 @@ test("puts Send inside the row, beside the editor", async ({ page }) => {
 });
 
 test.describe("a long draft", () => {
-  async function typeLongDraft(page: Page): Promise<void> {
-    await openComposer(page, "?focus-row&dictation");
+  async function typeLongDraft(page: Page, search: string): Promise<void> {
+    await openComposer(page, search);
     await page.locator(EDITOR).click();
     await page.keyboard.insertText(
-      Array.from({ length: 40 }, (_, index) => `word${String(index)}`).join(
+      Array.from({ length: 160 }, (_, index) => `word${String(index)}`).join(
         " ",
       ),
     );
     await nextFrames(page, 2);
   }
 
-  test("leaves the row its height", async ({ page }) => {
-    await typeLongDraft(page);
+  test("takes about a third of what an iPhone 17's keyboard leaves", async ({
+    page,
+  }) => {
+    await typeLongDraft(page, "?focus-row&dictation&keyboard=208");
     const composer = await boxOf(page.locator(COMPOSER));
-    expect(composer.height).toBeLessThanOrEqual(44.5);
+    expect(composer.height).toBeGreaterThan(44.5);
+    expect(composer.height).toBeLessThanOrEqual(194 * 0.35 + 4.5);
+  });
+
+  test("shows whole beside an image over the open Duo's keyboard", async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 952, height: 669 });
+    await openComposer(page, "?focus-row&dictation&keyboard=264");
+    await page.locator(EDITOR).click();
+    await pasteImage(page);
+    const chip = page.getByRole("button", { name: /^Open / });
+    await expect(chip).toBeVisible();
+    await page.keyboard.insertText(
+      Array.from({ length: 30 }, (_, index) => `word${String(index)}`).join(
+        " ",
+      ),
+    );
+    await nextFrames(page, 2);
+    await page.screenshot({ path: testInfo.outputPath("draft.png") });
+
+    const hidden = await page
+      .locator(EDITOR)
+      .evaluate((editor) => editor.scrollHeight - editor.clientHeight);
+    expect(hidden).toBeLessThanOrEqual(0);
+    const composer = await boxOf(page.locator(COMPOSER));
+    const editor = await boxOf(page.locator(EDITOR));
+    expect(editor.height).toBeGreaterThan(60);
+    expect(editor.y + editor.height).toBeLessThanOrEqual(
+      composer.y + composer.height + 0.5,
+    );
+    expect(composer.y + composer.height).toBeLessThanOrEqual(405.5);
+    expect((await boxOf(chip)).y).toBeGreaterThanOrEqual(composer.y + 6);
   });
 
   test("scrolls inside the editor", async ({ page }) => {
-    await typeLongDraft(page);
+    await typeLongDraft(page, "?focus-row&dictation");
     const moved = await page.locator(EDITOR).evaluate((editor) => {
       editor.scrollTop = 0;
       editor.scrollTop = editor.scrollHeight;
@@ -323,18 +373,7 @@ test.describe("the pull zone on the row", () => {
   }) => {
     await openComposer(page, "?focus-row");
     await page.locator(EDITOR).click();
-    await page.locator(EDITOR).evaluate((editor, png) => {
-      const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
-      const data = new DataTransfer();
-      data.items.add(new File([bytes], "probe.png", { type: "image/png" }));
-      editor.dispatchEvent(
-        new ClipboardEvent("paste", {
-          clipboardData: data,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    }, ONE_PIXEL_PNG);
+    await pasteImage(page);
     const open = page.getByRole("button", { name: /^Open / });
     await expect(open).toBeVisible();
     await nextFrames(page, 2);

@@ -485,6 +485,24 @@ describe("FirstRun on a computer", () => {
     expect(brought()).toEqual(["cursor"]);
   });
 
+  it("starts over with them on another computer", () => {
+    setup.hostIds = ["host-a", "host-b"];
+    openFirstRun("launch");
+    press("Come in");
+    press("Next");
+    const cursor = (): string | null =>
+      within(screen.getByTestId("wizard"))
+        .getByRole("button", { name: "cursor" })
+        .getAttribute("aria-pressed");
+    expect(cursor()).toBe("false");
+    press("cursor");
+    expect(cursor()).toBe("true");
+    press("Your agents");
+    press("host-b");
+    press("Next");
+    expect(cursor()).toBe("false");
+  });
+
   it("leaves them out also when the scan or the agents are known late", () => {
     const scan = (): SessionImportScanHandle => {
       if (setup.handle === null) throw new Error("no scan");

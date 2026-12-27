@@ -66,7 +66,7 @@ export function chatTimelineGetItemType(item: TranscriptListRow): string {
     return `placeholder:${item.entry === null ? "unknown" : item.entry.role}`;
   }
   if (item.kind === "fold") return "old-history-fold";
-  if (item.outsideFold?.head?.open === false) return "outside-fold";
+  if (item.activity) return `outside:${item.activity.content.kind}`;
   const model = item.model;
   if (model.role === "user") {
     return model.agentSenderInfo === null ? "user:human" : "user:a2a";
