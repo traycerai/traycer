@@ -178,9 +178,9 @@ export interface CourierTranscriptInput {
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
  * Dropped: everything else, including the rest of the agent's plain text,
- * reasoning, subagent cards, every other tool call, a question or an approval
- * still open (the lower surface draws those), an approval still with the
- * judge, and messages workers and Traycer sent this chat. An assistant row left with
+ * reasoning, subagent cards, every other tool call, open questions and approvals
+ * in ordinary turns, approvals still with the judge, and messages
+ * workers and Traycer sent this chat. An assistant row left with
  * nothing is not drawn, running or not: the line above the message box says
  * the bot is working. A turn waiting on the person's answer to a question or
  * an approval is drawn as not running. A dropped row is simply absent from
@@ -196,8 +196,8 @@ export type CourierTranscriptProjection = (
 export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
   projectRows(input, false);
 
-// The focused index leaves pending controls to the dock. The activity walk
-// still needs their positions, even between two posts in one assistant row.
+// Open questions and approvals split outside activity lines. Only stamped
+// permissions also appear inline. The others stay at the message box.
 export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
   projectRows(input, true);
 

@@ -19,8 +19,8 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * A row's class:
  *
  * - `drawn`: the focused view draws something of it.
- * - `pending`: not drawn, but read while it is open: a question the composer
- *   draws as a card, a worktree setup whose step the working line names.
+ * - `pending` covers open questions, worktree setup and approvals in turns
+ *   with outside activity. A stamped permission also draws a card in chat.
  * - `decoration`: drawn under or beside another row, such as a reaction's
  *   mark.
  * - `exchange`: drawn as a line only while the agent it was exchanged with is
