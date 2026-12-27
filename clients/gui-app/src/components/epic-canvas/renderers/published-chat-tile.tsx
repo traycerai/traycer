@@ -299,6 +299,7 @@ interface PublishedCopyOwnerFacts {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly ownerConfirmedAbsent: boolean;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -402,6 +403,8 @@ function usePublishedChatOwner(
       ownerIsReachable: reachability.status === "reachable",
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
+      ownerConfirmedAbsent:
+        use(SubstitutedChatOccurrenceContext)?.confirmedAbsent === true,
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
       unlabelled:
         listed !== null && isUnlabelledCloudChat(listed) && copyKind === "chat",
@@ -818,7 +821,7 @@ function usePublishedCopyLoad(
   const servingReachability = useHostReachability(servingHostId);
   const occurrence = use(SubstitutedChatOccurrenceContext);
   const identity = {
-    instanceId: occurrence ?? node.instanceId,
+    instanceId: occurrence?.instanceId ?? node.instanceId,
     epicId: props.epicId,
     chatId: node.chatId,
     hostId: node.ownerHostId,

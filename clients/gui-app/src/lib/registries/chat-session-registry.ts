@@ -1060,6 +1060,11 @@ function useChatSessionHandleInContainer(
   if (settledPhase !== phase) setPhase(settledPhase);
   const selected = usePool ? poolBinding : ownerBinding;
   const hostRefuses = useChatSessionFact(ownerHandle, hostRefusesChat);
+  // The selected reader may still be the pool while the owner answers.
+  const ownerConfirmedAbsent = useChatSessionFact(
+    ownerHandle,
+    (state) => state.fatalClose?.code === "CHAT_NOT_VISIBLE",
+  );
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -1087,6 +1092,7 @@ function useChatSessionHandleInContainer(
     ...selected,
     hostRefuses,
     hostCannotOpen,
+    ownerConfirmedAbsent,
     retryOwnerProbe:
       expectedOwner !== undefined &&
       (input.ownerProbe === true || (usePool && enabled))
@@ -1948,6 +1954,7 @@ interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
   readonly hostRefuses: boolean;
   /** The chat's running host was asked and says that it cannot open it now. */
   readonly hostCannotOpen: boolean;
+  readonly ownerConfirmedAbsent: boolean;
   readonly retryOwnerProbe: (() => void) | null;
 }
 
