@@ -16,7 +16,12 @@ import {
   menuFaults,
   notReachedByTab,
 } from "./support/comm-graph-reach.ts";
-import { barFaultsAt, wordsFrom } from "./support/comm-graph-bar.ts";
+import {
+  barFaults,
+  barFaultsAt,
+  readTimeAndLive,
+  wordsFrom,
+} from "./support/comm-graph-bar.ts";
 import { boxOf, fixture } from "./support/fixtures.ts";
 
 /**
@@ -493,34 +498,14 @@ async function reachFaults(page: Page, cell: Cell): Promise<string[]> {
 }
 
 /**
- * The time of the replay position is shown whole wherever the bar is shown. A
- * panel over the bar of a low tile hides both.
+ * What is wrong with the bar at a replay position, wherever it is shown. A
+ * panel over the bar of a low tile hides it.
  */
 async function timeFaults(page: Page): Promise<string[]> {
-  return page.getByTestId("tile").evaluate((tile) => {
-    const bar = tile.querySelector('[data-testid="comm-graph-transport"]');
-    if (bar === null) return ["no bar"];
-    if (!bar.checkVisibility({ visibilityProperty: true })) return [];
-    const time = bar.querySelector(
-      '[data-testid="comm-graph-transport-cursor-time"]',
-    );
-    const line = time?.parentElement?.parentElement;
-    if (!time || !line) return ["no time"];
-    const words = document.createRange();
-    words.selectNodeContents(time);
-    const box = words.getBoundingClientRect();
-    const isWithin = (outer: DOMRect): boolean =>
-      box.width > 0 &&
-      box.left >= outer.left - 0.5 &&
-      box.right <= outer.right + 0.5 &&
-      box.top >= outer.top - 0.5 &&
-      box.bottom <= outer.bottom + 0.5;
-    return time.checkVisibility({ visibilityProperty: true }) &&
-      isWithin(line.getBoundingClientRect()) &&
-      isWithin(bar.getBoundingClientRect())
-      ? []
-      : ["time: not shown whole"];
-  });
+  const bar = page.getByTestId("comm-graph-transport");
+  if ((await bar.count()) === 0) return ["no bar"];
+  if (!(await bar.isVisible())) return [];
+  return barFaults(await readTimeAndLive(page)).map((fault) => `bar: ${fault}`);
 }
 
 async function cellFaults(page: Page, cell: Cell): Promise<string[]> {
@@ -552,8 +537,10 @@ async function load(
   names: "pair" | "long-pair" | "wide-pair",
   around: Around,
 ): Promise<void> {
-  // A control that cannot be acted on fails its cell at once, not the test.
+  // A control that cannot be acted on fails its cell at once, not the test. A
+  // page takes as long to load as the machine needs.
   page.setDefaultTimeout(4_000);
+  page.setDefaultNavigationTimeout(0);
   await page.goto(
     `${fixture("comm-graph-notice")}?mode=${mode}&width=560&height=500&font=${String(text)}&view=mission-control&messages&names=${names}${around === "replay" ? "&bar" : ""}${family === "mono" ? "&family=mono" : ""}`,
   );

@@ -1,7 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { isCut, meet, readGraphTile } from "./support/comm-graph-tile.ts";
 import { boxOf, fixture, type Box } from "./support/fixtures.ts";
-import { readTimeAndLive, switchFaults } from "./support/comm-graph-bar.ts";
+import {
+  barFaults,
+  readTimeAndLive,
+  switchFaults,
+} from "./support/comm-graph-bar.ts";
 
 /**
  * What a person presses on the canvas. The agents are left out: they are its
@@ -2287,11 +2291,8 @@ test.describe("a time twice as wide", () => {
     ).toHaveText(/^\d\d h \d\d min \d\d s$/);
 
     await expect
-      .poll(async () => {
-        const { isTimeWhole, meetsControl } = await readTimeAndLive(page);
-        return { isTimeWhole, meetsControl };
-      })
-      .toEqual({ isTimeWhole: true, meetsControl: false });
+      .poll(async () => barFaults(await readTimeAndLive(page)))
+      .toEqual([]);
   });
 });
 

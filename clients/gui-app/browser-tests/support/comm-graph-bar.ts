@@ -6,6 +6,9 @@ import { resize } from "./comm-graph-tile.ts";
  * which the button gives up its words.
  */
 
+/** How much of the live button's words, or of its icon, is drawn. */
+export type Drawn = "whole" | "cut" | "none";
+
 export interface TimeAndLive {
   /** Whether all of the time's text is drawn, inside the bar. */
   readonly isTimeWhole: boolean;
@@ -13,8 +16,8 @@ export interface TimeAndLive {
   readonly isOnButtonsLine: boolean;
   /** Whether the time lies over another control of the bar. */
   readonly meetsControl: boolean;
-  readonly showsWords: boolean;
-  readonly showsIcon: boolean;
+  readonly words: Drawn;
+  readonly icon: Drawn;
 }
 
 export async function readTimeAndLive(page: Page): Promise<TimeAndLive> {
@@ -48,55 +51,96 @@ export async function readTimeAndLive(page: Page): Promise<TimeAndLive> {
         Math.max(0, bottom - top),
       );
     };
-    const textBox = (node: Node): DOMRect => {
+    /**
+     * How much of `boxes` shows from `element`: whole only where each lies
+     * inside what is left visible, but for a pixel of the font's own height.
+     */
+    const drawnOf = (
+      element: Element,
+      boxes: ReadonlyArray<DOMRect>,
+    ): "whole" | "cut" | "none" => {
+      const parts = boxes.map((box) => ({ box, seen: drawn(element, box) }));
+      if (!parts.some(({ seen }) => seen.width > 1 && seen.height > 1)) {
+        return "none";
+      }
+      return parts.every(
+        ({ box, seen }) =>
+          seen.width >= box.width - 0.5 && seen.height >= box.height - 1.5,
+      )
+        ? "whole"
+        : "cut";
+    };
+    const rangeOf = (node: Node): Range => {
       const range = document.createRange();
       range.selectNodeContents(node);
-      return range.getBoundingClientRect();
+      return range;
     };
-    const words = textBox(time);
-    const seen = drawn(time, words);
+    const timeBox = rangeOf(time).getBoundingClientRect();
+    const seen = drawn(time, timeBox);
     const around = bar.getBoundingClientRect();
     const button = live.getBoundingClientRect();
     const texts = document.createTreeWalker(live, NodeFilter.SHOW_TEXT);
-    let showsWords = false;
+    let words: "whole" | "cut" | "none" = "none";
     for (let node = texts.nextNode(); node !== null; node = texts.nextNode()) {
       const holder = node.parentElement;
       if (holder === null || node.textContent !== "Follow live") continue;
       if (!holder.checkVisibility({ visibilityProperty: true })) continue;
-      if (drawn(holder, textBox(node)).width > 1) showsWords = true;
+      words = drawnOf(holder, [...rangeOf(node).getClientRects()]);
     }
+    const icons = [...live.querySelectorAll("svg")]
+      .filter((icon) => icon.checkVisibility({ visibilityProperty: true }))
+      .map((icon) => drawnOf(icon, [icon.getBoundingClientRect()]))
+      .filter((icon) => icon !== "none");
     return {
       isTimeWhole:
-        words.width > 0 &&
-        seen.width >= words.width - 0.1 &&
-        seen.height >= words.height - 1 &&
-        words.left >= around.left - 0.1 &&
-        words.right <= around.right + 0.1 &&
-        words.top >= around.top - 0.5 &&
-        words.bottom <= around.bottom + 0.5,
+        timeBox.width > 0 &&
+        seen.width >= timeBox.width - 0.1 &&
+        seen.height >= timeBox.height - 1 &&
+        timeBox.left >= around.left - 0.1 &&
+        timeBox.right <= around.right + 0.1 &&
+        timeBox.top >= around.top - 0.5 &&
+        timeBox.bottom <= around.bottom + 0.5,
       isOnButtonsLine:
         Math.abs(
-          words.top + words.height / 2 - (button.top + button.height / 2),
+          timeBox.top + timeBox.height / 2 - (button.top + button.height / 2),
         ) <= 2,
       meetsControl: [...bar.querySelectorAll('button, [role="slider"]')].some(
         (control) => {
           const box = control.getBoundingClientRect();
           return (
-            Math.min(words.right, box.right) - Math.max(words.left, box.left) >
+            Math.min(timeBox.right, box.right) -
+              Math.max(timeBox.left, box.left) >
               0.5 &&
-            Math.min(words.bottom, box.bottom) - Math.max(words.top, box.top) >
+            Math.min(timeBox.bottom, box.bottom) -
+              Math.max(timeBox.top, box.top) >
               0.5
           );
         },
       ),
-      showsWords,
-      showsIcon: [...live.querySelectorAll("svg")].some(
-        (icon) =>
-          icon.checkVisibility({ visibilityProperty: true }) &&
-          icon.getBoundingClientRect().width > 1,
-      ),
+      words,
+      icon: icons.at(0) ?? "none",
     };
   });
+}
+
+/**
+ * What is wrong with the bar wherever it stands: the time is whole and clear of
+ * the controls, and the live button shows its whole words or a whole icon, one
+ * of the two.
+ */
+export function barFaults(bar: TimeAndLive): string[] {
+  const faults: string[] = [];
+  if (!bar.isTimeWhole) faults.push("time not whole");
+  if (bar.meetsControl) faults.push("time over a control");
+  if (bar.words === "cut") faults.push("words cut");
+  if (bar.icon === "cut") faults.push("icon cut");
+  if (bar.words === "whole" && bar.icon === "whole") {
+    faults.push("both the words and the icon");
+  }
+  if (bar.words === "none" && bar.icon === "none") {
+    faults.push("neither the words nor the icon");
+  }
+  return faults;
 }
 
 /**
@@ -112,7 +156,7 @@ const MOST_PX = 350;
 export async function wordsFrom(page: Page, height: number): Promise<number> {
   const showsWordsAt = async (width: number): Promise<boolean> => {
     await resize(page, { width, height });
-    return (await readTimeAndLive(page)).showsWords;
+    return (await readTimeAndLive(page)).words === "whole";
   };
   expect(await showsWordsAt(MOST_PX), "words at the most width").toBe(true);
   // Down to the icon, and no further: in a tile narrower still the time and the
@@ -139,13 +183,10 @@ export async function barFaultsAt(
 ): Promise<string[]> {
   await resize(page, size);
   const bar = await readTimeAndLive(page);
-  const faults: string[] = [];
-  if (!bar.isTimeWhole) faults.push("time not whole");
+  const faults = barFaults(bar);
   if (!bar.isOnButtonsLine) faults.push("time off the button's line");
-  if (form === "icon" && (bar.showsWords || !bar.showsIcon)) {
-    faults.push("not the icon");
-  }
-  if (form === "words" && !bar.showsWords) faults.push("not the words");
+  if (form === "icon" && bar.icon !== "whole") faults.push("not the icon");
+  if (form === "words" && bar.words !== "whole") faults.push("not the words");
   return faults.map((fault) => `${String(size.width)}px: ${fault}`);
 }
 
