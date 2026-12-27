@@ -1271,9 +1271,6 @@ function AssistantTurnEnding({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
-  // A bot's conversation ends a turn with the group's time alone: no elapsed
-  // line and no reply actions under its bubbles.
-  const courierSkin = useCourierSkin();
   return (
     <>
       {/* Trailing indicator keeps the in-progress cue visible for the whole
@@ -1289,7 +1286,7 @@ function AssistantTurnEnding({
         />
       ) : null}
       {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
-      {showElapsedFooter && !courierSkin ? (
+      {showElapsedFooter ? (
         <AssistantElapsedFooter
           messageId={messageId}
           createdAt={elapsedStartedAt}
@@ -1520,7 +1517,9 @@ function AssistantElapsedFooter({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
-  if (completedAt === null) return null;
+  // In Focused the stop can be all that remains after hiding a turn's tools.
+  const courierSkin = useCourierSkin();
+  if (completedAt === null || (courierSkin && stopped === null)) return null;
   // One rule for both endings: a Stop gets no separate truncated-at-click
   // timer, it uses the same `completedAt - createdAt - pausedDurationMs` as a
   // natural finish. It still READS as truncated at the click, because the
@@ -1581,6 +1580,7 @@ function AssistantElapsedFooter({
       {elapsed}
     </TooltipWrapper>
   );
+  if (courierSkin) return elapsedWithTooltip;
   return (
     <div className="flex items-center gap-1">
       {elapsedWithTooltip}
