@@ -107,16 +107,15 @@ describe("connector rows over every service and state", () => {
         await rereadServices(harness);
         await settled(harness);
         const state = describeState(variant, server);
-        const reading = readRows((service) =>
-          service === GITHUB_NAME
-            ? `GitHub ${github.name}; ${server.name}`
-            : state,
+        const reading = readRows(
+          (service) =>
+            service === GITHUB_NAME
+              ? `GitHub ${github.name}; ${server.name}`
+              : state,
+          github.accounts,
         );
         expect(reading.services.size, state).toBe(
           servicesDrawn(server, variant) + 1,
-        );
-        expect(reading.accountLines, `GitHub ${github.name}; ${state}`).toBe(
-          github.accounts.length,
         );
         broken.push(...reading.broken);
       }

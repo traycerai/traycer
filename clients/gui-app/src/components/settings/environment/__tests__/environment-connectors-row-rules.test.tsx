@@ -445,16 +445,8 @@ describe("connector rows over every service and state", () => {
           await act(() => harness.queryClient.invalidateQueries());
         else await rereadServices(harness);
         await settled(harness);
-        const reading = readRows(stateOf);
+        const reading = readRows(stateOf, step.github.accounts);
         expect(reading.services, server.name).toEqual(namesDrawn(step));
-        const { accounts } = step.github;
-        const folded =
-          accounts.length === 1 &&
-          accounts[0].status === "connected" &&
-          githubAccountView(accounts[0], step.github, null).tone === "done";
-        expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
-          folded ? 0 : accounts.length,
-        );
         disconnects += reading.disconnects;
         broken.push(...reading.broken);
       }
