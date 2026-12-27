@@ -23,6 +23,8 @@ import {
   decide,
   stepButton,
   refocus,
+  askFor,
+  openReviewAt,
 } from "./skill-review-steps-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -174,4 +176,57 @@ describe("the order a review steps through", () => {
 
     expect(await within(review).findByText("2 of 4")).toBeTruthy();
   });
+});
+
+describe("a refusal in a review that a chat's card asks into", () => {
+  const ONLY_ADMINS = "Only an admin can do this.";
+
+  /** What the open review says of a failed decision; null for nothing. */
+  function refusal(): string | null {
+    const review = screen.getByRole("dialog", { name: "alpha" });
+    return within(review).queryByRole("alert")?.textContent ?? null;
+  }
+
+  async function approve(user: UserEvent): Promise<void> {
+    const review = screen.getByRole("dialog", { name: "alpha" });
+    const button = await waitFor(() => {
+      const found = within(review).getByRole("button", { name: /^Approve / });
+      expect(found.hasAttribute("disabled")).toBe(false);
+      return found;
+    });
+    await user.click(button);
+  }
+
+  it.each([
+    { asked: "the other change", version: "alpha-2" },
+    { asked: "the refused change again", version: "alpha-1" },
+  ])(
+    "is gone where the card asks for $asked, and one of the new opening stands there",
+    async ({ version }) => {
+      const shell = shellOf(
+        skillWaiting("alpha", [
+          changeOn("alpha", "alpha-1", minutesAgo(30)),
+          changeOn("alpha", "alpha-2", minutesAgo(40)),
+        ]),
+      );
+      shell.onWrite = () => ({
+        status: 403,
+        body: { code: "skill_reviewer_only" },
+      });
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      await openReviewAt(user, 0);
+      await reviewShowing("alpha", "alpha-1");
+      await approve(user);
+      await waitFor(() => expect(refusal()).toContain(ONLY_ADMINS));
+
+      askFor("alpha", version);
+
+      await waitFor(() => expect(refusal()).toBeNull());
+      await reviewShowing("alpha", version);
+      await approve(user);
+      await waitFor(() => expect(refusal()).toContain(ONLY_ADMINS));
+      expect(shell.writes()).toHaveLength(2);
+    },
+  );
 });
