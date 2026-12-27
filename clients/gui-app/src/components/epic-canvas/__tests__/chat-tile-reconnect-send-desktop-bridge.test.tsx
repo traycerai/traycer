@@ -313,11 +313,6 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
   it("keeps one desktop draft and never dispatches the row if Edit loses the reply after main saved it", async () => {
     const tracked = await parkFromEnter(FIRST_TEXT);
     putText(SECOND_TEXT);
-    landingMain.loseNextReply(WINDOW_ID, "restore-draft");
-    fireEvent.click(
-      within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
-    );
-    await waitFor(() => expect(waitingRows()).toHaveLength(0));
     const expected = {
       type: "doc",
       content: [
@@ -326,7 +321,26 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
         ...(textOnlyDraftOf(SECOND_TEXT).content ?? []),
       ],
     };
-    expect(mainDraftContent(tracked)).toEqual(expected);
+    // Hold the next service turn without delaying the synchronous draft take.
+    const hold = Promise.withResolvers<void>();
+    const paused = desktopMain.service["turn"](() => hold.promise);
+    try {
+      landingMain.loseNextReply(WINDOW_ID, "restore-draft");
+      fireEvent.click(
+        within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
+      );
+      await waitFor(() => expect(waitingRows()).toHaveLength(0));
+      expect(mainDraftContent(tracked)).toEqual(expected);
+      await settleLegendList();
+      const box = screen.getByTestId("composer-editor");
+      expect(box.textContent).toBe("");
+    } finally {
+      await act(async () => {
+        hold.resolve();
+        await paused;
+        await desktopMain.flush();
+      });
+    }
     await waitFor(() => {
       expect(
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
