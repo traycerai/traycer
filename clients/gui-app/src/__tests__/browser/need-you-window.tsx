@@ -70,7 +70,10 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
-import { settlement } from "@/stores/chats/__tests__/request-test-support";
+import {
+  settlement,
+  type InputRequest,
+} from "@/stores/chats/__tests__/request-test-support";
 import { createFixtureSessionHostClient } from "./chat-tree-fixture-session";
 import {
   askedQuestions,
@@ -94,8 +97,9 @@ import "@/index.css";
  * answer or a decision settles its request, as the host does.
  *
  * `window.__needYou` is what happens without the person: `reply` brings in
- * another message of the bot's, `askFromWorker` another request of a worker's,
- * and `settleElsewhere` is a teammate answering.
+ * another message of the bot's, `ask` one with a new question under it, whose
+ * id it returns, `askFromWorker` another request of a worker's, and
+ * `settleElsewhere` is a teammate answering.
  */
 
 const PARAMS = new URLSearchParams(window.location.search);
@@ -186,13 +190,41 @@ function chatTitle(chatId: string): string {
 }
 
 const callbacksByChat = new Map<string, ChatStreamCallbacks>();
-const replies: Chat["messages"] = [];
+
+interface Reply {
+  readonly at: number;
+  readonly text: string;
+  readonly asked: InputRequest | null;
+}
+const replies: Reply[] = [];
+const settlements = new Map<string, ChatRequestSettlement>();
+
+/** The question as the transcript carries it now. */
+function stamped(request: InputRequest): InputRequest {
+  return { ...request, settlement: settlements.get(request.id) ?? null };
+}
+
+function botMessages(): Chat["messages"] {
+  const asked = ASKED.map(({ request, exchange }) => ({
+    request: stamped(request),
+    exchange,
+  }));
+  return [
+    ...transcriptOf(asked, OWNER_ID, PAGE_OPENED_AT),
+    ...replies.map((reply, index) =>
+      botRow(
+        `reply-${String(index)}`,
+        reply.at,
+        reply.text,
+        reply.asked === null ? null : stamped(reply.asked),
+      ),
+    ),
+  ];
+}
 
 function sendSnapshot(chatId: string, callbacks: ChatStreamCallbacks): void {
   const bot = chatId === BOT_ID;
-  const messages: Chat["messages"] = bot
-    ? [...transcriptOf(ASKED, OWNER_ID, PAGE_OPENED_AT), ...replies]
-    : [];
+  const messages: Chat["messages"] = bot ? botMessages() : [];
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -317,6 +349,7 @@ function settle(input: {
   const open = requestsByChat.get(chatId) ?? [];
   const request = open.find((entry) => entry.id === requestId);
   if (request === undefined) return;
+  settlements.set(requestId, input.settled);
   requestsByChat.set(
     chatId,
     open.filter((entry) => entry !== request),
@@ -338,17 +371,33 @@ function deliverAnswer(settle: () => void): void {
   else setTimeout(settle, HOST_ANSWERS_MS);
 }
 
+function botCallbacks(): ChatStreamCallbacks {
+  const callbacks = callbacksByChat.get(BOT_ID);
+  if (callbacks === undefined) throw new Error("the bot's chat is not open");
+  return callbacks;
+}
+
+let questions = ASKED.length;
+
 Reflect.set(window, "__needYou", {
   settleSent: (): void => {
     for (const settle of heldAnswers.splice(0)) settle();
   },
   reply: (text: string): void => {
-    const callbacks = callbacksByChat.get(BOT_ID);
-    if (callbacks === undefined) throw new Error("the bot's chat is not open");
-    replies.push(
-      botRow(`reply-${String(replies.length)}`, Date.now(), text, null),
-    );
-    sendSnapshot(BOT_ID, callbacks);
+    replies.push({ at: Date.now(), text, asked: null });
+    sendSnapshot(BOT_ID, botCallbacks());
+  },
+  ask: (): string => {
+    questions += 1;
+    const { request, exchange } = askedQuestions(questions)[questions - 1];
+    replies.push({ at: Date.now(), text: exchange.bot, asked: request });
+    requestsByChat.set(BOT_ID, [
+      ...(requestsByChat.get(BOT_ID) ?? []),
+      request,
+    ]);
+    sendSnapshot(BOT_ID, botCallbacks());
+    openRequest(BOT_ID, botCallbacks(), request);
+    return request.id;
   },
   askFromWorker: (chatId: string, requestId: string): void => {
     const callbacks = callbacksByChat.get(chatId);

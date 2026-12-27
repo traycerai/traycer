@@ -226,7 +226,7 @@ export function botRow(
               toolName: "mcp__traycer_a2a__traycer_request_input",
               agentMessageReceipt: null,
               error: null,
-              request: stampOf(asked.id, asked.payload, null),
+              request: stampOf(asked.id, asked.payload, asked.settlement),
             },
           ],
     startedAt: at,
