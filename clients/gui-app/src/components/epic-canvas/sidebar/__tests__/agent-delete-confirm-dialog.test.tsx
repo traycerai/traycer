@@ -238,7 +238,7 @@ describe("AgentDeleteConfirmDialog", () => {
     const props = dialogProps({});
     const { rerender } = render(<AgentDeleteConfirmDialog {...props} />);
     const checkbox = screen.getByRole("checkbox", {
-      name: "Also delete all 2 nested agents",
+      name: "Also delete 2 workers",
     });
 
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
@@ -250,7 +250,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
     expect(
       screen
-        .getByRole("checkbox", { name: "Also delete all 2 nested agents" })
+        .getByRole("checkbox", { name: "Also delete 2 workers" })
         .getAttribute("aria-checked"),
     ).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -305,7 +305,7 @@ describe("AgentDeleteConfirmDialog", () => {
     },
   );
 
-  it("adds what a nested agent hears only once nested agents are deleted too", () => {
+  it("adds what a worker hears only once nested workers are deleted too", () => {
     setGivenPlaces("bot", "slack", [
       givenPlace("nested-chat", {
         name: "#eng",
@@ -317,12 +317,12 @@ describe("AgentDeleteConfirmDialog", () => {
     expect(screen.getByText("This action cannot be undone.")).not.toBeNull();
 
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
     );
 
     expect(
       screen.getByText(
-        "On-call gets mentions in #eng. This will delete 1 agent and 2 nested agents. This action cannot be undone.",
+        "On-call gets mentions in #eng. This will delete 1 thread and 2 workers. This action cannot be undone.",
       ),
     ).not.toBeNull();
   });
@@ -331,18 +331,16 @@ describe("AgentDeleteConfirmDialog", () => {
     const props = dialogProps({});
     render(<AgentDeleteConfirmDialog {...props} />);
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
     );
 
     expect(
       screen.getByText(
-        "This will delete 1 agent and 2 nested agents. This action cannot be undone.",
+        "This will delete 1 thread and 2 workers. This action cannot be undone.",
       ),
     ).not.toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Delete 3 agents" }),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Delete 3 agents" }));
+    expect(screen.getByRole("button", { name: "Delete all 3" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
 
     await waitFor(() => expect(props.onOpenChange).toHaveBeenCalledWith(false));
     expect(dialogRuntime.deleteSubtree).toHaveBeenCalledWith("agent-root", [
@@ -358,9 +356,9 @@ describe("AgentDeleteConfirmDialog", () => {
     const props = dialogProps({});
     render(<AgentDeleteConfirmDialog {...props} />);
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Delete 3 agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       dialogRuntime.errorAfterFailure,
@@ -378,10 +376,10 @@ describe("AgentDeleteConfirmDialog", () => {
     );
     render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
     );
     await act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Delete 3 agents" }));
+      fireEvent.click(screen.getByRole("button", { name: "Delete all 3" }));
       return Promise.resolve();
     });
 
@@ -413,7 +411,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
     expect(
       screen
-        .getByRole("checkbox", { name: "Also delete all 2 nested agents" })
+        .getByRole("checkbox", { name: "Also delete 2 workers" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(screen.getByTestId("agent-subtree-blocked-reason").textContent).toBe(
@@ -516,16 +514,16 @@ describe("AgentDeleteConfirmDialog", () => {
     expect(descriptionText()).toBe(ALONE);
   });
 
-  it("names a nested worker's rule with Their once nested agents are included", async () => {
+  it("names a nested worker's rule with Their once nested workers are included", async () => {
     server.bindings = [receivedBinding("r1", "nested-terminal")];
     render(<AgentDeleteConfirmDialog {...dialogProps({})} />);
     await bindingsRead();
     expect(descriptionText()).toBe(ALONE);
     fireEvent.click(
-      screen.getByRole("checkbox", { name: "Also delete all 2 nested agents" }),
+      screen.getByRole("checkbox", { name: "Also delete 2 workers" }),
     );
     await expectDescription(
-      `This will delete 1 agent and 2 nested agents. ${ALONE} Their webhook Alerts goes back to On-call.`,
+      `This will delete 1 thread and 2 workers. ${ALONE} Their webhook Alerts goes back to On-call.`,
     );
   });
 
