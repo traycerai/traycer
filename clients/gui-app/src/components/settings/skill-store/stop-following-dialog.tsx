@@ -16,7 +16,7 @@ import { RadioGroup } from "@/components/ui/radio-group";
 import { useSkillRepositoryStop } from "@/hooks/skill-store/use-skill-settings-mutations";
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsOfStopped } from "@/lib/skill-store/skill-store-call";
-import { focusOpenTab } from "./focus-open-tab";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 /** Asks what becomes of a followed repository's skills before it is no longer followed. */
 export function StopFollowingDialog(props: {
@@ -30,9 +30,9 @@ export function StopFollowingDialog(props: {
   readonly openedBy: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { repository, name, openedBy, onClose } = props;
+  const { repository, name, onClose } = props;
   const skillsHere = repository.skills.length;
-  const [page] = useState(() => openedBy?.closest("[data-slot=tabs]") ?? null);
+  const focusAfterClose = useFocusAfterClose(props.openedBy);
   const [then, setThen] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
     sourceId: repository.sourceId,
@@ -52,11 +52,7 @@ export function StopFollowingDialog(props: {
     >
       <TaskMoveDialogContent
         closeDisabled={stop.isPending}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (openedBy?.isConnected) openedBy.focus();
-          else focusOpenTab(page);
-        }}
+        onCloseAutoFocus={focusAfterClose}
       >
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">

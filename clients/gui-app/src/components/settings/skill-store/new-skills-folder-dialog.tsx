@@ -18,6 +18,7 @@ import { useNewSkillsStartChange } from "@/hooks/skill-store/use-skill-settings-
 import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
 import { NewSkillsFolderRefusedError } from "@/lib/skill-store/skill-store-call";
 import { newSkillsPath, repositoryNameWithFolder } from "./skill-repository";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 const TITLE = "Folder for new skills";
 
@@ -32,11 +33,12 @@ export function NewSkillsFolderDialog(props: {
   readonly repository: SkillRepository;
   /** Counted from the folder followed. Null until one is chosen: they go where most of its skills lie. */
   readonly chosenFolder: string | null;
-  /** The row's menu button, which has the keyboard again once this closes. */
+  /** The row's menu button, which has the keyboard again once this closes, unless its row went. */
   readonly openedBy: HTMLElement | null;
   readonly onClose: () => void;
 }): ReactNode {
   const { repository, onClose } = props;
+  const focusAfterClose = useFocusAfterClose(props.openedBy);
   // Held, since a later read can bring what somebody else chose meanwhile.
   const [openedWith] = useState(
     props.chosenFolder ?? repository.follow?.newSkillsFolder ?? "",
@@ -76,10 +78,7 @@ export function NewSkillsFolderDialog(props: {
         layout="banded"
         showCloseButton={false}
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          props.openedBy?.focus();
-        }}
+        onCloseAutoFocus={focusAfterClose}
       >
         <form
           onSubmit={(event) => {
