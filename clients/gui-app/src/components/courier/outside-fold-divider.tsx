@@ -36,6 +36,14 @@ import {
   useOpenPlaceActivityTab,
 } from "./outside-activity-tab";
 
+function phoneCountOrder(count: string): string {
+  if (count.endsWith("not sent")) return "@max-md/activity:order-first";
+  if (count.endsWith("in progress")) return "@max-md/activity:order-1";
+  if (count.endsWith("answered") || count.endsWith("resolved"))
+    return "@max-md/activity:order-2";
+  return "@max-md/activity:order-3";
+}
+
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
   const setOpen = useSetActivityGroupOpen();
@@ -44,7 +52,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
     <div
       data-testid="outside-fold"
       data-find-skip=""
-      className="@container/activity relative isolate flex items-center gap-2 max-sm:mr-[48px] max-sm:gap-0"
+      className="@container/activity relative isolate flex items-center gap-2 max-sm:mr-12 max-sm:gap-0"
     >
       <span
         aria-hidden
@@ -55,42 +63,45 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
         aria-expanded={open}
         onClick={() => setOpen(line.id, !open)}
         aria-label={[line.name, ...line.counts].join(" · ")}
-        className="flex h-11 min-w-0 items-center gap-1.5 rounded-sm p-0.5 @min-[42rem]/activity:h-6 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
+        className="flex h-11 min-w-0 items-center gap-1.5 rounded-sm p-0.5 @max-md/activity:w-full @max-md/activity:flex-wrap @max-md/activity:content-start @max-md/activity:gap-y-0 @min-[42rem]/activity:h-6 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
       >
         {line.providers.slice(0, 3).map((provider) => (
           <ExternalProviderMark key={provider} provider={provider} />
         ))}
-        <span className="flex max-h-10 min-w-0 flex-wrap items-center gap-x-3 overflow-hidden leading-5 @min-[42rem]/activity:flex-nowrap">
-          <span className="max-w-36 min-w-0 truncate font-medium text-foreground @min-[42rem]/activity:max-w-none">
+        <span className="flex max-h-10 min-w-0 flex-wrap items-center gap-x-3 overflow-hidden leading-5 @max-md/activity:contents @min-[42rem]/activity:flex-nowrap">
+          <span className="max-w-36 min-w-0 truncate font-medium text-foreground @max-md/activity:h-5 @max-md/activity:max-w-none @max-md/activity:flex-1 @max-md/activity:text-left @max-md/activity:leading-5 @min-[42rem]/activity:max-w-none">
             {line.name}
           </span>
-          {line.counts.map((count) => {
-            const status =
-              count.endsWith("not sent") || count.endsWith("in progress");
-            return (
-              <span
-                key={count}
-                className={cn(
-                  "relative inline-flex items-center gap-1 whitespace-nowrap",
-                  status &&
-                    (count.endsWith("not sent")
-                      ? "text-destructive"
-                      : "text-info-foreground"),
-                )}
-              >
+          <span className="contents @max-md/activity:order-last @max-md/activity:flex @max-md/activity:h-5 @max-md/activity:w-full @max-md/activity:flex-wrap @max-md/activity:gap-x-3 @max-md/activity:overflow-hidden @max-md/activity:leading-5">
+            {line.counts.map((count) => {
+              const status =
+                count.endsWith("not sent") || count.endsWith("in progress");
+              return (
                 <span
-                  aria-hidden
-                  className="absolute -left-3 w-3 text-center text-muted-foreground"
+                  key={count}
+                  className={cn(
+                    "relative inline-flex items-center gap-1 whitespace-nowrap",
+                    phoneCountOrder(count),
+                    status &&
+                      (count.endsWith("not sent")
+                        ? "text-destructive"
+                        : "text-info-foreground"),
+                  )}
                 >
-                  ·
+                  <span
+                    aria-hidden
+                    className="absolute -left-3 w-3 text-center text-muted-foreground"
+                  >
+                    ·
+                  </span>
+                  {status ? (
+                    <span className="size-1.5 rounded-full bg-current" />
+                  ) : null}
+                  {count}
                 </span>
-                {status ? (
-                  <span className="size-1.5 rounded-full bg-current" />
-                ) : null}
-                {count}
-              </span>
-            );
-          })}
+              );
+            })}
+          </span>
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
       </button>
