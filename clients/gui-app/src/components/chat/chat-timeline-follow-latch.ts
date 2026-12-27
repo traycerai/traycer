@@ -1280,7 +1280,8 @@ interface TypedField {
    *  none. The person is done with the field once this leaves the page. */
   readonly owner: WeakRef<Element>;
   /** The content below it when it took the caret, or when the reader last
-   *  started to follow (`contentBelowField`). */
+   *  started to follow (`contentBelowField`). Taking the caret in a held view,
+   *  only what fits below it in the view. */
   readonly contentBelowPx: number;
   /** Follow stopped to keep it in place, and the reader has not moved the
    *  view since. */
@@ -5662,10 +5663,14 @@ export function useChatTimelineFollowLatch(
     const handleFocusIn = (event: FocusEvent): void => {
       const { target } = event;
       if (target instanceof HTMLElement && isEditableEventTarget(target)) {
+        const held = typedFieldRef.current?.held === true;
         typedFieldRef.current = {
           owner: new WeakRef(target.closest("[data-request-card]") ?? target),
-          contentBelowPx: contentBelowField(target, node),
-          held: typedFieldRef.current?.held === true,
+          // A held view stands above the end, and stays there.
+          contentBelowPx: held
+            ? node.clientHeight - fieldFootFromEdge(target, node)
+            : contentBelowField(target, node),
+          held,
         };
       }
       if (!tabPending) return;

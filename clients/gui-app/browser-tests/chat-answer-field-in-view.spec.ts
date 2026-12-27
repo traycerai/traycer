@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { centreOf, fixture, nextFrames } from "./support/fixtures";
+import { centreOf, fixture, nextFrames, type Point } from "./support/fixtures";
 import { settle } from "./support/chat-scroll-oracle";
 
 const SCROLL = '[data-testid="chat-messages-scroll"]';
@@ -12,11 +12,16 @@ interface FieldSample {
   readonly text: string;
 }
 
+interface SecretFieldSample {
+  readonly top: number | null;
+  readonly focused: boolean;
+}
+
 declare global {
   interface Window {
     __answerFieldSamples: { stop: () => FieldSample[] };
     __secretInputRef: WeakRef<HTMLInputElement> | null;
-    __secretSamples: { stop: () => number[] } | null;
+    __secretSamples: { stop: () => SecretFieldSample[] } | null;
   }
 }
 
@@ -106,6 +111,67 @@ async function stopStream(page: Page): Promise<void> {
   await nextFrames(page, 3);
 }
 
+async function visibleParagraphAboveEditor(page: Page): Promise<Point> {
+  return page.locator(SCROLL).evaluate((node) => {
+    const editor = document.activeElement;
+    if (!(editor instanceof HTMLElement)) {
+      throw new Error("held editor is no longer focused");
+    }
+    const view = node.getBoundingClientRect();
+    const editorTop = editor.getBoundingClientRect().top;
+    const paragraph = [...node.querySelectorAll("p")].find((candidate) => {
+      const box = candidate.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      return (
+        y < editorTop &&
+        x >= view.left &&
+        x <= view.right &&
+        y >= view.top &&
+        y <= view.bottom
+      );
+    });
+    if (paragraph === undefined) {
+      throw new Error("no visible transcript paragraph above the editor");
+    }
+    const box = paragraph.getBoundingClientRect();
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    const hit = document.elementFromPoint(point.x, point.y);
+    if (
+      hit === null ||
+      !node.contains(hit) ||
+      hit.closest('input, textarea, select, [contenteditable="true"]') !== null
+    ) {
+      throw new Error(
+        "transcript text point does not hit plain transcript text",
+      );
+    }
+    return point;
+  });
+}
+
+async function withFingerDown(
+  page: Page,
+  point: Point,
+  body: () => Promise<void>,
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: point.x, y: point.y }],
+  });
+  try {
+    await nextFrames(page, 2);
+    await body();
+  } finally {
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await cdp.detach();
+  }
+}
+
 async function focusSecret(page: Page): Promise<void> {
   const point = await page
     .locator(`${SCROLL} input[type="password"]`)
@@ -127,14 +193,18 @@ async function focusSecret(page: Page): Promise<void> {
 
 async function startSecretSampling(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const samples: number[] = [];
+    const samples: SecretFieldSample[] = [];
     let active = true;
     const sample = (): void => {
       if (!active) return;
-      const field = document.activeElement;
-      if (field instanceof HTMLInputElement && field.type === "password") {
-        samples.push(field.getBoundingClientRect().top);
-      }
+      const field = window.__secretInputRef?.deref();
+      samples.push({
+        top:
+          field?.isConnected === true
+            ? field.getBoundingClientRect().top
+            : null,
+        focused: field !== undefined && document.activeElement === field,
+      });
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -147,7 +217,7 @@ async function startSecretSampling(page: Page): Promise<void> {
   });
 }
 
-async function stopSecretSampling(page: Page): Promise<number[]> {
+async function stopSecretSampling(page: Page): Promise<SecretFieldSample[]> {
   return page.evaluate(() => {
     const samples = window.__secretSamples?.stop() ?? [];
     window.__secretSamples = null;
@@ -166,12 +236,19 @@ async function expectSecretCollected(page: Page): Promise<void> {
     .toBe(true);
 }
 
-function expectSecretStayed(samples: number[]): void {
+function expectSecretStayed(samples: SecretFieldSample[]): void {
+  const positions = samples.flatMap((sample) =>
+    sample.top === null ? [] : [sample.top],
+  );
   const drift =
-    samples.length === 0
+    positions.length === 0
       ? Number.POSITIVE_INFINITY
-      : Math.max(...samples) - Math.min(...samples);
+      : Math.max(...positions) - Math.min(...positions);
   expect(samples.length, "secret field frame samples").toBeGreaterThan(3);
+  expect(
+    samples.every((sample) => sample.focused),
+    "secret field lost focus in a sampled frame",
+  ).toBe(true);
   expect(
     drift,
     `secret field top drift ${drift.toFixed(2)}px`,
@@ -392,46 +469,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     const before = await page
       .locator(SCROLL)
       .evaluate((node) => node.scrollTop);
-    const paragraphPoint = await page.locator(SCROLL).evaluate((node) => {
-      const editor = document.activeElement;
-      if (!(editor instanceof HTMLElement)) {
-        throw new Error("held editor is no longer focused");
-      }
-      const view = node.getBoundingClientRect();
-      const editorTop = editor.getBoundingClientRect().top;
-      const paragraph = [...node.querySelectorAll("p")].find((candidate) => {
-        const box = candidate.getBoundingClientRect();
-        const x = box.left + box.width / 2;
-        const y = box.top + box.height / 2;
-        return (
-          y < editorTop &&
-          x >= view.left &&
-          x <= view.right &&
-          y >= view.top &&
-          y <= view.bottom
-        );
-      });
-      if (paragraph === undefined) {
-        throw new Error("no visible transcript paragraph above the editor");
-      }
-      const box = paragraph.getBoundingClientRect();
-      const point = {
-        x: box.left + box.width / 2,
-        y: box.top + box.height / 2,
-      };
-      const hit = document.elementFromPoint(point.x, point.y);
-      if (
-        hit === null ||
-        !node.contains(hit) ||
-        hit.closest('input, textarea, select, [contenteditable="true"]') !==
-          null
-      ) {
-        throw new Error(
-          "transcript text point does not hit plain transcript text",
-        );
-      }
-      return point;
-    });
+    const paragraphPoint = await visibleParagraphAboveEditor(page);
     await page.mouse.click(paragraphPoint.x, paragraphPoint.y);
     await expect
       .poll(() => page.evaluate(() => document.activeElement === document.body))
@@ -442,6 +480,39 @@ test.describe("answer field stays in view while the chat grows", () => {
       "free-scrolling",
     );
     expect(Math.abs(afterClick.scrollTop - before)).toBeLessThanOrEqual(1);
+  });
+
+  test("a held answer stays put when its caret returns during touch on phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, "view=detailed&question=text");
+    await ask(page, "q1");
+    await focusAnswer(page, false);
+    await page.keyboard.type("Ship it Friday");
+    await streamUntilGrowth(page);
+    await stopStream(page);
+    await expectHeld(page, "initial held answer");
+
+    const firstParagraph = await visibleParagraphAboveEditor(page);
+    await page.mouse.click(firstParagraph.x, firstParagraph.y);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement === document.body))
+      .toBe(true);
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+
+    await focusAnswer(page, false);
+    await expectHeld(page, "answer caret returned");
+    const touchParagraph = await visibleParagraphAboveEditor(page);
+    await withFingerDown(page, touchParagraph, async () => {
+      const stop = await startSampling(page);
+      await streamUntilGrowth(page);
+      await stopStream(page);
+      expectStayed(await stop(), "caret returned during touch");
+    });
   });
 
   for (const streaming of [false, true]) {
