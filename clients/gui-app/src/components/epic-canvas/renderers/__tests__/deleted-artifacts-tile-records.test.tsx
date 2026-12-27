@@ -2104,6 +2104,115 @@ describe("the Deleted tile opened again on the same query client", () => {
   );
 });
 
+describe("the Deleted tile across a whole-list refresh", () => {
+  const newest = entry("Newest", 1, "spec");
+  const older = entry("Older", 2, "spec");
+
+  async function listBoth(): Promise<RenderResult> {
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    const view = await renderTile([newest, older]);
+    await find("Older");
+    return view;
+  }
+
+  /** The row of a deletion restored elsewhere, while its list is not current. */
+  async function expectRowNotActionable(title: string): Promise<void> {
+    const preview = await find(title);
+    const restore = restoreIn(await row(title));
+    expect(preview.hasAttribute("disabled")).toBe(true);
+    expect(restore.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(restore);
+    await idle();
+    expect(state.revives).toEqual([]);
+  }
+
+  it("leaves Preview, Restore and Load more usable once the refresh has answered", async () => {
+    state.pages.set(null, { entries: [newest, older], nextCursor: "c1" });
+    await renderTile([newest, older]);
+    await find("Older");
+
+    state.pages.set(null, { entries: [newest], nextCursor: "c2" });
+    await task.restored(older);
+    await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await idle();
+
+    expect((await find("Newest")).hasAttribute("disabled")).toBe(false);
+    expect(restoreIn(await row("Newest")).hasAttribute("disabled")).toBe(false);
+    expect(loadMoreButton().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("says there are no deleted artifacts once the last one is restored", async () => {
+    state.pages.set(null, { entries: [older], nextCursor: null });
+    await renderTile([older]);
+    await find("Older");
+
+    state.pages.set(null, { entries: [], nextCursor: null });
+    await task.restored(older);
+
+    await screen.findByText("No deleted artifacts");
+    expect(screen.queryByText("Loading deleted artifacts…")).toBeNull();
+  });
+
+  it.each(["left open", "closed and opened again"] as const)(
+    "keeps the old rows from being acted on while the refresh is on its way, the tile %s",
+    async (tile) => {
+      const view = await listBoth();
+      if (tile === "closed and opened again") view.unmount();
+      const release = Promise.withResolvers<void>();
+      state.holdFirstPage = release.promise;
+      state.pages.set(null, { entries: [newest], nextCursor: null });
+      state.listCursors = [];
+      await task.restored(older);
+      if (tile === "closed and opened again") mountTile();
+      await waitFor(() => expect(state.listCursors).toEqual([null]));
+      await idle();
+
+      await expectRowNotActionable("Older");
+
+      state.holdFirstPage = null;
+      await act(async () => {
+        release.resolve();
+        await release.promise;
+      });
+      await waitFor(() => expect(listedTitles()).toEqual(["Newest"]));
+      expect(state.revives).toEqual([]);
+    },
+  );
+
+  it("keeps the old rows from being acted on when the refresh fails", async () => {
+    await listBoth();
+
+    state.failingCursors.add(null);
+    await task.restored(older);
+    await screen.findByRole("button", { name: "Retry" });
+
+    await expectRowNotActionable("Older");
+  });
+
+  it("lists a later deletion when the tile opened before the task's first snapshot", async () => {
+    const latest = entry("Latest", 0, "spec");
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    deferSnapshot = true;
+    await renderTile([newest, older]);
+    await find("Older");
+    expect(task.handle.store.getState().snapshotLoaded).toBe(false);
+    await task.loadSnapshot();
+    expect(task.handle.store.getState().snapshotLoaded).toBe(true);
+
+    state.pages.set(null, {
+      entries: [latest, newest, older],
+      nextCursor: null,
+    });
+    state.listCursors = [];
+    await task.deleted(latest);
+
+    await find("Latest");
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+  });
+});
+
 describe("the Deleted tile when a read of the first page fails with nothing to keep", () => {
   it("shows the error view, not a records layout, when the first read of the tile fails", async () => {
     state.failingCursors.add(null);

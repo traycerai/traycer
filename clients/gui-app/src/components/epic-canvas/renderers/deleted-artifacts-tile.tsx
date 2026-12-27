@@ -540,10 +540,9 @@ function DeletedArtifactsTileContent(props: {
     errorMessage: RESTORE_FAILED_COPY,
     invalidateMethods: ["epic.deletedArtifacts.list"],
   });
+  const firstAnswer = deleted.data?.pages[0]?.answer;
   const entries =
-    deleted.data?.pages[0]?.source === "legacy"
-      ? deleted.data.pages[0].entries
-      : NO_ENTRIES;
+    firstAnswer?.source === "legacy" ? firstAnswer.entries : NO_ENTRIES;
   // An HTML or file restore reports the host's refusals beside its entry
   // while a tile is open to show them; every other failure toasts.
   const objectReviveKey = epicMutationKeys.reviveDeletedObjectArtifact(
@@ -710,45 +709,17 @@ function sameDeletions(
   );
 }
 
-type DeletedListData = InfiniteData<
-  DeletedArtifactsListResponseV20,
-  string | null
->;
+interface DeletedPage {
+  readonly answer: DeletedArtifactsListResponseV20;
+  readonly projected: DeletedArtifactsSlice | null;
+}
+
+type DeletedListData = InfiniteData<DeletedPage, string | null>;
 type DeletedListRead = UseInfiniteQueryResult<DeletedListData, HostRpcError>;
 
 const deletedPageCursor = (
   page: DeletedArtifactsListResponseV20,
 ): string | null => (page.source === "records" ? page.nextCursor : null);
-
-// The first page's projection belongs to the cache entry, including while the tile is closed.
-const wholeListProjectionAtRead = new WeakMap<Query, DeletedArtifactsSlice>();
-
-function isWholeListOutdated(
-  query: Query,
-  projected: DeletedArtifactsSlice | null,
-): boolean {
-  const sampled = wholeListProjectionAtRead.get(query);
-  return (
-    sampled !== undefined &&
-    projected !== null &&
-    !sameDeletions(sampled, projected)
-  );
-}
-
-function useWholeListInvalidation(
-  client: QueryClient,
-  query: Query | undefined,
-  projected: DeletedArtifactsSlice | null,
-): boolean {
-  // Query's observer installs this render's dispatch guard in a passive effect.
-  useEffect(() => {
-    if (query === undefined || !isWholeListOutdated(query, projected)) return;
-    const filter = { queryKey: query.queryKey, exact: true } as const;
-    void client.cancelQueries(filter);
-    void client.invalidateQueries(filter);
-  }, [client, query, projected]);
-  return query !== undefined && isWholeListOutdated(query, projected);
-}
 
 function useDeletedPages(props: {
   readonly epicId: string;
@@ -762,7 +733,6 @@ function useDeletedPages(props: {
   const client = useTabHostClient();
   const visible = useTileBodyVisible();
   const queryClient = useQueryClient();
-  const handle = useOpenEpicHandle();
   const { generation, hostId, canReadNow } = props;
   const projected = useEpicStore((state) =>
     generation === null && state.snapshotLoaded ? state.deletedArtifacts : null,
@@ -771,15 +741,13 @@ function useDeletedPages(props: {
   const identity = [props.listMinor, scope, generation?.key ?? null] as const;
   const keepForHost = keepPreviousDataForSameHost(hostId);
   const dispatchIsCurrent = () =>
-    client?.getActiveHostId() === hostId &&
-    canReadNow() &&
-    (projected === null ||
-      sameDeletions(projected, handle.store.getState().deletedArtifacts));
+    client?.getActiveHostId() === hostId && canReadNow();
   const params = { epicId: props.epicId, cursor: null, limit: 50 };
-  const deleted = useHostInfiniteQuery<
+  const { query: deleted, entryHash } = useHostInfiniteQuery<
     HostRpcRegistry,
     "epic.deletedArtifacts.list",
-    DeletedListData
+    DeletedListData,
+    DeletedPage
   >({
     client,
     method: "epic.deletedArtifacts.list",
@@ -787,17 +755,16 @@ function useDeletedPages(props: {
     cacheKeyIdentity: identity,
     pageRequest: (cursor) => ({ ...params, cursor }),
     nextCursor: (page, _pages, _cursor, cursors) => {
-      const next = deletedPageCursor(page);
+      const next = deletedPageCursor(page.answer);
       return cursors.includes(next) ? null : next;
     },
-    checkPage: (page, cursor, key) =>
-      trimChangedDeletedTail(queryClient, key, cursor, page),
-    select: (data) => data,
-    preflight: (cursor, queryKey) => {
-      if (cursor !== null || projected === null || !dispatchIsCurrent()) return;
-      const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-      if (query !== undefined) wholeListProjectionAtRead.set(query, projected);
+    acceptPage: (answer, cursor, key) => {
+      const page = { answer, projected };
+      trimChangedDeletedTail(queryClient, key, cursor, page);
+      return page;
     },
+    select: (data) => data,
+    preflight: () => undefined,
     dispatchIsCurrent,
     placeholderData: (previous, query) => {
       if (query?.queryKey.at(-2) !== scope) return undefined;
@@ -811,18 +778,23 @@ function useDeletedPages(props: {
     subscribed: visible,
     freshness: {},
   });
-  const query = queryClient.getQueryCache().find({
-    queryKey: [
-      ...hostQueryKeys.method<HostRpcRegistry, "epic.deletedArtifacts.list">(
-        hostId,
-        "epic.deletedArtifacts.list",
-        params,
-      ),
-      ...identity,
-    ],
-    exact: true,
-  });
-  const outdated = useWholeListInvalidation(queryClient, query, projected);
+  const firstProjection = deleted.data?.pages[0]?.projected;
+  const outdated =
+    projected !== null &&
+    deleted.data?.pages.some(
+      (page) =>
+        page.projected === null || !sameDeletions(page.projected, projected),
+    ) === true;
+  useEffect(() => {
+    if (!outdated || !visible) return;
+    const entry = queryClient.getQueryCache().get(entryHash);
+    if (entry === undefined) return;
+    // A second tile can observe the same change while this refresh is running.
+    if (entry.state.isInvalidated && entry.state.fetchStatus !== "idle") return;
+    const filter = { queryKey: entry.queryKey, exact: true } as const;
+    void queryClient.cancelQueries(filter);
+    void queryClient.invalidateQueries(filter);
+  }, [queryClient, entryHash, visible, outdated, projected, firstProjection]);
   const refreshFailed = useHeldDeletedRefreshFailure(
     deleted,
     hashKey([hostId, ...identity]),
@@ -835,7 +807,11 @@ function useDeletedPages(props: {
       hostId,
       scope,
       refreshFailed,
-      outdated,
+      current:
+        !deleted.isPlaceholderData &&
+        !outdated &&
+        !deleted.isRefetching &&
+        !refreshFailed,
     }),
   };
 }
@@ -858,14 +834,17 @@ function trimChangedDeletedTail(
   client: QueryClient,
   key: QueryKey,
   cursor: string | null,
-  replacement: DeletedArtifactsListResponseV20,
+  replacement: DeletedPage,
 ): void {
   const current = client.getQueryData<DeletedListData>(key);
   if (current === undefined) return;
   const at = current.pageParams.indexOf(cursor);
   if (at < 0 || at >= current.pages.length - 1) return;
   const previous = current.pages[at];
-  if (deletedPageCursor(previous) === deletedPageCursor(replacement)) return;
+  if (
+    deletedPageCursor(previous.answer) === deletedPageCursor(replacement.answer)
+  )
+    return;
   client.setQueryData<DeletedListData>(
     key,
     {
@@ -883,27 +862,27 @@ function useShownRecordsList(
     readonly hostId: string;
     readonly scope: string;
     readonly refreshFailed: boolean;
-    readonly outdated: boolean;
+    readonly current: boolean;
   },
 ): {
   readonly pages: readonly RecordsDeletedPage[];
   readonly current: boolean;
 } | null {
-  const { hostId, scope, refreshFailed, outdated } = options;
+  const { hostId, scope, refreshFailed, current } = options;
   const { data } = read;
   const [last, setLast] = useState<{
     readonly hostId: string;
     readonly scope: string;
     readonly page: DeletedArtifactsListResponseV20;
   } | null>(null);
-  const first = data?.pages[0];
+  const first = data?.pages[0]?.answer;
   const sameScope = last?.hostId === hostId && last.scope === scope;
   if (first !== undefined && (!sameScope || last.page !== first))
     setLast({ hostId, scope, page: first });
   if (isRecordsPage(first)) {
     return {
-      pages: data?.pages.filter(isRecordsPage) ?? [],
-      current: !read.isPlaceholderData && !outdated,
+      pages: data?.pages.map((page) => page.answer).filter(isRecordsPage) ?? [],
+      current,
     };
   }
   if (

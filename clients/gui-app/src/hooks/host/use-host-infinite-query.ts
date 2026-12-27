@@ -33,39 +33,31 @@ export interface UseHostInfiniteQueryOptions<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TSelected,
+  TPage = ResponseOfMethod<Registry, Method>,
 > extends HostQueryEntryArgs<Registry, Method> {
   /** What is sent for the page at `cursor`, `null` for the first page. */
   readonly pageRequest: (
     cursor: string | null,
   ) => RequestOfMethod<Registry, Method>;
-  readonly nextCursor: GetNextPageParamFunction<
-    string | null,
-    ResponseOfMethod<Registry, Method>
-  >;
-  /** Throws for an answer that is not the page asked for, failing the read. */
-  readonly checkPage: (
+  readonly nextCursor: GetNextPageParamFunction<string | null, TPage>;
+  /** Validates the response and supplies the page stored together with its data. */
+  readonly acceptPage: (
     page: ResponseOfMethod<Registry, Method>,
     cursor: string | null,
     queryKey: QueryKey,
-  ) => void;
-  readonly select: (
-    data: InfiniteData<ResponseOfMethod<Registry, Method>, string | null>,
-  ) => TSelected;
+  ) => TPage;
+  readonly select: (data: InfiniteData<TPage, string | null>) => TSelected;
   /** Runs before each page goes out; a throw refuses it with nothing sent. */
-  readonly preflight: (cursor: string | null, queryKey: QueryKey) => void;
+  readonly preflight: () => void;
   /** The method's declared response allowance; `null` keeps the ordinary one. */
   readonly responseTimeoutMs: number | null;
   readonly enabled: boolean;
   readonly subscribed?: boolean;
   readonly dispatchIsCurrent?: (signal: AbortSignal) => boolean;
   readonly placeholderData?: (
-    previous:
-      | InfiniteData<ResponseOfMethod<Registry, Method>, string | null>
-      | undefined,
+    previous: InfiniteData<TPage, string | null> | undefined,
     query: { readonly queryKey: QueryKey } | undefined,
-  ) =>
-    | InfiniteData<ResponseOfMethod<Registry, Method>, string | null>
-    | undefined;
+  ) => InfiniteData<TPage, string | null> | undefined;
   /** Empty keeps the app's default. */
   readonly freshness: { readonly staleTime?: number };
 }
@@ -83,10 +75,13 @@ export function useHostInfiniteQuery<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TSelected,
+  TPage = ResponseOfMethod<Registry, Method>,
 >(
-  args: UseHostInfiniteQueryOptions<Registry, Method, TSelected>,
-): UseInfiniteQueryResult<TSelected, HostRpcError> {
-  type Page = ResponseOfMethod<Registry, Method>;
+  args: UseHostInfiniteQueryOptions<Registry, Method, TSelected, TPage>,
+): {
+  readonly query: UseInfiniteQueryResult<TSelected, HostRpcError>;
+  readonly entryHash: string;
+} {
   const { client, method } = args;
   const queryClient = useQueryClient();
   const { queryKey, canExecute, computerNeeded } = useHostQueryEntry<
@@ -107,7 +102,7 @@ export function useHostInfiniteQuery<
   }: {
     readonly pageParam: string | null;
     readonly signal: AbortSignal;
-  }): Promise<Page> =>
+  }): Promise<TPage> =>
     withHostQueryErrorBoundary(method, async () => {
       const guardRecord = { asked: false, refused: false };
       const checkStanding = () => {
@@ -116,11 +111,7 @@ export function useHostInfiniteQuery<
       };
       if (computerNeeded) throw computerNeededError(method);
       if (client === null) throw hostClientUnavailableError(method);
-      runHostQueryPreflight(
-        () => args.preflight(pageParam, queryKey),
-        signal,
-        cancelCurrentFetch,
-      );
+      runHostQueryPreflight(args.preflight, signal, cancelCurrentFetch);
       runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
       try {
         const page = await client.requestWithOptions(
@@ -135,8 +126,7 @@ export function useHostInfiniteQuery<
           },
         );
         runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
-        args.checkPage(page, pageParam, queryKey);
-        return page;
+        return args.acceptPage(page, pageParam, queryKey);
       } catch (error) {
         throw failedAttemptOutcome(error, {
           guardRecord,
@@ -145,9 +135,9 @@ export function useHostInfiniteQuery<
         });
       }
     });
-  return useInfiniteQuery(
+  const query = useInfiniteQuery(
     infiniteQueryOptions<
-      Page,
+      TPage,
       HostRpcError,
       TSelected,
       QueryKey,
@@ -170,4 +160,8 @@ export function useHostInfiniteQuery<
       ...args.freshness,
     }),
   );
+  return {
+    query,
+    entryHash: queryClient.defaultQueryOptions({ queryKey }).queryHash,
+  };
 }
