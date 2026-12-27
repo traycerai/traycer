@@ -64,10 +64,18 @@ const tabsListVariants = cva(
         lines:
           "relative h-auto max-w-full min-w-0 flex-wrap items-start justify-start gap-4 border-transparent after:absolute after:-bottom-px after:left-0 after:h-px after:w-[calc(100cqw)] after:bg-border/60 @max-3xl/tabs-row:gap-2 @max-[37.75rem]/tabs-row:gap-1",
       },
+      // In a `banded` dialog the strip is as wide as the dialog, so that its
+      // rule runs from edge to edge, and its tabs start where the other bands'
+      // words do.
+      inset: {
+        none: "",
+        dialog: "px-5",
+      },
     },
     defaultVariants: {
       variant: "default",
       size: "default",
+      inset: "none",
     },
   },
 );
@@ -94,6 +102,7 @@ function TabsList({
   className,
   variant = "default",
   size = "default",
+  inset = "none",
   ...props
 }: React.ComponentProps<typeof TabsPrimitive.List> &
   VariantProps<typeof tabsListVariants>) {
@@ -102,7 +111,7 @@ function TabsList({
       data-slot="tabs-list"
       data-variant={variant}
       data-size={size}
-      className={cn(tabsListVariants({ variant, size }), className)}
+      className={cn(tabsListVariants({ variant, size, inset }), className)}
       {...props}
     />
   );

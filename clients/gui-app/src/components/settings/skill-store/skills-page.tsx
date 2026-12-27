@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Laptop } from "lucide-react";
+import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useDeletedSkillsQuery,
@@ -242,6 +243,7 @@ export function SkillsPage(props: {
                   skillId: skill.skillId,
                   version: change.version,
                   fromSkill: false,
+                  through: null,
                 })
               }
             />
@@ -260,12 +262,13 @@ export function SkillsPage(props: {
                   newSkillsIn={read.list.newSkillsIn}
                   kept={kept.needsApproval}
                   onSources={() => moveToTab("sources")}
-                  onOpenReview={(row) =>
+                  onOpenReview={(row, through) =>
                     openManually({
                       kind: "review",
                       skillId: row.skill.skillId,
                       version: row.changes[0].version,
                       fromSkill: false,
+                      through,
                     })
                   }
                 />
@@ -487,6 +490,9 @@ function OpenedOverTabs(props: {
           bot={bot}
           skill={shown.skill}
           historyAt={shown.historyAt}
+          deleted={props.selection.keptForText}
+          afterReview={props.selection.afterReview}
+          onUnsaved={props.selection.onUnsaved}
           onClose={close}
           onReview={(change) =>
             openManually({
@@ -494,6 +500,7 @@ function OpenedOverTabs(props: {
               skillId: shown.skill.skillId,
               version: change.version,
               fromSkill: true,
+              through: null,
             })
           }
           openSource={(source) => {
@@ -521,7 +528,8 @@ function OpenedOverTabs(props: {
             newSkillsMode={read.list.newSkillsMode}
             steps={steps}
             onStep={openManually}
-            onDecided={() => onDecided(shown)}
+            said={props.selection.said}
+            onDecided={(said) => onDecided({ review: shown, said })}
             onClose={close}
             onLeave={clear}
           />
@@ -591,7 +599,9 @@ interface PageSelection {
   /** Where the open review stands among the changes Needs approval lists. */
   readonly steps: ReviewSteps | null;
   /** The review on screen: its own Accept or Decline landed. */
-  readonly onDecided: (review: ReviewShown) => void;
+  readonly onDecided: (decision: Decision) => void;
+  /** What the decision came to that led to the review shown; null for none. */
+  readonly said: string | null;
   readonly openManually: (selection: OpenOverList) => void;
   readonly close: () => void;
   /** Closes what is open and drops an ask that has not opened yet. */
@@ -601,6 +611,12 @@ interface PageSelection {
    * afresh, on the asked tab and entry, though that skill's was open.
    */
   readonly askCount: number;
+  /** The skill shown has left the list, and stays open for the text typed into it. */
+  readonly keptForText: boolean;
+  /** The skill shown was opened by closing a review that it had opened. */
+  readonly afterReview: boolean;
+  /** Whether text typed into the skill shown is not saved. */
+  readonly onUnsaved: (unsaved: boolean) => void;
 }
 
 function usePageSelection(input: {
@@ -624,6 +640,13 @@ function usePageSelection(input: {
   } = input;
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
+  const [afterReview, setAfterReview] = useState(false);
+  // What the last decision came to: with the next change on screen it is only
+  // said, since a notice would lie over that one's buttons.
+  const [told, setTold] = useState<{
+    readonly said: string;
+    readonly inWindow: boolean;
+  } | null>(null);
   const list = listState?.data;
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
@@ -636,15 +659,25 @@ function usePageSelection(input: {
     onceClosed,
     writing,
   });
-  const { shown } = queue;
+  const text = useKeptForText(open, queue.shown);
+  const shown = text.kept ?? queue.shown;
   // The decided review's change has left the list, so its move to the next one
   // comes before the check below.
-  if (queue.afterDecision !== undefined) setOpen(queue.afterDecision);
-  else if (goneFromLists(open, list, shown, deletedRead))
+  if (queue.afterDecision !== null) {
+    const { opens, said } = queue.afterDecision;
+    setOpen(opens);
+    setTold({ said, inWindow: opens?.kind === "review" });
+  } else if (
+    text.kept === null &&
+    goneFromLists(open, list, shown, deletedRead)
+  )
     setOpen(writing || list === null ? null : { kind: "gone" });
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
+  useEffect(() => {
+    if (told !== null && !told.inWindow) toast.success(told.said);
+  }, [told]);
   // After the checks above, so that what an ask opens is what stays open.
   const { clearReview } = useBellReview({
     environmentId,
@@ -657,18 +690,52 @@ function usePageSelection(input: {
   });
   const show = (selection: OpenOverList | null): void => {
     clearReview();
+    setAfterReview(false);
     setOpen(selection);
   };
   return {
     shown,
     steps: queue.steps,
     onDecided: queue.onDecided,
+    said: told?.inWindow === true ? told.said : null,
     openManually: show,
-    close: () => setOpen(onceClosed),
+    close: () => {
+      setAfterReview(onceClosed !== null);
+      setOpen(onceClosed);
+    },
     clear: () => show(null),
     askCount,
+    keptForText: text.kept !== null,
+    afterReview,
+    onUnsaved: text.onUnsaved,
   };
 }
+
+/**
+ * The open skill as last shown, once it has left the list with text typed into
+ * it that is not saved: the person closes it, not whoever deleted it.
+ */
+function useKeptForText(
+  open: OpenOverList | null,
+  shown: ShownOverList | null,
+): {
+  readonly kept: SkillShown | null;
+  readonly onUnsaved: (unsaved: boolean) => void;
+} {
+  const [unsaved, setUnsaved] = useState(false);
+  const [last, setLast] = useState<SkillShown | null>(null);
+  const skill = shown?.kind === "skill" ? shown : null;
+  if (skill !== null && skill.skill !== last?.skill) setLast(skill);
+  const isOpen =
+    (open?.kind === "skill" || open?.kind === "history") &&
+    open.skillId === last?.skill.skillId;
+  return {
+    kept: unsaved && skill === null && isOpen ? last : null,
+    onUnsaved: setUnsaved,
+  };
+}
+
+type SkillShown = Extract<ShownOverList, { readonly kind: "skill" }>;
 
 /**
  * The open review's way through Needs approval: its place among the changes
@@ -692,19 +759,25 @@ function useReviewQueue(input: {
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  /**
-   * Where a decision that has just landed takes the review; undefined when
-   * none has.
-   */
-  readonly afterDecision: OpenOverList | null | undefined;
-  readonly onDecided: (review: ReviewShown) => void;
+  /** Where a decision that has just landed takes the review, and what it came to; null when none has. */
+  readonly afterDecision: {
+    readonly opens: OpenOverList | null;
+    readonly said: string;
+  } | null;
+  readonly onDecided: (decision: Decision) => void;
 } {
   const { rows } = input;
-  const [decided, setDecided] = useState<ReviewShown | null>(null);
-  const held = useHeldReview(input.open, input.shown, input.writing, decided);
+  const [decided, setDecided] = useState<Decision | null>(null);
+  const held = useHeldReview(
+    input.open,
+    input.shown,
+    input.writing,
+    decided?.review ?? null,
+  );
   if (decided !== null) setDecided(null);
   const shown = held ?? input.shown;
   const review = shown?.kind === "review" ? shown : null;
+  const through = input.open?.kind === "review" ? input.open.through : null;
   // A held review has left the list, and keeps its place until it moves on.
   const counted =
     review !== null &&
@@ -713,13 +786,25 @@ function useReviewQueue(input: {
   return {
     shown,
     steps: counted
-      ? reviewSteps(reviewPositionOf(review.skill, review.change.at), rows)
+      ? reviewSteps(
+          reviewPositionOf(review.skill, review.change.at),
+          rows,
+          through,
+        )
       : null,
     afterDecision:
       decided === null
-        ? undefined
-        : (reviewAfterDecision(decided, input.listStatus, rows) ??
-          input.onceClosed),
+        ? null
+        : {
+            opens:
+              reviewAfterDecision(
+                decided.review,
+                input.listStatus,
+                rows,
+                through,
+              ) ?? input.onceClosed,
+            said: decided.said,
+          },
     onDecided: setDecided,
   };
 }
@@ -732,15 +817,25 @@ function reviewAfterDecision(
   decided: ReviewShown,
   listStatus: SkillListsStatus,
   rows: readonly WaitingRow[] | undefined,
+  through: readonly string[] | null,
 ): OpenOverList | null {
   if (listStatus !== "ready" || rows === undefined) return null;
   return (
-    reviewSteps(reviewPositionOf(decided.skill, decided.change.at), rows)
-      ?.next ?? null
+    reviewSteps(
+      reviewPositionOf(decided.skill, decided.change.at),
+      rows,
+      through,
+    )?.next ?? null
   );
 }
 
 type ReviewShown = Extract<ShownOverList, { readonly kind: "review" }>;
+
+/** The review on screen as it was decided, and what came of it. */
+interface Decision {
+  readonly review: ReviewShown;
+  readonly said: string;
+}
 
 /**
  * The review kept on screen as last shown while its own decision is on its

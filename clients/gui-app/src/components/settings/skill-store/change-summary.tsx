@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import type {
-  ListedSkill,
-  WaitingChange,
+import {
+  skillIsCustomized,
+  type ListedSkill,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { sourceUpdateName } from "@/lib/skill-store/skill-store-words";
 import {
@@ -9,6 +10,7 @@ import {
   acceptingStopsFollowingNotice,
   alreadyInUseLine,
   alreadyRemovedLine,
+  replacesEditsLine,
 } from "./skill-dialog-words";
 import { movesOnly, type VersionChange } from "./skill-version-change";
 
@@ -30,8 +32,11 @@ export function ChangeSummary(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly compared: VersionChange | null;
+  /** Another change waits beside it, so it is approved by its author's name. */
+  readonly competes: boolean;
 }): ReactNode {
   const isSource = sourceUpdateName(props.change) !== null;
+  const personal = props.skill.owner.kind === "user";
   const inUseWhereMade =
     props.skill.mode === "self_evolving" &&
     !isSource &&
@@ -53,8 +58,11 @@ export function ChangeSummary(props: {
           inUseWhereMade={inUseWhereMade}
           restores={props.compared?.restores === true}
           stopsFollowing={acceptingStopsFollowing(props.skill, props.change)}
-          personal={props.skill.owner.kind === "user"}
+          personal={personal}
         />
+      ) : null}
+      {props.skill.reviewer && isSource && skillIsCustomized(props.skill) ? (
+        <p>{replacesEditsLine(personal, props.competes)}</p>
       ) : null}
     </>
   );

@@ -37,6 +37,11 @@ type ReviewSelection = {
   readonly version: string;
   /** Opened from the skill's own dialog, which it goes back to. */
   readonly fromSkill: boolean;
+  /**
+   * The skills it goes through, in the order of the table it was opened from;
+   * null for all that Needs approval lists.
+   */
+  readonly through: readonly string[] | null;
 };
 
 /** `historyAt`: the version History opens at, null where it was not asked for. */
@@ -129,31 +134,41 @@ export function reviewPositionOf(
 }
 
 /**
- * Where `review` stands among `rows`, found by Needs approval's skill-row order
- * rather than by looking it up, so a skill that has just left the list still
- * has its place: the skill after it takes that place. Null when no other skill
- * waits.
+ * Where `review` stands among those of `rows` it goes `through`, found by their
+ * order rather than by looking it up, so a skill that has just left the list
+ * still has its place: the skill after it takes that place. Null when no other
+ * skill waits.
  */
 export function reviewSteps(
   review: ReviewPosition,
   rows: readonly WaitingRow[],
+  through: ReviewSelection["through"],
 ): ReviewSteps | null {
   const current = rows.find(
     (row) => row.skill.skillId === review.skill.skillId,
   );
   const place =
     current === undefined ? review : { ...review, oldestAt: current.oldestAt };
-  const others = rows.filter(
+  const inOrder =
+    through === null
+      ? rows
+      : through.flatMap((id) => rows.filter((row) => row.skill.skillId === id));
+  const others = inOrder.filter(
     (row) => row.skill.skillId !== review.skill.skillId,
   );
-  const before = others.filter((row) => waitingRowOrder(row, place) < 0);
-  const after = others.filter((row) => waitingRowOrder(row, place) > 0);
+  const fromHere = (row: WaitingRow) =>
+    through === null
+      ? waitingRowOrder(row, place)
+      : through.indexOf(row.skill.skillId) -
+        through.indexOf(review.skill.skillId);
+  const before = others.filter((row) => fromHere(row) < 0);
+  const after = others.filter((row) => fromHere(row) > 0);
   if (before.length + after.length === 0) return null;
   return {
     position: before.length + 1,
     count: before.length + 1 + after.length,
-    previous: reviewOfRow(before.at(-1)),
-    next: reviewOfRow(after.at(0)),
+    previous: reviewOfRow(before.at(-1), through),
+    next: reviewOfRow(after.at(0), through),
   };
 }
 
@@ -164,7 +179,10 @@ export function isListed(
   return rows.some((row) => row.skill.skillId === review.skill.skillId);
 }
 
-function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
+function reviewOfRow(
+  row: WaitingRow | undefined,
+  through: ReviewSelection["through"],
+): ReviewSelection | null {
   return row === undefined
     ? null
     : {
@@ -172,6 +190,7 @@ function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
         skillId: row.skill.skillId,
         version: row.changes[0].version,
         fromSkill: false,
+        through,
       };
 }
 
@@ -239,7 +258,13 @@ function openOfAsk(
   if (skill === undefined) return null;
   if (opens.kind === "skill") return { kind: "skill", skillId };
   return skill.waiting.some((change) => change.version === opens.version)
-    ? { kind: "review", skillId, version: opens.version, fromSkill: false }
+    ? {
+        kind: "review",
+        skillId,
+        version: opens.version,
+        fromSkill: false,
+        through: null,
+      }
     : null;
 }
 

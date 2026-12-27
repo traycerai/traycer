@@ -303,6 +303,11 @@ const listedSkillFields = {
   customized: z.boolean().optional(),
   /** Optional external repo source metadata for imported skills. */
   source: repoSourceWireSchema.nullable().optional(),
+  /**
+   * Something waits on it that `waiting` leaves out, since this person may not
+   * see what or whose it is. A server from before it was sent leaves it out.
+   */
+  moreWaits: z.boolean().default(false),
   /** This person may change its setting and settle what waits on it. Remove and Restore are anyone's; the store decides whether they wait. */
   reviewer: z.boolean(),
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
@@ -384,6 +389,11 @@ export function skillIsCustomized(skill: ListedSkill): boolean {
  */
 export function skillIsFollowed(skill: ListedSkill): boolean {
   return skill.source !== null && skill.source.home === "git";
+}
+
+/** Whether something waits on the skill, also what this person may not see. */
+export function changeWaits(skill: ListedSkill): boolean {
+  return skill.waiting.length > 0 || skill.moreWaits;
 }
 
 export function skillSettingOf(skill: ListedSkill): SkillSetting {

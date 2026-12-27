@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -66,17 +66,13 @@ const NEXT_PAGE_MARGIN_PX = 36;
  * skills not here yet as a field or a word of a sentence, named by its label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
- * skill not added yet, which nobody has. `trigger` names the button, where a
- * question asked after the panel closes returns the keyboard. `disabled`, while
+ * skill not added yet, which nobody has. `disabled`, while
  * a write is on its way, and `unavailable`, which also says why
  * (`unavailableAria`), draw the button off with `aria-disabled` and it opens
  * nothing: the button gets the focus back from the panel whose choice was
  * sent, and a native `disabled` would drop it to the dialog behind.
  */
-export function AppliesToPopover({
-  trigger,
-  ...props
-}: {
+export function AppliesToPopover(props: {
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
@@ -84,10 +80,9 @@ export function AppliesToPopover({
     | "header"
     | {
         readonly labelledBy: string;
-        /** A `field` of a form, or a `word` of running text. */
-        readonly look: "field" | "word";
+        /** A `field` of a form, a `word` of running text, or a button of its own (`outline`). */
+        readonly look: "field" | "word" | "outline";
       };
-  readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly disabled: boolean;
@@ -146,7 +141,6 @@ export function AppliesToPopover({
           {place === "header" ? (
             <PopoverTrigger asChild>
               <Button
-                ref={trigger}
                 type="button"
                 variant="outline"
                 size="xs"
@@ -166,7 +160,6 @@ export function AppliesToPopover({
             </PopoverTrigger>
           ) : (
             <SelectTrigger
-              ref={trigger}
               popup="dialog"
               size="sm"
               variant={place.look}
@@ -201,7 +194,7 @@ export function AppliesToPopover({
 /** "Who gets it" of skills not here yet: in Add skill, and in Sources for those a repository adds later. */
 export function NewSkillAppliesTo(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly look: "field" | "word";
+  readonly look: "field" | "word" | "outline";
   /** The id of its name. */
   readonly labelledBy: string;
   readonly appliesTo: AppliesTo;
@@ -217,7 +210,6 @@ export function NewSkillAppliesTo(props: {
       appliesTo={props.appliesTo}
       appliesNow={null}
       place={{ labelledBy: props.labelledBy, look: props.look }}
-      trigger={null}
       open={open}
       onOpenChange={setOpen}
       disabled={props.disabled}

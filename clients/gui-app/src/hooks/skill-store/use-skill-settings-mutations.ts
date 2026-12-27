@@ -28,12 +28,17 @@ import type {
 import {
   checkSkillRepository,
   NewSkillsFolderRefusedError,
-  SkillStoreUnreachableError,
   stopFollowingSkillRepository,
   writeSkillSetting,
   type SkillSettingChange,
   type SkillsOfStopped,
 } from "@/lib/skill-store/skill-store-call";
+import {
+  answerOrSeen,
+  failedLine,
+  readList,
+  readRepositories,
+} from "@/lib/skill-store/skill-write";
 import {
   useSkillStoreViewer,
   type SkillListAnswer,
@@ -51,7 +56,7 @@ interface SettingsHeld {
  * Sets one of the environment's settings for its skills, which the store lets
  * only its reviewer do. It stays pending until the lists are read again. Till
  * then its control shows what was picked, and from then on what the store
- * holds. A change whose answer was lost is made if the store holds it since.
+ * holds.
  */
 function useSkillSettingWrite<Picked>(
   environmentId: string,
@@ -86,18 +91,21 @@ function useSkillSettingWrite<Picked>(
     mutationFn: async (picked: Picked) => {
       if (auth === null || userId === null) throw new Error("Sign in again.");
       const press = crypto.randomUUID();
-      try {
-        for (const change of write.changes(picked, held()))
-          await writeSkillSetting(
-            { auth, environmentId, userId },
-            press,
-            change,
-          );
-      } catch (error) {
-        if (!(error instanceof SkillStoreUnreachableError)) throw error;
-        await rereadSkillLists(queryClient, userId, environmentId);
-        if (!write.isHeld(picked, held())) throw error;
-      }
+      const caller = { auth, environmentId, userId };
+      await answerOrSeen(
+        async () => {
+          for (const change of write.changes(picked, held()))
+            await writeSkillSetting(caller, press, change);
+          return true;
+        },
+        async () => {
+          const [list, repositories] = await Promise.all([
+            readList(caller),
+            readRepositories(caller),
+          ]);
+          return write.isHeld(picked, { list, repositories }) ? true : null;
+        },
+      );
     },
     onError: (error, picked) => {
       // The account changed before an answer: nothing here is this person's
@@ -105,7 +113,7 @@ function useSkillSettingWrite<Picked>(
       if (error instanceof SupersededAuthEraError) return;
       // The window that asks for the folder says it.
       if (error instanceof NewSkillsFolderRefusedError) return;
-      toastFromAuthError(error, write.failure(picked));
+      toastFromAuthError(error, failedLine(error, write.failure(picked)));
     },
     // Also after a failure: one of several changes may have been made.
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
@@ -289,16 +297,30 @@ export function useSkillRepositoryStop(
       mutationFn: (skills: SkillsOfStopped, write: WritePress) => {
         if (auth === null || userId === null) throw new Error("Sign in again.");
         const caller = { auth, environmentId, userId };
-        return onWritePress(write, "skills.repository.stop", null, () =>
-          stopFollowingSkillRepository(caller, sourceId, skills),
-        );
+        return onWritePress(write, "skills.repository.stop", null, async () => {
+          await answerOrSeen(
+            async () => {
+              await stopFollowingSkillRepository(caller, sourceId, skills);
+              return true;
+            },
+            async () =>
+              (await readRepositories(caller)).some(
+                (each) => each.sourceId === sourceId && each.follow !== null,
+              )
+                ? null
+                : true,
+          );
+        });
       },
       onSuccess: () => {
         toast.success(`Stopped following ${name}.`);
       },
       onError: (error) => {
         if (error instanceof SupersededAuthEraError) return;
-        toastFromAuthError(error, `Couldn't stop following ${name}.`);
+        toastFromAuthError(
+          error,
+          failedLine(error, `Couldn't stop following ${name}.`),
+        );
       },
       onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
     },

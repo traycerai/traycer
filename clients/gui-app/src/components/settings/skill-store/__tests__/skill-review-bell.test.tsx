@@ -16,7 +16,7 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import {
@@ -29,6 +29,7 @@ import { SkillReviewItem } from "@/components/notifications/skill-review-item";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { useSkillSettle } from "@/hooks/skill-store/use-skill-store-writes";
+import { toastFromAuthError } from "@/lib/auth-error-toast";
 import {
   __resetDocumentVisibilitySubscribersForTests,
   __setBrowserDocumentHiddenForTests,
@@ -387,13 +388,16 @@ function AcceptChange(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
 }): ReactNode {
-  const settle = useSkillSettle(props.environmentId, props.skill);
+  const settle = useSkillSettle(props.environmentId, props.skill, {
+    showFailure: toastFromAuthError,
+    showDone: toast.success,
+  });
   return (
     <button
       type="button"
       onClick={() => {
         const change = props.skill.waiting[0];
-        settle.mutate({ choice: "accept", change, mode: null });
+        settle.mutate({ choice: "accept", change, mode: null, moved: null });
       }}
     >
       Approve

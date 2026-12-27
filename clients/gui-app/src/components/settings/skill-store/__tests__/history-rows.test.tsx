@@ -353,7 +353,7 @@ describe("History's rows", () => {
       number: 41,
       url: "https://github.com/acme/playbook/pull/41",
     });
-    const settings: readonly (readonly [
+    const changedSettings: readonly (readonly [
       Extract<LogLine, { readonly about: "setting" }>["change"],
       string,
     ])[] = [
@@ -443,7 +443,7 @@ describe("History's rows", () => {
             set: "applies_to",
             places: [
               { kind: "factory", taskId: "t1", name: "Support desk" },
-              { kind: "bot", taskId: "t1", chatId: "c1", name: "Pixel" },
+              { kind: "bot", chatId: "c1", name: "Pixel" },
             ],
           },
         },
@@ -458,6 +458,12 @@ describe("History's rows", () => {
         "New skills from acme/playbook reach All of Acme",
       ],
     ];
+    const settings = changedSettings.map(
+      ([change, words]): readonly [LogLine, string] => [
+        { about: "setting", change },
+        words,
+      ],
+    );
     const lines: readonly (readonly [LogLine, string, string])[] = [
       ...changes.map(
         ([name, happened, words]) =>
@@ -476,10 +482,7 @@ describe("History's rows", () => {
             `Pull request #41 ${{ raised: "opened", added_to: "edited", merged: "merged", closed: "closed", reopened: "reopened" }[did]}`,
           ] as const,
       ),
-      ...settings.map(
-        ([change, words]) =>
-          [{ about: "setting", change }, "Sources", words] as const,
-      ),
+      ...settings.map(([line, words]) => [line, "Sources", words] as const),
       // A repository with no skills of its own.
       [
         { about: "followed", repository: "acme/empty" },

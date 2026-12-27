@@ -1,3 +1,4 @@
+import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
   isRestore,
@@ -14,17 +15,25 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  authorName,
   authorNameInLine,
   authorNames,
   DECIDE_FIRST,
   formatNaturalList,
+  needsApproval,
   ownerEnvironmentName,
   possessive,
   sourceUpdateName,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { ownedHere, placeKey, type ListRow } from "./skill-list-model";
+import {
+  listPlaces,
+  ownedHere,
+  placeKey,
+  type ListPlace,
+  type ListRow,
+} from "./skill-list-model";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -69,14 +78,14 @@ export const NO_CHANGES = "No changes.";
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
 
-/** The one question before "Who gets it" narrows a skill; the line under it says who loses it. */
-export function narrowTitle(name: string): string {
-  return `Narrow ${name}?`;
-}
-
 /** Under Add skill's drop area, for anything given that is not one skill. */
 export function notASkillLine(label: string): string {
   return `${label} is not a skill. It needs a SKILL.md with a name and a description.`;
+}
+
+/** In the same place, for a skill that the store would not take. */
+export function tooLargeLine(label: string): string {
+  return `${label} is too large. A skill can have up to ${String(SKILL_MAX_MEGABYTES)} MB.`;
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */
@@ -202,17 +211,32 @@ export function whileInUse(
   );
 }
 
+/** Why Auto-update with agents proposing is off for the skills of a repository. */
+export function noPullRequestsIn(repository: string): string {
+  return `Traycer can't open pull requests in ${repository}.`;
+}
+
 /**
  * What a followed skill, whose text is changed in its repository, can be set
- * to. `offersProposing`: Traycer may raise pull requests there, or the skill
- * already has that setting, which stays in the list it is chosen from.
+ * to. `proposing`: whether agents can propose changes there, null while that is
+ * not read yet; "off" names the repository, which says why.
  */
 export function followedSkillOptions(
-  offersProposing: boolean,
+  proposing: "offered" | { readonly off: string } | null,
 ): readonly SkillSettingOption<SkillSetting>[] {
   return [
     FOLLOWED_AUTO_UPDATE,
-    ...(offersProposing ? [FOLLOWED_PROPOSING] : []),
+    ...(proposing === null
+      ? []
+      : [
+          proposing === "offered"
+            ? FOLLOWED_PROPOSING
+            : {
+                ...FOLLOWED_PROPOSING,
+                off: true,
+                description: noPullRequestsIn(proposing.off),
+              },
+        ]),
     option("frozen", "Stays as it is, whatever changes on GitHub."),
   ];
 }
@@ -228,6 +252,14 @@ export function replaceEditsQuestion(
     description: `${someNamed(names)} ${one ? "goes back to the version" : "go back to the versions"} on GitHub. Yours ${one ? "stays in its" : "stay in their"} History.`,
     action: "Replace",
   };
+}
+
+/** In the review of a repository's update to a skill edited here: what taking it does. `competes`: another change waits beside it. */
+export function replacesEditsLine(
+  personal: boolean,
+  competes: boolean,
+): string {
+  return `${competes ? "Approving it" : "Taking theirs"} replaces ${personal ? "your" : "your team's"} edits.`;
 }
 
 /** Asked before a mode does more than say who decides. */
@@ -319,6 +351,19 @@ export const FROZEN_EDIT = "Frozen. Change the mode to edit it.";
 /** The same on Save, for a skill that was frozen while somebody edits it. */
 export const FROZEN_SAVE = "Frozen. Change the mode to save it.";
 
+/** Why what was typed into a skill cannot be saved: somebody deleted it meanwhile. */
+export const SKILL_WAS_DELETED = "This skill was deleted.";
+
+/** The same, for one of its files. */
+export function fileWasDeleted(path: string, others: boolean): string {
+  return `${path} was deleted from this skill.${others ? " Cancel it to save the others." : ""}`;
+}
+
+/** The same, for a skill whose text its repository has by now. */
+export function editInRepository({ label }: SkillSource): string {
+  return `Its text comes from ${label}. Edit it there.`;
+}
+
 /** The tooltip on Restore this version of a skill whose text stays as it is. */
 export const FROZEN_NO_RESTORE = "Frozen. Change the mode to restore it.";
 
@@ -329,13 +374,11 @@ export function restoreInRepository({ label }: SkillSource): string {
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
-const DELETE_DESCRIPTION =
-  "Agents stop using it. You can restore it from History.";
-
-/** What Delete asks, and the line under it; null where nothing said of the deletion would come true. */
+/** What Delete asks, the line under it, and what its button says. */
 export interface DeletionQuestion {
   readonly title: string;
-  readonly description: string | null;
+  readonly description: string;
+  readonly actionLabel: string;
 }
 
 /**
@@ -350,31 +393,65 @@ export interface DeletionQuestion {
  */
 export function deletionQuestion(
   skill: SkillWithCopy,
+  /** Whose list it is deleted from; null for the whole one. */
+  bot: BotPlace | null,
   team: string | null,
-  viewer: boolean,
 ): DeletionQuestion {
-  const title = `Delete ${skill.inUse.name}?`;
-  if (viewer) return { title, description: null };
-  if (skill.reviewer)
-    return team === null
-      ? { title, description: DELETE_DESCRIPTION }
-      : {
-          title: `Delete ${skill.inUse.name} from ${team}?`,
-          description: `Agents stop using it for everyone in ${team}. You can restore it from ${team}'s History.`,
-        };
+  const { name, on, places } = skill.inUse;
+  const title = `Delete ${name}?`;
+  if (skill.reviewer && team !== null)
+    return {
+      title: `Delete ${name} from ${team}?`,
+      description: `${on ? `Agents stop using it for everyone in ${team}.` : `It goes for everyone in ${team}.`} You can restore it from ${team}'s History.`,
+      actionLabel: "Delete",
+    };
   const ofTeam = team === null ? "" : ` of ${team}`;
-  if (skill.mode !== "self_evolving")
+  if (!skill.reviewer && skill.mode !== "self_evolving")
     return {
       title,
-      description: `Asks an admin${ofTeam}. Agents use it until one approves.`,
+      description: `Asks an admin${ofTeam}.${on ? " Agents use it until one approves." : ""}`,
+      actionLabel: ASK_TO_DELETE,
     };
+  const forTheRest =
+    !skill.reviewer && places.some((place) => place.kind === "all_users");
+  const stops = forTheRest
+    ? "Stops on these computers."
+    : `Agents stop using it${wherever(bot, [skill])}.`;
   return {
     title,
-    description: skill.inUse.places.some((place) => place.kind === "all_users")
-      ? `Stops on these computers. An admin${ofTeam} decides for the rest.`
-      : DELETE_DESCRIPTION,
+    description: [
+      ...(on ? [stops] : []),
+      forTheRest
+        ? `An admin${ofTeam} decides for the rest.`
+        : "You can restore it from History.",
+    ].join(" "),
+    actionLabel: "Delete",
   };
 }
+
+/** That an action in a bot's list goes further than the bot; empty where it does not. */
+function wherever(
+  bot: BotPlace | null,
+  skills: readonly SkillWithCopy[],
+): string {
+  return bot === null ||
+    !skills.some(({ inUse, owner }) =>
+      reachesBeyond(bot, listPlaces(inUse.places, owner)),
+    )
+    ? ""
+    : ` ${notOnly(bot, skills.length)}`;
+}
+
+function reachesBeyond(bot: BotPlace, places: readonly ListPlace[]): boolean {
+  return places.some((place) => placeKey(place) !== placeKey(bot));
+}
+
+function notOnly(bot: BotPlace | null, skills: number): string {
+  return `wherever they get ${skills === 1 ? "it" : "them"}, not only ${bot?.name ?? "this bot"}`;
+}
+
+/** On a deletion that only asks an admin. */
+const ASK_TO_DELETE = "Ask to delete";
 
 /** How many skills a question names before it counts the rest. */
 const MOST_NAMED = 5;
@@ -398,27 +475,35 @@ function someNamed(names: readonly string[]): string {
 
 export function deletionQuestionOf(
   environment: SkillsPickEnvironment,
+  bot: BotPlace | null,
   skills: readonly SkillWithCopy[],
 ): DeletionQuestion {
-  const asksAdmin = skills.some(
-    ({ reviewer, mode, inUse }) =>
-      !reviewer &&
-      (mode !== "self_evolving" ||
-        inUse.places.some((place) => place.kind === "all_users")),
+  const asks = skills.filter(
+    ({ reviewer, mode }) => !reviewer && mode !== "self_evolving",
   );
+  const asksAdmin =
+    asks.length > 0 ||
+    skills.some(
+      ({ reviewer, inUse }) =>
+        !reviewer && inUse.places.some((place) => place.kind === "all_users"),
+    );
   const names = skills.map(({ inUse }) => inUse.name);
   // Not all that were ticked can be deleted, so it says which.
   const which = someNamed(names);
+  const what = skills.some(({ inUse }) => inUse.on)
+    ? `Agents stop using ${which}${wherever(bot, skills)}.`
+    : `Deletes ${which}.`;
   return {
     title:
       names.length === 1
         ? `Delete ${names[0]}?`
         : `Delete ${String(names.length)} skills?`,
-    description: `Agents stop using ${which}.${forTeams(environment, skills)} ${
+    description: `${what}${forTeams(environment, skills)} ${
       asksAdmin
         ? "Where an admin has to approve first, one is asked."
         : "You can restore from History."
     }`,
+    actionLabel: asks.length === skills.length ? ASK_TO_DELETE : "Delete",
   };
 }
 
@@ -481,11 +566,7 @@ export function turnOffQuestion(
 ): TurnOffQuestion | null {
   const ofTeams = rows.filter(({ owner }) => !ownedHere(environment, owner));
   const beyondBot =
-    bot === null
-      ? []
-      : rows.filter(({ places }) =>
-          places.some((place) => placeKey(place) !== placeKey(bot)),
-        );
+    bot === null ? [] : rows.filter(({ places }) => reachesBeyond(bot, places));
   const further = [...new Set([...ofTeams, ...beyondBot])];
   if (further.length === 0) return null;
   const teams = new Set(
@@ -494,7 +575,7 @@ export function turnOffQuestion(
   const who =
     ofTeams.length === further.length
       ? `for everyone in ${formatNaturalList([...teams])}`
-      : `wherever they get ${further.length === 1 ? "it" : "them"}, not only ${bot?.name ?? "this bot"}`;
+      : notOnly(bot, further.length);
   return {
     title:
       rows.length === 1
@@ -533,10 +614,14 @@ export function historyEventLine(
   return said.startsWith(word) ? said : `${word}. ${said}`;
 }
 
-export function waitingLine(who: string, removes: boolean): string {
-  return removes
-    ? `${who} wants to delete this.`
-    : `${who} wants to edit this.`;
+/** Of an opened skill: what waits on it. */
+export function waitingLine(waiting: readonly WaitingChange[]): string {
+  if (waiting.length > 1) return needsApproval(waiting.length);
+  const [change] = waiting;
+  const publisher = sourceUpdateName(change);
+  return publisher === null
+    ? `${authorName(change.by)} wants to ${change.gone ? "delete" : "edit"} this.`
+    : `${publisher} has an update.`;
 }
 
 /** A pull request still open on a followed skill. */

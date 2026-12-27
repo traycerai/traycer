@@ -7,6 +7,7 @@ import {
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
+import { SkillWriteUnknownError } from "@/lib/skill-store/skill-write";
 
 /**
  * How many skills are written side by side. Each write locks its own skill,
@@ -20,7 +21,18 @@ export interface SentEach<Item> {
   readonly done: readonly Item[];
   readonly stale: number;
   readonly failed: number;
+  /** Of one or more that failed, nobody knows whether they did. */
+  readonly unknown: boolean;
   readonly firstError: Error | null;
+}
+
+/** Of the ones that are not done and did not come too late. */
+export function notSavedWords({
+  unknown,
+}: {
+  readonly unknown: boolean;
+}): string {
+  return unknown ? "may not be saved" : "couldn't be saved";
 }
 
 /**
@@ -38,6 +50,7 @@ export async function sendEachSkillWrite<Item>(
   const done: Item[] = [];
   let stale = 0;
   let failed = 0;
+  let unknown = false;
   let firstError: Error | null = null;
   const ended: Error[] = [];
   await mapWithConcurrency(items, WRITTEN_AT_ONCE, async (item) => {
@@ -62,10 +75,11 @@ export async function sendEachSkillWrite<Item>(
         return;
       }
       failed += 1;
+      if (error instanceof SkillWriteUnknownError) unknown = true;
       if (firstError === null)
         firstError = error instanceof Error ? error : new Error(String(error));
     }
   });
   if (ended.length > 0) throw ended[0];
-  return { done, stale, failed, firstError };
+  return { done, stale, failed, unknown, firstError };
 }

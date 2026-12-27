@@ -1,6 +1,7 @@
 import type { LaterSkillsStart } from "@/hooks/skill-store/use-skill-settings-mutations";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import type { Choice } from "./choice-select";
+import { noPullRequestsIn } from "./skill-dialog-words";
 
 /** Whether a skill that Traycer or a followed repository adds later comes in on. */
 export const LATER_SKILLS_ON_OR_OFF: readonly [Choice<"on">, Choice<"off">] = [
@@ -40,9 +41,7 @@ export function followedStarts(
     start("auto_update", described.auto_update, false),
     start(
       "auto_update_proposing",
-      mayPropose
-        ? described.auto_update_proposing
-        : `Traycer can't open pull requests in ${name}.`,
+      mayPropose ? described.auto_update_proposing : noPullRequestsIn(name),
       !mayPropose,
     ),
   ];

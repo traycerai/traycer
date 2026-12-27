@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, Trash2 } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -12,8 +12,8 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   countOf,
-  useSkillBulkChange,
   type SkillBulkChange,
+  type SkillBulkWrite,
 } from "@/hooks/skill-store/use-skill-bulk-change";
 import { useSkillRepositoriesOf } from "@/hooks/skill-store/use-skill-store-reads";
 import {
@@ -21,7 +21,9 @@ import {
   useSkillAnyWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
+  changeWaits,
   skillIsFollowed,
+  skillSettingOf,
   type SkillRepository,
   type SkillSetting,
   type SkillWithCopy,
@@ -41,6 +43,7 @@ import { setModeQuestion, settingOptions } from "./skill-setting-options";
 import { SetModeQuestionDialog } from "./skill-setting-picker";
 import { SETTINGS_IN_ORDER } from "./skill-table-model";
 import { unavailableAria } from "./unavailable-aria";
+import { useFocusFromBar } from "./use-focus-from-bar";
 
 /**
  * What can be done with the ticked skills. An action for only some of them
@@ -52,10 +55,12 @@ export function SkillSelectionActions(props: {
   /** Whose list it is; null for the whole one. */
   readonly bot: BotPlace | null;
   readonly chosen: readonly ListRow[];
-  /** Once any are changed, which ends the selection but for `unchanged`: those asked for that the store did not take, to try again. */
-  readonly onChanged: (unchanged: readonly ListRow[]) => void;
+  /** The table's own, so its answer is taken also when a search has put these buttons away. */
+  readonly change: SkillBulkWrite;
+  /** Once any are changed: those that were ticked for it, but for the ones the store did not take, to try again. */
+  readonly onChanged: (done: readonly ListRow[]) => void;
 }): ReactNode {
-  const { environment, chosen } = props;
+  const { environment, chosen, change } = props;
   const { environmentId } = environment;
   const skills = chosen.flatMap(({ skill }) => (skill === null ? [] : [skill]));
   const repositories = useSkillRepositoriesOf([
@@ -67,19 +72,23 @@ export function SkillSelectionActions(props: {
       ),
     ),
   ]);
-  const change = useSkillBulkChange(environmentId);
   const busy = useSkillAnyWriteOnItsWay();
-  const [asksToDelete, setAsksToDelete] = useState(false);
+  // As they were when Delete was pressed: one edited since is not deleted unseen.
+  const [asksToDelete, setAsksToDelete] = useState<
+    readonly SkillWithCopy[] | null
+  >(null);
   const [asksToTurnOff, setAsksToTurnOff] = useState(false);
   const deletable = skills.filter(canBeDeleted);
+  const fromTurnOff = useFocusFromBar();
+  const fromDelete = useFocusFromBar();
   const send = (sent: SkillBulkChange, onAnswer: () => void) => {
     change.mutate(sent, {
       onSuccess: ({ done }) => {
         onAnswer();
         if (done.length === 0) return;
-        const asked = new Set(askedOf(sent));
-        for (const id of done) asked.delete(id);
-        props.onChanged(chosen.filter((row) => asked.has(idOf(row))));
+        const undone = new Set(askedOf(sent));
+        for (const id of done) undone.delete(id);
+        props.onChanged(chosen.filter((row) => !undone.has(idOf(row))));
       },
     });
   };
@@ -130,6 +139,7 @@ export function SkillSelectionActions(props: {
         return count === 0 ? null : (
           <Button
             key={String(on)}
+            ref={on ? undefined : fromTurnOff.opener}
             type="button"
             variant="outline"
             size="sm"
@@ -152,6 +162,7 @@ export function SkillSelectionActions(props: {
         align="end"
       >
         <Button
+          ref={fromDelete.opener}
           type="button"
           variant="destructive"
           size="sm"
@@ -159,7 +170,7 @@ export function SkillSelectionActions(props: {
           {...unavailableAria(noBin)}
           className="aria-disabled:cursor-default aria-disabled:opacity-50"
           onClick={() => {
-            if (noBin === null && !busy) setAsksToDelete(true);
+            if (noBin === null && !busy) setAsksToDelete(deletable);
           }}
         >
           <Trash2 aria-hidden />
@@ -170,6 +181,7 @@ export function SkillSelectionActions(props: {
         <ConfirmDestructiveDialog
           open
           onOpenChange={setAsksToTurnOff}
+          onCloseAutoFocus={fromTurnOff.onCloseAutoFocus}
           title={question.title}
           description={question.description}
           cascadeSummary={null}
@@ -180,31 +192,31 @@ export function SkillSelectionActions(props: {
           onConfirm={() => turn(false)}
         />
       ) : null}
-      {asksToDelete && deletable.length > 0 ? (
+      {asksToDelete === null ? null : (
         <ConfirmDestructiveDialog
           open
           onOpenChange={(open) => {
-            setAsksToDelete(open);
+            if (!open) setAsksToDelete(null);
           }}
-          {...deletionQuestionOf(environment, deletable)}
+          {...deletionQuestionOf(environment, props.bot, asksToDelete)}
+          onCloseAutoFocus={fromDelete.onCloseAutoFocus}
           cascadeSummary={null}
-          actionLabel="Delete"
           isPending={change.isPending}
           blockedReason={null}
           onConfirm={() =>
             send(
               {
                 kind: "delete",
-                skills: deletable.flatMap((skill) => {
+                skills: asksToDelete.flatMap((skill) => {
                   const changeable = changeableSkill(skill);
                   return changeable === null ? [] : [changeable];
                 }),
               },
-              () => setAsksToDelete(false),
+              () => setAsksToDelete(null),
             )
           }
         />
-      ) : null}
+      )}
     </>
   );
 }
@@ -227,21 +239,24 @@ function SetModeMenu(props: {
   const { skills, chosen, repositories, busy } = props;
   const [opened, setOpened] = useState(false);
   const [asking, setAsking] = useState<SkillSetting | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const { opener, onCloseAutoFocus } = useFocusFromBar();
   const open = opened && !busy;
   const settable = (setting: SkillSetting) =>
     skills.filter((skill) => canBeSetTo(skill, setting, repositories));
+  // Those that have it already are not changed, and not counted as changed.
+  const toSet = (setting: SkillSetting) =>
+    settable(setting).filter((skill) => skillSettingOf(skill) !== setting);
   const settings = SETTINGS_IN_ORDER.map((setting) => ({
     setting,
     count: settable(setting).length,
   })).filter(({ count }) => count > 0);
   const question =
-    asking === null ? null : setModeQuestion(asking, settable(asking));
+    asking === null ? null : setModeQuestion(asking, toSet(asking));
   if (asking !== null && question === null) setAsking(null);
   const set = (setting: SkillSetting) =>
     props.onSet(
       setting,
-      settable(setting).map(({ skillId }) => skillId),
+      toSet(setting).map(({ skillId }) => skillId),
       () => setAsking(null),
     );
   if (settings.length === 0) return null;
@@ -253,7 +268,7 @@ function SetModeMenu(props: {
       >
         <DropdownMenuTrigger asChild>
           <Button
-            ref={trigger}
+            ref={opener}
             type="button"
             variant="outline"
             size="sm"
@@ -273,8 +288,9 @@ function SetModeMenu(props: {
           {settings.map(({ setting, count }) => (
             <DropdownMenuItem
               key={setting}
+              disabled={toSet(setting).length === 0}
               onSelect={() => {
-                if (setModeQuestion(setting, settable(setting)) === null)
+                if (setModeQuestion(setting, toSet(setting)) === null)
                   set(setting);
                 else setAsking(setting);
               }}
@@ -294,7 +310,7 @@ function SetModeMenu(props: {
           {...question}
           disabled={busy}
           pending={props.pending}
-          returnsTo={trigger}
+          onCloseAutoFocus={onCloseAutoFocus}
           onCancel={() => setAsking(null)}
           onConfirm={() => set(asking)}
         />
@@ -342,7 +358,7 @@ function canBeDeleted(skill: SkillWithCopy): boolean {
   return (
     changeableSkill(skill) !== null &&
     !skillIsFollowed(skill) &&
-    skill.waiting.length === 0
+    !changeWaits(skill)
   );
 }
 
@@ -354,7 +370,7 @@ function whyNoneCanBeDeleted(
     return "Traycer's skills can be turned off, not deleted.";
   if (skills.every(skillIsFollowed) && skills.length === chosen.length)
     return "Delete them in their repository, or stop following it.";
-  return skills.some(({ waiting }) => waiting.length > 0)
+  return skills.some(changeWaits)
     ? UNAVAILABLE_WHILE_WAITING
     : "None of these can be deleted.";
 }

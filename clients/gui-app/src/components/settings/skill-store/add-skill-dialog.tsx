@@ -40,8 +40,6 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { readErrorMessage } from "@/lib/read-error-message";
 import {
   newSkillAppliesTo,
   reachesBot,
@@ -91,7 +89,9 @@ import {
   NAME_IS_TRAYCERS,
   notASkillLine,
   skillModeOptions,
+  tooLargeLine,
 } from "./skill-dialog-words";
+import { refusalWords } from "./refusal-words";
 import { SkillFilePreview } from "./skill-files-tab";
 import { followedRepository, followedRepositoryName } from "./skill-repository";
 
@@ -241,7 +241,10 @@ export function AddSkillDialog(props: {
         )}
         {skill === null && found === null ? (
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
-            <DropArea notASkill={drop?.label ?? null} onRead={show} />
+            <DropArea
+              problem={drop === null ? null : problemLine(drop)}
+              onRead={show}
+            />
             <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
               <div className="h-px flex-1 bg-border/60" />
               <span>or</span>
@@ -451,14 +454,6 @@ function useAddWrites(props: {
   };
 }
 
-/** What failed and why, as the dialog shows it; null where nobody is left to tell. */
-function refusalWords(error: Error, said: string): string | null {
-  const reported = reportedSaveFailure(error, said);
-  if (reported === null) return null;
-  const cause = readErrorMessage(reported);
-  return cause === null || cause === said ? said : `${said} ${cause}`;
-}
-
 /** The repository a link names, looked up when asked. */
 function useRepositorySearch(props: {
   readonly environmentId: string;
@@ -544,9 +539,21 @@ function whyNameRefused(name: string, list: SkillList | null): string | null {
     : null;
 }
 
+/** Why nothing can be done with what was given; null where it can. */
+function problemLine({ kind, label }: SkillDrop): string | null {
+  switch (kind) {
+    case "skill":
+      return null;
+    case "not-a-skill":
+      return notASkillLine(label);
+    case "too-large":
+      return tooLargeLine(label);
+  }
+}
+
 function DropArea(props: {
-  /** What was last given, when it was not a skill. */
-  readonly notASkill: string | null;
+  /** What is wrong with what was last given; null where nothing is. */
+  readonly problem: string | null;
   readonly onRead: (reading: Promise<SkillDrop>) => void;
 }): ReactNode {
   const chooser = useRef<HTMLInputElement>(null);
@@ -559,7 +566,7 @@ function DropArea(props: {
           "flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-7 text-center transition-colors",
           dragging && "border-primary bg-primary/10",
           !dragging &&
-            (props.notASkill === null ? "border-border" : "border-destructive"),
+            (props.problem === null ? "border-border" : "border-destructive"),
         )}
         onDragOver={(event) => {
           event.preventDefault();
@@ -584,9 +591,9 @@ function DropArea(props: {
         <p className="text-muted-foreground">
           Drop a skill folder, a .zip or a SKILL.md
         </p>
-        {props.notASkill === null ? null : (
+        {props.problem === null ? null : (
           <p role="alert" className="text-ui-xs text-destructive">
-            {notASkillLine(props.notASkill)}
+            {props.problem}
           </p>
         )}
         <input

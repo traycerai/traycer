@@ -79,30 +79,40 @@ for (const width of [360, 440] as const) {
   });
 }
 
-test("wraps the Needs approval header cleanly at a 276px pane width without truncating the selection count", async ({
+/** Ticks a skill, and gives the bar that comes with the first tick. */
+async function tickOne(page: Page, table: Locator): Promise<Locator> {
+  await table.getByRole("checkbox", { name: "Select release-gate" }).click();
+  return page.getByRole("group", { name: "Selected" });
+}
+
+const BAR_BUTTONS = ["Review with an agent", "Decline", "Approve"] as const;
+
+test("wraps the bar of what is ticked at a 276px pane width with its count and its buttons whole", async ({
   page,
 }) => {
   const table = await openTable(page, 276);
 
-  await table.getByRole("checkbox", { name: "Select release-gate" }).click();
+  const bar = await tickOne(page, table);
 
-  await expectWhole(table.getByText("1 selected", { exact: true }));
+  await expectWhole(bar.getByText("1 selected", { exact: true }));
   await expectWhole(table);
-  const tableBox = await boxOf(table);
-  for (const name of ["Review with an agent", "Decline", "Approve"]) {
-    const button = table.getByRole("button", { name, exact: true });
+  const barBox = await boxOf(bar);
+  for (const name of BAR_BUTTONS) {
+    const button = bar.getByRole("button", { name, exact: true });
     await expectWhole(button);
     const { x, width } = await boxOf(button);
-    expect(x + width).toBeLessThanOrEqual(tableBox.x + tableBox.width);
+    expect(x + width).toBeLessThanOrEqual(barBox.x + barBox.width);
   }
 });
 
 for (const width of [360, 520] as const) {
-  test(`keeps Review with an agent whole over the table, within a ${String(width)}px pane`, async ({
+  test(`keeps Review all with an agent whole over the table, within a ${String(width)}px pane`, async ({
     page,
   }) => {
     const table = await openTable(page, width);
-    const review = page.getByRole("button", { name: "Review with an agent" });
+    const review = page.getByRole("button", {
+      name: "Review all with an agent",
+    });
 
     await expectWhole(review);
 
@@ -115,29 +125,26 @@ for (const width of [360, 520] as const) {
   });
 }
 
-test("holds select-all at the left of the header and Review with an agent, Decline and Accept at its right once a row is ticked", async ({
+test("holds the count at the left of the bar, and Review with an agent, Decline and Approve at its right on one line", async ({
   page,
 }) => {
   const table = await openTable(page, 900);
-  await table.getByRole("checkbox", { name: "Select release-gate" }).click();
 
-  const tableBox = await boxOf(table);
+  const bar = await tickOne(page, table);
+
+  const barBox = await boxOf(bar);
+  const count = await boxOf(bar.getByText("1 selected", { exact: true }));
   const boxes = await Promise.all(
-    [
-      table.getByRole("checkbox", { name: "Clear selection" }),
-      table.getByRole("button", { name: "Review with an agent" }),
-      table.getByRole("button", { name: "Decline" }),
-      table.getByRole("button", { name: "Approve" }),
-    ].map(boxOf),
+    BAR_BUTTONS.map((name) => boxOf(bar.getByRole("button", { name }))),
   );
-  const [select, review, decline, accept] = boxes;
-  expect(select.x - tableBox.x).toBeLessThan(tableBox.width / 4);
-  expect(review.x).toBeGreaterThan(tableBox.x + tableBox.width / 2);
-  expect(decline.x).toBeGreaterThan(review.x);
-  expect(accept.x).toBeGreaterThan(decline.x);
+  expect(count.x - barBox.x).toBeLessThan(barBox.width / 4);
+  expect(boxes[0].x).toBeGreaterThan(barBox.x + barBox.width / 2);
+  expect(boxes.map(({ x }) => x)).toEqual(
+    boxes.map(({ x }) => x).sort((one, other) => one - other),
+  );
   for (const box of boxes)
     expect(
-      Math.abs(box.y + box.height / 2 - (select.y + select.height / 2)),
+      Math.abs(box.y + box.height / 2 - (count.y + count.height / 2)),
     ).toBeLessThanOrEqual(2);
 });
 
@@ -155,7 +162,7 @@ for (const width of [440, 640, 760, 900] as const) {
 const LINES = {
   "release-gate":
     "Verify release notes and compliance checklist before tagging.",
-  "review-rules": `${LONG_BOT_NAME} and acme/kit each changed it.`,
+  "review-rules": `From ${LONG_BOT_NAME} and acme/kit.`,
   "format-rules": "Consistent code formatting guidance.",
 } as const;
 

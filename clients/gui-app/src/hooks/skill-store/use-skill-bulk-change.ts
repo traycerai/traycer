@@ -19,16 +19,21 @@ import {
   skillSettingFields,
   type SkillSetting,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillStoreCaller } from "@/lib/skill-store/skill-store-call";
 import {
-  writeSkillStore,
-  writeTraycerSkillSetting,
-  type SkillStoreCaller,
-} from "@/lib/skill-store/skill-store-call";
+  failedLine,
+  turnTraycerSkill,
+  writeSkill,
+} from "@/lib/skill-store/skill-write";
 import {
   sayChangedWhileLooking,
   skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
-import { sendEachSkillWrite, type SentEach } from "./send-each-skill-write";
+import {
+  notSavedWords,
+  sendEachSkillWrite,
+  type SentEach,
+} from "./send-each-skill-write";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 import {
   rereadSkillLists,
@@ -59,13 +64,20 @@ export type SkillBulkChange =
 
 interface SkillsChanged extends SentEach<string> {
   /** Those of `done` that an admin has to accept first. */
+  /** Of those deleted, how many are gone here and wait for an admin everywhere else. */
+  readonly onlyHere: number;
+  /** Of those done, how many wait for an admin as a whole. */
   readonly forApproval: number;
 }
 
+export type SkillBulkWrite = UseMutationResult<
+  SkillsChanged,
+  Error,
+  SkillBulkChange
+>;
+
 /** Changes several skills, each with a write of its own, and reads the lists again. */
-export function useSkillBulkChange(
-  environmentId: string,
-): UseMutationResult<SkillsChanged, Error, SkillBulkChange> {
+export function useSkillBulkChange(environmentId: string): SkillBulkWrite {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const press = useWritePress();
@@ -92,16 +104,19 @@ export function useSkillBulkChange(
       }
       if (done.length > 0) {
         toast.info(
-          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or couldn't be saved.`,
+          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or ${notSavedWords(changed)}.`,
         );
         return;
       }
       if (failed === 0 && stale > 0) sayChangedWhileLooking();
-      else toastFromAuthError(firstError ?? new Error(), failureWords(change));
+      else {
+        const error = firstError ?? new Error();
+        toastFromAuthError(error, failedLine(error, failureWords(change)));
+      }
     },
     onError: (error, change) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, failureWords(change));
+      toastFromAuthError(error, failedLine(error, failureWords(change)));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
@@ -126,7 +141,7 @@ async function sendChange(
         write,
         change.skillIds,
         async (skillId, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             {
               kind: "set_mode",
@@ -140,35 +155,41 @@ async function sendChange(
           return result.answer.outcome === "mode_set" ? "done" : "failed";
         },
       );
-      return { ...sent, forApproval: 0 };
+      return { ...sent, onlyHere: 0, forApproval: 0 };
     }
     case "delete": {
+      let onlyHere = 0;
       let forApproval = 0;
       const { done, ...rest } = await sendEachSkillWrite(
         write,
         change.skills,
         async ({ skillId, base }, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             { kind: "delete", skillId, base, reason: "Deleted" },
             press,
           );
           if (result.kind === "stale") return "stale";
           const { outcome } = result.answer;
-          if (outcome === "live") return "done";
-          if (outcome !== "live_here" && outcome !== "waiting") return "failed";
-          forApproval += 1;
+          if (outcome === "live_here") onlyHere += 1;
+          else if (outcome === "waiting") forApproval += 1;
+          else if (outcome !== "live") return "failed";
           return "done";
         },
       );
-      return { ...rest, done: done.map(({ skillId }) => skillId), forApproval };
+      return {
+        ...rest,
+        done: done.map(({ skillId }) => skillId),
+        onlyHere,
+        forApproval,
+      };
     }
     case "restore": {
       const { done, ...rest } = await sendEachSkillWrite(
         write,
         change.skills,
         async ({ skillId, base, version }, press) => {
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             { kind: "restore", skillId, base, version, reason: "Restored" },
             press,
@@ -180,6 +201,7 @@ async function sendChange(
       return {
         ...rest,
         done: done.map(({ skillId }) => skillId),
+        onlyHere: 0,
         forApproval: 0,
       };
     }
@@ -192,10 +214,10 @@ async function sendChange(
         ],
         async ({ id, traycers }, press) => {
           if (traycers) {
-            await writeTraycerSkillSetting(caller, id, change.on, press);
+            await turnTraycerSkill(caller, id, change.on, press);
             return "done";
           }
-          const result = await writeSkillStore(
+          const result = await writeSkill(
             caller,
             turnOperation(id, change.on),
             press,
@@ -204,7 +226,12 @@ async function sendChange(
           return result.answer.outcome === "turned" ? "done" : "failed";
         },
       );
-      return { ...rest, done: done.map(({ id }) => id), forApproval: 0 };
+      return {
+        ...rest,
+        done: done.map(({ id }) => id),
+        onlyHere: 0,
+        forApproval: 0,
+      };
     }
   }
 }
@@ -227,17 +254,26 @@ function skillsWord(count: number): string {
 
 function doneWords(
   change: SkillBulkChange,
-  { done, forApproval }: SkillsChanged,
+  { done, onlyHere, forApproval }: SkillsChanged,
 ): string {
   const skills = skillsWord(done.length);
   switch (change.kind) {
     case "set_mode":
       return `Set ${skills} to ${skillModeLabel(change.setting)}.`;
-    case "delete":
-      if (forApproval === 0) return `Deleted ${skills}.`;
-      return forApproval === done.length
-        ? `Asked an admin to delete ${skills}.`
-        : `Deleted ${skillsWord(done.length - forApproval)}. An admin decides on ${String(forApproval)}.`;
+    case "delete": {
+      const gone = done.length - forApproval;
+      if (gone === 0) return `Asked an admin to delete ${skills}.`;
+      const deleted = `Deleted ${skillsWord(gone)}`;
+      if (onlyHere === 0)
+        return forApproval === 0
+          ? `${deleted}.`
+          : `${deleted}. An admin decides on ${String(forApproval)}.`;
+      const here =
+        onlyHere === gone ? " here" : `, ${String(onlyHere)} of them only here`;
+      const more =
+        forApproval === 0 ? "" : ` and on ${String(forApproval)} more`;
+      return `${deleted}${here}. An admin decides on the rest${more}.`;
+    }
     case "restore":
       return `Restored ${skills}.`;
     case "turn":
