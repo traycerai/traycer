@@ -83,11 +83,12 @@ export interface HistoryEntry {
   readonly items: readonly HistoryItem[];
 }
 
-/** All of History, newest first. */
+/** All of History, newest first. `environment` is the name of the one it is of. */
 export function historyEntries(
   log: readonly SkillLogEntry[],
+  environment: string,
 ): readonly HistoryEntry[] {
-  return editsInARow(log).map(entryOf);
+  return editsInARow(log).map((told) => entryOf(told, environment));
 }
 
 /** `entries` with a row for each skill where one was about several. */
@@ -194,14 +195,14 @@ type RepositoryPress =
       readonly skills: "kept" | "deleted";
     };
 
-function entryOf(told: Told): HistoryEntry {
+function entryOf(told: Told, environment: string): HistoryEntry {
   const { lines, by } = told;
   const press = pressOf(told);
   const items = [...Map.groupBy(lines.filter(isAboutASkill), keyOf)].map(
     ([key, ofSkill]) => itemOf(key, ofSkill, told, press),
   );
   const settings = lines.flatMap((line) =>
-    line.about === "setting" ? [settingWords(line.change)] : [],
+    line.about === "setting" ? [settingWords(line.change, environment)] : [],
   );
   // One skill that was imported goes by its own name.
   const ofRepository =
@@ -417,22 +418,20 @@ function changedWords(
 ): string {
   const edited = restored ? "Restored an earlier version" : "Edited";
   if (places === null) return edited;
-  const moved = movedWords(places, owner);
+  const moved = `${WHO_GETS_IT}: ${reached(places, ownerEnvironmentName(owner))}`;
   return what === "both" ? `${edited} · ${moved}` : moved;
 }
 
 /** Who gets it since: all of an environment, or each task and bot by its name. */
-function movedWords(places: readonly SkillPlace[], owner: SkillOwner): string {
+function reached(places: readonly SkillPlace[], environment: string): string {
   const named = places.filter(
     (place) => place.kind === "factory" || place.kind === "bot",
   );
   const [first, ...rest] = places;
-  if (places.length === 0) return `${WHO_GETS_IT}: nobody here`;
-  return `${WHO_GETS_IT}: ${
-    named.length === places.length
-      ? named.map(taskOrBotName).join(", ")
-      : reachWords([first, ...rest], ownerEnvironmentName(owner)).text
-  }`;
+  if (places.length === 0) return "nobody here";
+  return named.length === places.length
+    ? named.map(taskOrBotName).join(", ")
+    : reachWords([first, ...rest], environment).text;
 }
 
 const ON = "On";
@@ -538,7 +537,10 @@ function pullRequestOf(
   return null;
 }
 
-function settingWords(change: SkillSettingChanged): string {
+function settingWords(
+  change: SkillSettingChanged,
+  environment: string,
+): string {
   switch (change.setting) {
     case "agents_change_skills":
       return change.on
@@ -558,7 +560,7 @@ function settingWords(change: SkillSettingChanged): string {
       const { to, repository } = change;
       switch (to.set) {
         case "applies_to":
-          return `Who gets new skills from ${repository} changed`;
+          return `New skills from ${repository} reach ${reached(to.places, environment)}`;
         case "agents_propose":
           return `New skills from ${repository} start as ${skillModeLabel(to.agentsPropose ? "auto_update_proposing" : "auto_update")}`;
         case "on":
