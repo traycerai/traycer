@@ -207,13 +207,13 @@ describe("History's rows", () => {
       ["3 skills", "Turned off", "Ada"],
       ["2 skills", "Approved", "Ada"],
       ["acme/playbook", "Followed, 3 skills, 1 off", "Ada"],
-      ["acme/old", "Stopped following, 2 skills kept", "Ada"],
+      ["acme/old", "Stopped following, kept 2 skills", "Ada"],
       ["sample/agent-skills", "2 skills imported as Supervised", "Ada"],
       ["logo", "Imported from GitHub", "Ada"],
       ["3 skills", "Updated from GitHub", "acme/playbook"],
       [
         "acme/gone",
-        "Stopped following, 2 skills deleted · can be restored",
+        "Stopped following, deleted 2 skills · can be restored",
         "Ada",
       ],
       ["legacy", "Deleted · can be restored", "Ada"],
@@ -401,11 +401,11 @@ describe("History's rows", () => {
         ],
         [
           { setting: "later_traycer_skills", on: true },
-          "New built-in skills are used right away",
+          "New skills from Traycer are used right away",
         ],
         [
           { setting: "later_traycer_skills", on: false },
-          "New built-in skills start as Turned off",
+          "New skills from Traycer stay off until you turn them on",
         ],
         [
           {
@@ -421,7 +421,7 @@ describe("History's rows", () => {
             repository: "acme/playbook",
             to: { set: "on", on: false },
           },
-          "New skills from acme/playbook start as Turned off",
+          "New skills from acme/playbook stay off until you turn them on",
         ],
         [
           {
