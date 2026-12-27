@@ -1,0 +1,483 @@
+import {
+  isRequestAnswerMessageId,
+  sliceBlockIndicesHomedToCards,
+} from "./bots-view";
+import {
+  assistantSliceRowId,
+  planAssistantTurnRows,
+  type AssistantTurnRowPlan,
+  type TranscriptRowDescriptor,
+  type TranscriptRowSource,
+} from "./row-projection";
+import type { TranscriptRecordLookup } from "./read-range";
+import type { OpenMessage, OpenChatEvent } from "../epic/open-harness-records";
+import { OUTSIDE_POST_LIMIT, type OutsideRow } from "./row-skeleton";
+
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ExternalUserMessage } from "@traycer/protocol/persistence/epic/messages";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { OutsideArrival, OutsidePost } from "./row-skeleton";
+
+export type { OutsideArrival, OutsidePost, OutsideRow } from "./row-skeleton";
+
+type Arrival = Pick<
+  ExternalUserMessage,
+  "sender" | "replyable" | "place" | "note" | "event" | "webhook" | "occurredAt"
+>;
+
+function shortName(name: string): string {
+  return name.slice(0, 100).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
+function issuePlace(provider: string): boolean {
+  return provider === "jira" || provider === "linear";
+}
+
+function categoryOf({
+  sender,
+  webhook,
+  event,
+  note,
+}: Arrival): OutsideArrival["category"] {
+  if (webhook !== undefined) return "request";
+  if (note !== undefined) return "event";
+  if (event !== undefined) {
+    if (sender.provider === "pagerduty") return "incident";
+    if (
+      issuePlace(sender.provider) ||
+      sender.provider === "sentry" ||
+      event.facts[0]?.startsWith("Issue ")
+    )
+      return "issue";
+    return "event";
+  }
+  if (sender.displayName === null) return "event";
+  return issuePlace(sender.provider) ||
+    sender.provider === "github" ||
+    sender.provider === "gitlab"
+    ? "comment"
+    : "message";
+}
+
+function incidentService(facts: readonly string[]): string {
+  const last = facts.at(-1);
+  return facts.length < 2 ||
+    last === undefined ||
+    last === "High" ||
+    last === "Low"
+    ? ""
+    : last;
+}
+
+function endsLine({ webhook, note }: Arrival): boolean {
+  return (
+    webhook?.test === true ||
+    note?.kind === "missed" ||
+    note?.kind === "events_ended" ||
+    note?.kind === "account_changed" ||
+    note?.kind === "paused"
+  );
+}
+
+/** Null means a service or account notice that must stay in the transcript. */
+export function outsideArrival(
+  message: Arrival,
+  messageId: string,
+  activity: OutsideArrival["activity"],
+): OutsideArrival | null {
+  const {
+    place,
+    note,
+    event,
+    webhook,
+    sender: { provider },
+  } = message;
+  if (endsLine(message)) return null;
+  const category = categoryOf(message);
+  const incident = category === "incident";
+  const service =
+    incident && event !== undefined ? incidentService(event.facts) : "";
+  const issue = issuePlace(provider)
+    ? (place?.threadReference ?? place?.threadKey ?? event?.reference)
+    : undefined;
+  const incidentId = event?.reference ?? event?.url ?? messageId;
+  const at = message.occurredAt ?? 0;
+  const state = event?.state;
+  const incidents =
+    !incident || event === undefined
+      ? undefined
+      : (event.incidents?.map((item) => ({
+          id: item.reference ?? item.url ?? item.id,
+          resolved: item.state.resolved,
+          at: item.state.at ?? at,
+        })) ??
+        (event.batch == null
+          ? [
+              {
+                id: incidentId,
+                resolved:
+                  state !== undefined && state.at > at
+                    ? state.resolved
+                    : event.facts[0] === "Incident resolved",
+                at: Math.max(at, state?.at ?? at),
+              },
+            ]
+          : undefined));
+  const followUp =
+    note?.kind === "edited" ||
+    note?.kind === "deleted" ||
+    note?.kind === "reaction";
+  return {
+    kind: "arrival",
+    messageId,
+    provider,
+    placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
+    name: shortName(webhook?.name ?? issue ?? place?.name ?? service),
+    conversation:
+      webhook !== undefined
+        ? messageId
+        : (place?.answerIn ??
+          place?.thread ??
+          issue ??
+          place?.message ??
+          (incident ? incidentId : messageId)),
+    category,
+    count: followUp ? 0 : (event?.batch?.count ?? 1),
+    replyable: message.replyable,
+    activity,
+    ...(incidents === undefined ? {} : { incidents }),
+  };
+}
+
+export function outsidePost(
+  post: ConnectorPostStamp,
+  blockId: string,
+  at: number,
+  answers: string | undefined,
+): OutsidePost {
+  const issue = issuePlace(post.provider)
+    ? (post.threadReference ?? post.place.threadKey)
+    : undefined;
+  return {
+    blockId,
+    at,
+    provider: post.provider,
+    placeId: issue ?? post.place.id,
+    name: shortName(issue ?? post.place.name),
+    conversation: post.thread ?? issue ?? blockId,
+    status:
+      post.status === "failed" && post.dismissed ? "dismissed" : post.status,
+    ...(answers === undefined ? {} : { answers }),
+  };
+}
+
+/** Only stamps that affect visibility. Rendered parts can supply the same facts. */
+export interface OutsideBlock {
+  readonly type: OpenContentBlock["type"];
+  readonly status?: string;
+  readonly error?: unknown;
+  readonly request?: unknown;
+  readonly webhook?: unknown;
+  readonly feedbackDraft?: unknown;
+  readonly connectorProposal?: unknown;
+  readonly triggerProposal?: unknown;
+  readonly deferredTriggerProposal?: unknown;
+  readonly sandboxSetupProposal?: unknown;
+  readonly sandbox?: unknown;
+  readonly connectorPost?: unknown;
+  readonly connectorLine?: unknown;
+  readonly agentMessageSend?: { readonly receiverAgentId: string } | null;
+  readonly reading?: string;
+  readonly externalReply?: { readonly status: string };
+  readonly providerNotice?: unknown;
+  readonly answersEvent?: unknown;
+  readonly personReaction?: unknown;
+}
+
+export function outsideBlockDisposition(
+  block: OutsideBlock,
+  outsideOnly: boolean,
+): "fold" | "quiet" | "end" {
+  if (block.request != null || block.providerNotice != null) return "end";
+  switch (block.type) {
+    case "plan":
+    case "approval":
+    case "interview":
+    case "error":
+    case "steer":
+    case "autonomous_resume":
+      return "end";
+    case "tool_call":
+      if (
+        block.webhook != null ||
+        block.feedbackDraft != null ||
+        block.connectorProposal != null ||
+        block.triggerProposal != null ||
+        block.deferredTriggerProposal != null ||
+        block.sandboxSetupProposal != null
+      )
+        return "end";
+      if (block.agentMessageSend != null) {
+        if (block.agentMessageSend.receiverAgentId !== COURIER_PERSON_RECIPIENT)
+          return "quiet";
+        return outsideOnly &&
+          block.reading === "skippable" &&
+          block.status === "completed" &&
+          block.error === null &&
+          block.externalReply?.status !== "refused"
+          ? "fold"
+          : "end";
+      }
+      if (block.connectorPost != null) return "fold";
+      if (
+        block.sandbox != null ||
+        block.personReaction != null ||
+        block.connectorLine != null
+      )
+        return "quiet";
+  }
+  return outsideOnly || block.answersEvent != null ? "fold" : "quiet";
+}
+
+type Lookup = TranscriptRecordLookup<OpenMessage, OpenChatEvent>;
+type Slice = Extract<TranscriptRowSource, { kind: "assistant-slice" }>;
+type Inputs = { outsideOnly: boolean; target?: string };
+type Turn = {
+  inputs: ReadonlyMap<number, Inputs>;
+  stopped: boolean;
+  homed: boolean;
+};
+
+function fromOutside(input: OpenMessage | undefined): boolean {
+  return (
+    input?.role === "user" &&
+    input.message.kind === "external" &&
+    input.providerHistory !== "excluded" &&
+    !endsLine(input.message)
+  );
+}
+
+export function outsideTurnStopped(events: readonly OpenChatEvent[]): boolean {
+  const terminal = events.findLast(
+    (event) =>
+      event.type === "turn.started" ||
+      event.type === "turn.interrupted" ||
+      event.type === "turn.stopped" ||
+      event.type === "turn.completed",
+  );
+  return (
+    terminal?.type === "turn.interrupted" ||
+    terminal?.type === "turn.stopped" ||
+    terminal?.severity === "error"
+  );
+}
+
+/** A child can be drawn under an earlier card. It still answers the inputs at its original position. */
+export function outsideBlockRows(
+  turnKey: string,
+  blocks: readonly OpenContentBlock[],
+  plan: AssistantTurnRowPlan,
+): ReadonlyMap<string, string> {
+  const result = new Map<string, string>();
+  for (const entry of plan.entries) {
+    if (entry.kind === "steer") continue;
+    const rowId = assistantSliceRowId(turnKey, entry.chunkIndex, plan.split);
+    for (const index of entry.blockIndices)
+      result.set(blocks[index].blockId, rowId);
+  }
+  return result;
+}
+
+export function outsideTurnInputs(
+  first: string | null,
+  blocks: readonly OpenContentBlock[],
+  users: ReadonlyMap<string, OpenMessage>,
+  plan: AssistantTurnRowPlan,
+): ReadonlyMap<number, Inputs> {
+  const exclusive =
+    first != null &&
+    first.length > 0 &&
+    first.length <= 255 &&
+    fromOutside(users.get(first));
+  let facts: Inputs = exclusive
+    ? { outsideOnly: true, target: first }
+    : { outsideOnly: false };
+  const inputs = new Map<number, Inputs>();
+  inputs.set(0, facts);
+  for (const entry of plan.entries) {
+    if (entry.kind === "slice") inputs.set(entry.chunkIndex, facts);
+    else {
+      const block = blocks[entry.blockIndex];
+      const outsideOnly =
+        facts.outsideOnly &&
+        block.type === "steer" &&
+        fromOutside(users.get(block.messageId));
+      facts = { outsideOnly };
+    }
+  }
+  return inputs;
+}
+
+function turnOf(source: Slice, lookup: Lookup): Turn {
+  const events = source.decoratingEventIds.map((id) =>
+    lookup.eventsById.get(id),
+  );
+  const starts = events.filter((event) => event?.type === "turn.started");
+  const first = starts[0]?.messageId;
+  const starter =
+    first != null && starts.every((event) => event?.messageId === first)
+      ? first
+      : null;
+  const blocks = source.split
+    ? source.messageIds.flatMap((id) => {
+        const record = lookup.messagesById.get(id);
+        return record?.role === "assistant" ? record.blocks : [];
+      })
+    : [];
+  const plan = planAssistantTurnRows(blocks);
+  return {
+    inputs: outsideTurnInputs(starter, blocks, lookup.messagesById, plan),
+    homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
+    stopped: outsideTurnStopped(events.filter((event) => event !== undefined)),
+  };
+}
+
+function workOf(
+  source: Slice,
+  turn: Turn,
+  blocks: ReadonlyMap<string, OpenContentBlock>,
+  last: boolean,
+): OutsideRow | undefined {
+  if (source.synthesizedBoundary) return { kind: "end" };
+  const inputs = turn.inputs.get(source.chunkIndex) ?? { outsideOnly: false };
+  const posts: OutsidePost[] = [];
+  let end = last && turn.stopped;
+  let fold = false;
+  let quiet = false;
+  let at: number | undefined;
+  let mixed = turn.homed;
+  let nonPost = false;
+  let spansBoundary = false;
+  for (const id of source.blockIds) {
+    const block = blocks.get(id);
+    if (block === undefined) {
+      mixed = true;
+      continue;
+    }
+    const time =
+      block.type === "tool_call"
+        ? (block.startedAt ?? block.timestamp)
+        : block.timestamp;
+    const disposition = outsideBlockDisposition(block, inputs.outsideOnly);
+    if (disposition === "end") end = true;
+    else if (disposition === "quiet") quiet = true;
+    else {
+      fold = true;
+      at ??= time;
+      // The reader's local midnight can fall on any quarter hour in UTC.
+      if (block.type !== "tool_call" || block.connectorPost === undefined)
+        nonPost = true;
+      if (Math.floor(time / 900_000) !== Math.floor(at / 900_000))
+        spansBoundary = true;
+    }
+    if (
+      (block.type === "tool_call" || block.type === "text") &&
+      block.externalReply !== undefined
+    )
+      mixed = true;
+    if (block.type === "tool_call" && block.connectorPost !== undefined) {
+      if (
+        posts.length === OUTSIDE_POST_LIMIT ||
+        id.length > 255 ||
+        id === "" ||
+        (block.connectorPost.place.threadKey?.length ?? 0) > 255
+      )
+        mixed = true;
+      else
+        posts.push(
+          outsidePost(
+            block.connectorPost,
+            id,
+            time,
+            block.answersEvent?.messageId ?? inputs.target,
+          ),
+        );
+    }
+  }
+  if (mixed || (nonPost && spansBoundary) || (fold && (end || quiet)))
+    return { kind: "mixed", ...inputs };
+  if (end) return { kind: "end" };
+  if (!fold && (!inputs.outsideOnly || quiet)) return undefined;
+  return {
+    kind: "work",
+    ...inputs,
+    ...(at === undefined ? {} : { at }),
+    ...(posts.length === 0 ? {} : { posts }),
+  };
+}
+
+/** The same walk serves one changed unit and a complete transcript. */
+export function outsideRows(
+  lookup: Lookup,
+  blocks: ReadonlyMap<string, OpenContentBlock>,
+) {
+  const turns = new Map<string, Turn>();
+  return (
+    row: TranscriptRowDescriptor,
+    last: boolean,
+  ): OutsideRow | undefined => {
+    const source = row.source;
+    switch (source.kind) {
+      case "user":
+      case "steer": {
+        const id =
+          source.kind === "user" ? source.messageId : source.steeredMessageId;
+        if (id === null) return undefined;
+        const record = lookup.messagesById.get(id);
+        if (record?.role !== "user") return undefined;
+        const message = record.message;
+        if (message.kind !== "external")
+          return isRequestAnswerMessageId(id) ? { kind: "end" } : undefined;
+        if (record.providerHistory === "excluded") return { kind: "end" };
+        const arrival = outsideArrival(
+          message,
+          id,
+          message.ended === true
+            ? "ended"
+            : message.deliveryId !== undefined && message.note === undefined
+              ? "active"
+              : "unknown",
+        );
+        if (arrival === null) return { kind: "end" };
+        if (
+          id === "" ||
+          id.length > 255 ||
+          arrival.provider.length > 255 ||
+          arrival.placeId.length > 255 ||
+          arrival.conversation.length > 255 ||
+          arrival.incidents?.some((item) => item.id.length > 255)
+        )
+          return { kind: "mixed", outsideOnly: false };
+        if (record.timestamp !== row.createdAt) arrival.at = record.timestamp;
+        return arrival;
+      }
+      case "assistant-slice": {
+        let turn = turns.get(source.turnKey);
+        if (turn === undefined) {
+          turn = turnOf(source, lookup);
+          turns.set(source.turnKey, turn);
+        }
+        return workOf(source, turn, blocks, last);
+      }
+      case "stopped-turn":
+      case "notification-anchor":
+      case "auto-judge-unattended-denial":
+      case "auto-judge-notice":
+      case "setup-card":
+        return { kind: "end" };
+      default:
+        return undefined;
+    }
+  };
+}

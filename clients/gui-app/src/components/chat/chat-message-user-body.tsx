@@ -56,6 +56,7 @@ import {
   type ReactNode,
 } from "react";
 import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -70,6 +71,11 @@ import { createComposerPickerStore } from "@/components/chat/composer/picker/com
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -137,7 +143,7 @@ import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
@@ -242,10 +248,7 @@ import {
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
-import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
-import { webhookBotOf } from "./segments/webhook/use-thread-bot";
-import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
   webhookRequestParts,
@@ -600,13 +603,13 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
           </span>
         ) : (
           <span
+            data-chat-find-unit={senderUnitId}
             className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
           >
             <ExternalNoteWords
               external={external}
               note={note}
               content={message.content}
-              findUnitId={senderUnitId}
             />
           </span>
         )}
@@ -661,51 +664,67 @@ function DetailedOutsideWriter(props: {
 function ExternalMessageHead(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }): ReactNode {
-  const { place, isReference, number, detail } = externalHead(props.external);
+  const { sender } = props.external;
+  const { place, isReference, number } = externalHead(props.external);
   const writer = (
-    <ExternalWriter name={externalSenderName(props.external.sender)} />
+    <ExternalWriter name={externalSenderName(sender)} detail={sender.detail} />
   );
   if (isReference)
     return (
-      <>
-        <span className="min-w-0 truncate">{writer}</span>
-        <span className="shrink-0 whitespace-pre">{place}</span>
-        <span className="min-w-0 shrink-9999 truncate whitespace-pre">
-          {detail}
+      <span className="min-w-0 truncate">
+        <span className="inline-flex max-w-full align-bottom">
+          <span className="min-w-0 truncate">{writer}</span>
+          <span className="shrink-0 whitespace-pre">{place}</span>
         </span>
-      </>
+      </span>
     );
   if (number === null)
     return (
       <span className="min-w-0 truncate">
-        <ConversationWords lead={writer} text={place + detail} tail={null} />
+        <ConversationWords lead={writer} text={place} tail={null} />
       </span>
     );
   return (
-    <>
-      <NumberedPlace number={number}>
-        {writer}
-        {place}
-      </NumberedPlace>
-      {detail === "" ? null : (
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
-          {detail}
-        </span>
-      )}
-    </>
+    <NumberedPlace number={number}>
+      {writer}
+      {place}
+    </NumberedPlace>
   );
 }
 
-function ExternalWriter(props: { readonly name: string }): ReactNode {
-  return <span className="font-medium text-foreground">{props.name}</span>;
+function ExternalWriter(props: {
+  readonly name: string;
+  readonly detail: string | undefined;
+}): ReactNode {
+  const detail = connectorHeaderLabel(props.detail ?? "");
+  if (detail === "")
+    return <span className="font-medium text-foreground">{props.name}</span>;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="name-link"
+          size="inline"
+          className="max-w-full"
+          data-find-include="true"
+        >
+          <span className="truncate font-medium text-foreground">
+            {props.name}
+          </span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" aria-label={props.name}>
+        <p className="wrap-anywhere">{detail}</p>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
-/** A note's sentence. Find reads who did it, not the words around them. */
 function ExternalNoteWords(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
   readonly note: ExternalMessageNote;
   readonly content: string;
-  readonly findUnitId: string;
 }): ReactNode {
   const bot = useOutsideBot();
   const { who, words } = externalNoteSentence(
@@ -718,12 +737,10 @@ function ExternalNoteWords(props: {
     <>
       {who === null ? null : (
         <>
-          <span data-chat-find-unit={props.findUnitId}>
-            <ExternalWriter name={who} />
-          </span>{" "}
+          <ExternalWriter name={who} detail={props.external.sender.detail} />{" "}
         </>
       )}
-      <span data-find-skip="">{words}</span>
+      {words}
     </>
   );
 }
@@ -817,9 +834,8 @@ function WebhookMessageDisplayView(props: {
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
-  const session = use(TriggerProposalContext);
   const parts = useMemo(() => webhookRequestParts(request), [request]);
-  const boxed = useOutsideFoldBox() !== null;
+  const inConversation = useOutsideConversation();
   const shownSentAt = userMessageShownSentAt(message);
   const line: Omit<UserMessageCourierInput, "place"> = {
     messageId: message.id,
@@ -844,12 +860,6 @@ function WebhookMessageDisplayView(props: {
         data-user-message-display=""
         data-courier-bubble-group=""
       >
-        {session === null ? null : (
-          <WebhookRequestArrival
-            bot={webhookBotOf(session).key}
-            receivedAt={shownSentAt}
-          />
-        )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
           ref={setBox}
@@ -859,7 +869,7 @@ function WebhookMessageDisplayView(props: {
           }
           className={cn(
             "relative w-full min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-            !boxed &&
+            !inConversation &&
               "max-w-lg rounded-xl border border-input bg-foreground/3 px-3.5 py-3",
           )}
         >
@@ -1958,11 +1968,11 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
 
 /**
  * How far down the corner actions stand: astride the bubble's bottom edge, or
- * in an open fold's box, where the answer follows right under the message, on
+ * in an open conversation, where the answer follows right under the message, on
  * the line of its time.
  */
 function useUserMessageCornerPlace(): string {
-  return useOutsideFoldBox() === null ? "top-full" : "top-2";
+  return useOutsideConversation() ? "top-2" : "top-full";
 }
 
 /** The name and tooltip of "Waiting", by the step a tap on it opens. */

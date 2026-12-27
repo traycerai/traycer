@@ -47,8 +47,8 @@ vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   WorkerTabIcon: () => <span data-testid="tab-icon" />,
   TabStrip: () => null,
 }));
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({

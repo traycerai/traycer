@@ -13,6 +13,7 @@ import {
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import {
   CourierOldHistoryContext,
@@ -62,6 +63,7 @@ export interface SceneProps {
   readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
   readonly scrollRequest: ChatMessageScrollRequest | null;
+  readonly holdTranscriptOrdinal?: (ordinal: number) => () => void;
   readonly oldHistory: ChatOldHistory | null;
   readonly messages: readonly ChatMessage[];
   /** What the bot's workers changed, laid into `messages` as the tile does. */
@@ -75,8 +77,7 @@ export interface SceneProps {
   readonly visible: boolean;
   /** The message actions the list draws its rows with; `null` draws none. */
   readonly getMessageActions:
-    | ((message: ChatMessage) => ChatMessageActions | null)
-    | null;
+    ((message: ChatMessage) => ChatMessageActions | null) | null;
   /** The tile find the list registers its search with; `null` offers none. */
   readonly tileFind: TileFindContextValue | null;
   /** The environment's members, whom the rows name people from. */
@@ -175,6 +176,7 @@ function Scene(props: SceneProps): ReactElement {
                     visible={props.visible}
                     systemOverlayActive={false}
                     scrollRequest={props.scrollRequest}
+                    holdTranscriptOrdinal={props.holdTranscriptOrdinal}
                     onScrollRequestSettled={null}
                     onReaderMoved={null}
                     layoutHandleRef={null}
@@ -206,7 +208,13 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
           <TabHostContext value={props.scene.hostId}>
             <TileFindContext value={props.scene.tileFind}>
               <PersonMembersContext value={props.scene.members}>
-                <Scene {...props.scene} />
+                <ChatUnreadScope
+                  key={props.scene.courierSkin ? "courier" : "transcript"}
+                  chatId={props.scene.chatId}
+                  bot
+                >
+                  <Scene {...props.scene} />
+                </ChatUnreadScope>
               </PersonMembersContext>
             </TileFindContext>
           </TabHostContext>

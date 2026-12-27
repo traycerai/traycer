@@ -387,6 +387,7 @@ function rowAnswer(
       // Never drawn, but the composer reads from it which model to offer.
       return settled("full");
     case "stopped-turn":
+      return settled("full");
     case "forked-chat-link":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":

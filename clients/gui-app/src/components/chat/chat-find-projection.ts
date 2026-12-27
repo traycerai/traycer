@@ -50,6 +50,10 @@ import {
   secretCardFindTexts,
 } from "@/components/chat/segments/request-card-text";
 import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-command";
+import {
+  postDeliveryText,
+  postFindUnitId,
+} from "@/components/chat/segments/connector-post-words";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
 import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -79,6 +83,7 @@ import {
   rowPaintsNothing,
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -200,14 +205,14 @@ export interface ChatFindUnit {
    *
    * A long assistant turn is drawn as several list items, so the row find has
    * to scroll to for a match is the part holding the match, not the turn's
-   * first row. Absent for every unit whose row key IS its message id, which is
-   * every unit of every unsplit row.
+   * first row. An activity line can also split a part around a card.
    */
   readonly rowKey?: string;
 }
 
 /** What every unit is read with, whichever card it is in. */
 export interface ChatFindUnitReading {
+  readonly outsideBotName?: string;
   readonly tileInstanceId: string;
   /** The drawn text of a message's Markdown; see `DrawnMarkdownTexts`. */
   readonly markdownText: (markdown: string) => string;
@@ -227,6 +232,7 @@ interface ChatFindRendering extends Omit<
   ChatFindUnitReading,
   "tileInstanceId"
 > {
+  readonly pieces?: FoldedOutsideRows["pieces"] | undefined;
   readonly hideReasoning: boolean;
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -259,8 +265,8 @@ const NO_PART_CUTS: readonly string[] = [];
 const NO_UNITS: ReadonlyArray<ChatFindUnit> = [];
 
 /**
- * `messages` are the rows the list DRAWS, projection and all: a row or a
- * segment the view leaves out has nothing on screen to find.
+ * Search the view's original messages before folding. Closed conversations
+ * still have matches, while the previews and counts add none.
  */
 export function buildChatFindRows(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -285,7 +291,7 @@ export function buildChatFindRows(
     // is a mark under the message it names) has no text to paint a hit on.
     const units = rowPaintsNothing(message)
       ? NO_UNITS
-      : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
+      : originalUnits(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
       recordIds: [
@@ -499,6 +505,47 @@ export function chatFindA2ASendBodyUnitId(segmentId: string): string {
 
 export function chatFindA2AReceivedBodyUnitId(messageId: string): string {
   return `a2a-received:${messageId}:body`;
+}
+
+/**
+ * Read each split part as the timeline draws it, even when the line hides it.
+ * In particular a post on either side of an approval has its own row and
+ * activity group. The line and its previews are never additional matches.
+ */
+function originalUnits(
+  message: ChatMessageModel,
+  promoted: ReadonlySet<string>,
+  reading: ChatFindReading,
+): ReadonlyArray<ChatFindUnit> {
+  const pieces = reading.pieces;
+  if (!pieces?.size || message.role !== "assistant")
+    return chatFindUnitsForMessage(message, promoted, reading);
+  const cuts = reading.splitLongTurns
+    ? assistantTurnPartCuts(message.segments)
+    : NO_PART_CUTS;
+  const keys = [
+    message.id,
+    ...cuts.map((_, i) => assistantTurnPartKey(message.id, cuts, i + 1)),
+  ];
+  if (!keys.some((key) => pieces.has(key)))
+    return chatFindUnitsForMessage(message, promoted, reading);
+
+  const intact = keys.every((key) => pieces.has(key))
+    ? null
+    : Map.groupBy(
+        chatFindUnitsForMessage(message, promoted, reading),
+        (unit) => unit.rowKey ?? message.id,
+      );
+  return keys.flatMap((key) => {
+    const split = pieces.get(key);
+    if (!split) return intact?.get(key) ?? NO_UNITS;
+    return split.flatMap((row) =>
+      chatFindUnitsForMessage(row.model, promoted, reading).map((unit) => ({
+        ...unit,
+        rowKey: row.key,
+      })),
+    );
+  });
 }
 
 function chatFindUnitsForMessage(
@@ -1033,16 +1080,12 @@ function personMessageSearchUnits(
   // `text` segments mirror that content, so also projecting them would
   // double-count every match with a phantom unit that has no anchor to paint.
   // Project the content unit alone so the count matches what actually renders.
-  // A note's line draws who did it and no message of theirs.
-  if (isExternalNoteLine(message)) {
-    return compactUnits([
-      chatFindUnit({
-        unitId: chatFindMessageSenderUnitId(message.id),
-        text: messageSenderText(message),
-        owningChain: [],
-      }),
-    ]);
-  }
+  const sender = chatFindUnit({
+    unitId: chatFindMessageSenderUnitId(message.id),
+    text: messageSenderText(message, rendering),
+    owningChain: [],
+  });
+  if (isExternalNoteLine(message)) return compactUnits([sender]);
   // A reply's quote is drawn apart, one line of it: the rest of what it quotes
   // is on screen only at the message it answers.
   const replyQuote = rendering.drawnReplyQuote?.(message) ?? null;
@@ -1090,11 +1133,7 @@ function personMessageSearchUnits(
     ];
   }
   return compactUnits([
-    chatFindUnit({
-      unitId: chatFindMessageSenderUnitId(message.id),
-      text: messageSenderText(message),
-      owningChain: [],
-    }),
+    sender,
     chatFindUnit({
       unitId: chatFindAnnotationsUnitId(message.id),
       text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
@@ -1133,23 +1172,25 @@ function personMessageSearchUnits(
   ]);
 }
 
-function messageSenderText(message: ChatMessageModel): string {
-  const external = message.externalMessage;
-  if (external !== undefined) return externalSenderText(external);
-  return message.slackMessage === undefined
-    ? ""
-    : slackSenderName(message.slackMessage);
-}
-
-/** The head of an outside message; of a note, only who did it. */
-function externalSenderText(
-  external: NonNullable<ChatMessageModel["externalMessage"]>,
+function messageSenderText(
+  message: ChatMessageModel,
+  rendering: ChatFindReading,
 ): string {
+  const external = message.externalMessage;
+  if (external === undefined)
+    return message.slackMessage === undefined
+      ? ""
+      : slackSenderName(message.slackMessage);
   const { note, webhook } = external;
   if (webhook !== undefined) return webhookRequestParts(webhook).name;
-  return note === undefined
-    ? externalHeadText(external)
-    : (externalNoteSentence(external, note, "", "").who ?? "");
+  if (note === undefined) return externalHeadText(external);
+  const { who, words } = externalNoteSentence(
+    external,
+    note,
+    rendering.outsideBotName ?? "the bot",
+    message.content,
+  );
+  return who === null ? words : `${who} ${words}`;
 }
 
 /** A note's card: what the person wrote, and on a canvas what it points at. */
@@ -1417,7 +1458,30 @@ function segmentSearchUnits(
       owningChain: parentChain,
     }),
     segment.kind === "text" ? nextStepsSearchUnit(segment, parentChain) : null,
+    ...(segment.kind === "text" && segment.connectorPost
+      ? postDetails(segment.id, segment.connectorPost, reading, parentChain)
+      : []),
   ]);
+}
+
+function postDetails(
+  blockId: string,
+  post: NonNullable<ToolSegment["connectorPost"]>,
+  reading: ChatFindUnitReading,
+  owningChain: ReadonlyArray<ChatCollapsibleKey>,
+): ReadonlyArray<ChatFindUnit | null> {
+  return [
+    chatFindUnit({
+      unitId: postFindUnitId(blockId, "files"),
+      text: post.files.join(", "),
+      owningChain,
+    }),
+    chatFindUnit({
+      unitId: postFindUnitId(blockId, "delivery"),
+      text: postDeliveryText(post, reading.outsideBotName ?? "the bot"),
+      owningChain,
+    }),
+  ];
 }
 
 /** A call's own card, or the text of the post it made. */
@@ -1434,11 +1498,19 @@ function toolSearchUnits(
           { markdown: post.text ?? "", isStreaming: false },
           reading,
         );
+  const unitId = chatFindSegmentUnitId(segment.id);
+  const owningChain =
+    post === undefined
+      ? parentChain
+      : [
+          ...parentChain,
+          deriveInterviewCollapsibleKey(reading.tileInstanceId, unitId),
+        ];
   return compactUnits([
     chatFindUnit({
-      unitId: chatFindSegmentUnitId(segment.id),
+      unitId,
       text: text.join("\n"),
-      owningChain: parentChain,
+      owningChain,
     }),
     genericToolImageGallerySearchUnit(segment, parentChain),
     connectorLineSearchUnit(
@@ -1447,6 +1519,9 @@ function toolSearchUnits(
       reading,
       parentChain,
     ),
+    ...(post === undefined
+      ? []
+      : postDetails(segment.id, post, reading, owningChain)),
   ]);
 }
 
