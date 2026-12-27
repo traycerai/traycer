@@ -134,6 +134,8 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "reachable from two reads with no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts), and useEpicDiscardCreatedIfEmpty's emptiness read, where an E_HOST_UNSUPPORTED rejects as a failed read that keeps the Task (use-epic-batch-delete-mutation.ts)",
   "chat.continueHere":
     "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
+  "epic.reparentChat":
+    "version gate on the drop: a dragged thread is accepted only where readHostMethodSchemaVersion says the host has @1.1 (use-thread-drop.ts), and requiredHostMethodVersion asks the connection that carries the move for it again (use-epic-chat-mutations.ts)",
   "epic.closeMigrationLesson":
     "data gate: called only from the lesson, which opens only on the status stream's `due` word, and a host sends a word only if it serves this method (protocol host/epic/migration-lesson.ts, use-migration-lesson-window.ts); a save that fails is said in the window, which can be closed without it",
   "epic.getTaskContexts":

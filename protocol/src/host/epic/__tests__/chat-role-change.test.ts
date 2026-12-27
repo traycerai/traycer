@@ -793,7 +793,7 @@ describe("chat role change registered contracts", () => {
     expect(
       reparent11.requestSchema.safeParse({
         ...oldRequest,
-        threadAction: "move",
+        threadAction: "promote",
       }).success,
     ).toBe(true);
     expect(reparent11.responseSchema.parse({ updated: true })).toEqual({
