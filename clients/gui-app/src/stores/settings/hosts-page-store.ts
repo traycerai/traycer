@@ -34,6 +34,7 @@ export function isHostPageTab(value: string | null): value is HostPageTab {
 
 /** The segments of a host's Providers tab. */
 export type HostProviderSegment =
+  | "sign-in"
   | "cli"
   | "env"
   | "permissions"

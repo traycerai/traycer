@@ -182,6 +182,27 @@ function bot(id: string, title: string) {
   });
 }
 
+function restartRows(titles: readonly string[]) {
+  coolAllEpics();
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: OWNER_ID, userName: "viewer", email: "viewer@example.com" },
+      { userId: OWNER_ID, username: "viewer" },
+      [],
+    );
+  return titles.map((title) =>
+    listedChatRecord({
+      chatId: title,
+      title,
+      parentChatId: null,
+      ownerUserId: OWNER_ID,
+      originHostId: HOST_ID,
+      docResident: false,
+    }),
+  );
+}
+
 function putBots(bots: ReadonlyArray<ChatProjection>): void {
   act(() => {
     handle.store.setState({
@@ -405,25 +426,9 @@ describe("the task column's Bots panel", () => {
   it.each([false, true])(
     "keeps the three carried rows counted while the local host restarts (early rows: %s)",
     (early) => {
-      coolAllEpics();
-      useAuthStore
-        .getState()
-        .setSignedIn(
-          { userId: OWNER_ID, userName: "viewer", email: "viewer@example.com" },
-          { userId: OWNER_ID, username: "viewer" },
-          [],
-        );
-      const rows = ["Writer", "Reviewer", "Publisher"].map((title) =>
-        listedChatRecord({
-          chatId: title,
-          title,
-          parentChatId: null,
-          ownerUserId: OWNER_ID,
-          originHostId: HOST_ID,
-          docResident: false,
-        }),
-      );
+      const rows = restartRows(["Writer", "Reviewer", "Publisher"]);
       let current = openLoadedEpicSessionOf(EPIC_ID, HOST_ID, OWNER_ID);
+      handleHostIds.set(current, HOST_ID);
       mountEpicSession(current);
       handle = current;
       if (early) sendAhead(rows.map((row) => chatRowAhead(row, {})));
@@ -435,6 +440,7 @@ describe("the task column's Bots panel", () => {
 
       for (const host of [POOL_HOST_ID, HOST_ID]) {
         const next = openLoadedEpicSessionOf(EPIC_ID, host, OWNER_ID);
+        handleHostIds.set(next, host);
         act(() => {
           replaceMountedEpicSession(current, next);
           current = next;
@@ -473,6 +479,74 @@ describe("the task column's Bots panel", () => {
           host === HOST_ID ? "Bots2" : "Bots3",
         );
       }
+    },
+  );
+
+  it.each(["a refusal", "lost access"])(
+    "counts the same bots through a pool refusal and a pending return, then reports %s",
+    (failure) => {
+      const rows = restartRows(["Writer", "Reviewer"]);
+      const local = openLoadedEpicSessionOf(EPIC_ID, HOST_ID, OWNER_ID);
+      handleHostIds.set(local, HOST_ID);
+      mountEpicSession(local);
+      handle = local;
+      listChatRecords(local, rows);
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      const counted = () => {
+        const panel = within(section);
+        expect(panel.getAllByTestId("task-panel-bot-row")).toHaveLength(2);
+        expect(panel.getByText("Writer")).toBeTruthy();
+        expect(panel.getByText("Reviewer")).toBeTruthy();
+        expect
+          .soft({
+            title: headerTitleRow(section, "Bots"),
+            failed: panel.queryByText("Couldn’t load all bots.") !== null,
+          })
+          .toEqual({ title: "Bots2", failed: false });
+      };
+      counted();
+      act(() => local.store.setState({ hostTransportStatus: "reconnecting" }));
+      counted();
+
+      // A task cannot use listCloudChats on the pool. Its own records
+      // have not answered yet, and the registry carried both local rows.
+      const pool = openLoadedEpicSessionOf(EPIC_ID, POOL_HOST_ID, OWNER_ID);
+      handleHostIds.set(pool, POOL_HOST_ID);
+      sources.cloud = "computer-needed";
+      act(() => {
+        replaceMountedEpicSession(local, pool);
+        handle = pool;
+        update();
+      });
+      expect(pool.store.getState().chatRecordListAuthoritative).toBe(false);
+      counted();
+
+      const back = openLoadedEpicSessionOf(EPIC_ID, HOST_ID, OWNER_ID);
+      handleHostIds.set(back, HOST_ID);
+      sources.cloud = "pending";
+      act(() => {
+        replaceMountedEpicSession(pool, back);
+        handle = back;
+        update();
+      });
+      expect(back.store.getState().chatRecordListAuthoritative).toBe(false);
+      counted();
+      sources.cloud = "ready";
+      act(() => {
+        listChatRecords(back, rows);
+        update();
+      });
+      counted();
+
+      if (failure === "a refusal") sources.cloud = "refused";
+      else {
+        sources.authorized = false;
+        act(() => back.store.setState({ accessLost: true }));
+      }
+      update();
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+      expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
     },
   );
 
