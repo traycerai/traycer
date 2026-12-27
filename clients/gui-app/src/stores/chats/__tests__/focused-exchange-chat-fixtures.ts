@@ -68,7 +68,7 @@ export function chatWithLongTexts(
   return hostChat(messages, () => false);
 }
 
-function hostChat(
+export function hostChat(
   messages: ReadonlyArray<Message>,
   isWorkerRow: (ordinal: number) => boolean,
 ): HostTranscript {

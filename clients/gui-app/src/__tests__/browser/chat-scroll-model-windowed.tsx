@@ -1,3 +1,4 @@
+import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -40,7 +41,10 @@ import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/sys
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
   ChatRunSettings,
@@ -686,6 +690,12 @@ function botSendBlocks(
   ];
 }
 
+const foldFirstUnread = params.get("foldFirstUnread");
+const unreadIssues =
+  foldFirstUnread === null || UNSEEN_SENDS === null
+    ? []
+    : [BOT_SENDS - UNSEEN_SENDS - 1, BOT_SENDS - UNSEEN_SENDS];
+
 function botSendRecords(): Message[] {
   const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
@@ -703,19 +713,23 @@ function botSendRecords(): Message[] {
       ).flat(),
     };
   });
-  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
-  const first = BOT_SENDS - UNSEEN_SENDS;
+  if (!unreadIssues.length) return sends;
   return sends.flatMap((send, index): Message[] => {
-    if (index !== first && index !== first - 1) return [send];
+    if (!unreadIssues.includes(index)) return [send];
     const id = `issue-${String(index)}`;
     return [
       issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
       {
         ...send,
-        blocks: send.blocks.map((block) => ({
-          ...block,
-          answersEvent: { messageId: id },
-        })),
+        blocks: send.blocks.map((block): AssistantRecord["blocks"][number] => {
+          if (block.type !== "tool_call" || !block.agentMessageSend)
+            return block;
+          return {
+            ...block,
+            answersEvent: { messageId: id },
+            ...(foldFirstUnread === "1" ? { reading: "skippable" } : {}),
+          };
+        }),
       },
     ];
   });
@@ -760,6 +774,13 @@ interface PendingSend {
  */
 class WindowedHostDouble {
   private records: Message[] = [...initialRecords(), ...botSendRecords()];
+  private readonly events: ChatEvent[] = unreadIssues.flatMap((index) =>
+    ran(
+      `turn-bot-send-${String(index)}`,
+      `issue-${String(index)}`,
+      botSendAt(index),
+    ),
+  );
   private digestReviewChanged = false;
   private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;
@@ -822,7 +843,7 @@ class WindowedHostDouble {
   private rows(): readonly TranscriptRowDescriptor[] {
     return projectTranscriptRows({
       messages: this.records,
-      events: [],
+      events: this.events,
       activeTurnId: this.activeTurnId,
       chatId: TASK_ID,
     });
@@ -832,7 +853,7 @@ class WindowedHostDouble {
     const skeleton = buildRowSkeleton(
       {
         messages: this.records,
-        events: [],
+        events: this.events,
         activeTurnId: this.activeTurnId,
         chatId: TASK_ID,
       },
@@ -843,7 +864,7 @@ class WindowedHostDouble {
     const { classes, exchangeAgentIds } = focusedRowClasses(
       this.rows(),
       this.records,
-      [],
+      this.events,
       null,
     );
     return skeleton.map((row, index) => ({
@@ -876,7 +897,7 @@ class WindowedHostDouble {
   /** The bounded snapshot, at the subscriber's CURRENT revision. */
   private sendSnapshot(): void {
     const rows = this.rows();
-    const lookup = buildTranscriptRecordLookup(this.records, []);
+    const lookup = buildTranscriptRecordLookup(this.records, this.events);
     const tail = sliceTranscriptTail(
       rows,
       lookup,
@@ -1128,7 +1149,7 @@ class WindowedHostDouble {
         this.records.filter(
           (record) => record.messageId !== params.get("missingRecordId"),
         ),
-        [],
+        this.events,
       ),
       {
         fromOrdinal: request.fromOrdinal,

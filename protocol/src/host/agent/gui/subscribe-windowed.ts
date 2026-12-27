@@ -21,6 +21,7 @@ import {
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreOutsideConversations,
+  openMessageSchemaV174,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -71,6 +72,7 @@ import {
   rowSkeletonEntrySchema,
   rowSkeletonEntrySchemaV153,
   rowSkeletonEntrySchemaV172,
+  rowSkeletonEntrySchemaV176,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -1161,6 +1163,11 @@ export const openChatTranscriptWindowSchemaPreOutsideConversations = lazySchema(
       messages: z.array(openMessageSchemaPreOutsideConversations),
     }),
 );
+export const openChatTranscriptWindowSchemaV174 = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaV174),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1334,7 +1341,12 @@ export const chatSkeletonChunkSchemaV172 = lazySchema(() =>
     entries: z.array(rowSkeletonEntrySchemaV172),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV172>;
+export const chatSkeletonChunkSchemaV176 = lazySchema(() =>
+  chatSkeletonChunkSchema.extend({
+    entries: z.array(rowSkeletonEntrySchemaV176),
+  }),
+);
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV176>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1433,7 +1445,25 @@ export const chatIndexChangeSchemaV172 = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV172>;
+export const chatIndexChangeSchemaV176 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("appended"),
+      entries: z.array(rowSkeletonEntrySchemaV176),
+    }),
+    z.object({
+      type: z.literal("updated"),
+      entries: z.array(
+        z.object({
+          ordinal: z.number().int().nonnegative(),
+          entry: rowSkeletonEntrySchemaV176,
+        }),
+      ),
+    }),
+    z.object({ type: z.literal("reindexed") }),
+  ]),
+);
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV176>;
 
 /**
  * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client
@@ -1886,6 +1916,11 @@ export const openChatRangeResponseSchemaPreOutsideConversations = lazySchema(
     openChatRangeResponseSchema.extend({
       messages: z.array(openMessageSchemaPreOutsideConversations),
     }),
+);
+export const openChatRangeResponseSchemaV174 = lazySchema(() =>
+  openChatRangeResponseSchema.extend({
+    messages: z.array(openMessageSchemaV174),
+  }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
 
