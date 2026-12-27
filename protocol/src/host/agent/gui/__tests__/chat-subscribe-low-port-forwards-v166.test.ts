@@ -153,8 +153,8 @@ describe("chat.subscribe 1.14 to 1.65: a forward with any port below 1024", () =
     },
   };
 
-  it("covers every line from 1.14 to 1.77", () => {
-    expect(minors).toEqual(Array.from({ length: 64 }, (_, i) => i + 14));
+  it("covers every line from 1.14 to 1.78", () => {
+    expect(minors).toEqual(Array.from({ length: 65 }, (_, i) => i + 14));
   });
 
   it.each(Object.entries(LOW_FORWARDS))(

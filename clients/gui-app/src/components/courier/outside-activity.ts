@@ -205,7 +205,8 @@ function countMessage(
   index: Delivery,
 ): void {
   const { messageId, activity, replyable, count } = arrival;
-  const answered = index.posted.has(messageId);
+  const answered =
+    arrival.workerAnswer !== undefined || index.posted.has(messageId);
   const active = activity === "active" || index.checking.has(messageId);
   if (active) group.active += count;
   if (answered) group.answered += count;
