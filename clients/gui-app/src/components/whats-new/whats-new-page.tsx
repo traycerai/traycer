@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
+import { toast } from "sonner";
 import {
   floorOf,
   isSetupStep,
@@ -18,6 +19,7 @@ import {
   type WhatsNewOpening,
 } from "@/components/whats-new/building/scene";
 import { escapeOwnedElsewhere } from "@/components/onboarding/guide-overlays";
+import { WhatsNewGo } from "@/components/whats-new/whats-new-go";
 import { WhatsNewMaker } from "@/components/whats-new/whats-new-maker";
 import { MascotFace } from "@/components/whats-new/mascot-face";
 import { openChats, type OpenChat } from "@/components/whats-new/open-chats";
@@ -199,6 +201,9 @@ function useVisit(
     leave: () => {
       if (step === "intro" || isSetupStep(step)) setup?.onSkip(step);
       close();
+      if (rides && step !== "end") {
+        toast("Open the tour again in Settings › Getting started.");
+      }
     },
   };
 }
@@ -530,11 +535,15 @@ function WayUp(props: {
   const aside = at < 0;
   return (
     <div className="whats-new-way">
-      <button type="button" className="whats-new-go" onClick={visit.goOn}>
-        {aside
-          ? "Back to your bot"
-          : goLabel(step, { opening, inVersion1: visit.inVersion1, setsUp })}
-      </button>
+      <WhatsNewGo
+        label={
+          aside
+            ? "Back to your bot"
+            : goLabel(step, { opening, inVersion1: visit.inVersion1, setsUp })
+        }
+        passes={false}
+        onGo={visit.goOn}
+      />
       {floor === null || aside ? null : <Ways visit={visit} />}
       {step === "intro" && opening === "from-v1" && !setsUp ? (
         <button

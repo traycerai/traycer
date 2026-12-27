@@ -243,8 +243,8 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  *  - Rows are held and ordered PER SCOPE ({@link RegistryScope}). The local
  *    host's push speaks for the personal rows alone and replaces only those;
  *    the user-bearer read is the one reader of the team rows, and speaks for
- *    every row it returns. A push therefore never drops or freezes a team row,
- *    and a read is declined only for the scopes a newer read already covers.
+ *    every row it returns. A push can displace a team row only by
+ *    listing that same computer as personal.
  *
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
@@ -1008,10 +1008,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
       const publishedHosts = stillCurrent
-        ? [
-            ...(admitted.personal ?? this.rows.personal),
-            ...(admitted.team ?? this.rows.team),
-          ]
+        ? this.mergedHosts(admitted)
         : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
       this.registryPublishRevision += 1;
       const fleetRevision = this.registryPublishRevision;
@@ -1052,10 +1049,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           result: {
             kind: "ok",
             response: registeredHostList({
-              hosts: [
-                ...(admitted.personal ?? this.rows.personal),
-                ...(admitted.team ?? this.rows.team),
-              ],
+              hosts: this.mergedHosts(admitted),
               // Never describe a row from a superseded scope as blocked.
               offered: [
                 ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
@@ -1412,6 +1406,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
       : { kind: "unavailable" };
   }
 
+  // A personal push can overlap a team poll for the same computer. Keep
+  // both observations so the team row reappears when the push omits it.
+  private mergedHosts(admitted: ScopedRows | null): HostListItem[] {
+    const personal = admitted?.personal ?? this.rows.personal;
+    const team = admitted?.team ?? this.rows.team;
+    const ids = new Set(personal.map((row) => row.hostId));
+    return [...personal, ...team.filter((row) => !ids.has(row.hostId))];
+  }
+
   /** Publishes under the generation that is current right now. */
   private publish(): void {
     this.publishAt(this.options.identity.current().generation, null);
@@ -1425,10 +1428,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.publishSnapshot(
       generation,
       this.localHostId,
-      projectFleetRows(
-        [...this.rows.personal, ...this.rows.team],
-        this.options.now(),
-      ),
+      projectFleetRows(this.mergedHosts(null), this.options.now()),
     );
   }
 

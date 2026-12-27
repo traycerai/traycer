@@ -469,6 +469,13 @@ function useFetchedAfterMount(args: {
   );
 }
 
+function removalRead(
+  read: UseQueryResult<TelegramChannelResponse>,
+): BotTelegram["removalRead"] {
+  if (read.isFetching || read.isPending) return "reading";
+  return read.isError ? "failed" : "ready";
+}
+
 /** A claim still out, with nothing on screen for it, keeps the presses off. */
 function isTelegramBusy(
   holder: string | null,
@@ -524,6 +531,8 @@ export interface BotTelegram {
   readonly standing: TelegramStanding | null;
   /** Nothing is known yet, and the first answer is on its way. */
   readonly reading: boolean;
+  /** Includes a fresh check of a previously connected bot. */
+  readonly removalRead: "reading" | "failed" | "ready";
   /** A read made since this hook mounted has answered. */
   readonly isFetchedAfterMount: boolean;
   /**
@@ -832,6 +841,7 @@ export function useBotTelegram(args: {
   return {
     standing,
     reading: answer === undefined && !read.isError,
+    removalRead: removalRead(read),
     isFetchedAfterMount,
     notices: answer?.notices ?? [],
     canEdit,
