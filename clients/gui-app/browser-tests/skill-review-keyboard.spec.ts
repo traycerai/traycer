@@ -267,13 +267,19 @@ test('goes round to Apply, or to Cancel while Apply is off, on Shift+Tab from th
   await press(page, await openAppliesTo(page));
   const panel = page.getByRole("dialog", { name: PICKER_NAME });
   const apply = panel.getByRole("button", { name: "Apply" });
-  await expect(apply).toBeDisabled();
   await choiceOf(panel, "environment").focus();
 
   await page.keyboard.press("Shift+Tab");
 
-  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await expect(apply).toBeFocused();
+  // Only some, with nothing ticked yet, leaves nothing to apply.
   await tick(page, choiceOf(panel, "only"));
+  await expect(apply).toBeDisabled();
+  await choiceOf(panel, "only").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
   const bot = panel.getByRole("checkbox", { name: "Release bot" });
   await tick(page, bot);
   await choiceOf(panel, "only").focus();
