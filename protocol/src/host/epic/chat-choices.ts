@@ -24,8 +24,9 @@
  *      again, whatever became of the choice since, and the rest of the answer
  *      is as things are now. Other content is an error.
  *    - The data has moved: `too-late` for every chat of a `save`.
- *    - `seen` is not the number of the chat's entry, so another device changed
- *      the choice since: that chat is refused with `changed-since-asked`.
+ *    - `seen` is not the number of the chat's entry, or not 0 for a chat
+ *      without one, so the choice was changed or dropped since: that chat is
+ *      refused with `changed-since-asked`.
  *    - A `takeBack` succeeds while the choice is `waiting` and is not being
  *      made, also after the data has moved. Else `too-late`: it is being made,
  *      was made, ended `refused`, was taken back before, or has no entry.
@@ -44,8 +45,10 @@
  *    order of the chats nor a refused one leaves a choice under a chat that is
  *    going to be no bot.
  * 3. At most {@link CHAT_CHOICES_MAX_CHATS} choices stand for one task, not
- *    counting those `taken-back`: the chats past that, in the order of the
- *    request, are refused with `too-many`.
+ *    counting those `taken-back`. This is asked last, of the chats that rules 1
+ *    and 2 leave, in the order of the request: those past the limit are refused
+ *    with `too-many`. So a refused chat takes no place, and a chat that already
+ *    has a standing choice takes no new one.
  *    Of the taken back ones it keeps the same number, the newest, and forgets
  *    the older: a chat without an entry fits only `seen` 0, so a write that
  *    knows a forgotten number is still refused. That bounds every answer.
@@ -54,9 +57,12 @@
  * 5. Once the data has moved, an ordinary change or undo of the chat wins over
  *    its choice, also when it led away and back: the entry goes with its
  *    `undo`, whatever became of the choice, and one that was still `waiting` is
- *    not made. The `results` of its press stay. The entry of a deleted chat
- *    goes too. When the bot the chat was to go to was changed since the save,
- *    also away and back, the choice ends `refused` with `changed-since-asked`.
+ *    not made. The `results` of its press stay. That holds too for a chat that
+ *    only went along with such a change of another one. But a chat that went
+ *    along when a choice was made was not moved by hand: its entry stays. The
+ *    entry of a deleted chat goes too. When the bot the chat was to go to was
+ *    changed since the save, also away and back, the choice ends `refused` with
+ *    `changed-since-asked`.
  *
  * What a client does:
  *
@@ -64,13 +70,13 @@
  *    refuses counts as no answer, like an error. After no answer, and after
  *    `none`, it sends the same request again: only its own `results` settle a
  *    press, never a `read`.
- * 7. It takes an answer only for the opening of the task and the connection it
- *    asked on. Within one `life` the answer with the highest `number` stands,
- *    and an older one gives nothing but its `results`. Two exceptions: an
- *    answer that says `expired` ends its `life` whatever the numbers, so the
- *    client drops all it has of it and takes nothing but `results` from the
- *    answers of it that still come; and `none` hides the list until the next
- *    answer.
+ * 7. It takes the list of an answer only for the opening of the task and the
+ *    connection it asked on. A press takes its own `results` from every answer
+ *    to its request, whatever was opened again since. Within one `life` the
+ *    list with the highest `number` stands. Two exceptions: an answer that
+ *    says `expired` ends its `life` whatever the numbers, so the client drops
+ *    all it has of it and takes nothing but `results` from the answers of it
+ *    that still come; and `none` hides the list until the next answer.
  * 8. No answer makes it send an ordinary change by itself, `too-late` to the
  *    first sending of a `save` included: another device may have moved the
  *    chat in between. The chat stays where it is until the person asks again.
@@ -310,7 +316,8 @@ export const chatChoicesResponseSchema = lazySchema(() =>
         /**
          * What `epic.changeChatRole` takes to undo a choice that `changed`, in
          * the order in which they have to be undone: the last one made comes
-         * first. A change that cannot be undone has no entry.
+         * first. A change that never could be undone has no entry. One whose
+         * `until` has passed keeps it, since the clock does not raise `number`.
          */
         undo: z
           .array(
@@ -332,11 +339,11 @@ export const chatChoicesResponseSchema = lazySchema(() =>
         { message: "An undo belongs to a choice that changed its chat." },
       )
       .refine(
-        ({ results, open, places, choices, undo }) =>
+        ({ results, open, places, choices }) =>
           !results.some((result) => result.status === "expired") ||
           (results.every((result) => result.status === "expired") &&
             !open &&
-            places.length + choices.length + undo.length === 0),
+            places.length + choices.length === 0),
         { message: "Once the choices have expired, nothing is left of them." },
       ),
     z.object({
