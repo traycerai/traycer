@@ -3298,6 +3298,46 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
   const on = (opened: WireOpen[], hostId: string): WireOpen | undefined =>
     opened.find((open) => open.hostId === hostId);
 
+  it.each([
+    { peer: "ready", code: "CHAT_NOT_VISIBLE", answer: "missing" },
+    { peer: "ready", code: "INCOMPATIBLE", answer: "unknown" },
+    { peer: "ready", code: "EPIC_ACCESS_DENIED", answer: "unknown" },
+    { peer: "offline", code: "CHAT_NOT_VISIBLE", answer: "unknown" },
+  ] as const)(
+    "reports the owner read for a substituted copy ($peer, $code)",
+    async ({ peer, code, answer }) => {
+      const opened = servePoolAndOwner();
+      openTile(INSTANCE);
+      mountTile(INSTANCE, OWNER_USER_ID, peer);
+      const hostId = peer === "ready" ? OWNER_HOST_ID : POOL_HOST_ID;
+      await waitFor(() => expect(on(opened, hostId)).toBeDefined());
+      const { result } = renderHook(
+        () => {
+          const address = useTileSessionAddress(INSTANCE);
+          return useExistingChatSessionClosure(
+            EPIC_ID,
+            address ?? CHAT_ID,
+            address === null ? null : OWNER_HOST_ID,
+            {
+              expectation: useChatOpenExpectation(ADDRESS),
+              qualification: {
+                ownerUserId: OWNER_USER_ID,
+                instanceId: INSTANCE,
+              },
+            },
+          );
+        },
+        { wrapper },
+      );
+      expect(result.current.ownerRead).toBe(
+        peer === "ready" ? "pending" : "unknown",
+      );
+      fatal(on(opened, hostId), code);
+      expect(result.current.fatalClose?.code).toBe(code);
+      expect(result.current.ownerRead).toBe(answer);
+    },
+  );
+
   it("is the tile's own key while the pool serves it", async () => {
     const opened = servePoolAndOwner();
     openTile(INSTANCE);
@@ -3799,6 +3839,7 @@ describe("the session a chat tile's binding selected, as the tab reads it", () =
         ?.code,
     ).toBe("CHAT_INDEX_UNAVAILABLE");
     expect(read.result.current).toEqual({
+      ownerRead: "unknown",
       fatalClose: null,
       poolIdentityMismatch: false,
     });
