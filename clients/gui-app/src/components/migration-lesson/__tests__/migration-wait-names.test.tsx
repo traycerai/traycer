@@ -655,13 +655,24 @@ describe("migration wait names", () => {
       taskId: TASK_ID,
     });
 
+    const readsBeforeLeave = task.cloudListCalls();
     task.leave();
     task.setCloudListAnswer(() => Promise.resolve(parsedCloudList([])));
     await task.queryClient.invalidateQueries({ queryKey, refetchType: "all" });
-    await waitForCachedCloudRows(task, 0);
+    await waitFor(() => {
+      expect(task.cloudListCalls()).toBe(readsBeforeLeave + 1);
+      expect(task.queryClient.getQueryState(queryKey)?.status).toBe("success");
+      expect(
+        task.queryClient.getQueryData<CachedCloudChatList>(queryKey)?.lastRead
+          ?.chats,
+      ).toHaveLength(0);
+    });
 
     task.setCloudListAnswer(() => Promise.reject(rpcError("RPC_ERROR")));
     await task.queryClient.invalidateQueries({ queryKey, refetchType: "all" });
+    await waitFor(() =>
+      expect(task.cloudListCalls()).toBe(readsBeforeLeave + 2),
+    );
     await waitFor(() =>
       expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
