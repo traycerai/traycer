@@ -780,12 +780,47 @@ function sameIndex(a: Inputs, b: Inputs): boolean {
       (a.skeleton.length === 0 && b.skeleton.length === 0))
   );
 }
-function indexedRows(input: Inputs, prior: Projection | null): boolean {
-  if (prior && sameIndex(input, prior.input)) return prior.indexed;
+
+type IndexEvidence = "absent" | "ends" | "activity";
+
+function indexEvidence(input: Inputs): IndexEvidence {
+  let evidence: IndexEvidence = "absent";
+  for (const entries of [input.skeleton, input.carried]) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (!entry?.outside) continue;
+      if (entry.outside.kind !== "end") return "activity";
+      evidence = "ends";
+    }
+  }
+  return evidence;
+}
+
+function outsideStamp(segment: MessageSegment): boolean {
+  if (segment.kind === "subagent") return segment.children.some(outsideStamp);
+  if (segment.kind !== "tool" && segment.kind !== "text") return false;
   return (
-    input.skeleton.some((entry) => entry?.outside !== undefined) ||
-    Boolean(input.carried?.some((entry) => entry?.outside !== undefined))
+    Boolean(segment.connectorPost) || courierAnsweredEvent(segment) !== null
   );
+}
+
+// Unindexed chats can start with a post, even without a visible arrival.
+// The immutable segment array belongs to the message, not its list wrapper.
+const ordinarySegments = new WeakSet<readonly MessageSegment[]>();
+
+function mayFold(row: TranscriptListRow): boolean {
+  if (row.kind === "placeholder") {
+    const outside = row.entry?.outside;
+    return outside !== undefined && outside.kind !== "end";
+  }
+  if (row.kind !== "hydrated") return false;
+  const { model } = row;
+  if (model.role !== "assistant") return model.externalMessage !== undefined;
+  if (model.outsideInputs?.byRow.size) return true;
+  if (ordinarySegments.has(model.segments)) return false;
+  if (model.segments.some(outsideStamp)) return true;
+  ordinarySegments.add(model.segments);
+  return false;
 }
 
 function sameEvidence(row: Loaded, input: Inputs, before: Inputs): boolean {
@@ -897,8 +932,11 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
   return changes;
 }
 
-function project(input: Inputs, prior: Projection | null): Projection {
-  const indexed = indexedRows(input, prior);
+function project(
+  input: Inputs,
+  prior: Projection | null,
+  indexed: boolean,
+): Projection {
   const decisions =
     prior?.decisions ??
     input.rows.map((row) => classifyRow(row, input, indexed));
@@ -961,7 +999,7 @@ function assemble(next: Revision, prior: Projection | null): Projection {
 }
 
 export function foldOutsideActivity(input: Inputs): FoldedOutsideRows {
-  return project(input, null).result;
+  return createActivityProjection()(input);
 }
 
 /** One previous projection per reader. Nothing in the cache owns session lifetime. */
@@ -969,8 +1007,26 @@ export function createActivityProjection(): (
   input: Inputs,
 ) => FoldedOutsideRows {
   let previous: Projection | null = null;
+  let last: Inputs | null = null;
+  let evidence: IndexEvidence = "absent";
   return (input) => {
-    previous = project(input, previous);
-    return previous.result;
+    if (!last || !sameIndex(input, last)) evidence = indexEvidence(input);
+    last = input;
+    if (
+      !previous &&
+      evidence !== "activity" &&
+      !input.turnEvents.size &&
+      !input.rows.some(mayFold)
+    )
+      return {
+        rows: input.rows,
+        targets: new Map(),
+        closedOver: new Map(),
+        lines: new Map(),
+        pieces: new Map(),
+      };
+    const next = project(input, previous, evidence !== "absent");
+    previous = next.result.lines.size ? next : null;
+    return next.result;
   };
 }

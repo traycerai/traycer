@@ -397,7 +397,8 @@ describe("focused streaming and outside activity projection", () => {
     );
   });
 
-  it("keeps a plain worker token on the no-outside fast path", () => {
+  it("skips classification for ordinary worker tokens until an outside post arrives", () => {
+    const classify = vi.spyOn(outsideActivity, "outsideBlockDisposition");
     let skeletonWalks = 0;
     const skeleton = trackedArray(
       Array.from({ length: 300 }, () => undefined),
@@ -429,6 +430,20 @@ describe("focused streaming and outside activity projection", () => {
     );
     expect(driver.result.current.folded.rows).toBe(driver.result.current.rows);
     expect(skeletonWalks).toBe(0);
+    expect(classify).not.toHaveBeenCalled();
+
+    const outside = post("posted", AT + 5, "cold-ask", {
+      status: "posted",
+      cause: null,
+      dismissed: false,
+    });
+    driver.rerender({
+      ...initialProps,
+      live: { ...live, blocks: [...live.blocks, outside], blocksVersion: 3 },
+    });
+    expect(driver.result.current.folded.targets.has("posted")).toBe(true);
+    driver.rerender({ ...initialProps, live });
+    expect(driver.result.current.folded.lines.size).toBe(0);
   });
 
   it("shows a skippable send when the Focused starter loses provider history", () => {
