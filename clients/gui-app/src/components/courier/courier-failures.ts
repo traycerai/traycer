@@ -5,11 +5,12 @@ import {
   type SettledNoticeOnRow,
 } from "@/components/chat/fallback/settled-notice-on-row";
 import { failureWords } from "@/components/chat/segments/error-row-words";
-import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierLocalDay,
   courierRowPlaces,
   courierRowTime,
+  waitsOnPerson,
 } from "@/components/courier/courier-transcript-projection";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -209,20 +210,28 @@ export function failedRow(row: ChatMessage): FailedRow {
   };
 }
 
+const NO_JUDGING: ReadonlySet<string> = new Set();
+
 /**
  * The error a conversation ends on, quiet lines aside, or `null`: nothing the
  * bot or the person said came after it.
  */
 export function failureAtEnd(rows: ReadonlyArray<ChatMessage>): string | null {
-  const last = rows.findLast(
-    (row) => !isCourierLine(row) && !isLinesOnly(row.segments),
-  );
-  if (last?.role !== "assistant") return null;
-  const segment = last.segments.findLast(
-    (drawn) =>
-      !isCourierLine(drawn) && drawn.id !== last.routingSettledNoticeId,
-  );
-  return segment?.kind === "error" ? segment.id : null;
+  // The activity walk keeps pending cards as boundaries. A question or
+  // approval still in the dock does not mean the bot recovered.
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (isCourierLine(row)) continue;
+    if (row.role !== "assistant" || row.stopped !== null) return null;
+    const last = row.segments.findLast(
+      (part) =>
+        part.id !== row.routingSettledNoticeId &&
+        !isCourierLine(part) &&
+        !waitsOnPerson(part, NO_JUDGING),
+    );
+    if (last !== undefined) return last.kind === "error" ? last.id : null;
+  }
+  return null;
 }
 
 /** Whether the newest row of the transcript is among the loaded `messages`. */

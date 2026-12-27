@@ -1,5 +1,6 @@
 import { use, type ReactNode } from "react";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { chatFindMessageSenderUnitId } from "@/components/chat/chat-find";
 import { externalNoteSentence } from "@/components/chat/external-sender-label";
 import { NewestConnectionNotesContext } from "@/components/chat/newest-connection-notes";
 import type { EndedConnection } from "@/components/chat/segments/connector-ended";
@@ -19,7 +20,10 @@ export function ConnectionNote(props: {
   const newest = use(NewestConnectionNotesContext).has(messageId);
   const { words } = externalNoteSentence(external, note, "", "");
   const sentence = (
-    <p className="m-0 wrap-anywhere" data-find-skip="">
+    <p
+      className="m-0 wrap-anywhere"
+      data-chat-find-unit={chatFindMessageSenderUnitId(messageId)}
+    >
       {words}
     </p>
   );

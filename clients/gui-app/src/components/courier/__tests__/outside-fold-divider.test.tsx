@@ -1,37 +1,176 @@
-import "../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { OutsideFoldDivider } from "@/components/courier/outside-fold-divider";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import {
+  ChatSessionHandleContext,
+  PublishedCloudChatHistoryContext,
+} from "@/components/courier/chat-history-fact";
+import {
+  DAY_ONE,
+  asListed,
+  drawRun,
+  outsideRow,
+  priya,
+  post,
+  turn,
+  type Drawn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { OutsideActivityRow } from "@/components/courier/outside-fold-divider";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
-import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
+import type { ActivityItem } from "@/components/courier/outside-activity";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 
-const HEAD: OutsideFoldHead = {
-  events: ["message-1"],
-  label: "PagerDuty · search",
-  number: null,
-  count: 1,
-  written: false,
-  open: false,
-  sends: [],
-};
+const { openPlace } = vi.hoisted(() => ({ openPlace: vi.fn() }));
+
+vi.mock("@/components/courier/outside-activity-tab", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/components/courier/outside-activity-tab")
+    >();
+  return { ...original, useOpenPlaceActivityTab: () => openPlace };
+});
 
 afterEach(cleanup);
 
-describe("OutsideFoldDivider", () => {
-  it.each([
-    { head: HEAD, line: "PagerDuty · search" },
-    { head: { ...HEAD, count: 4 }, line: "PagerDuty · search · 4" },
-    {
-      head: { ...HEAD, label: "PagerDuty", count: 4, noun: "incidents" },
-      line: "PagerDuty · 4 incidents",
-    },
-  ])("says $line", ({ head, line }) => {
+function openedItem(messages: ReadonlyArray<Message>): {
+  readonly drawn: Drawn;
+  readonly item: ActivityItem;
+} {
+  const closed = drawRun(
+    messages,
+    { events: [], activeTurn: null },
+    [],
+    asListed,
+  );
+  const line = [...closed.lines.values()][0];
+  const drawn = drawRun(
+    messages,
+    { events: [], activeTurn: null },
+    [line.id],
+    asListed,
+  );
+  const marker = drawn.rows.find(
+    (row) =>
+      row.kind === "hydrated" && row.activity?.content.kind === "preview",
+  );
+  if (marker?.kind !== "hydrated" || marker.activity === undefined)
+    throw new Error("expected an opened activity card row");
+  return { drawn, item: marker.activity };
+}
+
+describe("opened outside activity cards", () => {
+  it("shows four place cards, one Show all link, and a single responsive grid", () => {
+    const messages = Array.from({ length: 6 }, (_, index) => {
+      const id = `place-${String(index + 1)}`;
+      const outside = priya(id, DAY_ONE + index);
+      return outsideRow({
+        ...outside,
+        place: { ...outside.place, id, name: `#${id}` },
+      });
+    });
+    const { drawn, item } = openedItem(messages);
+    const message = drawn.rendered[0];
+
     render(
       <ActivityGroupOpenStoreProvider store={null}>
-        <OutsideFoldDivider head={head} />
+        <OutsideActivityRow item={item} message={message}>
+          {null}
+        </OutsideActivityRow>
       </ActivityGroupOpenStoreProvider>,
     );
 
-    expect(screen.getByRole("button").textContent).toBe(line);
+    const cards = screen.getByTestId("outside-activity-cards");
+    expect(cards.getAttribute("data-find-skip")).toBe("");
+    expect(
+      within(cards).getByRole("button", { name: /#place-6/ }),
+    ).toBeTruthy();
+    expect(
+      within(cards).getByRole("button", { name: /#place-5/ }),
+    ).toBeTruthy();
+    expect(
+      within(cards).getByRole("button", { name: /#place-4/ }),
+    ).toBeTruthy();
+    expect(
+      within(cards).getByRole("button", { name: /#place-3/ }),
+    ).toBeTruthy();
+    expect(
+      within(cards).getByRole("button", { name: "Show all 6" }),
+    ).toBeTruthy();
+    expect(within(cards).queryByText(/not answered/i)).toBeNull();
+    expect(screen.queryByTestId("outside-fold-box")).toBeNull();
+
+    const grid = cards.querySelector(".grid");
+    expect(grid?.className).toContain("grid-cols-1");
+    expect(grid?.className).toContain("@xl:grid-cols-2");
+  });
+
+  it("opens the selected place through the place activity action", () => {
+    const messages = Array.from({ length: 2 }, (_, index) => {
+      const id = `place-${String(index + 1)}`;
+      const outside = priya(id, DAY_ONE + index);
+      return outsideRow({
+        ...outside,
+        place: { ...outside.place, id, name: `#${id}` },
+      });
+    });
+    const { drawn, item } = openedItem(messages);
+    const message = drawn.rendered[0];
+    const target =
+      item.content.kind === "preview"
+        ? item.content.cards[0]?.group
+        : undefined;
+    if (!target) throw new Error("expected a place card");
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={message}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /#place-2/ }));
+
+    expect(openPlace).toHaveBeenCalledWith(item.line, target);
+  });
+
+  it("keeps a published failed-answer card readable without post actions", () => {
+    const message = outsideRow(priya("failed-message", DAY_ONE));
+    const failed = post("failed-answer", DAY_ONE + 1, "failed-message", {
+      status: "failed",
+      cause: "no_answer",
+      dismissed: false,
+    });
+    const { drawn, item } = openedItem([
+      message,
+      turn("failed-turn", DAY_ONE + 1, [failed]),
+    ]);
+    const transcriptMessage = drawn.rendered[0];
+
+    render(
+      <PublishedCloudChatHistoryContext value={{ chatId: "published-chat" }}>
+        <ChatSessionHandleContext value={null}>
+          <ChatTileSessionContext value={null}>
+            <ActivityGroupOpenStoreProvider store={null}>
+              <OutsideActivityRow item={item} message={transcriptMessage}>
+                {null}
+              </OutsideActivityRow>
+            </ActivityGroupOpenStoreProvider>
+          </ChatTileSessionContext>
+        </ChatSessionHandleContext>
+      </PublishedCloudChatHistoryContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The answer to Priya Shah was not sent",
+    );
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Priya Shah/ })).toBeTruthy();
   });
 });
