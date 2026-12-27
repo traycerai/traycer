@@ -133,10 +133,13 @@ import {
 import {
   connectorPlaceAnswerReaderSchema,
   connectorPlaceRefusalBodySchema,
+  connectorPlacesPauseAnswerReaderSchema,
+  connectorPlacesPauseWriteSchema,
   connectorPlacesQuerySchema,
   connectorPlacesResponseReaderSchema,
   connectorPlaceWriteSchema,
   type ConnectorPlaceRow,
+  type ConnectorPlacesPauseAnswer,
   type ConnectorPlacesResponse,
 } from "@traycer/protocol/environment/connector-places";
 import {
@@ -443,6 +446,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("places.list"),
     query: connectorPlacesQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.pause"),
+    write: connectorPlacesPauseWriteSchema,
   }),
   z.strictObject({
     op: z.literal("places.update"),
@@ -781,6 +788,10 @@ export type BotConnectorSettingsAnswer =
       readonly op: "places.list";
       /** Null when this server does not serve them: no panel is offered. */
       readonly page: ConnectorPlacesResponse | null;
+    }
+  | {
+      readonly op: "places.pause";
+      readonly paused: ConnectorPlacesPauseAnswer["paused"];
     }
   | {
       readonly op: "places.update";
@@ -1378,6 +1389,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "places.pause":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "places/pause",
+        query: null,
+        body: request.write,
+      };
     case "chat-services.update":
     case "places.update":
       return {
@@ -1901,6 +1920,13 @@ function answerOf(
     case "places.list": {
       const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.pause": {
+      const parsed = connectorPlacesPauseAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        (parsed.data.paused !== null) === request.write.paused
+        ? { op: request.op, ...parsed.data }
+        : null;
     }
     case "places.update": {
       const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);

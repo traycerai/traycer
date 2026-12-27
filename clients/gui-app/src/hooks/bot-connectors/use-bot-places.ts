@@ -15,8 +15,8 @@ import type {
   ConnectorPlaceRow,
   ConnectorPlacesQuery,
   ConnectorPlacesResponse,
+  PlaceLevel,
 } from "@traycer/protocol/environment/connector-places";
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -26,6 +26,8 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useLiveFlag } from "@/components/settings/environment/configuration-source";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
@@ -95,6 +97,7 @@ export function useBotAllPlacesQuery(
   bot: ConnectorBotKey,
   provider: PlacesProvider,
   installKey: string | null,
+  enabled: boolean,
 ): UseInfiniteQueryResult<BotPlacesPages> {
   const viewer = useBotConnectorViewer();
   return useInfiniteQuery(
@@ -125,7 +128,7 @@ export function useBotAllPlacesQuery(
       },
       initialPageParam: null,
       getNextPageParam: (page) => page.nextCursor,
-      enabled: viewer.ready,
+      enabled: enabled && viewer.ready,
       retry: retryBotConnectorRead,
       staleTime: 0,
     }),
@@ -155,7 +158,7 @@ function withRow(
 }
 
 async function saveLevel(
-  level: ListeningLevel,
+  level: PlaceLevel,
   { queryClient, viewer, bot, provider, installKey, row }: PressedLevel,
 ): Promise<ConnectorPlaceRow> {
   try {
@@ -209,13 +212,13 @@ export function useBotPlaceLevelSave(
   provider: PlacesProvider,
   installKey: string | null,
   row: ConnectorPlaceRow,
-): UseMutationResult<ConnectorPlaceRow, Error, ListeningLevel> {
+): UseMutationResult<ConnectorPlaceRow, Error, PlaceLevel> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   return usePressCapturedMutation<
     ConnectorPlaceRow,
     Error,
-    ListeningLevel,
+    PlaceLevel,
     PressedLevel
   >(() => ({ queryClient, viewer, bot, provider, installKey, row }), {
     mutationKey: botConnectorMutationKeys.savePlaceLevel(
@@ -226,4 +229,91 @@ export function useBotPlaceLevelSave(
     ),
     mutationFn: saveLevel,
   });
+}
+
+export interface ServicePause {
+  readonly paused: boolean;
+  readonly pending: boolean;
+  readonly failed: boolean;
+  /** Null for a viewer who cannot change listening levels. */
+  readonly toggle: (() => void) | null;
+}
+
+/** One write across all of a bot's installations of this service. */
+export function useBotServicePause(
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+  page: ConnectorPlacesResponse | null | undefined,
+  locked: boolean,
+): ServicePause | null {
+  const viewer = useBotConnectorViewer();
+  const queryClient = useQueryClient();
+  const mutationKey = botConnectorMutationKeys.pauseService(
+    viewer,
+    bot,
+    provider,
+  );
+  const pending = useIsMutatingOf({ mutationKey }) > 0;
+  const editable =
+    viewer.ready &&
+    !locked &&
+    page?.paused !== undefined &&
+    page.canEdit !== false;
+  const canWrite = useLiveFlag(editable);
+  const save = usePressCapturedMutation<
+    void,
+    Error,
+    boolean,
+    BotConnectorViewer
+  >(() => viewer, {
+    mutationKey,
+    mutationFn: async (paused, origin) => {
+      if (!canWrite())
+        throw new BotConnectorSettingsError({ kind: "forbidden" });
+      const prefix = botConnectorQueryKeys.servicePlaces(origin, bot, provider);
+      // Scope includes the exact client instance, even across sign-ins.
+      const filters = {
+        predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+          prefix.every((part, index) => part === queryKey[index]),
+      };
+      try {
+        const saved = await sendBotConnectorRead(origin, {
+          op: "places.pause",
+          write: { ...bot, provider, paused },
+        });
+        // A Discord bot can have a separate list for each server.
+        await queryClient.cancelQueries(filters);
+        queryClient.setQueriesData<
+          ConnectorPlacesResponse | BotPlacesPages | null
+        >(filters, (data) => {
+          if (!data) return data;
+          const update = (
+            current: ConnectorPlacesResponse,
+          ): ConnectorPlacesResponse =>
+            current.paused === undefined
+              ? current
+              : { ...current, paused: saved.paused };
+          return "pages" in data
+            ? { ...data, pages: data.pages.map(update) }
+            : update(data);
+        });
+      } finally {
+        // A lost reply can still mean the service saved the change.
+        void refreshBotConnectorReads(queryClient, filters);
+      }
+    },
+  });
+  if (page?.paused === undefined) return null;
+  const paused = page.paused !== null;
+  return {
+    paused,
+    pending,
+    failed: editable && !pending && save.isError && save.variables !== paused,
+    toggle: editable
+      ? () => {
+          if (canWrite() && queryClient.isMutating({ mutationKey }) === 0)
+            save.mutate(!paused);
+        }
+      : null,
+  };
 }

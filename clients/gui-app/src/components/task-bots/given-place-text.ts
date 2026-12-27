@@ -1,14 +1,15 @@
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type { PlaceLevel } from "@traycer/protocol/environment/connector-places";
 import {
   heardPlace,
   postsIn24h,
 } from "@/components/chat/external-sender-label";
 import type { GivenPlace } from "@/stores/task-bots/listening-agents-store";
 
-const HEARS: Readonly<Record<ListeningLevel, string>> = {
+const HEARS: Readonly<Record<PlaceLevel, string>> = {
   everything: "everything",
   replies: "people’s replies",
   mentions: "mentions",
+  off: "nothing",
 };
 
 /** What the bot takes back when the agent it gave `place` to is deleted. */

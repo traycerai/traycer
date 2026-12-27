@@ -213,10 +213,11 @@ export function TelegramRow(props: TelegramRowProps): ReactNode {
     installKey: null,
     mentionsOnly: false,
     first: true,
-    connected: telegram.canEdit && live && notice === null,
+    connected: live,
+    pauseOnly: !telegram.canEdit || notice !== null,
     teams: null,
     disabled: locked,
-    locked,
+    locked: locked || !telegram.canEdit,
     leaveOthers: (then) =>
       props.leave(() => {
         setScan(null);
@@ -251,6 +252,7 @@ export function TelegramRow(props: TelegramRowProps): ReactNode {
         </>
       }
       menu={listening.menu}
+      pause={listening.pause}
     >
       {editor.dialog}
       <ConnectedControls
