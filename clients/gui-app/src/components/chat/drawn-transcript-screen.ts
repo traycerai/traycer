@@ -19,6 +19,7 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export interface HeldPresentation {
   readonly token: object;
+  readonly hasActivity: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly demand: OrdinalRange | null;
   readonly atEnd: boolean;
@@ -136,10 +137,7 @@ function draw(
   window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
-  if (
-    screen.rows.some((row) => row.activity) ||
-    rows.some((row) => row.kind === "hydrated" && row.activity)
-  )
+  if (screen.hasActivity)
     return drawActivity(screen, window, rows);
   return drawMessages(screen, rendered, window, rows);
 }
@@ -256,7 +254,7 @@ function stillDrawn(
   rows: readonly TranscriptListRow[],
   invalidated: boolean,
 ): boolean {
-  if (screen.rows.some((row) => row.activity)) return false;
+  if (screen.hasActivity) return false;
   let previous = 0;
   for (const row of rows) {
     // A steer can split the running reply after the last saved bubble.
@@ -298,7 +296,7 @@ function canHandBack(
   rows: readonly TranscriptListRow[],
 ) {
   return screen !== reader &&
-    screen.rows.some(row => row.activity) &&
+    screen.hasActivity &&
     rows.some(row => row.key === reader.anchor && row.kind === "hydrated");
 }
 
@@ -345,6 +343,7 @@ export function heldPresentation({
   if (!picture.length) return null;
   return {
     token: screen.token,
+    hasActivity: screen.hasActivity,
     rows: picture,
     demand,
     atEnd: screen.atEnd,

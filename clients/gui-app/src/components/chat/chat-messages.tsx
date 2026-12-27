@@ -3833,7 +3833,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     savedPresentation?.rows ?? null,
   );
   const heldScreen = useMemo(
-    () => savedPresentation?.rows.some(row => row.kind === "hydrated" && row.activity) ? {
+    () => savedPresentation?.hasActivity ? {
       ...savedPresentation,
       rows: readHeldActivity(savedPresentation.rows, openedActivity),
     } : savedPresentation,

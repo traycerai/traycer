@@ -2455,17 +2455,15 @@ export function visibleOrdinalRange(
 ): OrdinalRange | null {
   const start = Math.max(0, fromIndex);
   const end = Math.min(rows.length, toIndex);
-  for (let i = start; i < end; i++) {
-    const row = rows[i];
-    if (row.kind === "hydrated" && row.activity)
-      return activityOrdinalRange(rows, start, end);
-  }
   let lowest: number | null = null;
   let highest: number | null = null;
   for (let index = start; index < end; index += 1) {
     // `number` on a placeholder, `number | null` on a hydrated row - the union
     // narrows to `number | null`, which is exactly the check below.
-    const ordinal = rows[index].ordinal;
+    const row = rows[index];
+    if (row.kind === "hydrated" && row.activity)
+      return activityOrdinalRange(rows, start, end);
+    const ordinal = row.ordinal;
     if (ordinal === null) continue;
     if (lowest === null || ordinal < lowest) lowest = ordinal;
     if (highest === null || ordinal > highest) highest = ordinal;

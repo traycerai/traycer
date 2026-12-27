@@ -26,6 +26,7 @@ import {
 import {
   forgetDrawnScreens,
   rememberDrawnScreen,
+  screenFor,
 } from "@/stores/chats/drawn-screen";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
@@ -314,7 +315,7 @@ it("keeps six closed lines and the new seventh at every Support turn frame", () 
   }
 });
 
-it.each(["index", "body", "disconnect", "error", "invalidated", "success", "trickle", "rebuild"])("limits replacement waits while connected (%s)", (missing) => {
+it.each(["index", "body", "disconnect", "error", "invalidated", "success", "trickle", "rebuild", "repeated complete", "late index"])("limits replacement waits while connected (%s)", (missing) => {
   vi.useFakeTimers();
   const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
   const handle = createChatSessionStore({
@@ -360,6 +361,21 @@ it.each(["index", "body", "disconnect", "error", "invalidated", "success", "tric
       return;
     }
     cb.onWindowedSnapshot(next.frame(2,39,null));
+    if (missing === "repeated complete" || missing === "late index") {
+      for (let i = 0; i < 3; i++) {
+        if (missing === "repeated complete") {
+          cb.onWindowedSnapshot(next.frame(2,39,null));
+          cb.onSkeletonChunk(next.chunk(2,0,40));
+        } else if (i === 0) cb.onSkeletonChunk(next.chunk(2,0,10));
+        else if (i === 2) cb.onSkeletonChunk(next.chunk(2,10,40));
+        const held = picture();
+        if (!held) throw new Error("Released before the deadline");
+        state().reportVisibleTranscriptRange(held.demand);
+        vi.advanceTimersByTime(20_000);
+      }
+      expect(picture()).toBeNull();
+      return;
+    }
     if (missing === "trickle" || missing === "rebuild") {
       const step = HYDRATION_REQUEST_TIMEOUT_MS / 3;
       for (let i = 0; i < 6; i++) {
@@ -390,6 +406,15 @@ it.each(["index", "body", "disconnect", "error", "invalidated", "success", "tric
       const retry = stream.ranges.at(-1);
       if (!retry) throw new Error("No retry");
       cb.onRange(hostAnswer(next.host, retry, 2));
+      const renewed = state().transcriptWindow;
+      const owner = renewed.screenScope;
+      if (!owner) throw new Error("Missing renewed screen");
+      const screen = screenFor(owner,identity);
+      if (!screen) throw new Error("Missing picture");
+      rememberDrawnScreen({
+        owner, identity, rows:screen.rows, first:0, last:screen.rows.length-1,
+        epoch:renewed.epoch, atEnd:true, stream:renewed.screenStream, rowCount:renewed.rowCount,
+      });
       cb.onIndexChanged(indexChanged({
         epoch:2,rowCount:40,indexRevision:1,changes:[{type:"reindexed"}],
       }));

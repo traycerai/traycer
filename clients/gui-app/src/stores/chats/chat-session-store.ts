@@ -1,4 +1,4 @@
-import { hasActivityPicture, releaseFailedActivity, retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
+import { activityPictures, releaseActivityPicture, releaseFailedActivity, retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -9640,7 +9640,6 @@ function buildChatSessionStore(
     };
 
     let resnapshotRequestTimer: number | null = null;
-    let expiredInvalidation: number | null = null;
 
     const clearResnapshotRequestTimer = (): void => {
       if (resnapshotRequestTimer === null) return;
@@ -9648,30 +9647,39 @@ function buildChatSessionStore(
       resnapshotRequestTimer = null;
     };
 
-    let pictureTimer: number | null = null;
-    const clearPictureTimer = (): void => {
-      if (pictureTimer !== null) window.clearTimeout(pictureTimer);
-      pictureTimer = null;
+    const pictureTimers = new Map<object, number>();
+    const clearPictureTimers = (): void => {
+      for (const timer of pictureTimers.values()) window.clearTimeout(timer);
+      pictureTimers.clear();
     };
 
     const releaseFailedPicture = (): void => {
-      clearPictureTimer();
+      clearPictureTimers();
       const { transcriptWindow } = get();
       if (releaseFailedActivity(transcriptWindow.screenScope))
         set({ transcriptWindow: { ...transcriptWindow } });
     };
 
-    // Progress can restart the stream watchdog indefinitely. The reader's
-    // picture has one deadline even across repeated replacement snapshots.
+    // One clock per saved picture. Finishing an index does not mean the
+    // visible bodies have arrived. Only a fresh picture gets another wait.
     const observeReplacement = (next: TranscriptWindow): void => {
-      if (next.skeletonComplete && !next.invalidated) {
-        clearPictureTimer();
-        retireMissingScreenRows(next);
-      } else if (pictureTimer === null && hasActivityPicture(next.screenScope)) {
-        pictureTimer = window.setTimeout(
-          releaseFailedPicture,
-          2 * HYDRATION_REQUEST_TIMEOUT_MS,
-        );
+      retireMissingScreenRows(next);
+      const pictures = activityPictures(next.screenScope);
+      for (const [token, timer] of pictureTimers) {
+        if (pictures?.has(token)) continue;
+        window.clearTimeout(timer);
+        pictureTimers.delete(token);
+      }
+      if (!pictures || (next.skeletonComplete && !next.invalidated)) return;
+      for (const token of pictures) {
+        if (pictureTimers.has(token)) continue;
+        const timer = window.setTimeout(() => {
+          pictureTimers.delete(token);
+          const { transcriptWindow } = get();
+          if (releaseActivityPicture(transcriptWindow.screenScope, token))
+            set({ transcriptWindow: { ...transcriptWindow } });
+        }, 2 * HYDRATION_REQUEST_TIMEOUT_MS);
+        pictureTimers.set(token, timer);
       }
     };
 
@@ -9716,10 +9724,6 @@ function buildChatSessionStore(
         resnapshotRequestTimer = null;
         if (disposed || !recovery.hasOpenResnapshot(epoch)) return;
         recovery.releaseResnapshot(epoch);
-        if (get().transcriptWindow.invalidated && get().connectionStatus === "open") {
-          if (expiredInvalidation === epoch) releaseFailedPicture();
-          expiredInvalidation = epoch;
-        }
         requestPlannedHydration();
         // `requestPlannedHydration` retries only what it can SEE, and it looks
         // at the transcript: an invalidated window re-asks here, and a planned
@@ -10495,26 +10499,6 @@ function buildChatSessionStore(
       if (mark !== undefined) mark.wait = null;
     };
 
-    // The planner keeps retrying a missing body. The saved presentation
-    // gives the visible read one retry before yielding to the current view.
-    let expiredVisibleRead: HydrationRequest | null = null;
-    const onBodyDeadline = (request: HydrationRequest): void => {
-      const state = get();
-      const visible = visibleTranscriptRange;
-      if (
-        request.speculative || !visible ||
-        request.range.toOrdinal <= visible.fromOrdinal ||
-        request.range.fromOrdinal >= visible.toOrdinal ||
-        state.connectionStatus !== "open" ||
-        !state.transcriptWindow.skeletonComplete
-      ) return;
-      if (
-        expiredVisibleRead?.epoch === request.epoch &&
-        sameOrdinalDemand(expiredVisibleRead.range, request.range)
-      ) releaseFailedPicture();
-      expiredVisibleRead = request;
-    };
-
     const awaitHydration = (request: HydrationRequest): void => {
       const displaced = inFlightHydrationRequest;
       if (displaced !== null && displaced !== request) {
@@ -10529,7 +10513,6 @@ function buildChatSessionStore(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
           endHydrationWait(request);
-          onBodyDeadline(request);
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
@@ -12954,7 +12937,6 @@ function buildChatSessionStore(
         transcript,
       );
       visibleTranscriptRange = range;
-      expiredVisibleRead = null;
       if (disposed) return;
       readOpeningRows();
       // Off the windowed line the value is recorded (the line can be
@@ -14506,7 +14488,7 @@ function buildChatSessionStore(
       resetHydration(null, new Set());
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
-      clearPictureTimer();
+      clearPictureTimers();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
       // still in the air describes a coordinate space nothing here can read.
       // The whole ledger drops with the window - ranges, recovery entries
@@ -16407,8 +16389,6 @@ function buildChatSessionStore(
         // - a restream livelock under any steady aux traffic. Same reasoning
         // as the summaries themselves, below.
         if (frame.snapshot.indexRevision === null) {
-          expiredInvalidation = null;
-          expiredVisibleRead = null;
           accumulatedSummaryGeneration = -1;
           assemblingSummaries = null;
           accountSummaryAssembly(null);
@@ -16725,7 +16705,6 @@ function buildChatSessionStore(
             tellRefusedOlderPage(frame.range.requestId);
             return;
           }
-          if (tracked !== null) expiredVisibleRead = null;
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
           if (current !== frame.range) {
@@ -18609,8 +18588,6 @@ function buildChatSessionStore(
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
-        expiredVisibleRead = null;
-        expiredInvalidation = null;
         if (status !== "open") releaseFailedPicture();
         trackAttemptOpen(attempt, status);
         recordPoolExpectationClose(event);
@@ -21209,7 +21186,7 @@ function buildChatSessionStore(
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
         clearStreamCompletionWatchdog();
-        clearPictureTimer();
+        clearPictureTimers();
         legacyTranscriptAdapter.detach("disposed");
         unsubscribeOwnedState();
         memory.chatWindows.detach(holderId);
