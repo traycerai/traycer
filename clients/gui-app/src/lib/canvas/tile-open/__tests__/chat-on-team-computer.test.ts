@@ -3,7 +3,8 @@
  * makes one has a row under their own until the team's is in. A press on either
  * row is a press on the one chat, so it comes to the tab that already has it.
  */
-import { act } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   installHostConnectionRegistrySource,
@@ -22,11 +23,13 @@ import {
   teamComputer,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import { useOpenCloudTaskChat } from "@/components/task-bots/task-panel/use-open-cloud-task-chat";
 import { openThread } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
+import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -93,6 +96,24 @@ function knowTeamEnvironment(): void {
   );
 }
 
+const PERSONAL_CLOUD_ROW: CloudChatSummaryV13 = {
+  identity: { taskId: EPIC_ID, chatId: CHAT_ID, ownerUserId: CREATOR },
+  ownerHostId: HOST_ID,
+  createdAt: 1,
+  visibility: "private",
+  title: "The viewer's chat",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  chatKind: "thread",
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 1,
+  headSha256: "a".repeat(64),
+  publishedAt: 1,
+  throughRecordSeq: 1,
+  isOwnedByViewer: true,
+};
+
 /** Opens `tile` in the task's tab, with the neighbour first and in front. */
 function openBehindNeighbour(tile: EpicCanvasTileRef): void {
   const store = useEpicCanvasStore.getState();
@@ -149,6 +170,7 @@ afterEach(() => {
   resetHostConnectionRegistryForTest();
   resetHostOlderThanDataRefusalsForTests();
   coolAllEpics();
+  queryClient.clear();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
@@ -244,6 +266,35 @@ describe("a press on the row of a chat of a team's computer", () => {
     ]);
     expect(chatTiles()[0]).toBe(theirs);
   });
+});
+
+describe("a press on the cloud row of the viewer's own chat on a computer that became a team's", () => {
+  it.each(["known", "not yet known"] as const)(
+    "opens the viewer's copy beside the team's tab, the team's environment %s",
+    (environment) => {
+      directoryHolds(teamComputer(HOST_ID, TEAM_ID));
+      if (environment === "known") knowTeamEnvironment();
+      openBehindNeighbour(TAB);
+      show(TAB, ENV);
+      const [teams] = chatTiles();
+
+      const press = renderHook(() => useOpenCloudTaskChat(EPIC_ID, null));
+      unmounts.push(press.unmount);
+      act(() =>
+        press.result.current(PERSONAL_CLOUD_ROW, "The viewer's chat", "side"),
+      );
+
+      expect(chatTiles()).toEqual([
+        teams,
+        expect.objectContaining({
+          type: "published-chat",
+          chatId: CHAT_ID,
+          ownerUserId: CREATOR,
+        }),
+      ]);
+      expect(chatTiles()[0]).toBe(teams);
+    },
+  );
 });
 
 describe("a press on the row of a chat of a person's own computer", () => {

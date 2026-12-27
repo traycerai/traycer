@@ -1612,10 +1612,10 @@ export function useChatMessageActions(
   const assistantTask = useIsAssistantTask(currentEpicId);
   useEffect(() => {
     if (assistantTask) return;
-    return registerChatCloneOpener(node.id, () => {
+    return registerChatCloneOpener(node.instanceId, () => {
       forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
     });
-  }, [assistantTask, forkAtAssistantMessage, node.id]);
+  }, [assistantTask, forkAtAssistantMessage, node.instanceId]);
 
   return {
     messageActionsFor,

@@ -20,7 +20,10 @@ import {
   useSeveralOwnersKnown,
 } from "@/lib/chats/chat-id-owners";
 import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
-import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
+import {
+  readTaskEnvironmentArmChats,
+  useEnvironmentArmChats,
+} from "@/hooks/environment/use-environment-arms";
 import {
   isChatContinuingOnItsHost,
   useChatContinuingOnItsHost,
@@ -298,7 +301,10 @@ export function readChatDropped(
     listedStore?.getState().evictedChatIds.has(chat.chatId) !== true
   )
     return false;
-  const serving = severalOwnersKnown(chat, { task: listedStore, armChats: [] })
+  const serving = severalOwnersKnown(chat, {
+    task: listedStore,
+    armChats: readTaskEnvironmentArmChats(chat.epicId),
+  })
     ? null
     : witness.servingFor(chat);
   return (

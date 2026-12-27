@@ -1,3 +1,4 @@
+import { knownChatTabOwner } from "@/lib/chats/known-chat-tile-owner";
 import { useLandingDecision } from "../first-landing-state";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import { openTileHit } from "@/lib/canvas/tile-open/resolve-tile-open";
@@ -1764,7 +1765,7 @@ function recordUnseenTransferRefetchKey(
   return true;
 }
 
-function reconcileMovedChatTabsInCanvas(input: {
+interface MovedChatCanvasReconciliation {
   readonly epicId: string;
   readonly canvas: EpicCanvasState;
   readonly epicState: OpenEpicState;
@@ -1774,7 +1775,11 @@ function reconcileMovedChatTabsInCanvas(input: {
   readonly refetchCloudChats: () => Promise<unknown>;
   readonly armChats: readonly CloudChatSummary[];
   readonly refetchedMoveRef: { current: { epicId: string; keys: Set<string> } };
-}): void {
+}
+
+function reconcileMovedChatTabsInCanvas(
+  input: MovedChatCanvasReconciliation,
+): void {
   const {
     epicId,
     canvas,
@@ -1782,14 +1787,20 @@ function reconcileMovedChatTabsInCanvas(input: {
     viewerUserId,
     cloudChats,
     cloudChatsFetching,
-    refetchCloudChats,
     armChats,
-    refetchedMoveRef,
   } = input;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
       if (tile?.type !== "chat") continue;
+      const ownerUserId = knownChatTabOwner({
+        epicId,
+        chatId: tile.id,
+        hostId: tile.hostId,
+        instanceId,
+        ownerUserId: tile.ownerUserId,
+      });
+      if (ownerUserId === null) continue;
       const projectedChat = Object.hasOwn(epicState.chats.byId, tile.id)
         ? epicState.chats.byId[tile.id]
         : null;
@@ -1798,7 +1809,7 @@ function reconcileMovedChatTabsInCanvas(input: {
         chatId: tile.id,
         tileInstanceId: tile.instanceId,
         tileHostId: tile.hostId,
-        tileOwnerUserId: tile.ownerUserId,
+        tileOwnerUserId: ownerUserId,
         viewerUserId,
         projectedChat,
         chatRecordRefs: epicState.chatRecordRefs.byKey,
@@ -1810,7 +1821,7 @@ function reconcileMovedChatTabsInCanvas(input: {
           queryClient,
           tile.hostId,
           epicId,
-          { chatId: tile.id, ownerUserId: tile.ownerUserId, viewerUserId },
+          { chatId: tile.id, ownerUserId, viewerUserId },
         ),
       });
       if (movedHostId !== null) {
@@ -1819,16 +1830,28 @@ function reconcileMovedChatTabsInCanvas(input: {
           chatId: tile.id,
           ownerHostId: movedHostId,
           sourceHostId: tile.hostId,
-          ownerUserId: tile.ownerUserId,
-          name: projectedTitleOfTab(
-            projectedChat,
-            tile.ownerUserId,
-            viewerUserId,
-          ),
+          ownerUserId,
+          name: projectedTitleOfTab(projectedChat, ownerUserId, viewerUserId),
         });
       }
     }
   }
+  refetchUnseenChatTransfers(input);
+}
+
+function refetchUnseenChatTransfers(
+  input: MovedChatCanvasReconciliation,
+): void {
+  const {
+    epicId,
+    canvas,
+    epicState,
+    viewerUserId,
+    cloudChats,
+    cloudChatsFetching,
+    refetchCloudChats,
+    refetchedMoveRef,
+  } = input;
   if (cloudChatsFetching) return;
   let shouldRefetchCloudChats = false;
   for (const tile of Object.values(canvas.tilesByInstanceId)) {
@@ -1837,10 +1860,20 @@ function reconcileMovedChatTabsInCanvas(input: {
       (tile.type !== "chat" && !isPublishedChatTileRef(tile))
     )
       continue;
+    const ownerUserId = isPublishedChatTileRef(tile)
+      ? tile.ownerUserId
+      : knownChatTabOwner({
+          epicId,
+          chatId: tile.id,
+          hostId: tile.hostId,
+          instanceId: tile.instanceId,
+          ownerUserId: tile.ownerUserId,
+        });
+    if (ownerUserId === null) continue;
     const refetchKey = unseenTransferDeltaRefetchKey({
       epicId,
       chatId: isPublishedChatTileRef(tile) ? tile.chatId : tile.id,
-      tileOwnerUserId: tile.ownerUserId,
+      tileOwnerUserId: ownerUserId,
       viewerUserId,
       chatRecordRefs: epicState.chatRecordRefs.byKey,
       cloudChats,

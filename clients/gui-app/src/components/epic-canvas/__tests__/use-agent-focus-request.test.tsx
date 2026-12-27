@@ -181,6 +181,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
+  readTaskEnvironmentArmChats: () => [],
 }));
 
 vi.mock(

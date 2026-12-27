@@ -63,6 +63,37 @@ import {
   expectDeliveredLine,
   readListAnsweringAfter,
 } from "./pending-sandbox-send-fixture";
+
+const forkDialog = vi.hoisted(
+  (): { listed: ReadonlyArray<HostDirectoryEntry> | null } => ({
+    listed: null,
+  }),
+);
+vi.mock(
+  "@/hooks/host/use-host-directory-list-query",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-host-directory-list-query")
+      >();
+    return {
+      ...actual,
+      useHostDirectoryList: () => {
+        const real = actual.useHostDirectoryList();
+        return forkDialog.listed === null
+          ? real
+          : { ...real, data: forkDialog.listed };
+      },
+    };
+  },
+);
+vi.mock("@/components/home/pickers/harness-model-picker", () => ({
+  HarnessModelPicker: () => null,
+}));
+vi.mock(
+  "@/components/home/host-workspace-selector/host-workspace-selector",
+  () => ({ ActiveHostWorkspaceControls: () => null }),
+);
 import {
   deviceFile,
   docOfDeviceFiles,
@@ -75,6 +106,19 @@ import {
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
+import { useState, type ReactNode } from "react";
+import {
+  ChatForkDialog,
+  type ChatForkDialogTarget,
+} from "@/components/chat/chat-fork-dialog";
+import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { openListedEpic } from "@/lib/chats/test-support/listed-epic";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
+import { chatMessageActionsInput } from "@/components/epic-canvas/renderers/__tests__/chat-message-actions-input-fixture";
+import { useChatMessageActions } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import type { SandboxCancelWakeFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 
@@ -267,6 +311,7 @@ import {
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
 import {
+  PendingSandboxSendForChat,
   PendingSandboxSendsDriver,
   PendingSandboxSendStrip,
   SandboxReadyLineForChat,
@@ -5618,7 +5663,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
     it("Choose another host hands the message back to the chat's composer, then opens the chat's clone flow", async () => {
       const restoreLocks = await installLocksAndHydrateComposer();
       const openClone = vi.fn<() => void>();
-      const unregister = registerChatCloneOpener("existing-chat", openClone);
+      const unregister = registerChatCloneOpener(
+        "existing-chat-tile",
+        openClone,
+      );
       try {
         seedRefused(CODEX_MISSING_FROM_HOST);
         mountInChat();
@@ -5645,6 +5693,135 @@ describe("a message for an existing chat whose sandbox rests", () => {
         restoreLocks();
       }
     });
+
+    /** One pane's chat tile: its clone flow, and the chat's waiting send in it. */
+    function ChatPane(props: {
+      readonly instanceId: string;
+      readonly setForkTarget: (target: ChatForkDialogTarget | null) => void;
+    }): ReactNode {
+      const [target, setTarget] = useState<ChatForkDialogTarget | null>(null);
+      useChatMessageActions(
+        chatMessageActionsInput({
+          epicId: "epic-1",
+          chatId: "existing-chat",
+          instanceId: props.instanceId,
+          chatTitle: `Title in ${props.instanceId}`,
+          setForkTarget: (next) => {
+            props.setForkTarget(next);
+            setTarget(next);
+          },
+        }),
+      );
+      return (
+        <section aria-label={props.instanceId}>
+          <PendingSandboxSendForChat
+            epicId="epic-1"
+            chatId="existing-chat"
+            tabId="tab-1"
+          />
+          <ChatForkDialog
+            open={target !== null}
+            target={target}
+            epicId="epic-1"
+            tabId="tab-1"
+            onOpenChange={(open) => {
+              if (!open) setTarget(null);
+            }}
+          />
+        </section>
+      );
+    }
+
+    it.each([
+      { asking: "first-pane", other: "second-pane" },
+      { asking: "second-pane", other: "first-pane" },
+    ])(
+      "clones from the tile whose row asked, with the chat in two panes: $asking",
+      async ({ asking, other }) => {
+        const restoreLocks = await installLocksAndHydrateComposer();
+        const opened = new Map(
+          ["first-pane", "second-pane"].map((pane) => [
+            pane,
+            vi.fn<(target: ChatForkDialogTarget | null) => void>(),
+          ]),
+        );
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        // The dialog reads whose chat it clones from the open task.
+        const epic = openListedEpic("epic-1", SANDBOX_HOST);
+        forkDialog.listed = [{ ...mockLocalHostEntry, hostId: SANDBOX_HOST }];
+        onTestFinished(() => {
+          forkDialog.listed = null;
+        });
+        // The clone is opened once the task has it, which this case does not
+        // wait for.
+        vi.mocked(
+          openCreatedChatWhenProjectedWithNavigation,
+        ).mockReturnValueOnce(() => undefined);
+        try {
+          seedRefused(CODEX_MISSING_FROM_HOST);
+          render(
+            <QueryClientProvider client={client}>
+              <RunnerHostContext.Provider value={RUNNER_HOST}>
+                <EpicSessionContext value={epic}>
+                  <PendingSandboxSendsDriver />
+                  {[...opened].map(([pane, setForkTarget]) => (
+                    <TabHostContext.Provider key={pane} value={SANDBOX_HOST}>
+                      <TileMinimapContext.Provider value={pane}>
+                        <ChatPane
+                          instanceId={pane}
+                          setForkTarget={setForkTarget}
+                        />
+                      </TileMinimapContext.Provider>
+                    </TabHostContext.Provider>
+                  ))}
+                </EpicSessionContext>
+              </RunnerHostContext.Provider>
+            </QueryClientProvider>,
+          );
+          const row = within(screen.getByRole("region", { name: asking }));
+          await waitFor(() => {
+            expect(readStagedSandbox(SURFACE)?.failure).toMatchObject({
+              kind: "no-provider",
+            });
+          });
+
+          fireEvent.click(
+            await row.findByRole("button", { name: "Choose another host" }),
+          );
+
+          await waitFor(() => {
+            expect(opened.get(asking)).toHaveBeenCalledOnce();
+          });
+          expect(opened.get(asking)).toHaveBeenCalledWith(
+            expect.objectContaining({
+              sourceChatId: "existing-chat",
+              sourceChatTitle: `Title in ${asking}`,
+              carriesComposerDraft: true,
+            }),
+          );
+          expect(opened.get(other)).not.toHaveBeenCalled();
+
+          // Its dialog makes the clone, and takes the message handed back.
+          fireEvent.click(await screen.findByRole("button", { name: "Fork" }));
+
+          await waitForCreateChats(1);
+          const [{ input }] = createChatCalls();
+          expect(input.title).toContain(`Title in ${asking}`);
+          expect(input).toMatchObject({
+            forkSource: { sourceChatId: "existing-chat" },
+          });
+          expect(
+            useComposerDraftStore.getState().drafts[
+              chatDraftKey(epic1Chat(input.chatId))
+            ]?.content,
+          ).toEqual(MESSAGE_CONTENT);
+        } finally {
+          restoreLocks();
+        }
+      },
+    );
 
     it("Choose a model hands the message back to the chat's composer and opens its picker on Traycer", async () => {
       const restoreLocks = await installLocksAndHydrateComposer();

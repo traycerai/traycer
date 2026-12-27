@@ -94,6 +94,7 @@ export function openBotTab(
     name: displayTitle(bot.title, "bot"),
     ownerHostId: bot.hostId,
     ownerUserId: bot.userId,
+    ownerFromHostList: true,
     sessionHostId,
   });
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
@@ -212,6 +213,7 @@ function draggedChatTile(
     name: chatTitleIn(role, live.chat.title),
     ownerHostId: live.chat.hostId,
     ownerUserId: dragged.ownerUserId,
+    ownerFromHostList: true,
     sessionHostId: live.handle.hostId,
   });
 }
@@ -336,6 +338,7 @@ export function openAgentChat(
     name: displayTitle(chat.title, "agent"),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
+    ownerFromHostList: true,
     sessionHostId,
   });
   openChatTile(taskId, tile, mobileTarget);
@@ -390,6 +393,7 @@ export function openTaskChatRow(
     name: chatTitleIn(role, chat.title),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
+    ownerFromHostList: true,
     sessionHostId: handle.hostId,
   });
   openChatTile(taskId, tile, mobileTarget);

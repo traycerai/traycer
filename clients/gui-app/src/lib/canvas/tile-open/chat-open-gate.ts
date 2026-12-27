@@ -258,12 +258,11 @@ function chatOnCanvas(
   const { node } = opening;
   if (node.type !== "chat") return null;
   const session = getOpenEpicRegistry().peek(taskId);
-  const ownerUserId = chatOwnerOnComputer(
-    node.ownerUserId ??
-      opening.chatOwnerUserId ??
-      listedChatOwner(taskId, node),
-    node.hostId,
-  );
+  const requestedOwner = node.ownerUserId ?? opening.chatOwnerUserId ?? null;
+  const ownerUserId =
+    opening.chatOwnerFromHostList === true
+      ? chatOwnerOnComputer(requestedOwner, node.hostId)
+      : (requestedOwner ?? listedChatOwner(taskId, node));
   const chat = { taskId, hostId: node.hostId, chatId: node.id };
   const owned = ownerUserId === null ? null : { ...chat, ownerUserId };
   // Read once, and only where the place depends on it.

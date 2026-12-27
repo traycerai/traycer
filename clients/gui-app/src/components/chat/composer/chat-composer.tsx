@@ -1160,7 +1160,6 @@ function ChatComposerImpl(
     setCancelledMessages((count) => count + 1);
   }, []);
   const boundSandboxRemedies = useBoundSandboxRemedies({
-    chatId: taskId,
     epicId: currentEpicId,
     viewTabId,
     hostId: tabHostId,

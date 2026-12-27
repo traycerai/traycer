@@ -15,7 +15,7 @@ import {
   useEpicPermissionRole,
   useRegisteredEpicAgentActivityTiers,
 } from "@/lib/epic-selectors";
-import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { knownChatTabOwner } from "@/lib/chats/known-chat-tile-owner";
 import { displayTitle } from "@/lib/display-title";
 import {
   releaseMovedChatSessions,
@@ -796,17 +796,28 @@ function movedChatPlaces(
   return places;
 }
 
-function tileOwnerOf(epicId: string, tile: EpicArtifactRef): string | null {
-  return (
-    tile.ownerUserId ??
-    tile.localDraftOwnerUserId ??
-    readChatOpenExpectation({
-      epicId,
-      chatId: tile.id,
-      hostId: tile.hostId,
-    })?.expected.ownerUserId ??
-    null
-  );
+/** A local draft's owner also protects it while the chat has no owner evidence. */
+function moveTileOwner(
+  epicId: string,
+  tile: EpicArtifactRef,
+): string | undefined | null {
+  const owner = knownChatTabOwner({
+    epicId,
+    chatId: tile.id,
+    hostId: tile.hostId,
+    instanceId: tile.instanceId,
+    ownerUserId: tile.ownerUserId,
+  });
+  return owner === undefined ? tile.localDraftOwnerUserId : owner;
+}
+
+function canSwapTaskMoveTile(
+  epicId: string,
+  place: MovedChatPlace,
+  tile: EpicArtifactRef,
+): boolean {
+  const owner = moveTileOwner(epicId, tile);
+  return owner !== null && place.canSwapEntity(tile.hostId, owner ?? null);
 }
 
 function hasMatchingOpenChatTile(
@@ -841,7 +852,7 @@ export function movedChatTileOffTarget(
     return (
       place !== undefined &&
       tile.hostId !== place.ownerHostId &&
-      place.canSwapEntity(tile.hostId, tileOwnerOf(epicId, tile))
+      canSwapTaskMoveTile(epicId, place, tile)
     );
   });
 }
@@ -872,7 +883,7 @@ function recordBehindSwapState(input: {
       (tile) =>
         tile.id === chatId &&
         tile.hostId !== place.ownerHostId &&
-        tileOwnerOf(epicId, tile) === null,
+        moveTileOwner(epicId, tile) === undefined,
     );
   const fallbackApplied = chatSwapped && !hasWaitingUntaggedTile;
   if (!fallbackApplied && !hasObservedLineage) return;
@@ -929,8 +940,7 @@ export function swapMovedTaskTabs(input: {
       epicId,
       chatId,
       sourceHostId: null,
-      canReplaceTile: (tile) =>
-        place.canSwapEntity(tile.hostId, tileOwnerOf(epicId, tile)),
+      canReplaceTile: (tile) => canSwapTaskMoveTile(epicId, place, tile),
       ownerHostId: place.ownerHostId,
       nextOwnerUserId: destinationOwner,
       name,

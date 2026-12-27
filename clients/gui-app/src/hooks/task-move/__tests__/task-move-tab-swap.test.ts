@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import type {
   ChatMoveHostLineage,
@@ -10,6 +17,7 @@ import {
   movedChatTileOffTarget,
   swapMovedTaskTabs,
 } from "@/hooks/task-move/use-task-move-progress";
+import { readShownChatTileOwnerWith } from "@/lib/chats/known-chat-tile-owner";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -442,6 +450,68 @@ describe("swapping a moved task's tabs", () => {
     ).toBe(true);
     expect(chatTiles(tab)).toEqual(["chat-a@host-box"]);
   });
+
+  it.each(
+    (["host-laptop", null] as const).flatMap((sourceHostId) => [
+      {
+        sourceHostId,
+        shows: "the moved chat",
+        shownOwner: "user-me",
+        swaps: true,
+      },
+      {
+        sourceHostId,
+        shows: "another person's chat",
+        shownOwner: "user-bea",
+        swaps: false,
+      },
+    ]),
+  )(
+    "asks whose chat an untagged tab on the chat's lineage shows: $shows, source $sourceHostId",
+    ({ sourceHostId, shownOwner, swaps }) => {
+      const move: TaskMove = {
+        ...MOVE,
+        chats: [{ chatId: "chat-a", state: "rekeyed", sourceHostId }],
+      };
+      const tab = useEpicCanvasStore.getState().openEpicTab("task-1", "Task");
+      openChat(tab, "chat-a", "host-laptop");
+      readShownChatTileOwnerWith(() => shownOwner);
+      onTestFinished(() => readShownChatTileOwnerWith(() => null));
+      const records = new Map([["chat-a", record("host-box", "env-acme", 1)]]);
+      const hostLineage = new Map<string, ChatMoveHostLineage>([
+        [
+          "chat-a",
+          {
+            lineageHostIds: new Set(["host-laptop"]),
+            foreignHostIds: new Set(),
+          },
+        ],
+      ]);
+
+      expect(
+        swapMovedTaskTabs({
+          epicId: "task-1",
+          move,
+          titles: new Map(),
+          records,
+          hostLineage,
+          recordsLoaded: true,
+        }),
+      ).toBe(swaps);
+      expect(chatTiles(tab)).toEqual([
+        swaps ? "chat-a@host-box" : "chat-a@host-laptop",
+      ]);
+      // What would have the window swap it again.
+      expect(
+        movedChatTileOffTarget(
+          useEpicCanvasStore.getState(),
+          "task-1",
+          move,
+          tabRecords(records, hostLineage, true),
+        ),
+      ).toBe(false);
+    },
+  );
 
   it("does not trust a stale Host A cloud-copy projection, then follows the destination owner to Host B and a continuation on Host C", () => {
     const cloud: TaskMove = {

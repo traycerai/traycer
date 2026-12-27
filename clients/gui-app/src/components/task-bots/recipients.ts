@@ -101,6 +101,7 @@ export function personCanWriteIn(
       chatId: chat.id,
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
+      ownerFromHostList: true,
       sessionHostId,
     })
   ) {

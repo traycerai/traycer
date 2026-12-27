@@ -50,6 +50,7 @@ export interface TaskChatOpen {
   /** The chat's owner host, or `null` for a row that names none. */
   readonly ownerHostId: string | null;
   readonly ownerUserId: string | null;
+  readonly ownerFromHostList?: true;
   readonly sessionHostId: string;
 }
 
@@ -83,6 +84,7 @@ export function openThread(
     name: thread.title.length === 0 ? NEW_THREAD_TITLE : thread.title,
     ownerHostId: thread.hostId,
     ownerUserId: thread.userId,
+    ownerFromHostList: true,
     sessionHostId: handle.hostId,
   });
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
@@ -157,6 +159,9 @@ export function taskChatTileRef(input: TaskChatOpen): RequestedChatTile {
       ),
     }),
     openTabFirst: true,
+    ...(input.ownerFromHostList === true
+      ? { chatOwnerFromHostList: true }
+      : {}),
   };
 }
 

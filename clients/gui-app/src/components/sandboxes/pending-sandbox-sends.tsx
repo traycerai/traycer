@@ -217,6 +217,7 @@ import {
 } from "@/lib/chat/opencode-line";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
@@ -6150,6 +6151,7 @@ type PendingLineRemedies = Pick<
 function pendingMessageRemedies(
   send: PendingSandboxSend,
   otherwise: PendingLineRemedies,
+  cloneInstanceId: string | null,
 ): PendingLineRemedies {
   const request = send.request;
   if (request.kind !== "message") return otherwise;
@@ -6160,15 +6162,18 @@ function pendingMessageRemedies(
       );
       openActiveModelPickerForHarness("traycer", null);
     },
-    onChooseAnotherHost: () => {
-      // Another host is the person's choice: a draft keeps no sandbox.
-      void returnPendingSandboxMessage(send.id, false, false).then(
-        (returned) => {
-          if (returned.kind === "chat") openChatClone(request.chatId);
-        },
-        () => undefined,
-      );
-    },
+    onChooseAnotherHost:
+      cloneInstanceId === null
+        ? null
+        : () => {
+            // Another host is the person's choice: a draft keeps no sandbox.
+            void returnPendingSandboxMessage(send.id, false, false).then(
+              (returned) => {
+                if (returned.kind === "chat") openChatClone(cloneInstanceId);
+              },
+              () => undefined,
+            );
+          },
     chooseAnotherHostLabel: CHOOSE_ANOTHER_HOST,
   };
 }
@@ -6236,6 +6241,7 @@ function PendingStagedSendItem(props: {
   readonly place: PendingSendPlace;
 }): ReactNode {
   const { send, place } = props;
+  const tileInstanceId = use(TileMinimapContext);
   const withdrawal = usePendingSendWithdrawal(send.id);
   const canWithdraw = withdrawal.legacy;
   const marked = Object.hasOwn(send, "landingSource");
@@ -6401,11 +6407,15 @@ function PendingStagedSendItem(props: {
     chooseModel,
     backToComposer,
   });
-  const lineRemedies = pendingMessageRemedies(send, {
-    onChooseModel: giveBacks.onChooseModel,
-    onChooseAnotherHost: giveBacks.onChooseAnotherHost,
-    chooseAnotherHostLabel: giveBackHost.label,
-  });
+  const lineRemedies = pendingMessageRemedies(
+    send,
+    {
+      onChooseModel: giveBacks.onChooseModel,
+      onChooseAnotherHost: giveBacks.onChooseAnotherHost,
+      chooseAnotherHostLabel: giveBackHost.label,
+    },
+    tileInstanceId,
+  );
   const cancelSend = (): void => {
     if (marked) {
       cancelMarkedPendingSend(send, props.tabId);

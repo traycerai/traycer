@@ -44,6 +44,7 @@ export function landingBotTiles(args: {
       name: displayTitle(chat.title, "bot"),
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
+      ownerFromHostList: true,
       sessionHostId: args.sessionHostId,
     }),
   ];

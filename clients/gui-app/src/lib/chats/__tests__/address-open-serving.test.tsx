@@ -55,6 +55,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
+  readTaskEnvironmentArmChats: () => [],
 }));
 
 vi.mock(

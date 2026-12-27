@@ -6,7 +6,10 @@ import { useInlineAnswer } from "../first-chat-pending";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatMoveOfTab } from "@/lib/chats/chat-live-move-state";
-import type { ChatTabIdentity } from "@/lib/chats/known-chat-tile-owner";
+import {
+  knownChatTabOwner,
+  type ChatTabIdentity,
+} from "@/lib/chats/known-chat-tile-owner";
 import {
   projectedTitleOfTab,
   replaceMovedChatTabsInEpic,
@@ -2540,10 +2543,20 @@ function resolveNotVisibleMovedHost(input: {
 }): {
   readonly movedHostId: string | null;
   readonly projectedTitle: string | null;
+  readonly ownerUserId: string | undefined;
 } {
   if (!input.confirmedAbsent || input.activeTab.type !== "chat") {
-    return { movedHostId: null, projectedTitle: null };
+    return { movedHostId: null, projectedTitle: null, ownerUserId: undefined };
   }
+  const ownerUserId = knownChatTabOwner({
+    epicId: input.epicId,
+    chatId: input.activeTab.id,
+    hostId: input.activeTab.hostId,
+    instanceId: input.activeTab.instanceId,
+    ownerUserId: input.activeTab.ownerUserId,
+  });
+  if (ownerUserId === null)
+    return { movedHostId: null, projectedTitle: null, ownerUserId: undefined };
   const epicState = input.openEpicHandle?.store.getState() ?? null;
   const projectedChat =
     epicState !== null &&
@@ -2555,7 +2568,7 @@ function resolveNotVisibleMovedHost(input: {
     chatId: input.activeTab.id,
     tileInstanceId: input.activeTab.instanceId,
     tileHostId: input.activeTab.hostId,
-    tileOwnerUserId: openedChatOwnerUserId(input.activeTab) ?? undefined,
+    tileOwnerUserId: ownerUserId,
     viewerUserId: input.viewerUserId,
     projectedChat,
     chatRecordRefs: epicState?.chatRecordRefs.byKey,
@@ -2569,19 +2582,17 @@ function resolveNotVisibleMovedHost(input: {
       input.epicId,
       {
         chatId: input.activeTab.id,
-        ownerUserId: openedChatOwnerUserId(input.activeTab) ?? undefined,
+        ownerUserId,
         viewerUserId: input.viewerUserId,
       },
     ),
   });
   return {
     movedHostId,
+    ownerUserId,
     projectedTitle:
-      projectedTitleOfTab(
-        projectedChat,
-        openedChatOwnerUserId(input.activeTab) ?? undefined,
-        input.viewerUserId,
-      ) ?? null,
+      projectedTitleOfTab(projectedChat, ownerUserId, input.viewerUserId) ??
+      null,
   };
 }
 
@@ -2625,17 +2636,18 @@ function useMovedChatRedirectOnNotVisible(input: {
       mountedRef.current = false;
     };
   }, []);
-  const { movedHostId, projectedTitle } = resolveNotVisibleMovedHost({
-    activeTab,
-    epicId,
-    confirmedAbsent,
-    openEpicHandle,
-    viewerUserId,
-    witnessOwnerHostId,
-    cloudChats: cloudChats.data?.chats,
-    cloudChatsFetching: cloudChats.isFetching,
-    armChats,
-  });
+  const { movedHostId, projectedTitle, ownerUserId } =
+    resolveNotVisibleMovedHost({
+      activeTab,
+      epicId,
+      confirmedAbsent,
+      openEpicHandle,
+      viewerUserId,
+      witnessOwnerHostId,
+      cloudChats: cloudChats.data?.chats,
+      cloudChatsFetching: cloudChats.isFetching,
+      armChats,
+    });
   const active = confirmedAbsent && activeTab.type === "chat";
   const refetch =
     typeof cloudChats.refetch === "function" ? cloudChats.refetch : null;
@@ -2654,7 +2666,7 @@ function useMovedChatRedirectOnNotVisible(input: {
         chatId: activeTab.id,
         ownerHostId: movedHostId,
         sourceHostId: activeTab.hostId,
-        ownerUserId: openedChatOwnerUserId(activeTab) ?? undefined,
+        ownerUserId,
         name: projectedTitle ?? activeTab.name,
       });
       return;
@@ -2671,6 +2683,7 @@ function useMovedChatRedirectOnNotVisible(input: {
     activeTab,
     epicId,
     movedHostId,
+    ownerUserId,
     projectedTitle,
     refetch,
     scopeKey,

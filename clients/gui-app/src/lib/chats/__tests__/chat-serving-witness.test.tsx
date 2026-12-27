@@ -118,6 +118,7 @@ vi.mock(
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => state.armChats,
+  readTaskEnvironmentArmChats: () => state.armChats,
 }));
 
 /** A fake session that also lets a test close it with a reason. */

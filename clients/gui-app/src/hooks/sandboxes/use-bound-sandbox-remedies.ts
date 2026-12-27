@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { use, useMemo } from "react";
+import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { mintNewEpicTerminalTile } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -24,14 +25,14 @@ import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-stor
  * neither, and its gate refuses nothing anyway.
  */
 export function useBoundSandboxRemedies(input: {
-  readonly chatId: string;
   readonly epicId: string | null;
   readonly viewTabId: string | null;
   readonly hostId: string;
   readonly restingSandbox: ChatBoxSandbox | null;
   readonly onCancelMessage: () => void;
 }): SandboxAgentRemedies {
-  const { chatId, epicId, viewTabId, hostId, onCancelMessage } = input;
+  const { epicId, viewTabId, hostId, onCancelMessage } = input;
+  const instanceId = use(TileMinimapContext);
   const listed = useSandboxRow(
     "hostId",
     input.restingSandbox === null ? hostId : null,
@@ -39,7 +40,7 @@ export function useBoundSandboxRemedies(input: {
   );
   const sandbox: SandboxSummary | null =
     input.restingSandbox?.sandbox ?? listed ?? null;
-  const cloneAvailable = useChatCloneAvailable(chatId);
+  const cloneAvailable = useChatCloneAvailable(instanceId);
   const { openTile } = useEpicTileNavigation();
   return useMemo((): SandboxAgentRemedies => {
     if (sandbox === null) return { onCancelMessage };
@@ -62,16 +63,17 @@ export function useBoundSandboxRemedies(input: {
                 "user",
               );
             },
-      onChooseAnotherHost: cloneAvailable
-        ? () => {
-            openChatClone(chatId);
-          }
-        : undefined,
+      onChooseAnotherHost:
+        instanceId !== null && cloneAvailable
+          ? () => {
+              openChatClone(instanceId);
+            }
+          : undefined,
       onCancelMessage,
       onDetails: () => requestSandboxPage(sandbox.id, null),
     };
   }, [
-    chatId,
+    instanceId,
     cloneAvailable,
     epicId,
     onCancelMessage,

@@ -382,6 +382,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
         name: chat.title,
         ownerHostId: chat.hostId,
         ownerUserId: chat.userId,
+        ownerFromHostList: true,
         sessionHostId,
       });
       jumpInOpenedTaskChat(epicId, asked, chatSearchHitJumpTarget(hit));

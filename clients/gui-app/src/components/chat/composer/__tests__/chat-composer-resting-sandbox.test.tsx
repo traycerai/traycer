@@ -329,6 +329,7 @@ vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
 }));
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { queryKeys } from "@/lib/query-keys";
@@ -445,7 +446,7 @@ function clickNoticeButton(name: string): void {
 /** The chat's tile, which can open the chat's clone flow while it is mounted. */
 function mountChatTileCloneFlow(): Mock<() => void> {
   const openClone = vi.fn<() => void>();
-  const unregister = registerChatCloneOpener("chat-p3", openClone);
+  const unregister = registerChatCloneOpener("chat-p3-tile", openClone);
   onTestFinished(unregister);
   return openClone;
 }
@@ -480,47 +481,49 @@ function mountComposerOn(
   inertForHostChange: boolean,
 ) {
   const composer = (
-    <ChatComposer
-      taskId="chat-p3"
-      isActive
-      sendDisabled={false}
-      sendDisabledHint={null}
-      sendDisabledNotice="toast"
-      inertForHostChange={inertForHostChange}
-      mentionRoots={[]}
-      runWorkingDirectory={null}
-      fallbackToGlobalMentionRoots={false}
-      currentEpicId="epic-1"
-      viewTabId="tab-1"
-      settingsSeed={settings}
-      fallbackSettingsSeed={null}
-      providerFallback={NO_PROVIDER_FALLBACK}
-      onSubmitMessage={onSubmitMessage}
-      onSideChat={null}
-      onSettingsChange={null}
-      activeTurnStatus={null}
-      steerCapable={false}
-      steerProtocolSupported
-      autoPermissionModeProtocolSupported={null}
-      ultracodeProtocolSupported={false}
-      supplyFiles={() => null}
-      getDraftBlobBridgeSupported={() => false}
-      getActiveTurnForSteer={() => null}
-      editingQueueItemId={null}
-      onCancelQueueEdit={null}
-      hasPendingApprovals={false}
-      stopDisabled
-      onStopTurn={null}
-      workspaceControls={null}
-      workspaceAvailability={{ status: "ready", disabledHint: null }}
-      topSpacing="normal"
-      topSlot={null}
-      restingSandbox={restingSandbox}
-      sandboxSendRefusal={sandboxSendRefusal(
-        restingSandbox ?? undefined,
-        "none",
-      )}
-    />
+    <TileMinimapScope tileInstanceId="chat-p3-tile">
+      <ChatComposer
+        taskId="chat-p3"
+        isActive
+        sendDisabled={false}
+        sendDisabledHint={null}
+        sendDisabledNotice="toast"
+        inertForHostChange={inertForHostChange}
+        mentionRoots={[]}
+        runWorkingDirectory={null}
+        fallbackToGlobalMentionRoots={false}
+        currentEpicId="epic-1"
+        viewTabId="tab-1"
+        settingsSeed={settings}
+        fallbackSettingsSeed={null}
+        providerFallback={NO_PROVIDER_FALLBACK}
+        onSubmitMessage={onSubmitMessage}
+        onSideChat={null}
+        onSettingsChange={null}
+        activeTurnStatus={null}
+        steerCapable={false}
+        steerProtocolSupported
+        autoPermissionModeProtocolSupported={null}
+        ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
+        getDraftBlobBridgeSupported={() => false}
+        getActiveTurnForSteer={() => null}
+        editingQueueItemId={null}
+        onCancelQueueEdit={null}
+        hasPendingApprovals={false}
+        stopDisabled
+        onStopTurn={null}
+        workspaceControls={null}
+        workspaceAvailability={{ status: "ready", disabledHint: null }}
+        topSpacing="normal"
+        topSlot={null}
+        restingSandbox={restingSandbox}
+        sandboxSendRefusal={sandboxSendRefusal(
+          restingSandbox ?? undefined,
+          "none",
+        )}
+      />
+    </TileMinimapScope>
   );
   render(
     <QueryClientProvider client={queryClient}>{composer}</QueryClientProvider>,

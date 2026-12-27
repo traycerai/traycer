@@ -19,12 +19,16 @@ import {
   serveChat,
   servingChatSubscribe,
   hostIs,
+  serving,
   statePublicIds,
   toastError,
 } from "./agent-reference-chip-harness";
 
-import { act, fireEvent, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 import {
   HOST_ID,
@@ -34,11 +38,31 @@ import {
   openEpicListing,
   resolveCalls,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import { useAddressServingHost } from "@/lib/chats/address-open-serving";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { evictFromList } from "@/lib/chats/test-support/listed-epic";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+
+// The hosts this window holds a session with: a host that runs, and has one, is
+// the only one whose list can say it dropped a chat.
+const sessions = vi.hoisted(() => new Set<string>());
+
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => sessions.has(hostId),
+  }),
+);
 
 describe("a click on a chat of a team sandbox, decided by the chat.subscribe of the peer that serves it", () => {
   it.each(["running", "away"] as const)(
@@ -245,4 +269,124 @@ describe("a click on a chat of a team sandbox, decided by the chat.subscribe of 
     });
     expect(toastError).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      under: "one person's chat alone",
+      teamChat: false,
+      served: HOST_ID,
+      opens: "unpinned",
+    },
+    {
+      under: "a team's chat too",
+      teamChat: true,
+      served: POOL_HOST_ID,
+      opens: "filed",
+    },
+  ])(
+    "clicks to the computer that serves a dropped chat, with $under under its id",
+    async ({ teamChat, served, opens }) => {
+      const client = serveChat(AT_THE_LINE);
+      const arm = new FakeStreamClient(true);
+      publishEnvironmentArmScope(
+        {
+          poolHostId: POOL_HOST_ID,
+          client: arm,
+          viewerId: "user-test",
+          environmentIds: ["env_team"],
+          environmentIdByTeamId: new Map([["team-1", "env_team"]]),
+          supported: new Set(["environment.chats.subscribe"]),
+        },
+        "ready",
+        false,
+      );
+      onTestFinished(() => publishEnvironmentArmScope(null, "ready", false));
+      sessions.add(HOST_ID);
+      onTestFinished(() => sessions.clear());
+      const handle = listedReady();
+      // The host is a line short of checking an open, and the pool is not.
+      const held = await clickAndHold(handle, CHAT_A_ID, AT_THE_LINE - 1);
+      evictFromList(handle, CHAT_A_ID);
+      const reactive = renderHook(
+        () =>
+          useAddressServingHost({
+            chat: addressOf(CHAT_A_ID),
+            ownerUserId: OWNER_KEY,
+            listedStore: handle.store,
+            listHostId: HOST_ID,
+          }),
+        {
+          wrapper: ({ children }: { readonly children: ReactNode }) =>
+            createElement(
+              EpicSessionContext,
+              { value: handle },
+              createElement(
+                ChatServingWitnessContext,
+                { value: serving.witness },
+                children,
+              ),
+            ),
+        },
+      );
+      act(() => {
+        client.sessions[0].emit(
+          {
+            kind: "serving",
+            hasBinaryPayload: false,
+            serving: {
+              ownerHostId: HOST_ID,
+              state: "live",
+              catchingUp: null,
+            },
+          },
+          null,
+        );
+      });
+      // The team's chats are in once its arm has answered.
+      expect(arm.sessions).toHaveLength(1);
+      act(() => {
+        arm.sessions[0].emitStatus("open");
+        arm.sessions[0].emit(
+          {
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            generation: 0,
+            chats: teamChat ? [teamsChatUnder(CHAT_A_ID)] : [],
+          },
+          null,
+        );
+      });
+      await waitFor(() => expect(reactive.result.current).toBe(served));
+
+      await held.releaseAndSettle();
+
+      await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+      expect(
+        readChatOpenExpectation(addressOf(CHAT_A_ID)) === null
+          ? "unpinned"
+          : "filed",
+      ).toBe(opens);
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
 });
+
+/** A team environment's own chat under `chatId`, as its arm lists it. */
+function teamsChatUnder(chatId: string): CloudChatSummary {
+  return {
+    identity: { taskId: OPEN_TASK_ID, chatId, ownerUserId: "env_team" },
+    ownerHostId: HOST_ID,
+    createdAt: 1,
+    visibility: "private",
+    title: "The team's chat",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 1,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+  };
+}

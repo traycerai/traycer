@@ -120,6 +120,7 @@ export function openBotChat(input: {
       name: displayTitle(bot.title, "bot"),
       ownerHostId: bot.hostId,
       ownerUserId: bot.userId,
+      ownerFromHostList: true,
       sessionHostId: handle.hostId,
     }),
   );

@@ -18,7 +18,7 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
-import { canBeTabOf } from "@/lib/chats/known-chat-tile-owner";
+import { knownChatTabOwner } from "@/lib/chats/known-chat-tile-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -562,9 +562,19 @@ export function resolveCurrentChatOwnerHostId(input: {
   readonly instanceId: string | null;
   readonly staleHostId: string;
   readonly ownerUserId: string | undefined;
+  readonly requestedOwnerUserId?: string | undefined;
 }): string | null {
-  const { queryClient, epicId, chatId, staleHostId, ownerUserId } = input;
+  const { queryClient, epicId, chatId, staleHostId } = input;
   if (!isConcreteChatHostId(staleHostId)) return null;
+  const knownOwner = knownChatTabOwner({
+    epicId,
+    chatId,
+    hostId: staleHostId,
+    instanceId: input.instanceId,
+    ownerUserId: input.ownerUserId,
+  });
+  if (knownOwner === null) return null;
+  const ownerUserId = knownOwner ?? input.requestedOwnerUserId;
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const epicState = epicHandle?.store.getState() ?? null;
   const preferredHostId =
@@ -643,16 +653,14 @@ function matchesStaleMovedChatTile(
   }
   const { epicId, chatId, ownerUserId } = args;
   const { hostId, instanceId } = tile;
-  return (
-    ownerUserId === undefined ||
-    canBeTabOf(ownerUserId, {
-      epicId,
-      chatId,
-      hostId,
-      instanceId,
-      ownerUserId: tile.ownerUserId,
-    })
-  );
+  const known = knownChatTabOwner({
+    epicId,
+    chatId,
+    hostId,
+    instanceId,
+    ownerUserId: tile.ownerUserId,
+  });
+  return known === undefined || known === ownerUserId;
 }
 
 /**
@@ -698,9 +706,6 @@ export function replaceMovedChatTabsInEpic(args: {
       for (const instanceId of pane.tabInstanceIds) {
         const tile = canvas.tilesByInstanceId[instanceId];
         if (!matchesStaleMovedChatTile(tile, args)) continue;
-        // Learnt of a tab that names nobody, it says nothing of a named one's.
-        if (args.ownerUserId === undefined && tile.ownerUserId !== undefined)
-          continue;
         state.replaceTileInTab(
           tab.tabId,
           pane.id,
@@ -772,7 +777,8 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
           chatId: tile.id,
           instanceId: tile.instanceId,
           staleHostId: tile.hostId,
-          ownerUserId: tile.ownerUserId ?? node.ownerUserId,
+          ownerUserId: tile.ownerUserId,
+          requestedOwnerUserId: node.ownerUserId,
         }) !== node.hostId
       ) {
         continue;

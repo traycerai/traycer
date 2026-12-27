@@ -13,7 +13,15 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -36,6 +44,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { readShownChatTileOwnerWith } from "@/lib/chats/known-chat-tile-owner";
 import { resetNotifiedRemovedArtifactsForTests } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -5925,6 +5934,58 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
           ).toEqual([
             expect.objectContaining({ hostId: NEW_HOST, ownerUserId, name }),
           ]);
+        });
+      });
+    },
+  );
+
+  it.each([
+    { shows: "the listed chat", shownOwner: "user-1", host: NEW_HOST },
+    {
+      shows: "another person's chat",
+      shownOwner: "collaborator-1",
+      host: OLD_TAB.hostId,
+    },
+  ])(
+    "asks whose chat an untagged tab shows before the viewer's cloud row moves it: $shows",
+    async ({ shownOwner, host }) => {
+      const untagged: EpicCanvasTileRef = {
+        id: OLD_TAB.id,
+        instanceId: OLD_TAB.instanceId,
+        type: "chat",
+        name: OLD_TAB.name,
+        hostId: OLD_TAB.hostId,
+      };
+      readShownChatTileOwnerWith(() => shownOwner);
+      onTestFinished(() => readShownChatTileOwnerWith(() => null));
+
+      await withRealCanvas("Moved bot", async ({ store, tabId, mount }) => {
+        store.getState().openTileInTab(tabId, untagged);
+        const intent: EpicRouteFocusIntent = {
+          epicId: EPIC_ID,
+          tabId,
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          focusPaneId: undefined,
+          focusTileInstanceId: undefined,
+        };
+        const hook = mount(intent);
+        const previous = testState.openEpicState;
+
+        act(() => {
+          holdCloudRowOwnedBy(NEW_HOST);
+          publishEpicState(previous);
+          hook.rerender(intent);
+        });
+
+        await waitFor(() => {
+          expect(
+            Object.values(
+              store.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+            ),
+          ).toEqual([expect.objectContaining({ hostId: host })]);
         });
       });
     },

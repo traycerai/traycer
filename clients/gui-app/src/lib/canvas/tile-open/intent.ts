@@ -98,6 +98,8 @@ export interface RequestedChatTile {
    * the gate reads whose chat that is from the task's records.
    */
   readonly chatOwnerUserId: string | null;
+  /** A row read from the chat computer's own list can stand in for its team. */
+  readonly chatOwnerFromHostList?: true;
   /** Its computer cannot be read, so it opens as its copy. */
   readonly asksCopy?: boolean;
   /** Any open tab of it is wanted, live or copy, before a new one. */
@@ -119,6 +121,7 @@ export type RequestedTile =
   | {
       readonly node: TileRefButChat;
       readonly chatOwnerUserId?: undefined;
+      readonly chatOwnerFromHostList?: undefined;
       readonly asksCopy?: undefined;
       readonly openTabFirst?: undefined;
       readonly takesCopysTab?: undefined;

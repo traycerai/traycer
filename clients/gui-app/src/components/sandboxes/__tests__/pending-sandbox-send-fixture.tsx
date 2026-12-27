@@ -7,6 +7,7 @@
  * list, the account's host directory, and each host's `harnesses` and
  * `providers` answers, `epic.createChat` and the terminal create.
  */
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
@@ -895,6 +896,22 @@ const chatSettingsWrite = vi.hoisted(() => ({
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicUpdateChatRunSettingsForClient: () => chatSettingsWrite,
   useEpicCreateChatForHostClient: (client: FakeClient | null) => ({
+    // The fork dialog presses through `mutate`.
+    mutate: (
+      input: CreateChatMutationInput,
+      options: {
+        readonly onSuccess: (result: { readonly chatId: string }) => void;
+      },
+    ) => {
+      mocks.wire.push("epic.createChat");
+      mocks.createChatCalls.push({
+        clientHostId: client === null ? null : client.hostId,
+        input,
+        issueGuarded: false,
+      });
+      options.onSuccess({ chatId: input.chatId });
+    },
+    reset: () => undefined,
     mutateAsync: (input: CreateChatMutationInput) => {
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
@@ -1939,11 +1956,13 @@ export function mountInChat() {
   return render(
     <QueryClientProvider client={client}>
       <PendingSandboxSendsDriver />
-      <PendingSandboxSendForChat
-        epicId="epic-1"
-        chatId="existing-chat"
-        tabId="tab-1"
-      />
+      <TileMinimapScope tileInstanceId="existing-chat-tile">
+        <PendingSandboxSendForChat
+          epicId="epic-1"
+          chatId="existing-chat"
+          tabId="tab-1"
+        />
+      </TileMinimapScope>
     </QueryClientProvider>,
   );
 }
