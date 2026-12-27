@@ -203,10 +203,7 @@ import {
   useRunningManagedCommandsForChat,
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
-import {
-  CHAT_STREAM_RECONNECTING_COPY,
-  ChatComposerDeliveryStatus,
-} from "@/components/chat/composer/chat-composer-delivery-status";
+import { ChatComposerDeliveryStatus } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
   clearChatLiveMove,
@@ -381,7 +378,7 @@ function chatSendDisabledHint(
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
-  return CHAT_STREAM_RECONNECTING_COPY;
+  return "Reconnecting to the host — sending is paused";
 }
 
 export interface ChatLowerTurnState {
@@ -2708,6 +2705,7 @@ function LiveChatComposer(props: {
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
+          key={chatId}
           hideReconnecting={sandboxSays || isLiveMoving}
         />
         <ChatComposerOpencodeLineHeld />
