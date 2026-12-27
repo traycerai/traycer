@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, settledLayer } from "./support/fixtures.ts";
 
 // A task's desktop side column, the real `EpicSidebarColumn`: the rail's row of
 // icons over a header row and the open panel, and, collapsed, the same icons
@@ -706,7 +706,8 @@ async function expectHeaderMenusBeside(
     const button = page.getByRole("button", { name, exact: true });
     const trigger = await button.boundingBox();
     await button.click();
-    const menu = await page.getByRole("menu").boundingBox();
+    const layer = await settledLayer(page, page.getByRole("menu"));
+    const menu = await layer.boundingBox();
     if (trigger === null || menu === null) throw new Error(`${name}: no box`);
     expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
     await page.keyboard.press("Escape");

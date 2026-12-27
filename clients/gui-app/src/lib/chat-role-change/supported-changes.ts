@@ -46,10 +46,7 @@ export type SupportedChanges = Extract<
 >;
 
 /** The changes this app offers. A computer can name more. */
-const OFFERED_CHANGES = [
-  { from: "agent", to: "bot" },
-  { from: "agent", to: "agent" },
-] as const;
+const OFFERED_CHANGES = [{ from: "agent", to: "bot" }] as const;
 
 export type OfferedPlace = (typeof OFFERED_CHANGES)[number]["to"];
 

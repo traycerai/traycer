@@ -41,13 +41,9 @@ export function MigrationLessonContent(props: {
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
   );
-  const showDone = useEffectEvent(({ chatId, place }: DoneChange) => {
-    const { open } = visit.view;
+  const showDone = useEffectEvent(({ chatId }: DoneChange) => {
     changeLesson(visit, {
-      view: {
-        lit: { chatId, from: "before" },
-        open: place.kind === "bot" ? open : new Set(open).add(place.botChatId),
-      },
+      view: { ...visit.view, lit: { chatId, from: "before" } },
     });
   });
   useEffect(

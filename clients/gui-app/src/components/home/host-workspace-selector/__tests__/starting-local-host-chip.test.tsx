@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostFleetEntry,
@@ -30,6 +31,7 @@ import {
   useHostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -174,7 +176,7 @@ function worldDirectory(state: World): readonly HostDirectoryEntry[] {
       label: OTHER_NAME,
       kind: "remote",
       websocketUrl: "wss://relay.example/other",
-      version: "1.4.2",
+      version: MINIMUM_HOST_VERSION,
       transportDialability: "dialable",
     });
   }
@@ -226,11 +228,12 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => {
+    const signedIn = useAuthStore((s) => s.status === "signed-in");
     const registry = useWorldSnapshot(() => world.state.registry);
     return {
       data: registry === null ? undefined : { hosts: registry },
       isError: false,
-      isLoading: registry === null,
+      isLoading: signedIn && registry === null,
       refetch: () => Promise.resolve(),
     };
   },
@@ -259,7 +262,7 @@ function registryItem(
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.4.2",
+      appVersion: hostId === OTHER_ID ? MINIMUM_HOST_VERSION : "1.4.2",
       lastSeenAt: null,
     },
   };
@@ -647,9 +650,12 @@ function listLocalRow(
   });
 }
 
+const initialStatus = useAuthStore.getState().status;
+
 // Query observers are told on a timer by default; delivering a reading inside
 // `act` has to reach the chip before the next assertion.
 beforeEach(() => {
+  useAuthStore.setState({ status: "signed-in" });
   notifyManager.setScheduler((notify) => {
     notify();
   });
@@ -670,6 +676,7 @@ beforeEach(() => {
 afterEach(() => {
   notifyManager.setScheduler(defaultScheduler);
   cleanup();
+  useAuthStore.setState({ status: initialStatus });
   runnerHostBox.current = null;
 });
 
@@ -971,6 +978,35 @@ describe("composer host chip while this machine's host starts", () => {
     rig.arriveInstalledRecord();
     expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
   });
+
+  it.each(["signed-in", "unverified"] as const)(
+    "shows Connecting for a restored remote pin only during lookup (started %s)",
+    (status) => {
+      useAuthStore.setState({ status });
+      const rig = buildRig();
+      const { authority } = mountAuthority(
+        [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY],
+        [LOCAL_ID],
+      );
+      startLocalHost(rig);
+      pinComposerTo(OTHER_ID);
+      renderChip(rig, ACTIVE_SCOPE, false);
+      if (status === "unverified") {
+        expect(chipText()).toBe("Unavailable");
+        act(() => useAuthStore.setState({ status: "signed-in" }));
+      }
+      expect(chipText()).toBe("Connecting…");
+
+      act(() => {
+        publishWorld({
+          registry: [registryItem(OTHER_ID, OTHER_NAME, "connectable")],
+          otherListed: true,
+        });
+        authority.connectComputer(OTHER_ID);
+      });
+      expect(chipText()).toBe(OTHER_NAME);
+    },
+  );
 
   it("keeps another computer offline while its lease connects", () => {
     const rig = buildRig();

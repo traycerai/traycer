@@ -55,8 +55,9 @@ function refusalText(
       return "The name changed. Try again.";
     case "SERVICE_NAME_INVALID": {
       const limit = Math.min(...targets.map((target) => target.maxLength));
-      return (provider === "teams" ? draft.length : Array.from(draft).length) >
-        limit
+      return (provider === "teams" || provider === "linear"
+        ? draft.length
+        : Array.from(draft).length) > limit
         ? `${service} allows ${limit} characters.`
         : `${service} doesn't allow this name.`;
     }

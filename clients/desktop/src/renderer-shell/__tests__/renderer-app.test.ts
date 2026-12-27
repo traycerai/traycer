@@ -4,6 +4,8 @@ const app = vi.hoisted(() => ({ setSharingEnvironment: vi.fn() }));
 
 vi.mock("@traycer-clients/gui-app", () => ({
   TraycerApp: () => null,
+  APP_FONT_WAIT_LIMIT_MS: 0,
+  waitForAppFonts: () => Promise.resolve(),
   hostRpcRegistry: {},
   initializeWindowLineage: vi.fn(),
   installLaunchGroundMemory: vi.fn(),

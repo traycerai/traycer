@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import * as React from "react";
 import { Drawer as DrawerPrimitive } from "vaul";
 
@@ -128,6 +129,7 @@ function DrawerHeader({ className, ...props }: React.ComponentProps<"div">) {
 function DrawerFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
+      ref={keepNoticesAbove}
       data-slot="drawer-footer"
       className={cn("mt-auto flex flex-col gap-2 p-4", className)}
       {...props}

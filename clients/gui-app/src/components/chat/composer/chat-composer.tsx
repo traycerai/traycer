@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import type { ShowTabBlocked } from "./use-draft-handover";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
 import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
@@ -235,6 +236,7 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
+import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { ComposerPickerItems } from "./picker/composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
@@ -938,6 +940,7 @@ function ChatComposerImpl(
     () => ({ epicId: currentEpicId, chatId: taskId }),
     [currentEpicId, taskId],
   );
+  const agentSkills = useChatAgentSkillsScope(currentEpicId, taskId);
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
@@ -1607,6 +1610,7 @@ function ChatComposerImpl(
         mentionRoots={resolvedMentionRoots}
         currentEpicId={currentEpicId}
         currentChatId={taskId}
+        agentSkills={agentSkills}
         isActive={focused}
         localSlashCommands={localSlashCommands}
       />
@@ -1705,6 +1709,7 @@ function ChatComposerImpl(
           />
           {topSlot}
           <div
+            ref={keepNoticesAbove}
             data-composer-stack=""
             className="relative flex flex-col gap-3"
             onKeyDownCapture={noteKey}
@@ -1851,6 +1856,7 @@ function ChatComposerImpl(
         awaitsAccess={awaitsAccess}
         runWorkingDirectory={runWorkingDirectory}
         mentionRoots={resolvedMentionRoots}
+        agentSkills={agentSkills}
       />
     </>
   );

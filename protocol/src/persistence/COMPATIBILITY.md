@@ -1067,7 +1067,10 @@ the person who wrote it), and `before` (what was written there before it, which
 the bot reads and no row draws). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
 connector proposal `channel` (with the Discord `server` it asks for) or
-`place`, and a trigger proposal `to` and `heldBecause`.
+`place`, and a trigger proposal `to`, `heldBecause` and `instruction` (what
+the bot does with each event). The deferred stamp is closed, so none of the
+three is on it: the host keeps them beside its queue and writes them on the
+verified replacement.
 
 `webhook` is an optional key in two places:
 

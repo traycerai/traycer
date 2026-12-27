@@ -121,6 +121,8 @@ async function visibleParagraphAboveEditor(page: Page): Promise<Point> {
     const view = node.getBoundingClientRect();
     const editorTop = editor.getBoundingClientRect().top;
     const paragraph = [...node.querySelectorAll("p")].find((candidate) => {
+      // A question's own paragraph keeps focus on the card.
+      if (candidate.closest("[data-request-card]")) return false;
       const box = candidate.getBoundingClientRect();
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
@@ -604,6 +606,25 @@ test.describe("answer field stays in view while the chat grows", () => {
     });
   });
 
+  test("clicking the question keeps a typed answer in place on phone", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await prepareAnswer(page, "view=detailed&question=text", false);
+    await streamUntilGrowth(page);
+    await stopStream(page);
+    await expectHeld(page, "initial held answer");
+
+    const before = await settle(page, 12);
+    const card = page.locator("[data-request-card]");
+    await card.getByText("What should the release note say?").click();
+    const after = await settle(page, 12);
+    await expect(card.locator("..")).toBeFocused();
+    expect(after.mode).toBe("free-scrolling");
+    expect(after.scrollTop).toBe(before.scrollTop);
+    await expect(card.getByRole("textbox")).toHaveText("Ship it Friday");
+  });
+
   test("a held answer stays put when its caret returns during touch on phone", async ({
     page,
   }) => {
@@ -926,6 +947,146 @@ async function showTopEdge(page: Page, target: Locator, pixels: number) {
   await settle(page, 4);
 }
 
+test.describe("question shortcuts in the bots view", () => {
+  const botText = "Update 0, line 1.";
+  const options = "view=bots&botSends=1&question=choice";
+
+  for (const [sender, text] of [
+    ["bot", botText],
+    ["person", "Question 29:"],
+  ] as const) {
+    test(`a digit answers once after clicking a ${sender} message`, async ({
+      page,
+    }) => {
+      await open(page, options);
+      await ask(page, "q1");
+      const bubble = page
+        .locator("[data-courier-bubble-box]")
+        .filter({ hasText: text });
+      // The timestamp can cover the middle of a short paragraph. Click the first word.
+      await bubble.getByText(text).click({ position: { x: 8, y: 10 } });
+      await expect(bubble).toBeFocused();
+      const card = page.locator("[data-request-card]");
+      await expect(card).not.toHaveAttribute("data-settled");
+      await expect(
+        card.getByRole("button", { name: "Option B" }),
+      ).toBeInViewport();
+      await page.keyboard.press("2");
+      await expect(card).toHaveAttribute("data-settled", "");
+      const answers = await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .filter((line) => line.endsWith("requestAnswer q1")),
+      );
+      expect(answers).toHaveLength(1);
+    });
+  }
+
+  test.describe("two open questions", () => {
+    const wording = "What should the release note say?";
+    // The virtual list can mount these bubbles in either DOM order.
+    function bubble(page: Page, text: string) {
+      return page
+        .locator("[data-courier-bubble-box]")
+        .filter({ hasText: text });
+    }
+
+    function choice(page: Page, id: string) {
+      return bubble(page, id).getByRole("button", { name: "Option B" });
+    }
+
+    test.beforeEach(async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await open(page, options);
+      await ask(page, "q1");
+      await ask(page, "q2");
+      await expect(choice(page, "Question q1")).toBeInViewport();
+      await expect(choice(page, "Question q2")).toBeInViewport();
+    });
+
+    for (const text of [wording, "Needs you", botText]) {
+      test(`a digit after clicking "${text}" answers only the intended question`, async ({
+        page,
+      }) => {
+        const newest = text === botText;
+        const clicked = bubble(page, newest ? botText : "Question q1");
+        await clicked.getByText(text).click({ position: { x: 8, y: 10 } });
+        await expect(clicked).toBeFocused();
+        await page.keyboard.press("2");
+        await expect(
+          page.locator("[data-request-card][data-settled]"),
+        ).toHaveCount(1);
+        const answers = await page.evaluate(() =>
+          window.__chatScrollProbe
+            .frameLog()
+            .filter((line) => line.includes("requestAnswer ")),
+        );
+        expect(answers).toHaveLength(1);
+        expect(answers[0]).toContain(
+          newest ? "requestAnswer q2" : "requestAnswer q1",
+        );
+        await expect(
+          choice(page, newest ? "Question q1" : "Question q2"),
+        ).toHaveAttribute("aria-pressed", "false");
+      });
+    }
+
+    test("a focused question scrolled away does not pass its digit to the next one", async ({
+      page,
+    }) => {
+      const first = bubble(page, "Question q1");
+      await first.getByText(wording).click();
+      await expect(first).toBeFocused();
+      await page.setViewportSize({ width: 1280, height: 320 });
+      await page.mouse.move(400, 180);
+      await page.mouse.wheel(0, 900);
+      await expect(first).not.toBeInViewport();
+      await expect(choice(page, "Question q2")).toBeInViewport();
+      await expect(first).toBeFocused();
+      await page.keyboard.press("2");
+      await expect(choice(page, "Question q1")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(choice(page, "Question q2")).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+  });
+
+  test("a digit on a message action leaves the question alone", async ({
+    page,
+  }) => {
+    await open(page, options);
+    await ask(page, "q1");
+    const group = page
+      .locator("[data-courier-bubble-group]")
+      .filter({ hasText: botText });
+    const copy = group.getByRole("button", { name: "Copy text" });
+    await copy.focus();
+    await expect(copy).toBeFocused();
+    await page.keyboard.press("2");
+    await expect(
+      page.getByRole("button", { name: "Option B" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("an unused digit on the interview card cannot answer a different question", async ({
+    page,
+  }) => {
+    await open(page, options + "&interview=1");
+    await ask(page, "q1");
+    const interview = page.getByTestId("interview-card");
+    await interview.focus();
+    await expect(interview).toBeFocused();
+    const choice = page.getByRole("button", { name: "Option B" });
+    await expect(choice).toBeInViewport();
+    await page.keyboard.press("2");
+    await expect(choice).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
 test.describe("numbered question rows", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -1019,6 +1180,75 @@ test.describe("numbered question rows", () => {
     await wheelTranscript(page, 1800);
     await expect(pick).toBeInViewport();
     await expect(pick).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+test.describe("two open questions in Detailed", () => {
+  const wording = "What should the release note say?";
+
+  function card(page: Page, id: string) {
+    return page
+      .locator("[data-request-card]")
+      .filter({ hasText: `Question ${id}` });
+  }
+
+  function choice(page: Page, id: string) {
+    return card(page, id).getByRole("button", { name: "Option B" });
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 1200 });
+    await open(page, "view=detailed&question=choice");
+    await ask(page, "q1");
+    await ask(page, "q2");
+    await expect(choice(page, "q1")).toBeInViewport();
+    await expect(choice(page, "q2")).toBeInViewport();
+  });
+
+  for (const [clicked, other, text] of [
+    ["q1", "q2", wording],
+    ["q1", "q2", "Needs you"],
+    ["q2", "q1", wording],
+  ] as const) {
+    test(`a digit after clicking "${text}" of ${clicked} answers only ${clicked}`, async ({
+      page,
+    }) => {
+      await card(page, clicked).getByText(text).click();
+      await page.keyboard.press("2");
+      await expect(
+        page.locator("[data-request-card][data-settled]"),
+      ).toHaveCount(1);
+      const answers = await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .filter((line) => line.includes("requestAnswer ")),
+      );
+      expect(answers).toHaveLength(1);
+      expect(answers[0]).toContain(`requestAnswer ${clicked}`);
+      await expect(choice(page, other)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+  }
+
+  test("a clicked question scrolled away does not pass its digit to the next one", async ({
+    page,
+  }) => {
+    await card(page, "q1").getByText(wording).click();
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await wheelTranscript(page, 900);
+    await expect(card(page, "q1")).not.toBeInViewport();
+    // The shortcut only fires when its entire number is visible.
+    await expect(choice(page, "q2")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("2");
+    await nextFrames(page, 15);
+    const answers = await page.evaluate(() =>
+      window.__chatScrollProbe
+        .frameLog()
+        .filter((line) => line.includes("requestAnswer ")),
+    );
+    expect(answers).toHaveLength(0);
   });
 });
 

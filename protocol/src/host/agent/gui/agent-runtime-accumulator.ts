@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { canCarryDeferredTrigger } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type {
   InterviewErroredEvent,
@@ -1211,6 +1212,11 @@ function reduceEvent(
     }
 
     case "tool_call.completed": {
+      const reading =
+        event.reading !== undefined &&
+        event.agentMessageSend?.receiverAgentId === COURIER_PERSON_RECIPIENT
+          ? { reading: event.reading }
+          : {};
       // Host-built events can reach the accumulator before wire validation.
       const deferred =
         event.deferredTriggerProposal !== undefined &&
@@ -1296,6 +1302,7 @@ function reduceEvent(
             event.personReaction ?? existing.personReaction,
           ),
           ...withNextSteps(event.nextSteps ?? existing.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange ?? existing.skillChange),
           ...withOutsideStamps(event, existing.connectorPost),
           ...(event.externalReply === undefined
@@ -1358,6 +1365,7 @@ function reduceEvent(
           ...withQuotedPersonMessage(event.quotedPersonMessage),
           ...withPersonReaction(event.personReaction),
           ...withNextSteps(event.nextSteps),
+          ...reading,
           ...withSkillChange(event.skillChange),
           ...withOutsideStamps(event, undefined),
           ...(event.externalReply === undefined
