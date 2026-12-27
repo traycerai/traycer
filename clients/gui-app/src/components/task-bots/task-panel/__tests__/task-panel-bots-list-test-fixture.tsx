@@ -248,6 +248,7 @@ type PanelState = "visible" | "suspended" | "unmounted";
 export interface MountedPanel {
   readonly view: RenderResult;
   readonly panelTree: (state: PanelState) => ReactElement;
+  readonly queryClient: QueryClient;
 }
 
 const SUSPENDED = new Promise<never>(() => {});
@@ -271,6 +272,7 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
   handle.store.setState({
     snapshotLoaded: true,
     chatRecordListAuthoritative: true,
+    chatRecordListCycle: handle.store.getState().statusCycle,
     permissionRole: botsListState.permissionRole,
     chatRecordStarters: Object.fromEntries(
       Object.entries(botsListState.starters).map(([chatId, starter]) => [
@@ -377,7 +379,7 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
     </QueryClientProvider>
   );
   const view = render(panelTree("visible"));
-  return { view, panelTree };
+  return { view, panelTree, queryClient };
 }
 
 /** The chat ids of the bots the list draws, in order. */
