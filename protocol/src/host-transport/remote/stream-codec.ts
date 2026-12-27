@@ -153,8 +153,23 @@ export function prepareStreamSubscribeRequest(
   const methodRegistry = registry[method] as StreamMethodVersionRegistry;
   const olderLine = methodRegistry[myCanonical.major];
   const olderEntry = olderLine.versions[theirCanonical.minor];
-  return {
-    onWireVersion: theirCanonical,
-    onWirePayload: olderEntry.contract.openRequestSchema.parse(params),
-  };
+  const projected: unknown =
+    olderEntry.contract.openRequestSchema.parse(params);
+  // Before 1.76, 1.75 was a direct write. Keep the provider's ordering
+  // while still stripping newer fields with the frozen peer schema.
+  if (
+    method === "chat.subscribe" &&
+    theirCanonical.major === 1 &&
+    theirCanonical.minor === 75 &&
+    typeof projected === "object" &&
+    projected !== null &&
+    "expected" in projected
+  ) {
+    const { expected, ...fields } = projected;
+    return {
+      onWireVersion: theirCanonical,
+      onWirePayload: { ...fields, expected },
+    };
+  }
+  return { onWireVersion: theirCanonical, onWirePayload: projected };
 }

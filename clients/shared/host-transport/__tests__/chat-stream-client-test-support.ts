@@ -3,6 +3,7 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import type { IStreamClient } from "../i-stream-client";
 import type {
   IStreamSession,
+  StatusChangeHandler,
   ServerFrameHandler,
   StreamFrameEnvelope,
 } from "../i-stream-session";
@@ -29,7 +30,7 @@ export class StubStreamSession implements IStreamSession {
     this.serverFrameHandler = handler;
   }
 
-  onStatusChange(): void {}
+  onStatusChange(_handler: StatusChangeHandler): void {}
 
   hasSentOpenRequest(): boolean {
     return false;
@@ -180,3 +181,47 @@ export function snapshotEnvelope(
     },
   };
 }
+
+export const OPENING: StreamFrameEnvelope = {
+  kind: "openingTranscript",
+  hasBinaryPayload: false,
+  ...IDS,
+  chat: {
+    id: IDS.chatId,
+    parentId: null,
+    userId: "user-1",
+    hostId: "host-1",
+    title: "A chat",
+    createdAt: 0,
+    updatedAt: 0,
+    archivedAt: null,
+    pinnedUserProviderHandle: null,
+    isTitleEditedByUser: false,
+    settings: null,
+    activeSessionChain: null,
+    claudePendingWakes: [],
+  },
+  access: { role: "owner", ownerUserId: "user-1", canAct: true },
+  chatKind: null,
+  personWriteRefusal: null,
+  chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+  accessVerdict: { kind: "allowed" },
+  publication: { kind: "published" },
+  messageDelivery: null,
+  worktreeBinding: null,
+  missingWorktreePaths: [],
+  transcriptEpoch: 4,
+  rowCount: 9,
+  indexRevision: null,
+  tail: { fromOrdinal: 9, messages: [], events: [] },
+  derived: {
+    latestAssistantUsage: null,
+    pinnedTodo: null,
+    pinnedTaskTodoItems: [],
+    latestForkableAssistantMessageId: null,
+    restorableSetupInterruption: null,
+    latestAssistantAuthFailureTurnKey: null,
+    setupCardWindows: [],
+  },
+  taskChats: [],
+};

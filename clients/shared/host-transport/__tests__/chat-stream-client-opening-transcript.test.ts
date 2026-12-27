@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { IStreamClient } from "../i-stream-client";
-import type { StreamFrameEnvelope } from "../i-stream-session";
 import {
   ChatStreamClient,
   type ChatOpeningTranscriptReader,
@@ -10,6 +9,7 @@ import {
 } from "../chat-stream-client";
 import {
   IDS,
+  OPENING,
   StubStreamSession,
   noopCallbacks,
 } from "./chat-stream-client-test-support";
@@ -18,50 +18,6 @@ import {
 
 const V174: SchemaVersion = { major: 1, minor: 74 };
 const V175: SchemaVersion = { major: 1, minor: 75 };
-
-const OPENING: StreamFrameEnvelope = {
-  kind: "openingTranscript",
-  hasBinaryPayload: false,
-  ...IDS,
-  chat: {
-    id: IDS.chatId,
-    parentId: null,
-    userId: "user-1",
-    hostId: "host-1",
-    title: "A chat",
-    createdAt: 0,
-    updatedAt: 0,
-    archivedAt: null,
-    pinnedUserProviderHandle: null,
-    isTitleEditedByUser: false,
-    settings: null,
-    activeSessionChain: null,
-    claudePendingWakes: [],
-  },
-  access: { role: "owner", ownerUserId: "user-1", canAct: true },
-  chatKind: null,
-  personWriteRefusal: null,
-  chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
-  accessVerdict: { kind: "allowed" },
-  publication: { kind: "published" },
-  messageDelivery: null,
-  worktreeBinding: null,
-  missingWorktreePaths: [],
-  transcriptEpoch: 4,
-  rowCount: 9,
-  indexRevision: null,
-  tail: { fromOrdinal: 9, messages: [], events: [] },
-  derived: {
-    latestAssistantUsage: null,
-    pinnedTodo: null,
-    pinnedTaskTodoItems: [],
-    latestForkableAssistantMessageId: null,
-    restorableSetupInterruption: null,
-    latestAssistantAuthFailureTurnKey: null,
-    setupCardWindows: [],
-  },
-  taskChats: [],
-};
 
 /** A client at `version`, and what each of its wire subscribes says. */
 function openedAt(

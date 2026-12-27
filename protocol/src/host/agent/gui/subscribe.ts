@@ -1,3 +1,9 @@
+import {
+  CHAT_SUBSCRIBE_PARTS_MINOR,
+  chatPartOfferSchema,
+  chatPartServerFrameSchema,
+  chatPartClientFrameSchema,
+} from "./chat-subscribe-parts";
 import { rowSkeletonEntrySchemaV172 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -11997,6 +12003,34 @@ export const chatSubscribeV175 = defineStreamRpcContract({
   openRequestSchema: chatSubscribeOpenRequestSchemaV175,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV175,
   clientFrameSchema: chatSubscribeV174.clientFrameSchema,
+});
+
+/**
+ * 1.76 adds an optional transfer protocol. An absent offer or a host that
+ * answers with a regular snapshot keeps both directions on 1.75's shapes.
+ * Leave the live action and snapshot unions alone: consumers only see
+ * committed values after the transfer reader assembles them.
+ */
+export const chatSubscribeV176 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_PARTS_MINOR } as const,
+  openRequestSchema: lazySchema(() =>
+    chatSubscribeOpenRequestSchemaV175.extend({
+      parts: chatPartOfferSchema.optional(),
+    }),
+  ),
+  serverFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...openChatSubscribeWindowedServerFrameSchemaV175.options,
+      chatPartServerFrameSchema,
+    ]),
+  ),
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeWindowedClientFrameSchema.options,
+      chatPartClientFrameSchema,
+    ]),
+  ),
 });
 
 const chatSubscribeCommonServerFrameSchemasLive = [
