@@ -417,9 +417,6 @@ vi.mock("@/providers/keybinding-context", () => ({
   singleDigitLeaderDigitFor: () => "1",
   useSettingsLeaderModifierForIndex: () => null,
 }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => true,
-}));
 vi.mock(
   "@/components/settings/environment/environment-sidebar-switcher",
   () => ({

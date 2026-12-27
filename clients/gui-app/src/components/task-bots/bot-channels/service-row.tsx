@@ -1,9 +1,11 @@
+import { useChannelDestination } from "./channel-destination";
+import { servicePauseAction } from "./service-pause-action";
 import {
   createContext,
   Fragment,
   use,
   useId,
-  useMemo,
+  useCallback,
   useRef,
   useState,
   type ComponentProps,
@@ -16,8 +18,6 @@ import {
   CircleAlert,
   Clock,
   MoreHorizontal,
-  Pause,
-  Play,
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -41,7 +41,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
-import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
@@ -104,17 +103,7 @@ function rowWrites(
   const resume =
     pause?.paused === true &&
     (renaming || status.tone === "plain" || status.tone === "done");
-  const action =
-    resume || !pause?.toggle
-      ? null
-      : {
-          icon: pause.paused ? Play : Pause,
-          label: pause.paused ? `Resume in ${name}` : `Pause in ${name}`,
-          external: false,
-          destructive: false,
-          disabled: busy,
-          onSelect: pause.toggle,
-        };
+  const action = resume ? null : servicePauseAction(name, pause, busy);
   return { action, inlineResume: resume, paused: pause?.paused === true, busy };
 }
 
@@ -145,7 +134,7 @@ function PauseControls(props: {
   );
 }
 
-function PauseFailure({
+export function PauseFailure({
   pause,
 }: {
   readonly pause: ServicePause | null;
@@ -175,11 +164,15 @@ export function ServiceRow(props: {
   readonly pause?: ServicePause | null;
   /** Identifies this row even when the service is paused. */
   readonly connection?: string | null;
+  readonly installKey?: string | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
   const { menu, provider } = props;
+  const row = useRef<HTMLDivElement>(null);
+  // Without a menu, focus the service itself.
+  useChannelDestination(provider, props.installKey ?? null, row, undefined);
   const pause = props.pause ?? menu?.pause ?? null;
   const name = connectorProviderLabel(provider);
   const writes = rowWrites(name, pause, props.status);
@@ -194,6 +187,8 @@ export function ServiceRow(props: {
   if (said && !line.cut) setSaid(false);
   return (
     <div
+      ref={row}
+      tabIndex={-1}
       data-service={provider}
       className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
     >
@@ -373,6 +368,10 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
+  /** This action only asks a question. Never run a write on opening. */
+  readonly asksRemoval?: boolean;
+  /** This action changes a draft directly. Show it but wait for the person to press it. */
+  readonly offersRemoval?: boolean;
   readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
@@ -385,6 +384,9 @@ export interface ServiceRowAction {
 }
 
 interface ServiceRowActionsProps {
+  readonly installKey?: string | null;
+  /** In Settings the menu belongs to a named bot under a service. */
+  readonly botTitle?: string;
   readonly provider: ChannelService;
   /** The bot's name in the service, over the actions on a phone. */
   readonly handle: string;
@@ -442,21 +444,53 @@ export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
   );
 }
 
-function ActionsMenu({
+function useActionButton<T extends HTMLElement>({
   setButton,
   ...props
-}: ServiceRowActionsProps): ReactNode {
+}: ServiceRowActionsProps) {
   const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  const button = useCallback(
+    (node: HTMLButtonElement | null) => {
+      opener.current = node;
+      setButton?.(node);
+    },
+    [setButton],
+  );
+  const [mode, setMode] = useState<"manual" | "remove" | null>(null);
+  const remove = useRef<T>(null);
+  const focusRemove = (event: Event) => {
+    if (mode !== "remove" || !remove.current) return;
+    event.preventDefault();
+    remove.current.focus();
+  };
+  const action = props.actions.find(
+    (item) => item.asksRemoval || item.offersRemoval,
+  );
+  const offer = action?.offersRemoval
+    ? () => setMode("remove")
+    : action?.onSelect;
+  useChannelDestination(
+    props.provider,
+    props.installKey ?? null,
+    opener,
+    action?.disabled ? undefined : offer,
+  );
+  const setOpen = (open: boolean) => setMode(open ? "manual" : null);
+  return { opener, button, open: mode !== null, setOpen, remove, focusRemove };
+}
+
+function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLDivElement>(props);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           ref={button}
           type="button"
           variant="muted"
           size="icon"
-          aria-label={`More for ${connectorProviderLabel(props.provider)}`}
+          aria-label={`More for ${props.botTitle ?? connectorProviderLabel(props.provider)}`}
         >
           <MoreHorizontal aria-hidden />
         </Button>
@@ -464,12 +498,14 @@ function ActionsMenu({
       <DropdownMenuContent
         align="end"
         className="w-auto"
+        onOpenAutoFocus={focusRemove}
         onCloseAutoFocus={leaveFocusInPanel}
       >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
           <Fragment key={action.label}>
             {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
             <DropdownMenuItem
+              ref={action.offersRemoval ? remove : undefined}
               variant={action.destructive ? "destructive" : "default"}
               disabled={action.disabled}
               onSelect={() => action.onSelect(opener.current)}
@@ -485,13 +521,9 @@ function ActionsMenu({
   );
 }
 
-function ActionsSheet({
-  setButton,
-  ...props
-}: ServiceRowActionsProps): ReactNode {
-  const [open, setOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLButtonElement>(props);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
@@ -501,7 +533,7 @@ function ActionsSheet({
         variant="muted"
         size="icon-sm-touch"
         className="-mr-1"
-        aria-label={`More for ${name}`}
+        aria-label={`More for ${props.botTitle ?? name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}
@@ -516,12 +548,14 @@ function ActionsSheet({
               handle={props.handle}
             />
           }
+          onOpenAutoFocus={focusRemove}
           onClose={() => setOpen(false)}
         >
           <div className="-mx-4 flex flex-col">
             {props.actions.map(({ icon: Icon, ...action }) => (
               <Button
                 key={action.label}
+                ref={action.offersRemoval ? remove : undefined}
                 type="button"
                 variant={action.destructive ? "destructive-ghost" : "ghost"}
                 size="sheet-row"

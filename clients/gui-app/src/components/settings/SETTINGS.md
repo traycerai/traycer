@@ -122,7 +122,8 @@ copy come from `getting-started-settings.definitions.ts`, like any other
 searchable setting. A person with a migrated task has one more card, "What
 changed in old tasks", which opens an example of the lesson and holds the
 "Don't show for migrated tasks" tick. It is no step, so it is in neither
-number, and it keeps the page in the sidebar when every step is done.
+number. The page stays in the sidebar when every step is done, because it is
+also where the What's new tour is opened again.
 
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.
@@ -1457,7 +1458,13 @@ the environment's, read from its skill store through the shell's
 `skillsRequest`, so none of them needs a computer. Installed is a computer's
 (`installed-tab.tsx`): what its providers read from folders on it, asked of its
 host, listed and not changed. It opens with each skill once, under a heading for
-all the providers that read it.
+all the providers that read it. Antigravity is asked for the computer's own
+sign-in only, so its folder is the one it reads without Traycer. A read that
+fails is said on a line of its own under the search and over the table
+(`installed-read-failed.tsx`), which stays while its **Retry** reads again. While
+the tab is open and its window can be seen, it all is read again every
+minute, and at once when the window comes back (`use-read-again.ts`); only
+the rows that changed show it.
 
 Shared is one table of every skill, Traycer's included, one row each
 (`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens
