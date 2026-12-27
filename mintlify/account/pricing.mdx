@@ -44,7 +44,9 @@ There are no fixed per-request fees. Cost can still vary by operation, selected 
 When you use your own Claude Code, Codex, OpenCode or Cursor account, the provider bills model usage directly. Traycer adds no markup to that usage. Sandbox charges still apply when you run there. Use [Agents & Models](/agents-and-models/coding-agents) for coding-agent setup.
 
 <Note>
-**Auto mode can also use credits.** When a conversation runs in Auto mode, a judge model reviews its commands. With the judge set to **Automatic**, Traycer's hosted model reviews them whenever Traycer inference is available, and that uses credits, even in a Claude Code or Codex conversation. **Settings → Permissions → Judge** shows which judge is active and how it is billed. To keep Auto mode off your credits, choose a specific judge model there. See [Judge](/settings/permissions#judge).
+  **Auto mode can also use credits.** With **Automatic**, Traycer uses its hosted judge when Traycer inference is available. Choosing a Traycer model explicitly also uses credits. If the provider's built-in reviewer is active, it reviews commands instead of the selected judge.
+
+  To avoid spending Traycer credits on command reviews, open **Settings → Permissions → Judge**, choose a model billed to your own provider account and check the billing line. See [Judge](/settings/permissions#judge).
 </Note>
 
 ## Refer & Earn
