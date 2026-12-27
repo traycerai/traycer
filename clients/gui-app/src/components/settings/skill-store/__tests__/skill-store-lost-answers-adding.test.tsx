@@ -35,6 +35,7 @@ import {
   logEntry,
   minutesAgo,
   mountSkillsPage,
+  noticeIsShown,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -127,6 +128,33 @@ describe("adding a skill, where the answer is lost", () => {
     expect(await findNotice("Sent for approval")).toBeTruthy();
     await addClosed();
     expect(shell.writes()).toHaveLength(1);
+  });
+
+  it("is no success of mine where somebody else added a skill of that name meanwhile", async () => {
+    const shell = new SkillStoreShell();
+    const { user, dialog } = await giveDeployNotes(shell, "admin");
+    const release = shell.hold("write");
+
+    await press(user, dialog, "Add");
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+    // Theirs, under an id of its own, with text of its own.
+    shell.skills = [
+      listedSkill({
+        skillId: "theirs",
+        inUse: {
+          version: "theirs-v1",
+          name: "deploy-notes",
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: minutesAgo(0),
+        },
+      }),
+    ];
+    loseBeforeArrival(shell, "write", []);
+    release();
+
+    await saysFailed("Couldn't add deploy-notes.");
+    expect(noticeIsShown("Added")).toBe(false);
   });
 
   it("goes by a pull request raised for this press, and not by an older one of the same name", async () => {

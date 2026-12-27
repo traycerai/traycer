@@ -206,6 +206,24 @@ describe("a lost answer after somebody else got there first", () => {
     },
   );
 
+  it("Approve is no success of mine where another admin declined the change and then edited the skill meanwhile", async () => {
+    const shell = shellWaiting();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const review = await openReview(user);
+    const release = shell.hold("write");
+
+    await user.click(decision(review, "Approve"));
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+    shell.addVersion("v9", { "SKILL.md": "theirs\n" }, { name: "notes" });
+    shell.skills = [settledAt("v9")];
+    loseBeforeArrival(shell, "write", []);
+    release();
+
+    await saysFailed("Couldn't approve the change.");
+    expect(noticeIsShown("Approved")).toBe(false);
+  });
+
   it("an edit is no success of mine where somebody else edited meanwhile", async () => {
     const shell = shellWith(notes({}));
     shell.addVersion(
