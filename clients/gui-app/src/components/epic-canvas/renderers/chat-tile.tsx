@@ -482,7 +482,11 @@ import {
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
-import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
+import {
+  signedInUserId,
+  useAuthStore,
+  type AuthProfile,
+} from "@/stores/auth/auth-store";
 import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   useChatOwnerCopyFacts,
@@ -846,6 +850,7 @@ import {
   composerTurnStatus,
   resolvedTurnStatus,
   chatProposalRights,
+  liveBotProposalOwner,
   sessionLetsAct,
   chatTileCanAct,
   findPendingInterview,
@@ -1314,7 +1319,7 @@ function useChatTileTranscript(
     cannotOpen,
     handle,
   });
-  const streamEvidence = useChatTileStreamEvidence(handle);
+  const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
       beginWait();
@@ -1372,7 +1377,10 @@ function useDroppedChatReturns(ownerPoolState: ChatPeerState): boolean {
   return returns;
 }
 
-function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
+function useChatTileStreamEvidence(
+  handle: ChatSessionStoreHandle | null,
+  servingKey: ChatServingKey,
+) {
   const subscribe = useCallback(
     (onChange: () => void) =>
       handle === null ? () => undefined : handle.store.subscribe(onChange),
@@ -1393,6 +1401,20 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
     subscribe,
     () => handle?.store.getState().fatalClose ?? null,
   );
+  const viewerId = useAuthStore(signedInUserId);
+  const taskMove = useTaskMoveFreeze(servingKey.epicId);
+  const proposalOwnerId = useSyncExternalStore(subscribe, () => {
+    if (
+      taskMove !== null ||
+      handle === null ||
+      handle.userId !== viewerId ||
+      handle.epicId !== servingKey.epicId ||
+      handle.chatId !== servingKey.chatId ||
+      handle.servingHostId !== servingKey.hostId
+    )
+      return null;
+    return liveBotProposalOwner(handle, handle.store.getState());
+  });
   const hostLetsAct = useSyncExternalStore(
     subscribe,
     () =>
@@ -1401,6 +1423,7 @@ function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
   );
   return {
     hostLetsAct,
+    proposalOwnerId,
     identityMismatch,
     snapshotOwnerUserId,
     connectionStatus,
@@ -1700,6 +1723,8 @@ function useTriggerSession({
   session,
   handle,
   chatKind,
+  proposalOwnerId,
+  liveMoveActiveHere,
   hostLetsAct,
   canEditTask,
   readOnlyNotice,
@@ -1710,6 +1735,8 @@ function useTriggerSession({
   session: ChatTileSessionValue | null;
   handle: ChatSessionStoreHandle | null;
   chatKind: ChatTitleKind;
+  proposalOwnerId: string | null;
+  liveMoveActiveHere: boolean;
   hostLetsAct: boolean;
   canEditTask: boolean;
   readOnlyNotice: string | null;
@@ -1723,13 +1750,20 @@ function useTriggerSession({
         });
   const { canWrite, canEdit, canDismissConnect } = chatProposalRights({
     chat,
+    confirmedOwner:
+      !liveMoveActiveHere &&
+      proposalOwnerId !== null &&
+      proposalOwnerId === bot?.botOwnerKey,
     hostLetsAct,
     canEditTask,
     readOnlyNotice,
   });
+  // Without a record, canEdit already requires this host to name a bot.
   const eligible = useWaitingTriggerEditor(
     bot,
-    canEdit && chatKind === "bot" && chat?.hostId === session?.hostId,
+    canEdit &&
+      (chat === null ||
+        (chatKind === "bot" && chat.hostId === session?.hostId)),
   );
   const threadBot = useThreadBot(bot, ownerUserId);
   return {
@@ -2096,6 +2130,7 @@ function LiveChatTile(props: ChatTileProps) {
     hostCannotOpen,
     identityMismatch,
     hostLetsAct,
+    proposalOwnerId,
     snapshotOwnerUserId,
     connectionStatus,
     fatalClose,
@@ -2159,6 +2194,8 @@ function LiveChatTile(props: ChatTileProps) {
     session: tileSession,
     handle,
     chatKind,
+    proposalOwnerId,
+    liveMoveActiveHere,
     hostLetsAct,
     canEditTask,
     readOnlyNotice,
