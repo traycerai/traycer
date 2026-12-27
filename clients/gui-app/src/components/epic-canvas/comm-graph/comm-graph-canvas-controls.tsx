@@ -75,6 +75,7 @@ export function CommGraphCanvasControls(props: {
   // for that, so the focus still counts as here. A disabled one takes none: at
   // the limit of the zoom the next one has it.
   const hasFocusRef = useRef(false);
+  const isPassingFocusRef = useRef(false);
   useLayoutEffect(() => {
     if (!hasFocusRef.current || document.activeElement !== document.body) {
       return;
@@ -82,7 +83,9 @@ export function CommGraphCanvasControls(props: {
     const button =
       moreRef.current ??
       buttonsRef.current?.querySelector<HTMLButtonElement>("button:enabled");
+    isPassingFocusRef.current = true;
     button?.focus({ preventScroll: true });
+    isPassingFocusRef.current = false;
   }, [hasMenu]);
 
   return (
@@ -101,6 +104,7 @@ export function CommGraphCanvasControls(props: {
         {!hasMenu ? null : (
           <CommGraphMoreMenu
             buttonRef={moreRef}
+            isPassingFocusRef={isPassingFocusRef}
             actions={actions}
             legend={legend}
             isOpen={isMenuOpen}
@@ -135,14 +139,23 @@ export function CommGraphCanvasControls(props: {
 
 function CommGraphMoreMenu(props: {
   readonly buttonRef: RefObject<HTMLButtonElement | null>;
+  /** Whether the focus comes to the button from one that went. */
+  readonly isPassingFocusRef: RefObject<boolean>;
   readonly actions: ReadonlyArray<CommGraphCanvasAction>;
   readonly legend: CommGraphLegend | null;
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly onOpenLegend: () => void;
 }) {
-  const { actions, buttonRef, isOpen, legend, onOpenChange, onOpenLegend } =
-    props;
+  const {
+    actions,
+    buttonRef,
+    isOpen,
+    isPassingFocusRef,
+    legend,
+    onOpenChange,
+    onOpenLegend,
+  } = props;
   const isLegendAskedRef = useRef(false);
   // The legend opens once the menu has given the focus up, which would close it.
   const handleClosed = (event: Event): void => {
@@ -171,6 +184,11 @@ function CommGraphMoreMenu(props: {
               variant="ghost"
               aria-label="More"
               data-testid="comm-graph-more"
+              onFocus={(event) => {
+                // Opens no tooltip: nobody asked for one by resizing the tile,
+                // and it would be placed while that is still being laid out.
+                if (isPassingFocusRef.current) event.preventDefault();
+              }}
             >
               <MoreHorizontal aria-hidden />
             </Button>
