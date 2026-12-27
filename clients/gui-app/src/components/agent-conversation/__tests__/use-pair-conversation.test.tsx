@@ -273,10 +273,11 @@ describe("usePairConversation", () => {
   });
 
   it("asks from next after an empty page that has one", async () => {
+    const survivor = event(4, "bot-b", "bot-a");
     const fake = createClient((request) =>
       request.before === null
         ? page([], position(7), INITIAL_CURSOR)
-        : page([event(4, "bot-b", "bot-a")], null, null),
+        : page([survivor], null, null),
     );
     const { result } = renderHook(() =>
       usePair(fake.client, () => ({ close: vi.fn() }), true, SIDES),
@@ -290,6 +291,7 @@ describe("usePairConversation", () => {
       null,
       position(7),
     ]);
+    expect(result.current.events).toEqual([normalizeCloudEvent(survivor)]);
   });
 
   it("opens the tail only while visible and resumes after applied rows and caught-up cursors", async () => {
