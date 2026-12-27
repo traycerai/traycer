@@ -18,6 +18,7 @@ import {
   savedPlaceStandIns,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
   spanMessages,
   spanEvents,
@@ -167,6 +168,10 @@ export function openingScreenOrdinals(
     focusedIndexLeavesOut(entry, exchangePeers) ||
     (courierHidesUnloadedRow(entry) && ordinal !== row.needed);
   const omitted = pendingClassifications(input);
+  const outsideView = outsideActivityView(
+    window.outsideView === "worker",
+    index === "focused",
+  );
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
@@ -174,7 +179,7 @@ export function openingScreenOrdinals(
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
     if (
-      (index === "focused" || window.outsideView === "worker") &&
+      outsideView !== undefined &&
       ordinal !== row.needed &&
       indexedActivity(entry)
     )

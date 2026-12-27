@@ -10,6 +10,7 @@ import {
   foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
@@ -361,7 +362,11 @@ function firstScreenOf(
   if (ordinals === null) return unknown;
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };
-  if (index === "detailed" && transcript.outsideView !== "worker")
+  const outsideView = outsideActivityView(
+    transcript.outsideView === "worker",
+    index === "focused",
+  );
+  if (outsideView === undefined)
     return detailedScreenOf(state, opening, {
       from: Math.min(
         ordinals[0],

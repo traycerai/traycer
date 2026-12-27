@@ -286,6 +286,7 @@ import {
   type OpeningTaskChats,
 } from "@/stores/chats/opening-transcript";
 import type { OpeningTakenBack } from "@/stores/chats/opening-taken-back";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { transcriptWindowCallbacks } from "@/stores/chats/transcript-window-callbacks";
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
@@ -13726,11 +13727,11 @@ function buildChatSessionStore(
     ): TranscriptWindow["outsideView"] => {
       const minor = streamClient?.heldRecordsLine() ?? 0;
       if (minor < CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR) return undefined;
-      if (frame.chatRole?.kind === "agent" || frame.chatKind === "agent")
-        return "worker";
-      return frame.focusedIndex || options.transcriptViews?.opensIn === "focused"
-        ? "focused"
-        : undefined;
+      return outsideActivityView(
+        frame.chatRole?.kind === "agent" || frame.chatKind === "agent",
+        Boolean(frame.focusedIndex) ||
+          options.transcriptViews?.opensIn === "focused",
+      );
     };
 
     /**
