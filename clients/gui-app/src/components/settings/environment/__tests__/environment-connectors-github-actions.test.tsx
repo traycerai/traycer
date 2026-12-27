@@ -18,7 +18,7 @@ import {
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
-import { choose } from "./connector-list-test-support";
+import { choose, menuOf } from "./connector-list-test-support";
 import {
   EnvironmentBPerson,
   EnvironmentAViewAllowed,
@@ -76,7 +76,7 @@ describe("GitHub's per-account actions", () => {
         choose(accountItem(github, "octo-1"), "Connect octo-1"),
     },
   ])(
-    "shows one spinner on GitHub's line and none on a button while $pressed is held",
+    "shows one spinner on GitHub's row and none on a button while $pressed is held",
     async ({ account, press }) => {
       const world = newWorld([account]);
       const held = Promise.withResolvers<EnvironmentTransportAnswer>();
@@ -384,7 +384,7 @@ describe("GitHub's per-account actions", () => {
       // The removed line is gone, so focus lands on GitHub's own button.
       await waitFor(() =>
         expect(document.activeElement).toBe(
-          within(github).getByRole("button", { name: "Add account" }),
+          within(github).getByRole("button", { name: "More for GitHub" }),
         ),
       );
     },
@@ -479,9 +479,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     fireEvent.click(
       within(await githubItem()).getByRole("button", { name: "Dismiss" }),
     );
-    expect(
-      await screen.findByRole("button", { name: "Add account" }),
-    ).toBeTruthy();
+    expect(menuOf(await githubItem())).toContain("Add account");
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });

@@ -285,6 +285,11 @@ function standings(): string[] {
     .map(standingOf);
 }
 
+/** A server's bot count lives in its separate count button. */
+function botCountOf(row: HTMLElement): string {
+  return row.querySelector("[data-connector-count]")?.textContent ?? "";
+}
+
 /** The lines of the rows a search leaves on screen. */
 function shownStandings(): string[] {
   return connectorsNamed("Discord")
@@ -293,9 +298,24 @@ function shownStandings(): string[] {
 }
 
 async function rowSaying(line: string): Promise<HTMLElement> {
-  await waitFor(() => expect(standings()).toContain(line));
-  const row = connectorsNamed("Discord").find(
-    (item) => !isTile(item) && standingOf(item) === line,
+  const match = /^(.*) · (\d+ bots?)$/u.exec(line);
+  const status = match?.[1] ?? line;
+  const count = match?.[2];
+  const rows = (): HTMLElement[] =>
+    connectorsNamed("Discord").filter((item) => !isTile(item));
+  await waitFor(() =>
+    expect(
+      rows().some(
+        (item) =>
+          standingOf(item) === status &&
+          (count === undefined || botCountOf(item) === count),
+      ),
+    ).toBe(true),
+  );
+  const row = rows().find(
+    (item) =>
+      standingOf(item) === status &&
+      (count === undefined || botCountOf(item) === count),
   );
   if (row === undefined) throw new Error(`no row says ${line}`);
   return row;
@@ -521,26 +541,23 @@ describe("connecting Discord from the list", () => {
     await finishPage(ACME);
 
     const row = await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standingOf(row)).toBe("Connected · Acme HQ");
+    expect(botCountOf(row)).toBe("1 bot");
     await userEvent.click(
       within(row).getByRole("button", { name: "More for Discord" }),
     );
-    // A name wider than the row is cut short, inside the menu item.
+    const openBot = await screen.findByRole("menuitem", {
+      name: "Open Checkout Reviewer",
+    });
+    expect(openBot.classList.contains("truncate")).toBe(false);
     expect(
-      (
-        await within(row).findByRole("menuitem", {
-          name: "Open Checkout Reviewer",
-        })
-      ).className,
-    ).toContain("truncate");
-    expect(
-      within(row).getByRole("menuitem", { name: "Open in Discord" }),
+      await screen.findByRole("menuitem", { name: "Open in Discord" }),
     ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     await waitForOffer(() =>
-      expect(offeredBy(row)).toEqual([
-        "Open Checkout Reviewer",
-        "Add a bot",
-        "Disconnect for Acme",
-      ]),
+      expect(
+        offeredBy(row).filter((action) => action !== "Open in Discord"),
+      ).toEqual(["Add a bot", "Open Checkout Reviewer", "Disconnect for Acme"]),
     );
     expect(client.writes.map(({ op }) => op)).toEqual([
       "discord.add",
@@ -575,7 +592,8 @@ describe("connecting Discord from the list", () => {
     act(() => discordPage.starts[0].onEnd("attempt_failed"));
 
     await rowSaying("Connected · Acme HQ · 1 bot");
-    expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+    expect(standings()).toEqual(["Connected · Acme HQ"]);
+    expect(botCountOf(connectorsNamed("Discord")[0])).toBe("1 bot");
   });
 
   it("keeps its own refusal when the same bot appears on a newly read server", async () => {
@@ -755,7 +773,11 @@ describe("connecting Discord from the list", () => {
     await pickBot("Release Notes");
 
     await rowSaying("Connected · Pixel Club · 2 bots");
-    expect(standings()).toContain("Connected · Acme HQ · 1 bot");
+    const acme = connectorsNamed("Discord").find(
+      (row) => standingOf(row) === "Connected · Acme HQ",
+    );
+    expect(acme).toBeDefined();
+    expect(botCountOf(acme as HTMLElement)).toBe("1 bot");
     expect(discordPage.starts).toEqual([]);
     expect(client.writes).toHaveLength(1);
   });
@@ -953,17 +975,14 @@ describe("the bots to add to Discord", () => {
       "name_taken" as const,
       "Acme HQ already has @Release Notes",
     ],
-  ])("give focus back to the menu after %s", async (_, answer, no, line) => {
+  ])("give focus back to Add a bot after %s", async (_, answer, no, line) => {
     discord.join(ACME, 1, {});
     discord.refusal = no;
     await answerFromMenu(answer);
 
-    await rowSaying(line);
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe(
-        "More for Discord",
-      ),
-    );
+    const row = await rowSaying(line);
+    const addBot = within(row).getByRole("button", { name: "Add a bot" });
+    await waitFor(() => expect(document.activeElement).toBe(addBot));
   });
 
   it("leave focus in the row when the add fails", async () => {
@@ -1208,8 +1227,13 @@ describe("searching Discord's rows", () => {
 
     await userEvent.type(search, "pixel");
     await waitFor(() =>
-      expect(shownStandings()).toEqual(["Connected · Pixel Club · 1 bot"]),
+      expect(shownStandings()).toEqual(["Connected · Pixel Club"]),
     );
+    const pixel = connectorsNamed("Discord").find(
+      (row) => standingOf(row) === "Connected · Pixel Club",
+    );
+    expect(pixel).toBeDefined();
+    expect(botCountOf(pixel as HTMLElement)).toBe("1 bot");
 
     await userEvent.clear(search);
     await userEvent.type(search, "discord");
@@ -1292,8 +1316,9 @@ describe("disconnecting one of two servers", () => {
     confirmDisconnect();
 
     await waitFor(() =>
-      expect(standings()).toEqual(["Connected · Pixel Club · 1 bot"]),
+      expect(standings()).toEqual(["Connected · Pixel Club"]),
     );
+    expect(botCountOf(connectorsNamed("Discord")[0])).toBe("1 bot");
     expect(client.writes.map(({ write }) => write)).toEqual([
       {
         environmentId: "env-a",
@@ -1359,13 +1384,13 @@ describe("the person's own Discord account", () => {
   it("is unlinked once they agree, and then not offered again", async () => {
     await mountPage("editor");
 
-    const row = await rowOffering(THREE, "Unlink Sam Rivera");
+    const row = await rowOffering(THREE, "Unlink my account");
     expect(menuOf(row)).toEqual([
-      "Add a bot",
-      "Unlink Sam Rivera",
+      "Open in Discord",
+      "Unlink my account",
       "Disconnect for Acme",
     ]);
-    choose(row, "Unlink Sam Rivera");
+    choose(row, "Unlink my account");
     const dialog = await screen.findByRole("dialog", {
       name: "Unlink Sam Rivera from Discord?",
     });
@@ -1379,8 +1404,9 @@ describe("the person's own Discord account", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(unlinks).toEqual(["env-a"]);
-    expect(menuOf(await rowSaying(THREE))).toEqual([
+    expect(offeredBy(await rowSaying(THREE))).toEqual([
       "Add a bot",
+      "Open in Discord",
       "Disconnect for Acme",
     ]);
   });
@@ -1389,7 +1415,7 @@ describe("the person's own Discord account", () => {
     unlinkAnswer = { status: 503, text: "{}" };
     await mountPage("editor");
 
-    choose(await rowOffering(THREE, "Unlink Sam Rivera"), "Unlink Sam Rivera");
+    choose(await rowOffering(THREE, "Unlink my account"), "Unlink my account");
     await userEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Unlink",
@@ -1397,17 +1423,14 @@ describe("the person's own Discord account", () => {
     );
 
     await screen.findByText("Couldn't unlink. Try again.");
-    await rowOffering(THREE, "Unlink Sam Rivera");
+    await rowOffering(THREE, "Unlink my account");
   });
 
   it("has plain words where Discord gave no name", async () => {
     discord.account = { linked: true, name: null };
     await mountPage("editor");
 
-    choose(
-      await rowOffering(THREE, "Unlink your account"),
-      "Unlink your account",
-    );
+    choose(await rowOffering(THREE, "Unlink my account"), "Unlink my account");
 
     await screen.findByRole("dialog", {
       name: "Unlink your account from Discord?",
@@ -1418,8 +1441,8 @@ describe("the person's own Discord account", () => {
     discord.lose(ACME);
     await mountPage("viewer");
 
-    const row = await rowOffering("Removed from Acme HQ", "Unlink Sam Rivera");
-    expect(offeredBy(row)).toEqual(["Unlink Sam Rivera"]);
+    const row = await rowOffering("Removed from Acme HQ", "Unlink my account");
+    expect(offeredBy(row)).toEqual(["Unlink my account"]);
   });
 });
 

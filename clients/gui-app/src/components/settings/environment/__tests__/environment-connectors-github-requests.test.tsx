@@ -133,14 +133,14 @@ function notice(harness: TeamPageHarness, environmentId: string): void {
 }
 
 async function expectApproved(github: HTMLElement): Promise<void> {
-  const lines = linesUnder(github);
-  expect(lines).toHaveLength(1);
-  expect(lineSays(lines[0])).toMatch(CONNECTED_LINE);
+  expect(linesUnder(github)).toHaveLength(0);
+  expect(
+    github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+  ).toBe("Connected");
+  expect(github.textContent).toContain("octo-1 · 3 repositories");
   expect(standingOf(github)).toBe("Connected");
   expect(within(github).queryByText(WAITING_WORDS)).toBeNull();
-  await waitForOffer(() =>
-    expect(offeredBy(accountItem(github, "octo-1"))).toContain("Agents"),
-  );
+  await waitForOffer(() => expect(offeredBy(github)).toContain("Agents"));
 }
 
 describe("an open page and a GitHub owner's answer", () => {
@@ -265,9 +265,11 @@ describe("accounts and tools read at different times", () => {
 
     const { github } = await mountPage(world);
 
-    const lines = linesUnder(github);
-    expect(lines).toHaveLength(1);
-    expect(lineSays(lines[0])).toMatch(CONNECTED_LINE);
+    expect(linesUnder(github)).toHaveLength(0);
+    expect(
+      github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+    ).toBe("Connected");
+    expect(github.textContent).toContain("octo-1 · 3 repositories");
   });
 });
 

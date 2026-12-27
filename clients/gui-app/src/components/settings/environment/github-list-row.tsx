@@ -84,7 +84,9 @@ function singleAccount(connection: GithubConnection) {
     return null;
   const account = row.github.accounts[0];
   const view = githubAccountView(account, row.github, null);
-  return view.tone === "done" ? { account, view } : null;
+  return account.status === "connected" && view.tone === "done"
+    ? { account, view }
+    : null;
 }
 
 export function GithubListRow(

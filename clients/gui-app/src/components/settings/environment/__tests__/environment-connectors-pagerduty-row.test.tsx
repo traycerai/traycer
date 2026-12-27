@@ -595,7 +595,7 @@ describe("PagerDuty's row right after a finished Connect", () => {
     {
       bots: "no bot",
       after: new NoBotUsageClient("pagerduty"),
-      button: "Add a bot",
+      button: "0 bots",
     },
     {
       bots: "none this person may see",

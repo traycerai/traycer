@@ -298,6 +298,7 @@ function SettledService(props: SettledRowProps): ReactNode {
           ? [
               {
                 label: disconnectLabel,
+                apart: true,
                 opensPanel: false,
                 destructive: true,
                 onSelect: (menu) =>
@@ -379,7 +380,16 @@ function serverMenu(
     ...own,
     ...(can.own && !can.removes ? [item(COPY.remove, true, on.remove)] : []),
     ...(can.disconnects
-      ? [item(can.disconnectLabel, can.managed || can.removes, on.disconnect)]
+      ? [
+          {
+            ...item(
+              can.disconnectLabel,
+              can.managed || can.removes,
+              on.disconnect,
+            ),
+            apart: true,
+          },
+        ]
       : []),
   ];
 }

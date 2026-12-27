@@ -33,6 +33,7 @@ import {
   mountPastedPagerDuty,
   mountDiscord,
   offersDisconnect,
+  disconnectEntry,
   BUILD_BOT,
   RELEASE_BOT,
   usageClient,
@@ -166,7 +167,7 @@ describe("Disconnect names the bots that stop", () => {
     ).toBeNull();
     expect(within(listed).queryByText(/^Last issue /u)).toBeNull();
 
-    await press("Sentry", "Disconnect");
+    await press("Sentry", disconnectEntry("Sentry"));
 
     const question = within(screen.getByRole("dialog"));
     expect(question.getByText("2 bots stop working with Sentry.")).toBeTruthy();
@@ -181,7 +182,7 @@ describe("Disconnect names the bots that stop", () => {
     const harness = mountPagerDutyWithSecret();
     await renderWithUsage(harness, "PagerDuty", () => null);
 
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", disconnectEntry("PagerDuty"));
 
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     const question = within(screen.getByRole("dialog"));
@@ -238,7 +239,7 @@ describe("Disconnect names the bots that stop", () => {
       const harness = mountDiscord(Promise.resolve());
       await renderWithUsage(harness, "Discord", () => usage);
 
-      await press("Discord", "Disconnect");
+      await press("Discord", disconnectEntry("Discord"));
 
       const dialog = screen.getByRole("dialog");
       expect(dialog.textContent).toBe(
@@ -256,7 +257,7 @@ describe("Disconnect names the bots that stop", () => {
       reads += 1;
       return usage;
     });
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
     const asked = screen.getByRole("dialog").textContent;
     const readsAtPress = reads;
 
@@ -284,7 +285,7 @@ describe("Disconnect names the bots that stop", () => {
         usageOf("pagerduty", bots),
       );
 
-      await press("PagerDuty", "Disconnect");
+      await press("PagerDuty", disconnectEntry("PagerDuty"));
 
       const dialog = screen.getByRole("dialog");
       await within(dialog).findByText(

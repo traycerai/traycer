@@ -327,7 +327,7 @@ async function askUnlink() {
   );
   choose(row(), "Unlink my account");
   const question = await screen.findByRole("dialog", {
-    name: "Unlink my account?",
+    name: "Unlink GitLab?",
   });
   const confirm = within(question).getByRole("button", { name: "Unlink" });
   return { harness, question, confirm };

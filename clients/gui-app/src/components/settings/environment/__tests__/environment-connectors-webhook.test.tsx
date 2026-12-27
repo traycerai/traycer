@@ -716,9 +716,7 @@ describe("Webhook in Connectors", () => {
     await page.reread();
     expect(screen.getByText("2 bots")).toBeTruthy();
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "More for Webhook" }),
-    );
+    await userEvent.click(screen.getByRole("button", { name: "Add a bot" }));
     expect(await offered()).toEqual(["New bot"]);
     const heading = within(screen.getByRole("menu")).getByText(
       "Add a webhook to",
@@ -758,9 +756,7 @@ describe("Webhook in Connectors", () => {
     await page.reread();
 
     expect(screen.getByRole("button", { name: "Webhook" })).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "More for Webhook" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("cannot be added to a bot by someone who can't edit the environment", async () => {
