@@ -624,11 +624,12 @@ test("A chat whose parent arrives keeps its place at the top", async ({
   const listTop = await list.evaluate(
     (element) => element.getBoundingClientRect().top,
   );
-  await scrollTo(list, scrollTop + rowTop - listTop + 4);
+  await scrollTo(list, scrollTop + rowTop - listTop + 8);
   const initial = await firstVisibleRow(list, outer);
   expect(initial.id).toBe(orphanId);
   expect(initial.top).toBeLessThan(0);
-  expect(initial.top).toBeGreaterThanOrEqual(-5);
+  expect(initial.top).toBeGreaterThanOrEqual(-9);
+  expect(initial.top).toBeLessThanOrEqual(-7);
 
   const withParent = [
     ...chats,
