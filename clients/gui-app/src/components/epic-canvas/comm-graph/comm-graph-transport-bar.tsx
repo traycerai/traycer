@@ -212,8 +212,10 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     const keep = (next: CommGraphTextWidths) =>
       setDrag((held) => (held === null ? null : { ...held, widths: next }));
     return onRootFontSizeChange(() => {
+      // Both commit here, so that no move can read the track between them.
       flushSync(() => keep(OWN_WIDTHS));
-      keep(drawnWidths());
+      const next = drawnWidths();
+      flushSync(() => keep(next));
     });
   }, [drawnWidths, isDragging]);
   const trackRef = useRef<HTMLDivElement | null>(null);

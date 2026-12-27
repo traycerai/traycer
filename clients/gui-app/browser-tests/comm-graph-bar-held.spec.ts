@@ -491,6 +491,13 @@ async function holdFonts(page: Page): Promise<() => void> {
   return release;
 }
 
+/** Draws the interface in the first of `families` that is there. */
+async function drawIn(page: Page, families: string): Promise<void> {
+  await page.evaluate((value) => {
+    document.documentElement.style.setProperty("--traycer-font-ui", value);
+  }, `${families}, sans-serif`);
+}
+
 interface BeforeFont {
   readonly query: string;
   /** The font the bar is drawn in until the interface's own is in. */
@@ -507,12 +514,7 @@ async function openBeforeFont(
     waitUntil: "domcontentloaded",
   });
   await expect(track(page)).toBeVisible();
-  await page.evaluate((family) => {
-    document.documentElement.style.setProperty(
-      "--traycer-font-ui",
-      `"Figtree Variable", ${family}, sans-serif`,
-    );
-  }, fallback);
+  await drawIn(page, `"Figtree Variable", ${fallback}`);
   await frames(page);
   return async () => {
     release();
@@ -860,6 +862,69 @@ test.describe("a text size set in another window while the track is held", () =>
   }
 });
 
+/** The id Chrome gives the mouse as a pointer. */
+const MOUSE_POINTER = 1;
+
+/**
+ * Draws the interface in `family` and moves the held mouse to `x`, both in the
+ * turn in which the page next changes its text size, after the bar has answered
+ * that. Has the places of the marks in that turn, before the two and after.
+ */
+async function fontAndMoveAtNextTextSize(
+  page: Page,
+  family: string,
+  x: number,
+) {
+  // Observers are called in the order they were made in, and the bar makes its
+  // own at the press.
+  expect(
+    await track(page).evaluate(
+      (element, id) => element.hasPointerCapture(id),
+      MOUSE_POINTER,
+    ),
+  ).toBe(true);
+  return track(page).evaluateHandle(
+    (element, { font, clientX, pointerId }) => {
+      const root = document.documentElement;
+      const size = root.style.fontSize;
+      const places = () =>
+        [
+          ...element.querySelectorAll(
+            '[data-testid^="comm-graph-transport-marker-host-a:"]',
+          ),
+        ].map((mark) => ({
+          id: mark.getAttribute("data-testid"),
+          left: mark.getBoundingClientRect().left,
+        }));
+      const marks = new Promise<{
+        readonly before: MarkPlace[];
+        readonly after: MarkPlace[];
+      }>((done) => {
+        const observer = new MutationObserver(() => {
+          if (root.style.fontSize === size) return;
+          observer.disconnect();
+          const before = places();
+          root.style.setProperty("--traycer-font-ui", font);
+          element.dispatchEvent(
+            new PointerEvent("pointermove", {
+              bubbles: true,
+              pointerId,
+              clientX,
+            }),
+          );
+          done({ before, after: places() });
+        });
+        observer.observe(root, {
+          attributes: true,
+          attributeFilter: ["style"],
+        });
+      });
+      return { marks };
+    },
+    { font: `${family}, sans-serif`, clientX: x, pointerId: MOUSE_POINTER },
+  );
+}
+
 test.describe("a font that arrives after a text size set in another window", () => {
   test.use({ viewport: { width: 1000, height: 600 } });
 
@@ -934,6 +999,43 @@ test.describe("a font that arrives after a text size set in another window", () 
     expect(barFaults(await readBarTexts(page))).toEqual([]);
     await page.mouse.move(x, y + 1);
     await expect(asked(page)).not.toHaveText(pressed);
+    await page.mouse.up();
+  });
+
+  test("does not change what a move asks for in the very turn of the new size", async ({
+    page,
+  }) => {
+    await openBar(page, "?font=16");
+    const loaded = await trackLayout(page);
+    await drawIn(page, FALLBACK);
+    const inFallback = await trackLayout(page);
+    const x = xBetween(loaded, inFallback);
+    const { y } = await centreOf(track(page));
+    await page.mouse.click(x, y);
+    await expect(asked(page)).not.toHaveText("live");
+    const askedInFallback = await asked(page).innerText();
+    await openBar(page, "?font=16");
+    await page.mouse.click(x, y);
+    await expect(asked(page)).not.toHaveText("live");
+    const askedLoaded = await asked(page).innerText();
+    expect(askedLoaded).not.toBe(askedInFallback);
+
+    const otherWindow = await page.context().newPage();
+    await openBar(otherWindow, "?font=20");
+    await openBar(page, "?font=20");
+    const start = await pointOn(page, 12);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await expect(asked(page)).toHaveText("message 12");
+    expect([askedLoaded, askedInFallback]).not.toContain("message 12");
+    const turn = await fontAndMoveAtNextTextSize(page, FALLBACK, x);
+
+    await feed(otherWindow, "Use a 16px font");
+
+    const { before, after } = await turn.evaluate(({ marks }) => marks);
+    expect(await asked(page).innerText()).toBe(askedLoaded);
+    expect(before).toEqual(loaded.marks);
+    expect(after).toEqual(loaded.marks);
     await page.mouse.up();
   });
 });
