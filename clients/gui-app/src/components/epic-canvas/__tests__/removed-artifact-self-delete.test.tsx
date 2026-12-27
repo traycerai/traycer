@@ -295,7 +295,10 @@ describe("self-delete subtree marking", () => {
           .ownArtifactDeletionTabs.has(child.instanceId),
       ).toBe(true);
       act(() => {
-        task.store.setState({ artifacts: { allIds: [], byId: {} } });
+        task.store.setState({
+          artifacts: { allIds: [], byId: {} },
+          artifactMembershipNeedsSnapshot: true,
+        });
       });
       expect(
         useEpicCanvasStore

@@ -1,5 +1,4 @@
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
@@ -67,11 +66,7 @@ export function beginArtifactDeletionCards(
       return;
     }
     const { artifacts } = state;
-    if (
-      acknowledged &&
-      artifacts !== before &&
-      projectionHasCurrentArtifactMembership(state)
-    )
+    if (acknowledged && artifacts !== before)
       retire((artifactId) => Object.hasOwn(artifacts.byId, artifactId));
   }
 
