@@ -40,6 +40,7 @@ import {
   HELD_INSTALL_SNAPSHOT,
   mountHeldServiceRow,
   press,
+  rereadServices,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -425,6 +426,41 @@ describe("the Teams row's add-to-team link", () => {
     });
     expect(openConnectorAuthorization).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { provider: "teams" as const, name: "Teams", addUrl: TEAMS_ADD_URL },
+    { provider: "sentry" as const, name: "Sentry", addUrl: null },
+  ])(
+    "stops showing $name's waiting attempt as soon as a fresh service read sees the external connection",
+    async ({ provider, name, addUrl }) => {
+      const { harness, connect } = mountHeldServiceRow({
+        provider,
+        status: "connected",
+        teamsAddUrl: addUrl,
+        role: "editor",
+        initiallyHeld: false,
+      });
+      const { runtime } = await mountConnectorReturns(harness, {});
+      const row = await rowFor(name);
+
+      choose(row, "Connect");
+      await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(name))).toMatch(/^Waiting for /u),
+      );
+
+      // The install is completed outside this app. The next authoritative
+      // services read is the point at which this row can stop owning the wait.
+      connect();
+      await rereadServices(harness);
+
+      await waitFor(() =>
+        expect(offeredBy(connectorNamed(name))).not.toContain("Cancel"),
+      );
+      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(runtime.saved()).toEqual([]);
+    },
+  );
 
   it("rereads the services on each window focus after Add to a team, and shows Teams connected", async () => {
     const { harness, connect } = mountHeldServiceRow({

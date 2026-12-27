@@ -104,6 +104,7 @@ export function useBotDiscordQuery(
 /** An environment's Discord servers, with every bot the person may see. */
 export function useDiscordServersQuery(
   environmentId: string | null,
+  choosingServer: boolean,
 ): UseQueryResult<DiscordRead> {
   const viewer = useBotConnectorViewer();
   const query = useQuery(
@@ -114,6 +115,7 @@ export function useDiscordServersQuery(
         environmentId === null ? null : readDiscord(viewer, { environmentId }),
       enabled: viewer.ready && environmentId !== null,
       ...FOLLOWS_DISCORD,
+      ...(choosingServer && { refetchInterval: MOVING_POLL_MS }),
     }),
   );
   useReadOnFocus(query, query.data !== null);

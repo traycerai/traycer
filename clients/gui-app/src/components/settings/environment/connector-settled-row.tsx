@@ -96,6 +96,7 @@ import { focusConnectorMenu } from "./use-connector-focus";
 import { connectorApprovalLine } from "./use-connector-approval";
 import { useLastUsage, useRowPanel } from "./use-row-panel";
 import { useSlackRowBots, type SlackRowBots } from "./use-slack-row-bots";
+import { useSavingConnectorTools } from "./use-connector-tool-saves";
 import { useServerRemoval, useServerSwitch } from "./use-server-writes";
 import { useWebhookSwitch, type WebhookSwitch } from "./use-webhook-switch";
 
@@ -113,6 +114,11 @@ export interface ConnectorRowPage {
 
 /** And what the rows of every connector but GitHub take. */
 export interface ConnectorListPage extends ConnectorRowPage {
+  readonly pageCurrent: () => boolean;
+  readonly onToolIssue: (
+    serverId: string,
+    issue: ConfigurationWriteIssue,
+  ) => void;
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
   readonly slack: SlackServiceResponse | null;
@@ -349,6 +355,7 @@ function serverMenu(
     readonly own: boolean;
     readonly disconnects: boolean;
     readonly removes: boolean;
+    readonly savingTools: boolean;
     readonly togglable: boolean;
     readonly enabled: boolean;
     readonly managed: boolean;
@@ -368,6 +375,7 @@ function serverMenu(
   ): ConnectorMenuItem => ({
     label,
     destructive,
+    disabled: can.savingTools,
     opensPanel: false,
     onSelect,
   });
@@ -400,7 +408,9 @@ function SettledServer(
   };
   const { switching, shown, setServerEnabled } = useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
-  const rowBusy = switching || removing;
+  const savingTools = useSavingConnectorTools(server);
+  const rowBusy =
+    switching || removing || page.disconnectingKey === listing.key;
   const effectiveServer = serverWithEnabled(server, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
@@ -425,6 +435,7 @@ function SettledServer(
     {
       ...can,
       togglable,
+      savingTools,
       enabled: shown,
       managed: effectiveListing.managed,
       disconnectLabel: slackBots?.disconnect ?? disconnectLabel,
@@ -457,12 +468,12 @@ function SettledServer(
         turnOn={
           can.turnsOn
             ? {
-                disabled: page.held || !togglable || rowBusy,
+                disabled: page.held || !togglable || rowBusy || savingTools,
                 press: () => setServerEnabled(true),
               }
             : null
         }
-        pending={switching || removing || page.disconnectingKey === listing.key}
+        pending={rowBusy}
         items={items}
       />
       {removal !== null ? (
@@ -892,13 +903,13 @@ function SettledRowPanel(
       )}
       {open === "tools" && toolsServer !== null ? (
         <ConnectorToolsPanel
-          // Another server starts afresh; a re-read of this one keeps the draft.
           key={toolsServer.serverId}
           name={listing.name}
           server={toolsServer}
+          pageCurrent={page.pageCurrent}
           providers={page.providers}
           canEdit={editable}
-          onIssue={page.onIssue}
+          onIssue={(issue) => page.onToolIssue(toolsServer.serverId, issue)}
           onClose={props.onClose}
         />
       ) : null}

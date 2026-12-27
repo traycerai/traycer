@@ -22,6 +22,9 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import * as connectorServices from "@/hooks/environment/use-connector-services";
+import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
+import { firstConnectMarker } from "../connector-first-connect";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { declaredServer } from "./mcp-skills-test-support";
 import {
@@ -73,6 +76,7 @@ const AUTHORIZE_URLS = new Map<string, string>([
     "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=1",
   ],
   ["github", GITHUB_AUTHORIZE_URL],
+  ["gitlab", "https://gitlab.com/oauth/authorize?client_id=1"],
   ["discord", "https://discord.com/oauth2/authorize?client_id=1"],
   ["sentry", "https://sentry.io/oauth/authorize/?client_id=1"],
 ]);
@@ -726,6 +730,22 @@ function slackRecord(
 }
 
 /** Slack's row once its bot approval is committed at this revision. */
+function watchServiceReads() {
+  type Listener = Parameters<
+    typeof connectorServices.onConnectorServicesRead
+  >[0];
+  const active = new Set<Listener>();
+  vi.spyOn(connectorServices, "onConnectorServicesRead").mockImplementation(
+    (listener) => {
+      active.add(listener);
+      return () => {
+        active.delete(listener);
+      };
+    },
+  );
+  return active;
+}
+
 function installRow(
   installKey: string,
   credentialRevision: number,
@@ -870,6 +890,31 @@ describe("unified connector return broker", () => {
     expect(
       test.requests.filter(({ path }) => path.endsWith("/start")),
     ).toHaveLength(1);
+  });
+
+  it("does not run a waiting attempt's status timer while the window is hidden", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const { test } = await startedSlack({ statusResult: { kind: "waiting" } });
+    const visibility = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    try {
+      await advance(5_000);
+      expect(statusSeconds(test)).toEqual([]);
+    } finally {
+      if (visibility === undefined)
+        Reflect.deleteProperty(document, "visibilityState");
+      else Object.defineProperty(document, "visibilityState", visibility);
+    }
+
+    act(() => refreshConnectorReturns());
+    await advance(0);
+    expect(statusSeconds(test)).toEqual([5]);
   });
 
   it("notices by itself that the browser ended an open attempt", async () => {
@@ -2081,6 +2126,49 @@ describe("unified connector return broker", () => {
         `open:${LAUNCH_NONCE}`,
       ]);
       expect(returnView(jiraKey)?.state.kind).toBe("waiting");
+    });
+
+    it("keeps the Jira first-connect marker on the adopted approval across restart so a fresh connection ends it", async () => {
+      const active = watchServiceReads();
+      const test = trip(
+        {
+          readbackRow: toolsOnly,
+          second: Promise.resolve({ kind: "waiting" }),
+        },
+        {},
+      );
+      await returnFromBrowser(test, () => undefined);
+      await waitForBroker(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("waiting"),
+      );
+      await waitForBroker(() =>
+        expect(test.store.records.has(NEXT_ID)).toBe(true),
+      );
+      const adopted = test.store.records.get(NEXT_ID);
+      if (adopted === undefined)
+        throw new Error("The second Jira approval was not saved");
+      expect(firstConnectMarker(adopted, test.runtime.scope).matches()).toBe(
+        true,
+      );
+
+      test.live.value = false;
+      retireSignedOutConnections();
+      const restarted = trip(
+        { readbackRow: complete, second: null },
+        { statusResult: { kind: "waiting" } },
+      );
+      restarted.store.records.set(NEXT_ID, adopted);
+      await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+      await waitForBroker(() =>
+        expect(returnView(jiraKey)?.state.kind).toBe("waiting"),
+      );
+      expect(active.size).toBe(1);
+
+      for (const listener of active)
+        listener(restarted.runtime.client, ENVIRONMENT_ID, VIEWER_ID, {
+          connectors: [complete],
+        });
+      await waitForBroker(() => expect(returnView(jiraKey)).toBeNull());
     });
 
     it.each([
@@ -5111,8 +5199,9 @@ describe("Try again after the app restarted", () => {
     service: EnvironmentConnectorSummary,
     part: "events" | "combined",
     events: "connected" | "disconnected",
+    statusResult: unknown,
   ) {
-    const test = harness({ row: service, statusResult: DENIED });
+    const test = harness({ row: service, statusResult });
     const saved = slackRecord(ATTEMPT_ID, expiry());
     test.store.records.set(ATTEMPT_ID, {
       ...saved,
@@ -5138,20 +5227,33 @@ describe("Try again after the app restarted", () => {
   ] as const)(
     "starts a reconnect again though Slack reads as connected: $part",
     async ({ part, service }) => {
-      const test = await retried(service, part, "connected");
+      const test = await retried(service, part, "connected", DENIED);
 
       await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(1));
       expect(sentTo(test, "/prepare")).toHaveLength(1);
     },
   );
 
-  it("starts nothing for a first connection that has happened since", async () => {
-    const test = await retried(BOTS, "events", "disconnected");
+  it.each([
+    { name: "failed", result: DENIED },
+    {
+      name: "expired",
+      result: {
+        kind: "refused",
+        code: "connector_state_expired",
+        reason: null,
+      },
+    },
+  ])(
+    "lets a fresh first connection replace a $name plain attempt",
+    async ({ result }) => {
+      const test = await retried(BOTS, "events", "disconnected", result);
 
-    expect(sentTo(test, "/prepare")).toEqual([]);
-    expect(sentTo(test, "/start")).toEqual([]);
-    expect(returnView(key)).toBeNull();
-  });
+      expect(sentTo(test, "/prepare")).toEqual([]);
+      expect(sentTo(test, "/start")).toEqual([]);
+      expect(returnView(key)).toBeNull();
+    },
+  );
 });
 
 describe("waiting bots and followers on an open attempt", () => {
@@ -5166,6 +5268,127 @@ describe("waiting bots and followers on an open attempt", () => {
     botChatId: "chat-2",
   };
   const COMMITTED = installRow("77777777-7777-4777-8777-777777777777", 3);
+
+  const offered = { ...row, catalogueId: "gitlab" } as const;
+  const alreadyConnected: EnvironmentConnectorSummary = {
+    ...offered,
+    events: {
+      status: "connected",
+      installs: [
+        {
+          id: "77777777-7777-4777-8777-777777777777",
+          environmentId: ENVIRONMENT_ID,
+          provider: "gitlab",
+          vendorAccountId: "another-gitlab-account",
+          vendorAccountLabel: "Another account",
+          botAddress: null,
+          status: "connected",
+          statusReason: null,
+        },
+      ],
+    },
+    actionSnapshot: COMMITTED.actionSnapshot,
+  };
+  const gitlabKey = connectorKey(ENVIRONMENT_ID, "gitlab", null);
+  const capabilities = {
+    ...DEFAULT_CAPABILITIES,
+    providers: ["gitlab"],
+    fixedMcpCatalogueIds: [],
+  };
+
+  it.each(["direct", "following Settings"])(
+    "keeps a GitLab bot waiting through another account's fresh connected read (%s)",
+    async (way) => {
+      const active = watchServiceReads();
+      const test = harness({ row: offered, capabilities });
+      const press = { ...test.press, name: "GitLab" };
+      const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+      if (way === "following Settings") {
+        await beginConnector(press, test.runtime);
+        expect(active.size).toBe(1);
+      }
+      await beginConnector({ ...press, bot: BOT_A, ended }, test.runtime);
+      await settled(test);
+      expect(returnView(gitlabKey)?.state.kind).toBe("waiting");
+      for (const listener of active)
+        listener(test.runtime.client, ENVIRONMENT_ID, VIEWER_ID, {
+          connectors: [alreadyConnected],
+        });
+      expect(ended).not.toHaveBeenCalled();
+      expect(returnView(gitlabKey)?.state.kind).toBe("waiting");
+      expect(returnView(gitlabKey)?.bots).toEqual([BOT_A]);
+    },
+  );
+
+  it("refuses initial GitLab admission when the fresh row is already connected, without ending the bot as connected", async () => {
+    const test = harness({ row: alreadyConnected, capabilities });
+    const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const refused = vi.fn<ConnectorPress["refused"]>();
+
+    await beginConnector(
+      {
+        ...test.press,
+        name: "GitLab",
+        bot: BOT_A,
+        ended,
+        refused,
+      },
+      test.runtime,
+    );
+
+    await settled(test);
+    expect(refused).toHaveBeenCalledWith(
+      "revision_conflict",
+      null,
+      expect.objectContaining({ state: { kind: "failed" } }),
+    );
+    expect(ended).not.toHaveBeenCalled();
+    expect(sentTo(test, "/prepare")).toEqual([]);
+    expect(sentTo(test, "/start")).toEqual([]);
+  });
+
+  it.each(["direct", "following Settings"])(
+    "does not end a GitLab bot as connected when Try again finds another account (%s)",
+    async (way) => {
+      const liveOptions: {
+        statusResult?: unknown;
+        readbackRow?: EnvironmentConnectorSummary;
+        row: EnvironmentConnectorSummary;
+        capabilities: unknown;
+      } = { row: offered, capabilities };
+      const test = harness(liveOptions);
+      const ended = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+      const refused = vi.fn<ConnectorPress["refused"]>();
+      if (way === "following Settings")
+        await beginConnector({ ...test.press, name: "GitLab" }, test.runtime);
+      await beginConnector(
+        { ...test.press, name: "GitLab", bot: BOT_A, ended, refused },
+        test.runtime,
+      );
+      liveOptions.statusResult = DENIED;
+      act(() => refreshConnectorReturns());
+      await waitForBroker(() =>
+        expect(returnView(gitlabKey)?.state.kind).toBe("failed"),
+      );
+      const failed = returnView(gitlabKey);
+      if (failed === null) throw new Error("The failed GitLab attempt is gone");
+
+      liveOptions.readbackRow = alreadyConnected;
+      const preparesBefore = sentTo(test, "/prepare").length;
+      const startsBefore = sentTo(test, "/start").length;
+
+      returnActions(failed).again();
+      await settled(test);
+      expect(ended).not.toHaveBeenCalled();
+      expect(refused).toHaveBeenLastCalledWith(
+        "revision_conflict",
+        null,
+        expect.objectContaining({ state: { kind: "failed" } }),
+      );
+      expect(sentTo(test, "/prepare")).toHaveLength(preparesBefore);
+      expect(sentTo(test, "/start")).toHaveLength(startsBefore);
+    },
+  );
 
   async function finishConnected(
     test: Harness,
@@ -5647,6 +5870,20 @@ describe("a trip for bots' own Teams apps", () => {
     return { test, press };
   }
 
+  async function readConnectedTeams(test: Harness): Promise<void> {
+    await test.runtime.client.fetchQuery({
+      queryKey: teamsConnectionKey(ENVIRONMENT_ID, VIEWER_ID),
+      queryFn: () =>
+        Promise.resolve({
+          state: "connected" as const,
+          access: "full" as const,
+          organization: "Contoso",
+          fullAsked: null,
+          signIn: null,
+        }),
+    });
+  }
+
   it("names the approval and the bot's address to the server, and saves neither", async () => {
     const { test, press } = teamsTrip(true, undefined);
 
@@ -5670,6 +5907,76 @@ describe("a trip for bots' own Teams apps", () => {
       "Connecting is temporarily unavailable. Try again in a few minutes.",
     );
     expect(sentTo(test, "/prepare")).toEqual([]);
+  });
+
+  it.each([
+    { from: "Settings", botAddress: null },
+    { from: "a bot", botAddress: BOT_ADDRESS },
+  ])(
+    "reconciles a fresh Teams connection with the trip from $from",
+    async ({ botAddress }) => {
+      const { test, press } = teamsTrip(true, { kind: "waiting" });
+      await beginConnector(
+        { ...press, target: { kind: "teams", approval: "full", botAddress } },
+        test.runtime,
+      );
+      expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+
+      await test.runtime.client.fetchQuery({
+        queryKey: teamsConnectionKey(ENVIRONMENT_ID, VIEWER_ID),
+        queryFn: () =>
+          Promise.resolve({
+            state: "connected",
+            access: "full",
+            organization: "Contoso",
+            fullAsked: null,
+            signIn: null,
+          }),
+      });
+
+      if (botAddress === null) expect(returnView(TEAMS_KEY)).toBeNull();
+      else expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+    },
+  );
+
+  async function startedAndRestored(
+    botAddress: string | null,
+    legacy: boolean,
+  ) {
+    const { test, press } = teamsTrip(true, { kind: "waiting" });
+    await beginConnector(
+      { ...press, target: { kind: "teams", approval: "full", botAddress } },
+      test.runtime,
+    );
+    const saved = [...test.store.records.values()].at(0);
+    if (saved === undefined) throw new Error("the Teams attempt was not saved");
+    test.live.value = false;
+    retireSignedOutConnections();
+    if (legacy) localStorage.clear();
+    const restarted = harness({
+      row: TEAMS_ROW,
+      otherAttemptIds: [saved.attemptId],
+    });
+    restarted.store.records.set(saved.attemptId, saved);
+    await restoreConnectorReturns(restarted.runtime, restarted.press.cloud);
+    expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+    return restarted;
+  }
+
+  it("keeps a restored named Teams bot attempt waiting after Teams connects", async () => {
+    const restarted = await startedAndRestored(BOT_ADDRESS, false);
+    await readConnectedTeams(restarted);
+    expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+  });
+
+  it("uses saved first-connection intent after restore, and leaves legacy intent unknown", async () => {
+    const known = await startedAndRestored(null, false);
+    await readConnectedTeams(known);
+    expect(returnView(TEAMS_KEY)).toBeNull();
+
+    const legacy = await startedAndRestored(null, true);
+    await readConnectedTeams(legacy);
+    expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
   });
 
   it.each([
