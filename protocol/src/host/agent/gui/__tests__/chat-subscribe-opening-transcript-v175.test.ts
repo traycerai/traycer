@@ -126,9 +126,8 @@ const SCHEMAS = [
 ] as const;
 
 describe("chat.subscribe@1.75", () => {
-  it("is the newest line, with 1.74's client frames", () => {
+  it("keeps 1.74's client frames", () => {
     expect(CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR).toBe(75);
-    expect(line.latestMinor).toBe(75);
     expect(line.versions[75].contract).toBe(chatSubscribeV175);
     expect(chatSubscribeV175.clientFrameSchema).toBe(
       chatSubscribeV174.clientFrameSchema,

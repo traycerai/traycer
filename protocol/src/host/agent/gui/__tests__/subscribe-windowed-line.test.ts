@@ -372,6 +372,8 @@ describe("chatSubscribeWindowedServerFrameSchema's frame kinds", () => {
     // `1.75`: the chat's text before its first snapshot.
     "openingTranscript",
     "openingTranscriptState",
+    // `1.76` answers a check for an earlier send.
+    "sendStatus",
     // `1.53`: requests an agent raises to a person.
     "requestOpened",
     "requestChanged",
