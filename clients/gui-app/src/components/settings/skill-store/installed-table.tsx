@@ -135,7 +135,7 @@ function InstalledRow(props: {
       <span role="cell" className="flex min-w-0 font-medium">
         <TruncatedTextWithTooltip
           text={name}
-          className="block min-w-0 truncate"
+          className="block min-w-0 wrap-anywhere @3xs/skills:truncate"
         />
       </span>
       {props.foundBy}

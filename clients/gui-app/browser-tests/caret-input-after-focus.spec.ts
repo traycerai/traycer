@@ -22,6 +22,10 @@ interface Surface {
   readonly open: (page: Page) => Promise<Locator>;
 }
 
+// A trace asks the page before each input, and a page that is busy until that
+// input comes can't answer. CI records none; a local run does by default.
+test.use({ trace: "off" });
+
 const LINE = "mitte zwei one";
 const BUSY = "the page is busy";
 const CHECK_OVERDUE_MS = 30;

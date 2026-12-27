@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   act,
   fireEvent,
@@ -442,6 +443,32 @@ describe("the menu of the row", () => {
     expect(
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
     ).toEqual([`Copy ${ADDRESS}`, `Copy ${ADDRESS} 2`, "Remove from GitHub"]);
+  });
+
+  it("opens GitHub's question from Connectors on the first visit to Channels", async () => {
+    await removeFromConnectors("github", null);
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], {
+      bindings: [binding("b1"), binding("b2")],
+      bindingsGate: gate.promise,
+    });
+    world.mount(server, {});
+    await screen.findByRole("button", { name: "More for GitHub" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Reviewer from GitHub?",
+    });
+    expect(dialog.textContent).toContain("Its 2 triggers are removed");
+    expect(opsOf(server, "github.remove")).toEqual([]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(opsOf(server, "github.remove")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("asks, removes once for two quick presses, and leaves the press that adds it back", async () => {

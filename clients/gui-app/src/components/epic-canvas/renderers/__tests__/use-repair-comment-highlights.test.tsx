@@ -1765,6 +1765,13 @@ describe("repairing saved comment highlights", () => {
       editable: true,
     },
     {
+      label: "a quote ending in a supplementary letter inside a word",
+      paragraphs: ["A𐐀X"],
+      quote: "A𐐀",
+      resolved: false,
+      editable: true,
+    },
+    {
       label: "a leading Unicode letter",
       paragraphs: ["𐐀OK"],
       quote: "OK",

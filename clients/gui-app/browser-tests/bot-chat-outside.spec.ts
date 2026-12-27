@@ -66,7 +66,7 @@ const PICTURES: ReadonlyArray<Picture> = [
   },
   shown("ask-cant", "Dana Reed can connect Slack"),
   shown("ask-let", "Dana Reed can let you add it to Slack."),
-  shown("ask-added", "Added to Slack"),
+  shown("ask-added", "Connected"),
   shown("ask-dismissed", "Dismissed"),
   shown("lines", "Removed in Slack · comes back with no channels"),
   shown("lines-permissions", "Needs new permissions in Slack"),
