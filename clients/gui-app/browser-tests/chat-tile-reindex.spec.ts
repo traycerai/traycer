@@ -1,6 +1,7 @@
 import {
   expect,
   test,
+  type Browser,
   type JSHandle,
   type Page,
   type TestInfo,
@@ -462,17 +463,26 @@ for (const view of views)
   }
 
 for (const view of views) {
-  registerLiveTest(view, "reindex");
-  registerLiveTest(view, "suffix");
+  test.describe(() => registerLiveTests(view, "reindex"));
+  test.describe(() => registerLiveTests(view, "suffix"));
 }
 
-function registerLiveTest(view: View, mode: "reindex" | "suffix") {
-  test(`tile send and running reply during ${mode} ${view}`, async ({
-    page,
-    isMobile,
-  }, info) => {
-    test.setTimeout(95000);
-    const bridge = mode === "suffix";
+function registerLiveTests(view: View, mode: "reindex" | "suffix") {
+  test.describe.configure({ mode: "default" });
+  const bridge = mode === "suffix";
+  let tile: Page | undefined;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  // The remount check only reads the parked tile. Charge setup to the
+  // first test that needs it, even when running the send test on its own.
+  async function parkedTile(browser: Browser) {
+    if (tile) return tile;
+    const page = await browser.newPage({
+      baseURL: test.info().project.use.baseURL,
+    });
+    tile = page;
     await open(page, view, bridge ? "&suffix=1" : "");
     await page.evaluate(() => window.__resetTile.start());
     await finish(page, "burst");
@@ -482,6 +492,26 @@ function registerLiveTest(view: View, mode: "reindex" | "suffix") {
     await finish(page, "burst");
     await ready(page, view);
     await park(page, "end");
+    return page;
+  }
+
+  test(`tile shows the last reply after remount before ${mode} ${view}`, async ({
+    browser,
+  }) => {
+    const page = await parkedTile(browser);
+    await expect(
+      page
+        .locator(scroll)
+        .getByText(`Transcript line ${String(rows - 1)}`, { exact: true }),
+    ).toBeInViewport();
+  });
+
+  test(`tile send and running reply during ${mode} ${view}`, async ({
+    browser,
+    isMobile,
+  }, info) => {
+    test.setTimeout(95000);
+    const page = await parkedTile(browser);
     const editor = page.locator('[contenteditable="true"]').first();
     await editor.fill("Reset check");
     const track = await record(page);
