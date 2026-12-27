@@ -561,7 +561,7 @@ test("The lesson starts at its first chat after grey shapes were scrolled", asyn
 test("The first names start at the first chat after grey shapes were scrolled", async ({
   page,
 }) => {
-  await open(page, null, 1024, 480);
+  await open(page, null, 1024, 240);
   const { list, outer } = await emptyWaitAreas(page);
   await scrollGreyShapes(list, outer);
 
@@ -569,6 +569,10 @@ test("The first names start at the first chat after grey shapes were scrolled", 
   await answer(page, chats);
   await expect(page.locator('[data-old-row="n0"]')).toHaveCount(1);
   expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
+  expect(await outer.evaluate((element) => element.scrollTop)).toBe(0);
+  const first = await firstVisibleRow(list, outer);
+  expect(first.id).toBe("n0");
+  expect(first.top).toBeGreaterThanOrEqual(0);
 });
 
 test("The place of the names outlasts an empty answer", async ({ page }) => {
@@ -597,4 +601,49 @@ test("The place of the names outlasts an empty answer", async ({ page }) => {
   const lessonList = await listFor(page);
   const lessonOuter = outerFor(lessonList);
   await expectSamePlace(lessonList, lessonOuter, initial);
+});
+
+test("A chat whose parent arrives keeps its place at the top", async ({
+  page,
+}) => {
+  const orphanId = "n25";
+  const chats = chatsForCount(48).map((chat) =>
+    chat.id === orphanId ? { ...chat, parentId: "arriving-parent" } : chat,
+  );
+  await open(page, chats, 1440, 900);
+  const list = await listFor(page);
+  const outer = outerFor(list);
+  const orphan = page.locator(`[data-old-row="${orphanId}"]`);
+  const startingHeight = await orphan.evaluate((row) => row.offsetHeight);
+  expect(startingHeight).toBe(36);
+
+  const scrollTop = await list.evaluate((element) => element.scrollTop);
+  const rowTop = await orphan.evaluate(
+    (row) => row.getBoundingClientRect().top,
+  );
+  const listTop = await list.evaluate(
+    (element) => element.getBoundingClientRect().top,
+  );
+  await scrollTo(list, scrollTop + rowTop - listTop + 4);
+  const initial = await firstVisibleRow(list, outer);
+  expect(initial.id).toBe(orphanId);
+  expect(initial.top).toBeLessThan(0);
+  expect(initial.top).toBeGreaterThanOrEqual(-5);
+
+  const withParent = [
+    ...chats,
+    {
+      id: "arriving-parent",
+      name: "Parent that arrived",
+      parentId: null,
+      createdAt: 255,
+      archived: false,
+    },
+  ];
+  await answer(page, withParent);
+  await expect(
+    page.getByRole("button", { name: "Parent that arrived", exact: true }),
+  ).toHaveCount(2);
+  await expect.poll(() => orphan.evaluate((row) => row.offsetHeight)).toBe(28);
+  await expectSamePlace(list, outer, initial);
 });
