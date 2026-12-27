@@ -308,6 +308,7 @@ session.store.setState({
   recordsTransportStatus: "open",
   artifactRecordMode: WHOLE_LIST_MODE,
   artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
   artifacts: {
     allIds: ARTIFACTS.map(({ id }) => id),
     byId: Object.fromEntries(ARTIFACTS.map((row) => [row.id, row])),
