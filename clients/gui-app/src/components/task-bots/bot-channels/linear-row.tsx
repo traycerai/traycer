@@ -65,22 +65,21 @@ function useLinearHearing({ bot, mentions }: RowProps, live: boolean) {
   };
 }
 
-function editableInstall({
-  app,
-  row,
-  sandboxRemoved,
-}: RowProps): string | null {
+function nameEditorKeys({ app, row, sandboxRemoved }: RowProps) {
   // Keep the editor bound to this install during a background read retry.
   // Writes stay disabled until the read succeeds.
-  if (sandboxRemoved || !app.canRename) return null;
+  if (sandboxRemoved || !app.canRename) return { installKey: null };
+  const installKey = row.ref?.installKey ?? null;
   switch (row.state) {
     case "connected":
     case "no_teams":
     case "name_refused":
     case "naming":
-      return row.ref?.installKey ?? null;
+      return { installKey };
+    case "needs_approval":
+      return { installKey: null, readOnlyInstallKey: installKey };
     default:
-      return null;
+      return { installKey: null };
   }
 }
 
@@ -95,7 +94,7 @@ export function LinearChannelRow(props: RowProps): ReactNode {
   const editor = useServiceNameEditor({
     bot,
     provider: "linear",
-    installKey: editableInstall(props),
+    ...nameEditorKeys(props),
     disabled: disabled || props.app.busy || !props.app.allowed("disconnect"),
     onConnect: props.onConnect,
     // A lost naming grant can require Approve. Keep the inline error and

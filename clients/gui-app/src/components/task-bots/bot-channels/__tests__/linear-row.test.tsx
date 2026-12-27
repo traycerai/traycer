@@ -13,6 +13,7 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import { botConnectorSettingsViaHttp } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { linearChannelRule } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { RemovedItemWords } from "@/components/task-bots/removed-item-words";
@@ -277,7 +278,7 @@ describe("Linear's row", () => {
         ]),
       };
     };
-    mountReviewer(server, EDITABLE);
+    const { runnerHost } = mountReviewer(server, EDITABLE);
     await screen.findByText(HANDLE);
     await waitFor(() =>
       expect(opsOf(server, "service-name.get")).toHaveLength(1),
@@ -298,6 +299,20 @@ describe("Linear's row", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(await within(dialog).findByRole("alert")).not.toBeNull();
 
+    act(() =>
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await screen.findByText("Approve");
+    expect(screen.getByDisplayValue("Triage Assistant")).toBe(input);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    for (const name of ["Save", "Use the bot’s name"]) {
+      expect(
+        within(dialog).getByRole("button", { name }).matches(":disabled"),
+      ).toBe(true);
+    }
     const readsBeforeClose = opsOf(server, "linear-app.get").length;
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() =>
@@ -309,6 +324,39 @@ describe("Linear's row", () => {
     expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
       readsBeforeClose,
     );
+  });
+
+  it("drops a cached Linear name action after a 400 read and keeps Copy and Remove", async () => {
+    const server = linearNameServer(ADDED, "Reviewer");
+    const { queryClient } = mountReviewer(server, EDITABLE);
+    await screen.findByText(HANDLE);
+    openMenu();
+    await screen.findByRole("menuitem", { name: "Change name" });
+    await userEvent.setup().keyboard("{Escape}");
+    const send = server.client.send.bind(server.client);
+    const older = vi.fn(() => Promise.resolve({ status: 400, text: "{}" }));
+    vi.spyOn(server.client, "send").mockImplementation((request, origin) =>
+      request.op === "service-name.get"
+        ? botConnectorSettingsViaHttp(
+            "https://example.test",
+            "test",
+            null,
+            older,
+            request,
+          )
+        : send(request, origin),
+    );
+    await act(async () => {
+      await queryClient.refetchQueries({ type: "active" });
+    });
+    expect(older).toHaveBeenCalled();
+    openMenu();
+    const menu = within(await screen.findByRole("menu"));
+    expect(menu.getByRole("menuitem", { name: "Copy @Reviewer" })).toBeTruthy();
+    expect(
+      menu.getByRole("menuitem", { name: "Remove from Linear" }),
+    ).toBeTruthy();
+    expect(menu.queryByRole("menuitem", { name: "Change name" })).toBeNull();
   });
 
   it("keeps the existing menu when the service name route answers with 404", async () => {

@@ -2358,6 +2358,12 @@ function notOfferedAnswer(
   request: BotConnectorSettingsRequest,
   status: number,
 ): BotConnectorSettingsAnswer | null {
+  if (
+    status === 400 &&
+    request.op === "service-name.get" &&
+    request.query.provider === "linear"
+  )
+    return { op: request.op, name: null };
   if (status === 400 && request.op === "chat-services.waiting")
     return { op: request.op, bots: null };
   if (status !== 404) return null;
