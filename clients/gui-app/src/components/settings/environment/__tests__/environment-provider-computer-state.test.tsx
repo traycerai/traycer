@@ -10,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderCliState,
@@ -522,13 +523,27 @@ async function mountReadOnlyPersonal(
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 }
 
+const LOCAL_SIGN_IN_HINT =
+  "To manage a computer's own sign-in, use Choose host.";
+
+/** Asks for the computer's own sign-in, as a chat's Sign in does. */
+function requestLocalSignIn(): void {
+  act(() =>
+    useProvidersFocusStore.getState().setProfileFocus({
+      harnessId: "claude",
+      hostId: LOCAL_SIGN_IN_HOST.hostId,
+      profileId: AMBIENT_PROFILE_ID_SENTINEL,
+      startSignIn: true,
+    }),
+  );
+}
+
 describe("a local sign-in on an environment's Providers page", () => {
   it("drops a request whose permission is lost, and starts none when it returns", async () => {
     const harness = await mountSignIn("editor");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    requestLocalSignIn();
     await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
@@ -544,22 +559,26 @@ describe("a local sign-in on an environment's Providers page", () => {
 
     harness.environmentListState.currentRole = "editor";
     await harness.rereadEnvironmentList();
-    await screen.findByRole("button", { name: "Sign in on Mac mini" });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("switch", { name: "Claude Code enabled" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
     expect(
       screen.queryByRole("dialog", { name: "Sign in on Mac mini" }),
     ).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
 
-    await userEvent.click(
-      screen.getByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    requestLocalSignIn();
     await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
     await waitFor(() => {
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(2);
     });
   });
 
-  it("asks a signed-out OpenCode to sign in on its computer, with no empty limits card beside it", async () => {
+  it("points a signed-out OpenCode to Choose host, with no empty limits card beside it", async () => {
     const harness = mountTeamPageThroughBoundary(
       "editor",
       {
@@ -586,19 +605,19 @@ describe("a local sign-in on an environment's Providers page", () => {
       await screen.findByRole("button", { name: /^OpenCode/ }),
     );
 
-    expect(await screen.findByText("Not signed in")).toBeTruthy();
+    expect(await screen.findByText(LOCAL_SIGN_IN_HINT)).toBeTruthy();
+    expect(screen.queryByText("Local sign-ins")).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Sign in on Mac mini" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "Sign in on Mac mini" }),
+    ).toBeNull();
     expect(screen.queryByText("No rate limits reported.")).toBeNull();
   });
 
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Sign in on Mac mini" }),
-    );
+    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    requestLocalSignIn();
 
     expect(
       await screen.findByRole("dialog", { name: "Sign in on Mac mini" }),
@@ -608,9 +627,15 @@ describe("a local sign-in on an environment's Providers page", () => {
   it("is not offered to a viewer on the same read-only computer", async () => {
     await mountReadOnlyPersonal("viewer");
 
-    await screen.findByText("Not signed in");
+    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    requestLocalSignIn();
+
+    // The request is consumed, and opens nothing.
+    await waitFor(() => {
+      expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+    });
     expect(
-      screen.queryByRole("button", { name: "Sign in on Mac mini" }),
+      screen.queryByRole("dialog", { name: "Sign in on Mac mini" }),
     ).toBeNull();
   });
 
@@ -660,7 +685,12 @@ describe("which computers an environment's Providers page reads", () => {
             hosts: [{ ...reachableHost, kind }],
           }),
           "providers.list": () => ({
-            providers: [signedOutLocally()],
+            providers: [
+              {
+                ...claudeLoginProviderRow(),
+                localSignIn: { status: "signed-in", needsSignIn: false },
+              },
+            ],
             native: null,
             offersSignIns: true,
           }),
@@ -673,7 +703,7 @@ describe("which computers an environment's Providers page reads", () => {
       await admit();
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-      await screen.findByText("Not signed in");
+      await screen.findByText(LOCAL_SIGN_IN_HINT);
       expect(hostIdsOf(harness, "providers.list")).toEqual([
         reachableHost.hostId,
       ]);
@@ -681,7 +711,7 @@ describe("which computers an environment's Providers page reads", () => {
       setTeamPageHostDirectoryAvailability(reachableHost.hostId, false);
       await act(() => harness.queryClient.invalidateQueries());
 
-      expect(screen.getByText("Not signed in")).toBeTruthy();
+      expect(screen.getByText(LOCAL_SIGN_IN_HINT)).toBeTruthy();
       expect(hostIdsOf(harness, "providers.list")).toHaveLength(1);
     },
   );

@@ -158,17 +158,14 @@ import {
 import { CloudProviderOptionsGroups } from "./cloud-provider-options-groups";
 import { CloudProviderPermissionsSection } from "./cloud-provider-permissions-section";
 import { CloudModelProvidersSection } from "./cloud-model-providers-section";
-import {
-  EnvironmentLocalSignInDialog,
-  EnvironmentLocalSignIns,
-  type EnvironmentAccountDropdown,
-} from "./environment-local-sign-ins";
+import { EnvironmentLocalSignInDialog } from "./environment-local-sign-in-dialog";
 import { EnvironmentProfileLaunchCommand } from "./environment-profile-launch-command";
 import {
   computerProviderState,
   environmentLocalSignInStatus,
   environmentProviderAccounts,
   matchedHostProfileForRow,
+  type EnvironmentAccounts,
 } from "./environment-provider-accounts";
 import {
   OFFLINE_REPORT_CACHE_MS,
@@ -446,24 +443,6 @@ function EnvironmentProviders(
     profileRowsById,
     harness,
   );
-  const requestLocalSignIn = (hostId: string): void =>
-    setSignInRequest({
-      providerId,
-      profileId: AMBIENT_PROFILE_ID_SENTINEL,
-      hostId,
-    });
-  const localSignIns = {
-    rows: accounts.localSignIns,
-    canEdit: canEditSignIns,
-    onSignIn: requestLocalSignIn,
-  };
-  const accountDropdown = {
-    accountDetails: accounts.profileDetails,
-    localSignIns: <EnvironmentLocalSignIns {...localSignIns} inMenu />,
-    standaloneLocalSignIns: (
-      <EnvironmentLocalSignIns {...localSignIns} inMenu={false} />
-    ),
-  };
   const { viewingComputer, viewingHostId, viewingProviderState, hostMenu } =
     useResolvedViewingComputer(computers, scope, providerId);
   const matchedHostProfile = (rowKey: string): ProviderProfile | null =>
@@ -537,7 +516,7 @@ function EnvironmentProviders(
       providerLabel={providerName}
       environmentName={environmentName}
       profiles={profileRows}
-      accounts={accountDropdown}
+      accounts={accounts}
       focusProfileKey={personalFocusKey}
       onProfileSignIn={resolvePersonalProfileSignIn({
         personal,
@@ -581,7 +560,7 @@ function EnvironmentProviders(
       keyScope={keyScope}
       keyQuery={keyQuery}
       profiles={profiles}
-      accountDropdown={accountDropdown}
+      accounts={accounts}
       signInRequest={signInRequest}
       onSignInHandled={() => setSignInRequest(null)}
       viewingComputer={viewingComputer}
@@ -1247,7 +1226,7 @@ function EnvironmentProviderTabSection(props: {
   readonly keyScope: CloudProviderKeyScope;
   readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
   readonly profiles: ReactNode;
-  readonly accountDropdown: EnvironmentAccountDropdown;
+  readonly accounts: EnvironmentAccounts;
   readonly signInRequest: TeamSignInRequest | null;
   readonly onSignInHandled: () => void;
   readonly viewingComputer: EnvironmentProviderComputer | null;
@@ -1269,7 +1248,7 @@ function EnvironmentProviderTabSection(props: {
           ) : (
             <TeamSyncedProviderProfiles
               providerId={props.providerId}
-              accounts={props.accountDropdown}
+              accounts={props.accounts}
               signInRequest={
                 props.signInRequest?.providerId === props.providerId &&
                 props.signInRequest.profileId !== AMBIENT_PROFILE_ID_SENTINEL

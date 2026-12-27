@@ -54,12 +54,12 @@ import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { useRowSwitches } from "./use-row-switches";
-import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
+import type { EnvironmentAccounts } from "./environment-provider-accounts";
 
 export function TeamSyncedProviderProfiles(props: {
   readonly providerId: ProviderId;
   readonly fallback: ReactNode;
-  readonly accounts: EnvironmentAccountDropdown;
+  readonly accounts: EnvironmentAccounts;
   readonly signInRequest: {
     readonly providerId: ProviderId;
     readonly profileId: string;
@@ -363,7 +363,7 @@ function resolveRequestedTeamLogin({
 function TeamProviderProfileRows(props: {
   readonly records: TeamProviderRecords | null;
   readonly fallback: ReactNode;
-  readonly accounts: EnvironmentAccountDropdown;
+  readonly accounts: EnvironmentAccounts;
   readonly providerLabel: string;
   readonly selected: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
@@ -378,22 +378,13 @@ function TeamProviderProfileRows(props: {
 }): ReactNode {
   const records = props.records;
   if (records === null) return props.fallback;
-  if (records.readPending)
-    return (
-      <>
-        <MutedAgentSpinner />
-        {props.accounts.standaloneLocalSignIns}
-      </>
-    );
+  if (records.readPending) return <MutedAgentSpinner />;
   if (records.readFailed)
     return (
-      <>
-        <TeamReadFailed
-          message={PROVIDER_STATE_UNREADABLE_COPY}
-          onRetry={() => void records.reread()}
-        />
-        {props.accounts.standaloneLocalSignIns}
-      </>
+      <TeamReadFailed
+        message={PROVIDER_STATE_UNREADABLE_COPY}
+        onRetry={() => void records.reread()}
+      />
     );
   const addButton = props.canEdit ? (
     <Button
@@ -414,7 +405,11 @@ function TeamProviderProfileRows(props: {
           {addButton}
         </div>
         <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
-        {props.accounts.standaloneLocalSignIns}
+        {props.accounts.noProfilesHint === null ? null : (
+          <p className="text-ui-sm text-muted-foreground">
+            {props.accounts.noProfilesHint}
+          </p>
+        )}
       </section>
     );
   }
@@ -445,7 +440,7 @@ function TeamSelectedProviderProfile(props: {
   readonly providerLabel: string;
   readonly profile: ProviderProfile;
   readonly liveProfile: ProviderProfile | null;
-  readonly accounts: EnvironmentAccountDropdown;
+  readonly accounts: EnvironmentAccounts;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
   readonly onSelect: (profileId: string | null) => void;
@@ -482,7 +477,6 @@ function TeamSelectedProviderProfile(props: {
         terminalComputerName={null}
         offersSignIns={false}
         accountDetails={props.accounts.accountDetails}
-        localSignIns={props.accounts.localSignIns}
       />
       {props.accounts.accountDetails.has(props.profile.profileId) ? (
         <p className="text-ui-xs text-muted-foreground">

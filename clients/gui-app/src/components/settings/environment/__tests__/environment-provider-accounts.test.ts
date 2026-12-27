@@ -133,36 +133,61 @@ describe("environmentLocalSignInStatus", () => {
 });
 
 describe("environmentProviderAccounts", () => {
-  function listedRows(claude: Partial<ProviderRow>) {
-    return environmentProviderAccounts(
-      [computer("Studio", claude)],
-      "claude-code",
-      new Map(),
-    ).localSignIns.map((row) => row.profile);
-  }
+  const HINT = "To manage a computer's own sign-in, use Choose host.";
 
-  it("shows the row a computer lists for a credential it could not check", () => {
-    expect(listedRows(configured)).toEqual([ambientRow("configured")]);
+  it("names a computer under the profile its local sign-in matches, and says when it is offline", () => {
+    const matched: Partial<ProviderRow> = {
+      localSignIn: { status: "signed-in", needsSignIn: false },
+      profiles: [
+        {
+          ...ambientRow("authenticated"),
+          profileId: "work",
+          kind: "managed",
+          terminalOnThisComputer: true,
+        },
+      ],
+    };
+
+    const { accountDetails } = environmentProviderAccounts(
+      [computer("Studio", matched), wentOffline("Mac mini", matched)],
+      "claude-code",
+      new Map([["work", "row-work"]]),
+    );
+
+    expect([...accountDetails]).toEqual([
+      ["row-work", "Also the local sign-in on Studio and Mac mini (offline)"],
+    ]);
+  });
+
+  it("names no computer whose local sign-in matches no profile", () => {
+    const { accountDetails } = environmentProviderAccounts(
+      [
+        computer("Studio", {
+          localSignIn: { status: "signed-in", needsSignIn: false },
+          profiles: [ambientRow("authenticated")],
+        }),
+      ],
+      "claude-code",
+      new Map([["work", "row-work"]]),
+    );
+
+    expect([...accountDetails]).toEqual([]);
   });
 
   it.each([
-    { found: "authenticated", shown: 1 },
-    { found: "configured", shown: 1 },
-    { found: "unauthenticated", shown: 0 },
-    { found: "unavailable", shown: 0 },
-    { found: "unknown", shown: 0 },
-  ] as const)(
-    "shows $shown rows for an Off local sign-in found $found",
-    ({ found, shown }) => {
+    { when: "signed out", claude: signedOut, hint: HINT },
+    { when: "signed in", claude: configured, hint: HINT },
+    { when: "not checked", claude: unchecked, hint: null },
+  ])(
+    "answers an empty list with $hint when the computer is $when",
+    ({ claude, hint }) => {
       expect(
-        listedRows({
-          localSignIn: {
-            status: "disabled",
-            needsSignIn: false,
-            disabledProfile: { ...ambientRow(found), enabled: false },
-          },
-        }),
-      ).toHaveLength(shown);
+        environmentProviderAccounts(
+          [computer("Studio", claude)],
+          "claude-code",
+          new Map(),
+        ).noProfilesHint,
+      ).toBe(hint);
     },
   );
 });

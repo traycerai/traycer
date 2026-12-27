@@ -61,7 +61,7 @@ import { configurationProviderItemsKey } from "@/hooks/environment/team/use-prov
 import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { AccountProfileRow } from "./account-profile-rows";
-import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
+import type { EnvironmentAccounts } from "./environment-provider-accounts";
 import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
@@ -76,7 +76,7 @@ export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly environmentName: string;
   readonly profiles: readonly AccountProfileRow<ConfigurationItem>[];
-  readonly accounts: EnvironmentAccountDropdown;
+  readonly accounts: EnvironmentAccounts;
   readonly focusProfileKey: string | null;
   readonly onProfileSignIn: ((profileKey: string | null) => void) | undefined;
   readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
@@ -114,7 +114,11 @@ export function ConfigurationProfiles(props: {
     return (
       <>
         {renderAddProfileButton("self-start")}
-        {props.accounts.standaloneLocalSignIns}
+        {props.accounts.noProfilesHint === null ? null : (
+          <p className="text-ui-sm text-muted-foreground">
+            {props.accounts.noProfilesHint}
+          </p>
+        )}
       </>
     );
   const selectedItem = selected.item;
@@ -152,7 +156,6 @@ export function ConfigurationProfiles(props: {
         terminalComputerName={null}
         offersSignIns={false}
         accountDetails={props.accounts.accountDetails}
-        localSignIns={props.accounts.localSignIns}
       />
       {props.accounts.accountDetails.has(selectedItem.key) ? (
         <p className="text-ui-xs text-muted-foreground">
