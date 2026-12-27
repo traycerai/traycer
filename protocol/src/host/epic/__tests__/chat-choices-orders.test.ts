@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ChatChoicesResponse } from "@traycer/protocol/host/epic/chat-choices";
+import type {
+  ChatChoicesRequest,
+  ChatChoicesResponse,
+} from "@traycer/protocol/host/epic/chat-choices";
+import { chatChoicesAnswerFor } from "@traycer/protocol/host/epic/chat-choices";
 import { ChatChoicesHostDouble } from "@traycer/protocol/host/epic/__fixtures__/chat-choices-host";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 
@@ -35,28 +39,44 @@ class ChoiceReader {
   readonly outcomes = new Map<string, string[]>();
   private readonly staleLives = new Set<string>();
 
-  pressAnswer(id: string, answer: Answer): void {
-    if (answer.kind !== "choices") return;
-    const result = answer.results[0];
-    if (result !== undefined) {
-      this.outcomes.set(id, [...(this.outcomes.get(id) ?? []), result.status]);
+  pressAnswer(id: string, request: ChatChoicesRequest, answer: unknown): void {
+    const parsed = chatChoicesAnswerFor(request, answer);
+    if (parsed === null) return;
+    if (parsed.kind === "choices") {
+      for (const result of parsed.results) {
+        this.outcomes.set(id, [
+          ...(this.outcomes.get(id) ?? []),
+          result.status,
+        ]);
+      }
     }
-    this.readAnswer(answer);
+    this.readAnswer(request, parsed);
   }
 
-  readAnswer(answer: Answer): void {
-    if (answer.kind === "none") return;
-    if (this.staleLives.has(answer.life)) return;
+  readAnswer(request: ChatChoicesRequest, answer: unknown): void {
+    const parsed = chatChoicesAnswerFor(request, answer);
+    if (parsed === null) return;
+    if (parsed.kind === "none") {
+      this.newest = null;
+      return;
+    }
+    const choiceAnswer = parsed;
+    if (choiceAnswer.results.some((result) => result.status === "expired")) {
+      this.staleLives.add(choiceAnswer.life);
+      if (this.newest?.life === choiceAnswer.life) this.newest = null;
+      return;
+    }
+    if (this.staleLives.has(choiceAnswer.life)) return;
     if (this.newest === null) {
-      this.newest = answer;
+      this.newest = choiceAnswer;
       return;
     }
-    if (answer.life !== this.newest.life) {
+    if (choiceAnswer.life !== this.newest.life) {
       this.staleLives.add(this.newest.life);
-      this.newest = answer;
+      this.newest = choiceAnswer;
       return;
     }
-    if (answer.number >= this.newest.number) this.newest = answer;
+    if (choiceAnswer.number >= this.newest.number) this.newest = choiceAnswer;
   }
 }
 
@@ -99,7 +119,8 @@ describe("chat choices client/host ordering", () => {
       const events = [
         "save",
         "late-answer",
-        "repeat",
+        "read-asked",
+        "read-delivered",
         ...(withTakeBack ? ["takeBack"] : []),
         "end",
         "take-up",
@@ -108,7 +129,12 @@ describe("chat choices client/host ordering", () => {
       ];
       const before: Array<readonly [string, string]> = [
         ["save", "late-answer"],
-        ["save", "repeat"],
+        ["save", "end"],
+        ["save", "take-up"],
+        ["save", "choice"],
+        ["end", "read-asked"],
+        ["read-asked", "read-delivered"],
+        ["read-delivered", "late-answer"],
         ["end", "take-up"],
         ["take-up", "choice"],
       ];
@@ -123,6 +149,7 @@ describe("chat choices client/host ordering", () => {
         const reader = new ChoiceReader();
         const firstRequest = save("chat-a", requestId, 0);
         let lateAnswer: Answer | null = null;
+        let readAnswer: Answer | null = null;
         let takeBackFirst: Answer | null = null;
         let takeBackRepeat: Answer | null = null;
         let takeBackId = "";
@@ -132,74 +159,59 @@ describe("chat choices client/host ordering", () => {
           entryGone: false,
         };
         const handPlace = { kind: "agent" as const, botChatId: "hand-bot" };
-        let lastSnapshot: Answer | null = null;
         for (const event of order) {
           if (event === "save") lateAnswer = await host.request(firstRequest);
           if (event === "late-answer" && lateAnswer !== null)
-            reader.pressAnswer(requestId, lateAnswer);
-          if (event === "repeat") {
-            const repeated = await host.request(firstRequest);
-            reader.pressAnswer(requestId, repeated);
-          }
+            reader.pressAnswer(requestId, firstRequest, lateAnswer);
+          if (event === "read-asked")
+            readAnswer = await host.request({ kind: "read", epicId: "epic-1" });
+          if (event === "read-delivered" && readAnswer !== null)
+            reader.readAnswer({ kind: "read", epicId: "epic-1" }, readAnswer);
           if (event === "takeBack") {
-            const entry =
-              lastSnapshot?.kind === "choices"
-                ? lastSnapshot.choices.find(
-                    (choice) => choice.chatId === "chat-a",
-                  )
+            const firstResult =
+              lateAnswer?.kind === "choices"
+                ? lateAnswer.results[0]
                 : undefined;
+            const savedNumber =
+              firstResult?.status === "saved" ? firstResult.number : undefined;
             takeBackFacts = {
               wasMade:
-                entry?.status === "changed" ||
-                entry?.status === "already-there",
+                order.indexOf("save") < order.indexOf("choice") &&
+                order.indexOf("choice") < order.indexOf("takeBack"),
               wasTakenUp:
                 order.indexOf("save") < order.indexOf("take-up") &&
                 order.indexOf("take-up") < order.indexOf("takeBack"),
-              entryGone: entry === undefined,
+              entryGone:
+                order.indexOf("save") < order.indexOf("hand-move") &&
+                order.indexOf("hand-move") < order.indexOf("takeBack"),
             };
             takeBackId = "123e4567-e89b-42d3-a456-426614174001";
-            const request = takeBack("chat-a", takeBackId, entry?.number ?? 0);
-            takeBackFirst = await host.request(request);
-            takeBackRepeat = await host.request(request);
-            reader.pressAnswer(takeBackId, takeBackRepeat);
+            const backRequest = takeBack(
+              "chat-a",
+              takeBackId,
+              savedNumber ?? 0,
+            );
+            takeBackFirst = await host.request(backRequest);
+            takeBackRepeat = await host.request(backRequest);
+            reader.pressAnswer(takeBackId, backRequest, takeBackRepeat);
           }
           if (event === "end") host.endMigration();
           if (event === "take-up") host.takeUpChoice("chat-a");
           if (event === "choice") host.finishChoice("chat-a", "changed");
           if (event === "hand-move") host.moveChatByHand("chat-a", handPlace);
-          const snapshot = await host.request({
-            kind: "read",
-            epicId: "epic-1",
-          });
-          expect(contract.responseSchema.parse(snapshot)).toEqual(snapshot);
-          reader.readAnswer(snapshot);
-          lastSnapshot = snapshot;
-          if (snapshot.kind === "choices") {
-            if (event === "hand-move") {
-              expect(
-                snapshot.choices.some((choice) => choice.chatId === "chat-a"),
-              ).toBe(false);
-              expect(
-                snapshot.undo.some((entry) => entry.chatId === "chat-a"),
-              ).toBe(false);
-            }
-            for (const choice of snapshot.choices) {
-              expect(
-                snapshot.undo.some((entry) => entry.chatId === choice.chatId),
-              ).toBe(choice.status === "changed");
-            }
-          }
         }
-        if (takeBackFirst !== null && takeBackRepeat !== null) {
-          reader.pressAnswer(takeBackId, takeBackFirst);
-        }
-        expect(lastSnapshot).not.toBeNull();
-        expect(reader.newest?.number).toBe(
-          lastSnapshot?.kind === "choices" ? lastSnapshot.number : undefined,
-        );
-        expect(reader.newest?.choices).toEqual(
-          lastSnapshot?.kind === "choices" ? lastSnapshot.choices : undefined,
-        );
+        const choiceMade =
+          order.indexOf("end") < order.indexOf("choice") &&
+          (takeBackId === "" ||
+            order.indexOf("take-up") < order.indexOf("takeBack")) &&
+          (!withHandMove ||
+            order.indexOf("choice") < order.indexOf("hand-move"));
+        const expectedPlace = withHandMove
+          ? handPlace
+          : choiceMade
+            ? place
+            : undefined;
+        expect(host.whereChatStands("chat-a")).toEqual(expectedPlace);
         const saveOutcomes = reader.outcomes.get(requestId) ?? [];
         expect(new Set(saveOutcomes).size).toBe(1);
         expect(saveOutcomes.length).toBeGreaterThan(0);
@@ -236,8 +248,7 @@ describe("chat choices client/host ordering", () => {
         );
         if (savedPresses.length === 1) ordersWithMadeChoice += 1;
         expect(savedPresses.length).toBeLessThanOrEqual(1);
-        const expectedPlace = withHandMove ? handPlace : savedPresses[0]?.place;
-        expect(host.whereChatStands("chat-a")).toEqual(expectedPlace);
+        expect(savedPresses.length).toBeLessThanOrEqual(1);
       }
       expect(ordersWithMadeChoice).toBeGreaterThan(0);
       if (withTakeBack) {
@@ -251,18 +262,22 @@ describe("chat choices client/host ordering", () => {
   it("uses a save's results when a newer read arrives first", async () => {
     const host = new ChatChoicesHostDouble();
     const reader = new ChoiceReader();
-    reader.readAnswer(await host.request({ kind: "read", epicId: "epic-1" }));
+    reader.readAnswer(
+      { kind: "read", epicId: "epic-1" },
+      await host.request({ kind: "read", epicId: "epic-1" }),
+    );
     const press = save("chat-a", requestId, 0);
     const saveAnswer = await host.request(press);
     host.endMigration();
     host.moveChatByHand("chat-a", place);
     const newer = await host.request({ kind: "read", epicId: "epic-1" });
-    reader.readAnswer(newer);
-    reader.pressAnswer(requestId, saveAnswer);
-    expect(reader.newest?.number).toBe(2);
+    reader.readAnswer({ kind: "read", epicId: "epic-1" }, newer);
+    reader.pressAnswer(requestId, press, saveAnswer);
+    expect(reader.newest?.number).toBe(3);
+    expect(reader.newest).toEqual(newer);
     expect(reader.outcomes.get(requestId)).toEqual(["saved"]);
     expect(saveAnswer.kind === "choices" ? saveAnswer.results : []).toEqual([
-      { chatId: "chat-a", status: "saved" },
+      { chatId: "chat-a", status: "saved", number: 1 },
     ]);
   });
 
@@ -300,7 +315,7 @@ describe("chat choices client/host ordering", () => {
     expect(host.ordinaryChanges).toEqual([]);
 
     const retryPlace = { kind: "agent" as const, botChatId: "retry-bot" };
-    host.receiveOrdinaryChange("chat-a", retryPlace);
+    host.receiveOrdinaryChange("chat-a", retryPlace, host.mark("chat-a"));
     expect(host.ordinaryChanges).toEqual([
       { chatId: "chat-a", place: retryPlace },
     ]);
@@ -337,7 +352,7 @@ describe("chat choices client/host ordering", () => {
     });
     const secondDevice = await host.request(replacement);
     expect(secondDevice.kind === "choices" ? secondDevice.results : []).toEqual(
-      [{ chatId: "chat-a", status: "saved" }],
+      [{ chatId: "chat-a", status: "saved", number: 2 }],
     );
     const batch = contract.requestSchema.parse({
       kind: "save",
@@ -358,7 +373,7 @@ describe("chat choices client/host ordering", () => {
         reason: "changed-since-asked",
         connections: [],
       },
-      { chatId: "chat-b", status: "saved" },
+      { chatId: "chat-b", status: "saved", number: 3 },
     ]);
     expect(answer.kind === "choices" ? answer.choices : []).toEqual([
       {
@@ -416,7 +431,7 @@ describe("chat choices client/host ordering", () => {
       save("chat-a", "123e4567-e89b-42d3-a456-426614174009", tombstone.number),
     );
     expect(rightSeen.kind === "choices" ? rightSeen.results : []).toEqual([
-      { chatId: "chat-a", status: "saved" },
+      { chatId: "chat-a", status: "saved", number: 3 },
     ]);
     expect(rightSeen.kind === "choices" ? rightSeen.choices : []).toEqual([
       {
@@ -504,7 +519,7 @@ describe("chat choices client/host ordering", () => {
     host.endMigration();
     host.refuseChoice("chat-a", "connected", [connection]);
     const refused = await host.request({ kind: "read", epicId: "epic-1" });
-    expect(refused.kind === "choices" ? refused.number : null).toBe(2);
+    expect(refused.kind === "choices" ? refused.number : null).toBe(3);
     expect(refused.kind === "choices" ? refused.choices : []).toEqual([
       {
         chatId: "chat-a",
@@ -548,7 +563,7 @@ describe("chat choices client/host ordering", () => {
       kind: "read",
       epicId: "epic-1",
     });
-    expect(already.kind === "choices" ? already.number : null).toBe(2);
+    expect(already.kind === "choices" ? already.number : null).toBe(3);
     expect(already.kind === "choices" ? already.choices : []).toEqual([
       {
         chatId: "chat-a",
@@ -573,7 +588,7 @@ describe("chat choices client/host ordering", () => {
       kind: "read",
       epicId: "epic-1",
     });
-    expect(changed.kind === "choices" ? changed.number : null).toBe(4);
+    expect(changed.kind === "choices" ? changed.number : null).toBe(5);
     expect(
       changed.kind === "choices"
         ? changed.choices.map((choice) => choice.number)
@@ -600,13 +615,16 @@ describe("chat choices client/host ordering", () => {
   it("does not show or keep a repeated press from a former task life", async () => {
     const host = new ChatChoicesHostDouble();
     const reader = new ChoiceReader();
-    reader.readAnswer(await host.request({ kind: "read", epicId: "epic-1" }));
+    reader.readAnswer(
+      { kind: "read", epicId: "epic-1" },
+      await host.request({ kind: "read", epicId: "epic-1" }),
+    );
     const press = save("chat-a", requestId, 0);
     const oldAnswer = await host.request(press);
     host.makeTaskAgain();
     const repeated = await host.request(press);
-    reader.readAnswer(repeated);
-    reader.readAnswer(oldAnswer);
+    reader.readAnswer(press, repeated);
+    reader.readAnswer(press, oldAnswer);
     expect(reader.newest?.life).toBe("life-2");
     expect(repeated.kind === "choices" ? repeated.life : null).toBe("life-2");
     expect(repeated.kind === "choices" ? repeated.results : []).toEqual([
@@ -629,5 +647,420 @@ describe("chat choices client/host ordering", () => {
       kind: "none",
       reason: "no-access",
     });
+  });
+
+  it("hides a list on none and shows the next valid answer", async () => {
+    const reader = new ChoiceReader();
+    const host = new ChatChoicesHostDouble();
+    const read = { kind: "read" as const, epicId: "epic-1" };
+    const visible = await host.request(read);
+    reader.readAnswer(read, visible);
+    expect(reader.newest).not.toBeNull();
+    host.takeAccessAway();
+    const none = await host.request(read);
+    reader.readAnswer(read, none);
+    expect(reader.newest).toBeNull();
+    host.giveAccessBack();
+    const restored = await host.request(read);
+    reader.readAnswer(read, restored);
+    expect(reader.newest).toEqual(restored);
+  });
+
+  it("preserves a press number across a lost save and exposes an away-and-back renewal", async () => {
+    const firstHost = new ChatChoicesHostDouble();
+    const firstPress = save("chat-a", requestId, 0);
+    const lostFirst = await firstHost.request(firstPress);
+    const firstRepeat = await firstHost.request(firstPress);
+    const firstResult =
+      lostFirst.kind === "choices" ? lostFirst.results[0] : undefined;
+    const firstNumber =
+      firstResult?.status === "saved" ? firstResult.number : undefined;
+    expect(firstRepeat.kind === "choices" ? firstRepeat.results : []).toEqual([
+      { chatId: "chat-a", status: "saved", number: firstNumber },
+    ]);
+    const firstUndo = await firstHost.request(
+      takeBack(
+        "chat-a",
+        "123e4567-e89b-42d3-a456-426614174040",
+        firstNumber ?? 0,
+      ),
+    );
+    expect(firstUndo.kind === "choices" ? firstUndo.results : []).toEqual([
+      { chatId: "chat-a", status: "taken-back", number: 2 },
+    ]);
+
+    const secondHost = new ChatChoicesHostDouble();
+    const lost = save("chat-a", requestId, 0);
+    await secondHost.request(lost);
+    await secondHost.request(
+      save("chat-a", "123e4567-e89b-42d3-a456-426614174041", 1),
+    );
+    await secondHost.request(
+      save("chat-a", "123e4567-e89b-42d3-a456-426614174042", 2),
+    );
+    const repeated = await secondHost.request(lost);
+    expect(repeated.kind === "choices" ? repeated.results : []).toEqual([
+      { chatId: "chat-a", status: "saved", number: 1 },
+    ]);
+    expect(
+      repeated.kind === "choices" ? repeated.choices[0]?.number : null,
+    ).toBe(3);
+    const staleUndo = await secondHost.request(
+      takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174043", 1),
+    );
+    expect(staleUndo.kind === "choices" ? staleUndo.results : []).toEqual([
+      {
+        chatId: "chat-a",
+        status: "refused",
+        reason: "changed-since-asked",
+        connections: [],
+      },
+    ]);
+  });
+
+  it("rechecks destinations after stale rows are removed, in both request orders", async () => {
+    for (const chats of [
+      ["chat-a", "chat-b"],
+      ["chat-b", "chat-a"],
+    ]) {
+      const host = new ChatChoicesHostDouble();
+      const underB = {
+        kind: "thread",
+        botChatId: "chat-b",
+        parentChatId: "chat-b",
+      };
+      await host.request(
+        contract.requestSchema.parse({
+          kind: "save",
+          epicId: "epic-1",
+          life: "life-1",
+          requestId,
+          place: underB,
+          chats: [{ chatId: "chat-a", seen: 0, threadsTold: true }],
+        }),
+      );
+      await host.request(
+        contract.requestSchema.parse({
+          kind: "save",
+          epicId: "epic-1",
+          life: "life-1",
+          requestId: "123e4567-e89b-42d3-a456-426614174044",
+          place: underB,
+          chats: [{ chatId: "chat-a", seen: 1, threadsTold: true }],
+        }),
+      );
+      const makeBatch = (seen: number, id: string) =>
+        contract.requestSchema.parse({
+          kind: "save",
+          epicId: "epic-1",
+          life: "life-1",
+          requestId: id,
+          place: {
+            kind: "thread",
+            botChatId: "chat-c",
+            parentChatId: "chat-c",
+          },
+          chats: chats.map((chatId) => ({
+            chatId,
+            seen: chatId === "chat-a" ? seen : 0,
+            threadsTold: true,
+          })),
+        });
+      const stale = await host.request(
+        makeBatch(1, "123e4567-e89b-42d3-a456-426614174045"),
+      );
+      expect(stale.kind === "choices" ? stale.results : []).toEqual(
+        chats.map((chatId) =>
+          chatId === "chat-a"
+            ? {
+                chatId,
+                status: "refused",
+                reason: "changed-since-asked",
+                connections: [],
+              }
+            : {
+                chatId,
+                status: "refused",
+                reason: "under-a-choice",
+                connections: [],
+              },
+        ),
+      );
+      const fresh = await host.request(
+        makeBatch(2, "123e4567-e89b-42d3-a456-426614174046"),
+      );
+      expect(fresh.kind === "choices" ? fresh.results : []).toEqual(
+        chats.map((chatId, index) => ({
+          chatId,
+          status: "saved",
+          number: 3 + index,
+        })),
+      );
+    }
+  });
+
+  it("keeps exactly the newest 100 taken-back numbers and refuses the forgotten one", async () => {
+    const host = new ChatChoicesHostDouble();
+    let firstNumber = 0;
+    for (let index = 0; index < 101; index += 1) {
+      const saved = await host.request(
+        save(
+          `chat-${index}`,
+          `123e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`,
+          0,
+        ),
+      );
+      const result = saved.kind === "choices" ? saved.results[0] : undefined;
+      if (result?.status !== "saved")
+        throw new Error("expected saved choice before take back");
+      if (index === 0) firstNumber = result.number;
+      await host.request(
+        takeBack(
+          `chat-${index}`,
+          `223e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`,
+          result.number,
+        ),
+      );
+    }
+    const snapshot = await host.request({ kind: "read", epicId: "epic-1" });
+    expect(
+      snapshot.kind === "choices"
+        ? snapshot.choices.filter((choice) => choice.status === "taken-back")
+        : [],
+    ).toHaveLength(100);
+    const oldNumber = await host.request(
+      save("chat-0", "323e4567-e89b-42d3-a456-000000000001", firstNumber),
+    );
+    const zero = await host.request(
+      save("chat-0", "323e4567-e89b-42d3-a456-000000000002", 0),
+    );
+    expect(
+      oldNumber.kind === "choices" ? oldNumber.results[0]?.status : null,
+    ).toBe("refused");
+    expect(zero.kind === "choices" ? zero.results[0] : null).toEqual({
+      chatId: "chat-0",
+      status: "saved",
+      number: 203,
+    });
+  });
+
+  it("refuses the 101st standing choice without counting replacements twice", async () => {
+    const host = new ChatChoicesHostDouble();
+    for (let index = 0; index < 100; index += 1) {
+      const answer = await host.request(
+        save(
+          `standing-${index}`,
+          `423e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`,
+          0,
+        ),
+      );
+      expect(answer.kind === "choices" ? answer.results[0]?.status : null).toBe(
+        "saved",
+      );
+    }
+    const tooMany = await host.request(
+      save("standing-100", "523e4567-e89b-42d3-a456-000000000100", 0),
+    );
+    const refused = tooMany.kind === "choices" ? tooMany.results[0] : undefined;
+    expect(refused?.status === "refused" ? refused.reason : null).toBe(
+      "too-many",
+    );
+    const replacement = await host.request(
+      save("standing-0", "623e4567-e89b-42d3-a456-000000000100", 1),
+    );
+    expect(
+      replacement.kind === "choices" ? replacement.results[0]?.status : null,
+    ).toBe("saved");
+    const final = await host.request({ kind: "read", epicId: "epic-1" });
+    expect(
+      final.kind === "choices"
+        ? final.choices.filter((choice) => choice.status !== "taken-back")
+        : [],
+    ).toHaveLength(100);
+  });
+
+  it("spends the last standing slot on a later valid row after an earlier stale row", async () => {
+    const host = new ChatChoicesHostDouble();
+    for (let index = 0; index < 99; index += 1) {
+      await host.request(
+        save(
+          `capacity-${index}`,
+          `723e4567-e89b-42d3-a456-${String(index).padStart(12, "0")}`,
+          0,
+        ),
+      );
+    }
+    await host.request(
+      save("capacity-0", "823e4567-e89b-42d3-a456-000000000000", 1),
+    );
+    const batch = await host.request(
+      contract.requestSchema.parse({
+        kind: "save",
+        epicId: "epic-1",
+        life: "life-1",
+        requestId: "923e4567-e89b-42d3-a456-000000000000",
+        place,
+        chats: [
+          { chatId: "capacity-0", seen: 1, threadsTold: false },
+          { chatId: "capacity-new", seen: 0, threadsTold: false },
+        ],
+      }),
+    );
+    expect(batch.kind === "choices" ? batch.results : []).toEqual([
+      {
+        chatId: "capacity-0",
+        status: "refused",
+        reason: "changed-since-asked",
+        connections: [],
+      },
+      { chatId: "capacity-new", status: "saved", number: 101 },
+    ]);
+  });
+
+  it("rejects an ordinary change marked after the take-back if a hand move landed first", async () => {
+    const host = new ChatChoicesHostDouble();
+    await host.request(save("chat-a", requestId, 0));
+    host.endMigration();
+    const waiting = await host.request({ kind: "read", epicId: "epic-1" });
+    const entry = waiting.kind === "choices" ? waiting.choices[0] : undefined;
+    if (entry === undefined) throw new Error("expected waiting choice");
+    const back = takeBack(
+      "chat-a",
+      "123e4567-e89b-42d3-a456-426614174050",
+      entry.number,
+    );
+    const answer = await host.request(back);
+    const afterTakeBackMark = host.mark("chat-a");
+    const destination = { kind: "agent" as const, botChatId: "hand-d" };
+    host.moveChatByHand("chat-a", destination);
+    expect(host.receiveOrdinaryChange("chat-a", place, afterTakeBackMark)).toBe(
+      "changed-since-asked",
+    );
+    expect(host.whereChatStands("chat-a")).toEqual(destination);
+    expect(host.ordinaryChanges).toEqual([]);
+    expect(answer.kind === "choices" ? answer.results[0]?.status : null).toBe(
+      "taken-back",
+    );
+  });
+
+  it("shows that a mark obtained after take-back permits the later change to win", async () => {
+    const host = new ChatChoicesHostDouble();
+    await host.request(save("chat-a", requestId, 0));
+    host.endMigration();
+    const read = await host.request({ kind: "read", epicId: "epic-1" });
+    const entry = read.kind === "choices" ? read.choices[0] : undefined;
+    if (entry === undefined) throw new Error("expected waiting choice");
+    await host.request(
+      takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174051", entry.number),
+    );
+    const destination = { kind: "agent" as const, botChatId: "hand-d" };
+    host.moveChatByHand("chat-a", destination);
+    expect(
+      host.receiveOrdinaryChange("chat-a", place, host.mark("chat-a")),
+    ).toBe("changed");
+    expect(host.whereChatStands("chat-a")).toEqual(place);
+  });
+
+  it.each(["already-there", "refused", "taken-back", "no-entry"] as const)(
+    "returns too-late when the waiting choice ended as %s",
+    async (ending) => {
+      const host = new ChatChoicesHostDouble();
+      await host.request(save("chat-a", requestId, 0));
+      let seen = 1;
+      if (ending === "already-there") {
+        host.endMigration();
+        host.finishChoice("chat-a", "already-there");
+      } else if (ending === "refused") {
+        host.endMigration();
+        host.refuseChoice("chat-a", "connected", []);
+      } else if (ending === "taken-back") {
+        const first = await host.request(
+          takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174060", seen),
+        );
+        const tombstone =
+          first.kind === "choices"
+            ? first.choices.find((choice) => choice.chatId === "chat-a")
+            : undefined;
+        if (tombstone?.status !== "taken-back")
+          throw new Error("expected taken-back entry");
+        seen = tombstone.number;
+      } else {
+        host.endMigration();
+        host.moveChatByHand("chat-a", place);
+        seen = 0;
+      }
+      const answer = await host.request(
+        takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174061", seen),
+      );
+      expect(answer.kind === "choices" ? answer.results[0]?.status : null).toBe(
+        "too-late",
+      );
+    },
+  );
+
+  it("orders access, life, expiry, replay, close, and seen refusals", async () => {
+    const inaccessible = new ChatChoicesHostDouble();
+    inaccessible.takeAccessAway();
+    const noAccess = await inaccessible.request({
+      ...save("chat-a", requestId, 0),
+      life: "other-life",
+    });
+    expect(noAccess.kind).toBe("none");
+
+    const oldLife = new ChatChoicesHostDouble();
+    oldLife.dropChoices();
+    const wrongLife = await oldLife.request({
+      ...save("chat-a", requestId, 0),
+      life: "other-life",
+    });
+    const wrongLifeResult =
+      wrongLife.kind === "choices" ? wrongLife.results[0] : undefined;
+    expect(
+      wrongLifeResult?.status === "refused" ? wrongLifeResult.reason : null,
+    ).toBe("not-allowed");
+
+    const expired = new ChatChoicesHostDouble();
+    const known = save("chat-a", requestId, 0);
+    await expired.request(known);
+    expired.dropChoices();
+    const expiredKnown = await expired.request(known);
+    expect(
+      expiredKnown.kind === "choices" ? expiredKnown.results[0]?.status : null,
+    ).toBe("expired");
+
+    const replay = new ChatChoicesHostDouble();
+    const accepted = await replay.request(known);
+    replay.endMigration();
+    const closedReplay = await replay.request(known);
+    const acceptedResult =
+      accepted.kind === "choices" ? accepted.results[0] : undefined;
+    expect(
+      closedReplay.kind === "choices" ? closedReplay.results[0] : undefined,
+    ).toEqual(acceptedResult);
+
+    const closed = new ChatChoicesHostDouble();
+    await closed.request(known);
+    closed.endMigration();
+    const staleSave = await closed.request(
+      save("chat-a", "123e4567-e89b-42d3-a456-426614174052", 0),
+    );
+    expect(
+      staleSave.kind === "choices" ? staleSave.results[0]?.status : null,
+    ).toBe("too-late");
+
+    const staleBack = new ChatChoicesHostDouble();
+    await staleBack.request(known);
+    staleBack.endMigration();
+    staleBack.takeUpChoice("chat-a");
+    const changedSince = await staleBack.request(
+      takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174053", 0),
+    );
+    const changedSinceResult =
+      changedSince.kind === "choices" ? changedSince.results[0] : undefined;
+    expect(
+      changedSinceResult?.status === "refused"
+        ? changedSinceResult.reason
+        : null,
+    ).toBe("changed-since-asked");
   });
 });

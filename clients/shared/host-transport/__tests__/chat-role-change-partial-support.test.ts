@@ -490,7 +490,7 @@ describe("chat choices partial support", () => {
       number: 1,
       open: true,
       places: ["bot", "agent", "thread"],
-      results: [{ chatId: "chat-1", status: "saved" }],
+      results: [{ chatId: "chat-1", status: "saved", number: 1 }],
       choices: [
         {
           chatId: "chat-1",
