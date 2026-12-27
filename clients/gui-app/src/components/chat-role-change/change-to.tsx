@@ -88,12 +88,12 @@ export function ChangeTo(
 /** Without a search nothing in the list takes the focus by itself. */
 function focusList(event: Event): void {
   if (!(event.currentTarget instanceof HTMLElement)) return;
-  const list = event.currentTarget.querySelector("[cmdk-root]");
-  if (!(list instanceof HTMLElement)) return;
-  if (list.querySelector("input") !== null) {
+  if (event.currentTarget.querySelector("input") !== null) {
     declineListSearchAutoFocus(event);
     return;
   }
+  const list = event.currentTarget.querySelector("[cmdk-list]");
+  if (!(list instanceof HTMLElement)) return;
   event.preventDefault();
   list.focus();
 }
