@@ -19,6 +19,7 @@ import {
   getCommGraphCloudSubscriptionManager,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 export interface CommGraphFeedHealth {
   readonly severity: "warning";
@@ -95,16 +96,17 @@ export function useCommGraphFeedHealth(
   // convention the graph tile's claim uses, and for the same reason: two
   // headers must count as two owners.
   const [observer] = useState<object>(() => ({}));
+  const cloudTask = useCommGraphCloudTask(epicId);
   const cloudManager = useMemo(
-    () => getCommGraphCloudSubscriptionManager(epicId),
-    [epicId],
+    () => getCommGraphCloudSubscriptionManager(cloudTask),
+    [cloudTask],
   );
   useEffect(() => {
-    observeCommGraphCloudSubscription(epicId, observer);
+    observeCommGraphCloudSubscription(cloudTask, observer);
     return () => {
-      releaseCommGraphCloudObserver(epicId, observer);
+      releaseCommGraphCloudObserver(cloudTask, observer);
     };
-  }, [epicId, observer]);
+  }, [cloudTask, observer]);
   const subscribe = useCallback(
     (listener: () => void) => cloudManager.subscribe(listener),
     [cloudManager],

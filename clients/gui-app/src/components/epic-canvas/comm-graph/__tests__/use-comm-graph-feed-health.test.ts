@@ -19,12 +19,29 @@ import {
   acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
+  type CommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
   CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { useAuthStore } from "@/stores/auth/auth-store";
+
+/** A task as it is read with nobody signed in. */
+function taskOf(epicId: string): CommGraphCloudTask {
+  return { accountId: null, epicId };
+}
+
+function signIn(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "U", email: `${userId}@example.com` },
+      { userId, username: "U" },
+      [],
+    );
+}
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
   return { hostId, status, cursor: null, snapshotBoundary: null };
@@ -108,6 +125,7 @@ describe("useCommGraphFeedHealth", () => {
   });
 
   afterEach(() => {
+    useAuthStore.getState().setSignedOut();
     __resetCommGraphCloudRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
   });
@@ -127,7 +145,9 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      acquireCommGraphCloudSubscription(epicId, claim, opener, ["host-a"]);
+      acquireCommGraphCloudSubscription(taskOf(epicId), claim, opener, [
+        "host-a",
+      ]);
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -154,8 +174,35 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).not.toBeNull();
 
     act(() => {
-      releaseCommGraphCloudSubscription(epicId, claim);
+      releaseCommGraphCloudSubscription(taskOf(epicId), claim);
     });
+    expect(result.current).toBeNull();
+  });
+
+  it("drops the warning about A's feed once B signs in", () => {
+    const epicId = "epic-feed-health-account";
+    const task: CommGraphCloudTask = { accountId: "user-a", epicId };
+    let handlers: CommGraphCloudSubscriptionHandlers | null = null;
+    signIn("user-a");
+    const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
+    act(() => {
+      acquireCommGraphCloudSubscription(
+        task,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        ["host-a"],
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
+
+    act(() => signIn("user-b"));
+
     expect(result.current).toBeNull();
   });
 
@@ -166,14 +213,14 @@ describe("useCommGraphFeedHealth", () => {
     // manager fetched after unmount for the same epic id must be a
     // DIFFERENT instance, and the original must report itself disposed.
     const epicId = "epic-feed-health-unmount-only";
-    const before = getCommGraphCloudSubscriptionManager(epicId);
+    const before = getCommGraphCloudSubscriptionManager(taskOf(epicId));
 
     const { unmount } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       unmount();
     });
 
-    const after = getCommGraphCloudSubscriptionManager(epicId);
+    const after = getCommGraphCloudSubscriptionManager(taskOf(epicId));
     expect(after).not.toBe(before);
     expect(before.isDisposed()).toBe(true);
   });

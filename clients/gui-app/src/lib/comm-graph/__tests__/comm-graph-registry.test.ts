@@ -626,10 +626,11 @@ describe("comm-graph registry claim-free observers", () => {
     const epicId = "epic-cloud-observed-only";
     const observer = {};
 
-    const first = observeCommGraphCloudSubscription(epicId, observer);
-    releaseCommGraphCloudObserver(epicId, observer);
+    const task = { accountId: null, epicId };
+    const first = observeCommGraphCloudSubscription(task, observer);
+    releaseCommGraphCloudObserver(task, observer);
 
-    const second = observeCommGraphCloudSubscription(epicId, {});
+    const second = observeCommGraphCloudSubscription(task, {});
     expect(second).not.toBe(first);
     expect(first.isDisposed()).toBe(true);
   });

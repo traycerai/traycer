@@ -1089,9 +1089,12 @@ describe("comm-graph subscription sharing", () => {
     await renderTile();
 
     // One claim, one manager, one relay - not one dial per origin host.
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      true,
-    );
+    expect(
+      getCommGraphCloudSubscriptionManager({
+        accountId: PROFILE.userId,
+        epicId: EPIC_ID,
+      }).isAttached(),
+    ).toBe(true);
     expect(openRequests).toHaveLength(1);
   });
 
@@ -1117,9 +1120,12 @@ describe("comm-graph subscription sharing", () => {
     // The surface goes away: the claim releases and the manager DETACHES
     // (keeping its events and cursor) rather than being disposed.
     cleanup();
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      false,
-    );
+    expect(
+      getCommGraphCloudSubscriptionManager({
+        accountId: PROFILE.userId,
+        epicId: EPIC_ID,
+      }).isAttached(),
+    ).toBe(false);
 
     await renderTile();
 

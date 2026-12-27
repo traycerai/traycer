@@ -150,7 +150,10 @@ describe("useCommGraphSnapshot cloud authority", () => {
     act(() => cloudRequests[0].handlers.onStatus("unsupported"));
 
     expect(
-      getCommGraphCloudSubscriptionManager("epic-1").getAvailability(),
+      getCommGraphCloudSubscriptionManager({
+        accountId: PROFILE.userId,
+        epicId: "epic-1",
+      }).getAvailability(),
     ).toBe("unsupported");
     expect(localManager.isAttached()).toBe(false);
   });

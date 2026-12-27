@@ -1,14 +1,35 @@
+import { useMemo } from "react";
 import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
 
 const DETACHED_CLOUD_MANAGER_LIMIT = 3;
 export type CommGraphCloudSubscriptionClaim = object;
 
+/**
+ * A task as one account reads it. The cloud keeps a feed of the task for each
+ * account and numbers it for itself, so neither its rows nor the place it was
+ * read up to mean anything to another.
+ */
+export interface CommGraphCloudTask {
+  /** `null` while nobody is signed in. */
+  readonly accountId: string | null;
+  readonly epicId: string;
+}
+
+/** The task as the account on this device reads it. */
+export function useCommGraphCloudTask(epicId: string): CommGraphCloudTask {
+  const accountId = useAuthStore(accountUserId);
+  return useMemo(() => ({ accountId, epicId }), [accountId, epicId]);
+}
+
 interface CloudRegistryEntry {
+  readonly accountId: string | null;
   readonly manager: CommGraphCloudSubscriptionManager;
   readonly openersByClaim: Map<
     CommGraphCloudSubscriptionClaim,
@@ -19,9 +40,39 @@ interface CloudRegistryEntry {
   readonly observers: Set<object>;
 }
 
-const entriesByEpicId = new Map<string, CloudRegistryEntry>();
-const detachedEpicIds: string[] = [];
-const pendingEvictionsByEpicId = new Map<string, object>();
+/** By `keyOf` the task, as the two below. */
+const entriesByKey = new Map<string, CloudRegistryEntry>();
+const detachedKeys: string[] = [];
+const pendingEvictionsByKey = new Map<string, object>();
+
+function keyOf({ accountId, epicId }: CommGraphCloudTask): string {
+  return JSON.stringify([accountId, epicId]);
+}
+
+function isOfSignedInAccount(entry: CloudRegistryEntry): boolean {
+  return entry.accountId === accountUserId(useAuthStore.getState());
+}
+
+function disposeEntry(key: string, entry: CloudRegistryEntry): void {
+  pendingEvictionsByKey.delete(key);
+  entry.manager.dispose();
+  entriesByKey.delete(key);
+}
+
+/**
+ * Lets go of what was read as another account. A feed that a surface still
+ * reads goes with its last reader, as that surface turns to the new account's.
+ */
+function dropOtherAccounts(): void {
+  for (const [key, entry] of Array.from(entriesByKey)) {
+    if (isOfSignedInAccount(entry)) continue;
+    const detachedIndex = detachedKeys.indexOf(key);
+    if (detachedIndex >= 0) detachedKeys.splice(detachedIndex, 1);
+    if (entry.openersByClaim.size > 0 || entry.observers.size > 0) continue;
+    disposeEntry(key, entry);
+  }
+}
+clearOnAccountChange(dropOtherAccounts);
 
 function newestLiveClaim(
   epicId: string,
@@ -37,11 +88,14 @@ function newestLiveClaim(
 }
 
 export function getCommGraphCloudSubscriptionManager(
-  epicId: string,
+  task: CommGraphCloudTask,
 ): CommGraphCloudSubscriptionManager {
-  const existing = entriesByEpicId.get(epicId);
+  const key = keyOf(task);
+  const existing = entriesByKey.get(key);
   if (existing !== undefined) return existing.manager;
+  const { accountId, epicId } = task;
   const entry: CloudRegistryEntry = {
+    accountId,
     manager: new CommGraphCloudSubscriptionManager(
       epicId,
       (request) => {
@@ -62,57 +116,58 @@ export function getCommGraphCloudSubscriptionManager(
     claimByRelayHostId: new Map(),
     observers: new Set(),
   };
-  entriesByEpicId.set(epicId, entry);
+  entriesByKey.set(key, entry);
   return entry.manager;
 }
 
 /** Registers a claim-free reader. See the local registry's equivalent. */
 export function observeCommGraphCloudSubscription(
-  epicId: string,
+  task: CommGraphCloudTask,
   observer: object,
 ): CommGraphCloudSubscriptionManager {
-  const manager = getCommGraphCloudSubscriptionManager(epicId);
-  entriesByEpicId.get(epicId)?.observers.add(observer);
+  const manager = getCommGraphCloudSubscriptionManager(task);
+  entriesByKey.get(keyOf(task))?.observers.add(observer);
   return manager;
 }
 
 /** Drops a reader, disposing the entry when it was ONLY ever watched. */
 export function releaseCommGraphCloudObserver(
-  epicId: string,
+  task: CommGraphCloudTask,
   observer: object,
 ): void {
-  const entry = entriesByEpicId.get(epicId);
+  const key = keyOf(task);
+  const entry = entriesByKey.get(key);
   if (entry === undefined) return;
   entry.observers.delete(observer);
   if (entry.observers.size > 0) return;
   if (entry.openersByClaim.size > 0) return;
-  if (detachedEpicIds.includes(epicId)) return;
-  pendingEvictionsByEpicId.delete(epicId);
-  entry.manager.dispose();
-  entriesByEpicId.delete(epicId);
+  if (detachedKeys.includes(key)) return;
+  disposeEntry(key, entry);
 }
 
 export function acquireCommGraphCloudSubscription(
-  epicId: string,
+  task: CommGraphCloudTask,
   claim: CommGraphCloudSubscriptionClaim,
   opener: CommGraphCloudSubscriptionOpener,
   relayHostIds: ReadonlyArray<string>,
 ): void {
-  const entry = entriesByEpicId.get(epicId);
+  const key = keyOf(task);
+  const entry = entriesByKey.get(key);
   if (entry === undefined) return;
-  pendingEvictionsByEpicId.delete(epicId);
-  const detachedIndex = detachedEpicIds.indexOf(epicId);
-  if (detachedIndex >= 0) detachedEpicIds.splice(detachedIndex, 1);
+  pendingEvictionsByKey.delete(key);
+  const detachedIndex = detachedKeys.indexOf(key);
+  if (detachedIndex >= 0) detachedKeys.splice(detachedIndex, 1);
   entry.openersByClaim.set(claim, opener);
   entry.manager.setRelayHostIds(relayHostIds);
   entry.manager.attach();
 }
 
 export function releaseCommGraphCloudSubscription(
-  epicId: string,
+  task: CommGraphCloudTask,
   claim: CommGraphCloudSubscriptionClaim,
 ): void {
-  const entry = entriesByEpicId.get(epicId);
+  const key = keyOf(task);
+  const entry = entriesByKey.get(key);
   if (entry === undefined) return;
   entry.openersByClaim.delete(claim);
   if (entry.openersByClaim.size > 0) {
@@ -120,23 +175,29 @@ export function releaseCommGraphCloudSubscription(
       ([hostId, owner]) => (owner === claim ? [hostId] : []),
     );
     for (const hostId of orphaned) entry.claimByRelayHostId.delete(hostId);
-    entry.manager.redialHosts(orphaned);
+    // Whoever else reads another account's feed is leaving it too, and a dial
+    // now would be made as the new one.
+    if (isOfSignedInAccount(entry)) entry.manager.redialHosts(orphaned);
     return;
   }
   entry.manager.detach();
   entry.claimByRelayHostId.clear();
-  detachedEpicIds.push(epicId);
-  while (detachedEpicIds.length > DETACHED_CLOUD_MANAGER_LIMIT) {
-    const evictedEpicId = detachedEpicIds.shift();
-    if (evictedEpicId === undefined) break;
+  if (!isOfSignedInAccount(entry)) {
+    if (entry.observers.size === 0) disposeEntry(key, entry);
+    return;
+  }
+  detachedKeys.push(key);
+  while (detachedKeys.length > DETACHED_CLOUD_MANAGER_LIMIT) {
+    const evictedKey = detachedKeys.shift();
+    if (evictedKey === undefined) break;
     const evictionToken = {};
-    pendingEvictionsByEpicId.set(evictedEpicId, evictionToken);
+    pendingEvictionsByKey.set(evictedKey, evictionToken);
     queueMicrotask(() => {
-      if (pendingEvictionsByEpicId.get(evictedEpicId) !== evictionToken) {
+      if (pendingEvictionsByKey.get(evictedKey) !== evictionToken) {
         return;
       }
-      pendingEvictionsByEpicId.delete(evictedEpicId);
-      const evicted = entriesByEpicId.get(evictedEpicId);
+      pendingEvictionsByKey.delete(evictedKey);
+      const evicted = entriesByKey.get(evictedKey);
       // An observed entry is live even with no claim: the header's feed-health
       // dot is reading it, and disposing underneath that reader would strand it
       // on a dead manager.
@@ -147,15 +208,14 @@ export function releaseCommGraphCloudSubscription(
       ) {
         return;
       }
-      evicted.manager.dispose();
-      entriesByEpicId.delete(evictedEpicId);
+      disposeEntry(evictedKey, evicted);
     });
   }
 }
 
 export function __resetCommGraphCloudRegistryForTests(): void {
-  for (const entry of entriesByEpicId.values()) entry.manager.dispose();
-  entriesByEpicId.clear();
-  detachedEpicIds.length = 0;
-  pendingEvictionsByEpicId.clear();
+  for (const entry of entriesByKey.values()) entry.manager.dispose();
+  entriesByKey.clear();
+  detachedKeys.length = 0;
+  pendingEvictionsByKey.clear();
 }
