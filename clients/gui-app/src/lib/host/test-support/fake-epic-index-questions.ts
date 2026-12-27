@@ -128,8 +128,8 @@ export interface FakeEpicIndexQuestions {
   /** Every later request of the question fails with a host error. */
   readonly fail: (name: EpicIndexQuestionName, message: string) => void;
 
-  /** Whether the host's directory row supplies an RPC address. */
-  readonly setEndpoint: (present: boolean) => void;
+  /** Whether the host has an RPC address, or its directory row is missing. */
+  readonly setEndpoint: (present: boolean | "missing") => void;
   /**
    * The next request of the question is held: it is received at once and
    * answered only when the returned `release` is called with its reply.
@@ -220,7 +220,7 @@ export function createFakeEpicIndexQuestions(
     };
   }
 
-  let hostEntry: HostDirectoryEntry = mockLocalHostEntry;
+  let hostEntry: HostDirectoryEntry | null = mockLocalHostEntry;
   const rowListeners = new Set<() => void>();
   let registryInstalled = false;
   const spine = new HostClient<HostRpcRegistry>({
@@ -229,7 +229,7 @@ export function createFakeEpicIndexQuestions(
     schedulingPolicy: hostRpcSchedulingPolicy,
     findHostById: (hostId) => {
       if (hostId === mockLocalHostEntry.hostId) return hostEntry;
-      if (hostId === SECOND_HOST_ID) {
+      if (hostId === SECOND_HOST_ID && hostEntry !== null) {
         return { ...hostEntry, hostId: SECOND_HOST_ID };
       }
       return null;
@@ -286,10 +286,13 @@ export function createFakeEpicIndexQuestions(
       failures.set(name, message);
     },
     setEndpoint: (present) => {
-      hostEntry = {
-        ...mockLocalHostEntry,
-        websocketUrl: present ? mockLocalHostEntry.websocketUrl : null,
-      };
+      hostEntry =
+        present === "missing"
+          ? null
+          : {
+              ...mockLocalHostEntry,
+              websocketUrl: present ? mockLocalHostEntry.websocketUrl : null,
+            };
       if (!registryInstalled) {
         registryInstalled = true;
         installHostConnectionRegistrySource({

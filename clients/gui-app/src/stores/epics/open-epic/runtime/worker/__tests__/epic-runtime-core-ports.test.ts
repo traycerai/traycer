@@ -47,6 +47,7 @@ function createSource(
     applyConfirmedChatMutation: () => {},
     applyUnlistedChatRows: () => {},
     markChatRecordListAuthoritative: () => {},
+    noteChatRecordListCycle: () => {},
     markChatRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},
     carryPendingChatCreations: () => {},

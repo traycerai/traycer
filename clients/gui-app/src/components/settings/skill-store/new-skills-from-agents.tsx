@@ -13,16 +13,13 @@ import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
 import { ChoiceSelect, type Choice } from "./choice-select";
 import { LOCK_TOOLTIP_MEMBER } from "./skill-dialog-words";
-import type { ListRow } from "./skill-list-model";
 import {
   followedRepositoryName,
   newSkillsPath,
   repositoryName,
   takesPullRequests,
 } from "./skill-repository";
-import { MADE_HERE } from "./skill-table-model";
-import { skillCount } from "./skill-count";
-import { SkillsFrom, SourceMark, SourceRow } from "./source-row";
+import { WarningMark } from "./source-row";
 
 /** One way for a new skill from an agent to start, and what picking it asks of the store. */
 interface Start extends Choice<string> {
@@ -30,96 +27,72 @@ interface Start extends Choice<string> {
 }
 
 /**
- * The skills whose text lives here, whoever wrote them, and how those start
- * that agents add: on a mode, or as a pull request in a followed repository.
+ * How the skills start that agents add: on a mode, or as a pull request in a
+ * followed repository. While agents add none, what still arrives stands in its
+ * place, so that nothing under it moves as the switch over it is pressed.
  */
-export function MadeHereRow(props: {
+export function NewSkillsFromAgents(props: {
   readonly environmentId: string;
   readonly list: SkillList;
-  /** Null while they cannot be read, and with them how new skills start. */
-  readonly repositories: readonly SkillRepository[] | null;
-  readonly rows: readonly ListRow[];
-  readonly onShow: () => void;
+  readonly repositories: readonly SkillRepository[];
+  readonly agentsAdd: boolean;
 }): ReactNode {
-  const { list, rows } = props;
+  const { agentsAdd, list, repositories } = props;
   const { newSkillsIn } = list;
   // It names no folder, so none is refused.
   const change = useNewSkillsStartChange(props.environmentId, () => false);
   const picked = change.isPending
     ? valueOf(change.variables)
     : (newSkillsIn?.sourceId ?? list.newSkillsMode);
-  const target = props.repositories?.find(
+  const target = repositories.find(
     ({ sourceId }) => sourceId === newSkillsIn?.sourceId,
   );
-  const starts = startsOf(list, props.repositories ?? []);
+  const starts = startsOf(list, repositories);
   return (
-    <SourceRow
-      rowIndex={1}
-      mark={{ kind: "made_here" }}
-      name={MADE_HERE.label}
-      facts={
-        <>
-          <SkillsFrom
-            rows={rows}
-            words={skillCount(rows.length)}
-            onShow={props.onShow}
+    <div className="flex min-w-0 text-ui-sm leading-6 text-muted-foreground">
+      <p className="grid min-w-0 *:[grid-area:1/1]">
+        <span
+          aria-hidden={!agentsAdd}
+          className={cn("min-w-0", !agentsAdd && "invisible")}
+        >
+          New skills from agents start as{" "}
+          <ChoiceSelect
+            look="word"
+            label="How new skills from agents start"
+            value={picked}
+            choices={[...starts, ...(starts.length > 2 ? [] : [NO_REPOSITORY])]}
+            locked={list.reviewer ? null : LOCK_TOOLTIP_MEMBER}
+            disabled={false}
+            onPick={(value) => {
+              const pressed = starts.find((start) => start.value === value);
+              if (pressed !== undefined) change.mutate(pressed.start);
+            }}
           />
           {target === undefined || takesPullRequests(target) ? null : (
-            <SourceMark
-              label="New skills can't be saved"
-              why={`Traycer can't write to ${repositoryName(target)}.`}
-            />
+            <>
+              {" "}
+              <WarningMark
+                label="New skills can't be saved"
+                why={`Traycer can't write to ${repositoryName(target)}.`}
+              />
+            </>
           )}
-        </>
-      }
-      newSkills={
-        props.repositories === null ? null : (
-          <NewSkillsFromAgents agentsAdd={list.agentsChangeSkills}>
-            <ChoiceSelect
-              look="word"
-              label="How new skills from agents start"
-              value={picked}
-              choices={[
-                ...starts,
-                ...(starts.length > 2 ? [] : [NO_REPOSITORY]),
-              ]}
-              locked={list.reviewer ? null : LOCK_TOOLTIP_MEMBER}
-              disabled={false}
-              onPick={(value) => {
-                const pressed = starts.find((start) => start.value === value);
-                if (pressed !== undefined) change.mutate(pressed.start);
-              }}
-            />
-          </NewSkillsFromAgents>
-        )
-      }
-      end={change.isPending ? <MutedAgentSpinner /> : null}
-    />
-  );
-}
-
-/** Both sentences take the same place, so no row moves when the switch over the table is pressed. */
-function NewSkillsFromAgents(props: {
-  readonly agentsAdd: boolean;
-  /** The picker. */
-  readonly children: ReactNode;
-}): ReactNode {
-  const { agentsAdd } = props;
-  return (
-    <span className="grid items-center *:[grid-area:1/1]">
-      <span
-        aria-hidden={!agentsAdd}
-        className={cn("min-w-0", !agentsAdd && "invisible")}
-      >
-        New skills from agents start as {props.children}
+        </span>
+        {repositories.length === 0 ? null : (
+          <span
+            aria-hidden={agentsAdd}
+            // Under the words of the line over it, past its pause sign.
+            className={cn("min-w-0 ps-5", agentsAdd && "invisible")}
+          >
+            Updates from GitHub still arrive.
+          </span>
+        )}
+      </p>
+      {/* Its room is always there, or the sentence would wrap anew as it comes. */}
+      <span className="flex h-6 w-6 shrink-0 items-center justify-end">
+        {change.isPending ? <MutedAgentSpinner /> : null}
       </span>
-      <span
-        aria-hidden={agentsAdd}
-        className={cn("min-w-0", agentsAdd && "invisible")}
-      >
-        Agents add no skills right now.
-      </span>
-    </span>
+    </div>
   );
 }
 

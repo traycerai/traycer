@@ -1,5 +1,5 @@
 import { use, useMemo, useState, type ReactNode } from "react";
-import { Archive } from "lucide-react";
+import { Archive, PanelRightClose } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
   FailedIcon,
@@ -61,22 +61,25 @@ function isWorkerSort(value: string): value is WorkerSort {
 }
 
 /**
- * The workers of the selected row and the rows under it, beside the drawing,
+ * The workers of the selected row and the rows under it, beside the drawing
+ * until the person folds the list away,
  * cut by a filter and a search of their names, in the order the person picks:
  * live ones then archived ones until they pick another.
  */
 export function BotsDepthWorkers(props: {
   readonly epicId: string;
   readonly rows: ReadonlyArray<DepthRow>;
-  /** The selected row first, then the rows under it; none while nothing is selected. */
+  readonly selected: DepthRow;
+  /** The selected row first, then the rows under it. */
   readonly tree: ReadonlyArray<DepthRow>;
   readonly workers: ReadonlyMap<string, RowWorkers>;
   readonly activity: EpicAgentActivity;
   readonly failures: ReadonlyMap<string, boolean>;
   readonly filter: WorkerFilter;
   readonly onFilterChange: (filter: WorkerFilter) => void;
+  readonly onFold: () => void;
 }): ReactNode {
-  const { tree, filter } = props;
+  const { selected, tree, filter } = props;
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState<WorkerSort>("status");
@@ -89,17 +92,6 @@ export function BotsDepthWorkers(props: {
     () => sortedWorkers(filteredWorkers(all, filter, query), sort),
     [all, filter, query, sort],
   );
-  const selected = tree.at(0);
-  if (selected === undefined) {
-    return (
-      <aside className="flex min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3">
-        <ListCaption />
-        <p className="text-ui-xs text-muted-foreground">
-          Select a bot or thread to list its workers.
-        </p>
-      </aside>
-    );
-  }
   const archived = all.filter((worker) => worker.archived).length;
   const counts: Readonly<Record<WorkerFilter, number>> = {
     all: all.length,
@@ -113,10 +105,24 @@ export function BotsDepthWorkers(props: {
   const to = Math.min(shown.length, from + PAGE_SIZE);
   return (
     <aside
-      className="flex min-h-0 min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3"
+      className="flex max-h-full min-h-0 min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3"
       data-testid="bots-depth-workers"
     >
-      <ListCaption />
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-ui-xs tracking-wider text-muted-foreground uppercase">
+          Workers
+        </span>
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          aria-label="Hide workers list"
+          data-testid="bots-depth-workers-fold"
+          onClick={props.onFold}
+        >
+          <PanelRightClose aria-hidden />
+        </Button>
+      </div>
       <RowPath rows={props.rows} row={selected} />
       <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
         {FILTERS.map((option) => (
@@ -221,14 +227,6 @@ export function BotsDepthWorkers(props: {
         </>
       )}
     </aside>
-  );
-}
-
-function ListCaption(): ReactNode {
-  return (
-    <span className="text-ui-xs tracking-wider text-muted-foreground uppercase">
-      Workers
-    </span>
   );
 }
 

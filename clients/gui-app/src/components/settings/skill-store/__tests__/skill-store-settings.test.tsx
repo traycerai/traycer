@@ -1,11 +1,17 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { writableRepository } from "./skill-repository-world";
 import {
   ADMINS_ONLY,
-  AGENTS_ADD_NONE,
+  STILL_ARRIVE,
   AGENTS_OFF_LINE,
   NEW_FROM_AGENTS,
   NEW_FROM_TRAYCER,
@@ -31,6 +37,7 @@ import {
   HANDLE,
   reach,
   teamShell,
+  underSwitch,
 } from "./skill-settings-test-support";
 import {
   mountSkillsPage,
@@ -48,19 +55,16 @@ function more(): HTMLElement {
 }
 
 describe("SO1: whether agents add and edit skills", () => {
-  it("is a switch over the table: off, the Made here row says agents add none, the other rows stay, and on brings the pick back", async () => {
+  it("is a switch over the table: off, what still arrives stands in place of how new skills start, the rows stay, and on brings the pick back", async () => {
     const shell = teamShell();
     shell.newSkillsMode = "supervised";
     await openSources(shell, "admin");
     const user = userEvent.setup();
-    const others = () =>
-      sourceNames()
-        .filter((name) => name !== "Made here")
-        .map((name) => sourceRow(name).textContent);
-    const othersBefore = others();
+    const rows = () => sourceNames().map((name) => sourceRow(name).textContent);
+    const rowsBefore = rows();
     expect(isOn(agentsSwitch())).toBe(true);
     expect(isDrawn(screen.getByText(AGENTS_OFF_LINE))).toBe(false);
-    expect(isDrawn(screen.getByText(AGENTS_ADD_NONE))).toBe(false);
+    expect(isDrawn(screen.getByText(STILL_ARRIVE))).toBe(false);
 
     await user.click(agentsSwitch());
 
@@ -68,7 +72,7 @@ describe("SO1: whether agents add and edit skills", () => {
       expect(isDrawn(screen.getByText(AGENTS_OFF_LINE))).toBe(true);
     });
     expect(isOn(agentsSwitch())).toBe(false);
-    expect(isDrawn(screen.getByText(AGENTS_ADD_NONE))).toBe(true);
+    expect(isDrawn(screen.getByText(STILL_ARRIVE))).toBe(true);
     expect(queryPicker(NEW_FROM_AGENTS)).toBeNull();
     // It stands over the table, in no row, and the mark for "paused" with it.
     expect(sourcesTable().contains(agentsSwitch())).toBe(false);
@@ -76,7 +80,7 @@ describe("SO1: whether agents add and edit skills", () => {
     expect(
       screen.getByText(AGENTS_OFF_LINE).querySelector(".lucide-pause"),
     ).toBeTruthy();
-    expect(others()).toEqual(othersBefore);
+    expect(rows()).toEqual(rowsBefore);
     expect(settingsSent(shell)).toEqual([
       { setting: "agents_change_skills", on: false },
     ]);
@@ -84,7 +88,7 @@ describe("SO1: whether agents add and edit skills", () => {
     await user.click(agentsSwitch());
 
     await waitFor(() => {
-      expect(isDrawn(screen.getByText(AGENTS_ADD_NONE))).toBe(false);
+      expect(isDrawn(screen.getByText(STILL_ARRIVE))).toBe(false);
     });
     expect(picker(NEW_FROM_AGENTS).textContent).toBe("Supervised");
     expect(settingsSent(shell)[1]).toEqual({
@@ -94,6 +98,42 @@ describe("SO1: whether agents add and edit skills", () => {
     // Each press is one of its own, so History has two entries.
     expect(new Set(pressesSent(shell)).size).toBe(2);
     expect(changesAsked(shell)).toEqual(["settings", "settings"]);
+  });
+});
+
+describe("SO1: under the switch", () => {
+  it("says nothing of updates from GitHub where no repository is followed or imported from", async () => {
+    const shell = shellWith([]);
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await user.click(agentsSwitch());
+
+    await waitFor(() => {
+      expect(queryPicker(NEW_FROM_AGENTS)).toBeNull();
+    });
+    expect(screen.queryByText(STILL_ARRIVE)).toBeNull();
+    // The sentence is out of sight, and its place stays.
+    expect(underSwitch().textContent).toContain(
+      "New skills from agents start as Self-evolving",
+    );
+  });
+
+  it("has the picker's words behind the switch and not in the table, whose rows are numbered from its titles", async () => {
+    await openSources(teamShell(), "admin");
+
+    expect(underSwitch().contains(picker(NEW_FROM_AGENTS))).toBe(true);
+    expect(
+      within(sourcesTable())
+        .getAllByRole("row")
+        .map((row) => row.getAttribute("aria-rowindex")),
+    ).toEqual(["1", "2", "3"]);
+    expect(sourcesTable().getAttribute("aria-rowcount")).toBe("3");
+    expect(
+      within(sourcesTable())
+        .getAllByRole("columnheader")
+        .map((title) => title.textContent),
+    ).toEqual(["Source", "When a skill is added there", "More"]);
   });
 });
 
@@ -160,7 +200,7 @@ describe("Sources for someone who is no admin", () => {
       expect(picker(NEW_FROM_AGENTS).textContent).toBe("Self-evolving");
       expect(picker(newFrom(HANDLE)).textContent).toBe("Auto-update");
       expect(picker(NEW_FROM_TRAYCER).textContent).toBe(
-        "off until you turn them on",
+        "off until you turn it on",
       );
       for (const control of adminControls()) {
         expect(isLocked(control)).toBe(true);
@@ -261,7 +301,7 @@ describe("a read that failed on Sources", () => {
     expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
     expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
     // Read before, the rows stay: only the line over them is new.
-    expect(sourceNames()).toEqual(["Made here", HANDLE, TRAYCER_SOURCE]);
+    expect(sourceNames()).toEqual([HANDLE, TRAYCER_SOURCE]);
     await user.click(agentsSwitch());
     await waitFor(() => {
       expect(isOn(agentsSwitch())).toBe(false);
@@ -287,7 +327,7 @@ describe("a read that failed on Sources", () => {
     await openPageTab("Sources");
 
     expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
-    expect(sourceNames()).toEqual(["Made here", TRAYCER_SOURCE]);
+    expect(sourceNames()).toEqual([TRAYCER_SOURCE]);
     expect(queryPicker(NEW_FROM_AGENTS)).toBeNull();
     expect(agentsSwitch()).toBeTruthy();
     expect(picker(NEW_FROM_TRAYCER)).toBeTruthy();

@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMentionEntries } from "@/hooks/composer/use-host-mention-entries";
 import {
@@ -58,7 +59,7 @@ import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
@@ -255,28 +256,29 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     if (rows.length === 0) return EMPTY_ATTACHED_ROOTS;
     return new Set(rows.flatMap((row) => [row.runningDir, row.workspacePath]));
   }, [bindingsQuery.data?.rows]);
-  // The menu is the ONLY consumer of the open-epic chat records, and only while
-  // the picker is open. Source them HERE, gated on `active`, rather than
-  // threading them as an eager prop from the chat tile: a record's `updatedAt`
-  // bumps on every streaming-throttle tick (~80ms), which re-identified the
-  // records array and re-rendered the whole composer + its Radix chrome.
-  // Snapshot them when the picker opens (`active` flips): the query filters
-  // the lists downstream, and a chat added or removed while the picker is open
-  // shows on the next open. `handle === null` is the landing composer (no open
-  // epic).
+  // Sample the task on the picker's subscription. Reopening with the same
+  // query must read fresh rows, but chat streaming ticks must never drive
+  // composer renders.
   const handle = useMaybeOpenEpicHandle();
+  const task = useStore(pickerStore, (picker) =>
+    picker.open &&
+    picker.kind === "mention" &&
+    currentEpicId !== null &&
+    handle !== null
+      ? handle.store.getState()
+      : null,
+  );
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
-    if (!active || handle === null || currentEpicId === null) {
+    if (task === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
     }
-    const state = handle.store.getState();
     return taskBotMentionEntries({
-      state,
+      state: task,
       epicId: currentEpicId,
-      epicTitle: taskMentionTitle(state.epic.title),
+      epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
     });
-  }, [active, handle, currentEpicId, currentChatId]);
+  }, [task, currentEpicId, currentChatId]);
   const botPageEntries = useBotPageEntries(
     active,
     currentEpicId,
@@ -417,27 +419,19 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const localArtifactEntries = useMemo<
     ReadonlyArray<EpicMentionArtifactSuggestion>
   >(() => {
-    if (!active || handle === null || currentEpicId === null || readsIndex) {
+    if (task === null || currentEpicId === null || readsIndex) {
       return EMPTY_ARTIFACT_ENTRIES;
     }
-    const state = handle.store.getState();
     const entries = buildCurrentEpicArtifactMentionEntries(
-      state.artifacts,
+      task.artifacts,
       currentEpicId,
-      state.epic.title,
+      task.epic.title,
       debouncedQuery,
     );
     return supportsArtifactIndex
       ? entries
       : entries.filter((entry) => isMarkdownArtifactKind(entry.artifactType));
-  }, [
-    active,
-    handle,
-    currentEpicId,
-    debouncedQuery,
-    supportsArtifactIndex,
-    readsIndex,
-  ]);
+  }, [task, currentEpicId, debouncedQuery, supportsArtifactIndex, readsIndex]);
 
   // Gated on `active`: while the picker is closed this composer holds no
   // tasks-cache subscription at all, so background cache ticks can't recompute
@@ -588,7 +582,6 @@ export function useMentionItems(params: UseMentionItemsParams): void {
 
   // Asked only where the epic lane is asked at all: its rows merge into it.
   const indexedArtifacts = useIndexedCurrentEpicArtifactEntries({
-    handle,
     currentEpicId,
     query: debouncedQuery,
     supportsArtifactIndex,
@@ -1013,13 +1006,12 @@ interface IndexedCurrentEpicArtifacts {
  * its own artifacts), and the picker then shows the cloud's list alone.
  */
 function useIndexedCurrentEpicArtifactEntries(args: {
-  readonly handle: OpenEpicStoreHandle | null;
   readonly currentEpicId: string | null;
   readonly query: string;
   readonly supportsArtifactIndex: boolean;
   readonly requested: boolean;
 }): IndexedCurrentEpicArtifacts {
-  const { handle, currentEpicId, supportsArtifactIndex } = args;
+  const { currentEpicId, supportsArtifactIndex } = args;
   const indexSession = useArtifactIndexSession();
   const displaySession = useArtifactIndexDisplaySession();
   const sessionHostClient = useEpicSessionHostClient();
@@ -1048,11 +1040,13 @@ function useIndexedCurrentEpicArtifactEntries(args: {
     question: [currentEpicId, query, kinds, MENTION_RESULT_LIMIT],
     activeAnswer: settled ? answer : undefined,
   });
+  const title = useMaybeEpicStore(
+    (state) => (wanted && drawn !== null ? state.epic.title : ""),
+    "",
+  );
   const entries = useMemo(() => {
     if (currentEpicId === null || drawn === null) return null;
-    const epicTitle = taskMentionTitle(
-      handle?.store.getState().epic.title ?? "",
-    );
+    const epicTitle = taskMentionTitle(title);
     return drawn.hits.map(({ artifact }) =>
       localArtifactSuggestion(
         indexArtifactMentionFields(artifact),
@@ -1061,7 +1055,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         displayTitle(artifact.title, artifact.kind),
       ),
     );
-  }, [currentEpicId, drawn, handle]);
+  }, [currentEpicId, drawn, title]);
   const ranks = useMemo<ReadonlyMap<string, number>>(
     () =>
       entries === null
@@ -1072,7 +1066,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
   const awaitsIndex = useMaybeEpicStore(artifactsAwaitIndex, false);
   const unanswered = wanted && awaitsIndex && drawn === null;
   // A sleeping sandbox answers no search, so nothing waits for it.
-  const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
+  const asleep = useHostAsleep(useRequesterHostId(sessionHostClient));
   return {
     entries,
     ranks,

@@ -28,6 +28,55 @@ function createdPaths(fake: FormAuthn): string[] {
 }
 
 describe("Adding a custom connector", () => {
+  it.each([
+    {
+      name: "QAJ685Missing",
+      server: { command: "npx-qa-jira685-missing", args: [] },
+      box: "npx-qa-jira685-missing",
+    },
+    {
+      name: "QAJ685Shell",
+      server: { command: "sh", args: ["-c", "exit 1"] },
+      box: 'sh -c "exit 1"',
+    },
+    {
+      name: "QAJ685Url",
+      server: { url: "http://127.0.0.1:49513/mcp" },
+      box: "http://127.0.0.1:49513/mcp",
+    },
+  ])(
+    "reads a pasted mcpServers entry literally: $name",
+    async ({ name, server, box }) => {
+      const fake = mountFormAuthn(EMPTY);
+      fake.render();
+      await openForm();
+
+      paste(JSON.stringify({ mcpServers: { [name]: server } }));
+
+      await waitFor(() => expect(field("Name").value).toBe(name));
+      expect(addressBox().value).toBe(box);
+      expect(dialog().queryByText(/Found a key/iu)).toBeNull();
+      expect(fake.checks()).toEqual([]);
+      expect(fake.saves()).toEqual([]);
+    },
+  );
+
+  it("keeps a malformed config masked and explains that it could not be read", async () => {
+    const fake = mountFormAuthn(EMPTY);
+    fake.render();
+    await openForm();
+    const malformed = `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"X-API-Key":"${KEY}"}}`;
+
+    paste(malformed);
+
+    expect(await screen.findByText("Couldn't read this config.")).toBeTruthy();
+    expect(addressBox().value).not.toContain(KEY);
+    expect(addressBox().value).toContain("••••");
+    expect(dialog().queryByText(/Found a key/iu)).toBeNull();
+    expect(fake.checks()).toEqual([]);
+    expect(fake.saves()).toEqual([]);
+  });
+
   it("blocks an impossible team sign-in on Add and Enter, and clears the block when the choice or header changes", async () => {
     const fake = mountFormAuthn(EMPTY);
     fake.check = () => checked({ signIn: "none" });

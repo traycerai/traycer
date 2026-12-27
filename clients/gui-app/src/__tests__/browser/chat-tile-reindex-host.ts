@@ -124,6 +124,27 @@ function history(
   return { messages, rows, descriptors: [...descriptors] };
 }
 
+export function runningTurn(
+  turnId: string,
+  userMessageId: string,
+  now: number,
+): ChatActiveTurn {
+  return {
+    turnId,
+    agentMode: "regular",
+    sameTurnSteeringSupported: false,
+    status: "running",
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    profileId: null,
+    userMessageId,
+    startedAt: now,
+    updatedAt: now,
+    reasoningEffort: null,
+    serviceTier: null,
+  };
+}
+
 export function createResetHost(options: Options) {
   const { epicId, chatId } = options;
   const common = { epicId, chatId, hasBinaryPayload: false as const };
@@ -452,22 +473,6 @@ export function createResetHost(options: Options) {
     replaceTail();
     reset();
   }
-  function markRunning(turnId: string, userMessageId: string, now: number) {
-    activeTurn = {
-      turnId,
-      agentMode: "regular",
-      sameTurnSteeringSupported: false,
-      status: "running",
-      harnessId: "claude",
-      model: "claude-sonnet-4-5",
-      profileId: null,
-      userMessageId,
-      startedAt: now,
-      updatedAt: now,
-      reasoningEffort: null,
-      serviceTier: null,
-    };
-  }
   function beginReply() {
     const now = Date.now();
     const user = messages.findLast((m) => m.role === "user");
@@ -480,7 +485,7 @@ export function createResetHost(options: Options) {
     );
     if (base.role !== "assistant") throw new Error("Expected assistant");
     const turnId = "turn:draft-" + String(turnNumber);
-    markRunning(turnId, user.messageId, now);
+    activeTurn = runningTurn(turnId, user.messageId, now);
     for (const callbacks of [...subscribers.keys()])
       callbacks.onTurnStateChanged({
         ...common,
@@ -516,7 +521,7 @@ export function createResetHost(options: Options) {
     epoch = 0;
     blocked = true;
     const last = options.count - 1;
-    markRunning(
+    activeTurn = runningTurn(
       "row-" + String(last) + "-turn",
       "row-" + String(last - 1),
       runningAt,
@@ -687,7 +692,7 @@ export function createResetHost(options: Options) {
     epoch = 0;
     for (let i = 84; i < 94; i++) messages[i] = runningRow(i, 0);
     if (silent) messages[93] = runningRow(93, 3);
-    markRunning("row-93-turn", "row-92", runningAt + 93);
+    activeTurn = runningTurn("row-93-turn", "row-92", runningAt + 93);
     replaceTail();
     if (silent && !fullIndex)
       rows[93] = { ...rows[93], focusedClass: "pending" };
@@ -764,7 +769,7 @@ export function createResetHost(options: Options) {
           sender: null,
         });
     messages[messages.length - 2] = { ...assistant, blocks };
-    markRunning(
+    activeTurn = runningTurn(
       assistant.turnId ?? "",
       "row-" + String(options.count - 3),
       assistant.timestamp,
@@ -864,7 +869,7 @@ export function createResetHost(options: Options) {
         messages,
         accept: publishSteer,
         start(id, prompt, at) {
-          markRunning(id, prompt, at);
+          activeTurn = runningTurn(id, prompt, at);
           refreshTurn();
           driver.start();
         },

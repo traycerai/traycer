@@ -7,6 +7,7 @@
  * against `layoutOffice` directly before the view seam existed. Every case
  * folded from it is named in its own comment below.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
@@ -22,7 +23,7 @@ import {
   officeSignsToDraw,
 } from "@/lib/comm-graph/office/office-signs";
 import { OFFICE_LOD_CLOSEUP_ZOOM } from "@/lib/comm-graph/office/office-lod";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
@@ -149,16 +150,18 @@ function planInputFor(args: {
   const { agents, statusById, overrides } = args;
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
     previous: null,
+    draft: null,
     ...overrides,
   };
 }
@@ -1227,10 +1230,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     if (target === undefined) throw new Error("expected a second agent");
     const hot = new Map(cold).set(target.id, "working");
 
-    const firstPartition = partitionOfficePopulation({
+    const firstPartition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: cold,
-      previous: null,
+      namedAgentIds: busyAgentIds(cold),
     });
     const layoutCold = view.plan(
       planInputFor({
@@ -1239,16 +1241,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         overrides: { partition: firstPartition },
       }),
     );
-    const hotPartition = partitionOfficePopulation({
-      agents: epic.agents,
-      statusById: hot,
-      previous: firstPartition,
-    });
     const layoutHot = view.plan(
       planInputFor({
         agents: epic.agents,
         statusById: hot,
-        overrides: { partition: hotPartition, previous: layoutCold },
+        overrides: { partition: firstPartition, previous: layoutCold },
       }),
     );
 
@@ -1272,10 +1269,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
       },
     };
     const scene = new OfficeScene(countingView, null);
-    const coldPartition = partitionOfficePopulation({
+    const coldPartition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: cold,
-      previous: null,
+      namedAgentIds: busyAgentIds(cold),
     });
     scene.sync(
       sceneInputFor({
@@ -1285,16 +1281,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
       }),
     );
     expect(planCalls).toBe(1);
-    const hotPartition = partitionOfficePopulation({
-      agents: epic.agents,
-      statusById: hot,
-      previous: coldPartition,
-    });
     scene.sync(
       sceneInputFor({
         agents: epic.agents,
         statusById: hot,
-        partition: hotPartition,
+        partition: coldPartition,
       }),
     );
     expect(planCalls).toBe(1);
@@ -1345,10 +1336,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
 
   it("walks every character whose chair actually moved to its new seat, and leaves the rest exactly where they were, when growth reshapes an unstable layout", (context) => {
     const epic = makeTestEpic("triage", 30, 4);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const scene = new OfficeScene(view, null);
     scene.sync(
@@ -1402,10 +1392,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         createdAt: Number.MAX_SAFE_INTEGER - index,
       })),
     ];
-    const grownPartition = partitionOfficePopulation({
+    const grownPartition = shownOfficePopulation({
       agents: grown,
-      statusById: epic.statusById,
-      previous: partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     scene.sync(
       sceneInputFor({
@@ -1523,10 +1512,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
 
   it("keeps every sprite the real painter draws CONTAINED in the projector's bounds", () => {
     const epic = makeTestEpic("triage", 60, 6);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const scene = new OfficeScene(view, null);
     scene.sync(
@@ -1589,10 +1577,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
    */
   it("(g) rejects a real sprite the painter draws mostly outside the bounds, proving the containment check above is not just intersection", () => {
     const epic = makeTestEpic("triage", 60, 6);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     let injected = false;
     const decoratedPainter: OfficePainter = {
@@ -1742,10 +1729,9 @@ describe.each(["floor", "towers", "building"] as const)(
   (viewId) => {
     it("leaves an agent at its desk when its own ward is full, beds free next door", () => {
       const epic = makeTestEpic("two-hosts", 120, 7);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: epic.agents,
-        statusById: epic.statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       const view = OFFICE_VIEWS[viewId];
       const layout = view.plan({
@@ -1753,9 +1739,12 @@ describe.each(["floor", "towers", "building"] as const)(
         partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: new Map<string, number>(),
         viewport: { width: 1040, height: 700 },
         previous: null,
+        draft: null,
       });
 
       const wards = layout.floors.flatMap((floor) =>
@@ -1823,6 +1812,63 @@ describe.each(["floor", "towers", "building"] as const)(
       );
       expect(inWard.length).toBe(mine.seatIds.length);
       expect(patients.length - inWard.length).toBeGreaterThan(0);
+    });
+  },
+);
+
+/** The views whose offices keep everybody where they are as they grow. */
+describe.each(["towers", "building", "mission-control", "city"] as const)(
+  "%s: how large an office is",
+  (viewId) => {
+    const view = OFFICE_VIEWS[viewId];
+    function epicOf(count: number) {
+      const { agents, statusById } = makeTestEpic("triage", count, 1);
+      return { agents, statusById };
+    }
+    function desksOf(layout: OfficeLayout): number {
+      return [...layout.seats.values()].filter(
+        (seat) => seat.kind === "desk" || seat.kind === "console",
+      ).length;
+    }
+    function opened(count: number): OfficeLayout {
+      return view.plan(planInputFor({ ...epicOf(count), overrides: {} }));
+    }
+
+    it.each([1, 8, 40, 225])(
+      "has moved nothing and is as large as measured when opened at once with %i",
+      (count) => {
+        const input = planInputFor({ ...epicOf(count), overrides: {} });
+
+        const layout = view.plan(input);
+
+        expect(layout.shiftFromPrevious).toBeNull();
+        const { width, height } = view.painter.projector(layout).bounds;
+        expect(view.measure(input)).toEqual({ width, height });
+      },
+    );
+
+    it("grows one by one, with at least the desks of an office opened at that size and every seat it had", () => {
+      const scene = new OfficeScene(view, null);
+      let seatIds: ReadonlyArray<string> = [];
+      for (let count = 1; count <= 45; count += 1) {
+        const epic = epicOf(count);
+        const partition = shownOfficePopulation({
+          agents: epic.agents,
+          namedAgentIds: busyAgentIds(epic.statusById),
+        });
+        scene.sync(sceneInputFor({ ...epic, partition }));
+        const layout = scene.layout();
+        if (layout === null) throw new Error("expected a layout");
+
+        expect(desksOf(layout), `desks at ${count}`).toBeGreaterThanOrEqual(
+          desksOf(opened(count)),
+        );
+        expect(
+          seatIds.filter((seatId) => !layout.seats.has(seatId)),
+          `seats gone at ${count}`,
+        ).toEqual([]);
+        seatIds = [...layout.seats.keys()];
+      }
     });
   },
 );

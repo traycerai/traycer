@@ -4,6 +4,7 @@ import { boxOf, nextFrames, type Box } from "./support/fixtures.ts";
 import {
   openSkillsSettings,
   PERSONAL_ENVIRONMENT,
+  TEAM_ENVIRONMENT,
 } from "./support/skills-settings.ts";
 
 // SETTINGS > SKILLS WHERE A WINDOW IS NOT WIDE, IN REAL CHROME: the line over
@@ -18,18 +19,6 @@ import {
 const WINDOW = { width: 1144, height: 800 };
 /** A phone, whose page is under the tables' 36rem breakpoint. */
 const PHONE = { width: 400, height: 800 };
-
-const TEAM_ENVIRONMENT = {
-  environmentId: "env-acme",
-  ownerKind: "organization",
-  ownerId: "team-a",
-  roomId: "room-a",
-  label: "Acme",
-  effectiveRole: "admin",
-  kind: "team",
-  hostCount: 1,
-  providerHandle: "handle-a",
-};
 
 const REPOSITORY = "acme-platform-engineering/agent-skills-collection";
 const FACTORY = {
