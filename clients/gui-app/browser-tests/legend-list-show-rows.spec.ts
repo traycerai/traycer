@@ -27,6 +27,7 @@ interface Opening {
 
 declare global {
   interface Window {
+    __setEndInset?: (pixels: number) => void;
     __setRows?: (count: number | null) => void;
     __opening?: Opening;
   }
@@ -258,4 +259,34 @@ test("a press reaches no unseen row of a chat that opens", async ({ page }) => {
   await expect(page.getByTestId("chat-tile-preparing")).toHaveCount(0);
   const list = page.getByTestId("chat-messages-scroll");
   await expect(list.locator("[data-row-key]:hover")).toHaveCount(1);
+});
+
+test("a returning end inset adds its height once after a native clamp", async ({
+  page,
+}) => {
+  await page.goto(fixture("legend-list-show-rows") + "?inset");
+  await page.waitForFunction(() => !!window.__setRows);
+  await page.evaluate((count) => window.__setRows?.(count), ROWS);
+  const list = page.getByTestId("list");
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await expect(page.locator('[data-row-key="row-39"]')).toBeVisible();
+  await nextFrames(page, 3);
+  await page.evaluate(() => window.__setEndInset?.(26));
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
+  await nextFrames(page, 3);
+  const positions = await list.evaluate((node) => {
+    const inset = window.__setEndInset;
+    if (!inset) throw new Error("Expected a mounted list");
+    const start = node.scrollTop;
+    // Force the browser to clamp without delivering the scroll event yet.
+    inset(0);
+    const clamped = node.scrollTop;
+    inset(26);
+    return [start - clamped, node.scrollTop - clamped];
+  });
+  expect(positions).toEqual([26, 26]);
 });
