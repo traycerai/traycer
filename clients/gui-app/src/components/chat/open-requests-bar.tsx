@@ -535,6 +535,7 @@ export function ChildRequestSlot(props: {
       className="relative after:absolute after:inset-x-0 after:top-full after:-mt-px after:h-4.75 after:bg-canvas after:content-['']"
     >
       <div
+        key={id}
         className={cn(
           "overflow-y-auto overscroll-contain pb-2",
           // A phone's card stacks its buttons, and is there because the
@@ -543,11 +544,7 @@ export function ChildRequestSlot(props: {
         )}
       >
         <NavigationHighlightStoreContext value={flash}>
-          <ChatBlockNavigationAnchor
-            key={id}
-            blockId={blockId}
-            className="rounded-4xl"
-          >
+          <ChatBlockNavigationAnchor blockId={blockId} className="rounded-4xl">
             <ChildRequestCard entry={child} />
           </ChatBlockNavigationAnchor>
         </NavigationHighlightStoreContext>

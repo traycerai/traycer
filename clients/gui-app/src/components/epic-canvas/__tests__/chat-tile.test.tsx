@@ -22259,6 +22259,7 @@ describe("<ChatTile />", () => {
             target: { kind: "end" },
             requestId: 1_000,
             tileInstanceId: "inst-chat-2",
+            takenBack: new AbortController().signal,
           },
         },
       });

@@ -3392,10 +3392,10 @@ function resolveBackgroundClickTarget(
 }
 
 /** What a parked jump gives its scroll request (`ChatMessageScrollRequest`):
- *  its id, and a reply quote's glide. */
+ *  how it is taken back, and a reply quote's glide. */
 type QuoteGlide = Pick<
   Extract<ChatMessageScrollRequest, { readonly kind: "message" }>,
-  "glide" | "jumpId"
+  "glide" | "takenBack"
 >;
 const NO_GLIDE: QuoteGlide = {};
 
@@ -4360,10 +4360,19 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     props.node.instanceId,
     transcriptSession,
   ]);
+  const settleScrollRequestRef = useRef<(requestId: number) => void>(
+    () => undefined,
+  );
   const issueScrollRequest = useCallback(
     (request: ChatMessageScrollRequest): void => {
       dropPressedBlock();
       setIssuedScrollRequest({ request, session: transcriptSession });
+      if (request.kind !== "message") return;
+      // Its jump taken back, it is gone from here at once: no list still to
+      // open, or to have its rows, is given it.
+      request.takenBack?.addEventListener("abort", () =>
+        settleScrollRequestRef.current(request.requestId),
+      );
     },
     [dropPressedBlock, setIssuedScrollRequest, transcriptSession],
   );
@@ -4653,6 +4662,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     },
     [onScrollRequestSettled, retireScrollRequest],
   );
+  useLayoutEffect(() => {
+    settleScrollRequestRef.current = onSurfaceScrollRequestSettled;
+  }, [onSurfaceScrollRequestSettled]);
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
   const backgroundScrollRequestId =
@@ -4740,7 +4752,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // present; `view.messages` changing re-runs this, which is the retry.
   useEffect(() => {
     if (transcriptJump === undefined || transcriptJumpTarget === null) return;
-    if (transcriptJump.dropped === true) {
+    if (transcriptJump.takenBack.aborted) {
       consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
       requestTranscriptOrdinal(null);
       return;
@@ -4847,7 +4859,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         transcriptJump,
         heldTranscriptJumpIdRef.current === transcriptJump.requestId,
       ),
-      jumpId: transcriptJump.requestId,
+      takenBack: transcriptJump.takenBack,
     };
     const { blockId: landingBlockId, rowId: landingRowId } = landing;
     // A target that names a CARD scrolls to that card rather than to its

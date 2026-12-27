@@ -34,6 +34,7 @@ import type {
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
+  type TakeBackJump,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -75,10 +76,6 @@ export function useRequestJump(): (blockId: string) => TakeBackJump {
   return (blockId) => jump({ kind: "block", blockId });
 }
 
-/** Takes a jump back. False when the transcript is already on its way there,
- *  or arrived: it then moves no further. */
-export type TakeBackJump = () => boolean;
-
 /**
  * Scrolls this tile's transcript to `target`, through the tile's own jump: a
  * row outside the loaded window is fetched first, and the landing is
@@ -92,16 +89,13 @@ export function useTranscriptJump(): (
   const requestTileJump = useChatTranscriptJumpStore(
     (state) => state.requestTileJump,
   );
-  const dropJump = useChatTranscriptJumpStore((state) => state.dropJump);
   const tileInstanceId = use(TileMinimapContext);
   return (target) => {
     if (scope === null) return () => false;
     const { chatId, hostId } = scope;
-    const requestId =
-      tileInstanceId === null
-        ? requestJump(hostId, chatId, target)
-        : requestTileJump(hostId, chatId, tileInstanceId, target);
-    return () => dropJump(hostId, chatId, requestId);
+    return tileInstanceId === null
+      ? requestJump(hostId, chatId, target)
+      : requestTileJump(hostId, chatId, tileInstanceId, target);
   };
 }
 

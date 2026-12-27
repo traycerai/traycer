@@ -7,8 +7,8 @@ import {
   type ChildRequestEntry,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
-import type { TakeBackJump } from "@/components/chat/use-open-chat-requests";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import type { TakeBackJump } from "@/stores/chats/chat-transcript-jump-store";
 
 /** The open requests as the dock's line shows them. */
 export interface OpenRequestsShown {

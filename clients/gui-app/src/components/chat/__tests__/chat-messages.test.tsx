@@ -123,7 +123,11 @@ import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { deriveActivityGroupRenderId } from "@/components/chat/chat-collapsible-key";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  chatTranscriptJumpKey,
+  type ChatTranscriptJumpTarget,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
@@ -495,6 +499,35 @@ function makeCompletedTranscript(count: number): ChatMessageModel[] {
       runState: null,
     };
   });
+}
+
+interface ParkedJumpForScrollRequest {
+  readonly takeBack: () => boolean;
+  readonly takenBack: AbortSignal;
+}
+
+function parkJumpForScrollRequest(
+  hostId: string,
+  chatId: string,
+  target: ChatTranscriptJumpTarget,
+): ParkedJumpForScrollRequest {
+  const takeBack = useChatTranscriptJumpStore
+    .getState()
+    .requestJump(hostId, chatId, target);
+  const jump =
+    useChatTranscriptJumpStore.getState().requestsByChatId[
+      chatTranscriptJumpKey(hostId, chatId)
+    ];
+  if (jump === undefined) throw new Error("the jump was not parked");
+  act(() => {
+    useChatTranscriptJumpStore
+      .getState()
+      .consumeJump(hostId, chatId, jump.requestId);
+  });
+  return {
+    takeBack,
+    takenBack: jump.takenBack,
+  };
 }
 
 function completeWindow(rows: readonly ChatMessageModel[]): TranscriptWindow {
@@ -4384,17 +4417,11 @@ describe("ChatMessages scroll policy", () => {
       const target = messages[3];
       const hostId = "scroll-req-cancel-block-host";
       const chatId = "scroll-req-cancel-block-chat";
-      const jumpId = useChatTranscriptJumpStore
-        .getState()
-        .requestJump(hostId, chatId, {
-          kind: "block",
-          blockId: "jump-block",
-        });
-      act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .consumeJump(hostId, chatId, jumpId);
+      const jump = parkJumpForScrollRequest(hostId, chatId, {
+        kind: "block",
+        blockId: "jump-block",
       });
+      let takeBackResult: boolean | null = null;
       const view = renderChatMessages({
         messages,
         hostId,
@@ -4402,11 +4429,7 @@ describe("ChatMessages scroll policy", () => {
         scrollStateKey: "scroll-req-cancel-block-jump",
         onScrollRequestSettled: (requestId, outcome) => {
           if (requestId !== 56 || outcome !== "landed") return;
-          expect(
-            useChatTranscriptJumpStore
-              .getState()
-              .dropJump(hostId, chatId, jumpId),
-          ).toBe(false);
+          takeBackResult = jump.takeBack();
         },
       });
       await settleLegendList();
@@ -4422,14 +4445,10 @@ describe("ChatMessages scroll policy", () => {
           messageId: target.id,
           blockId: "jump-block",
           requestId: 56,
-          jumpId,
+          takenBack: jump.takenBack,
         },
       });
-      await waitFor(() =>
-        expect(useChatTranscriptJumpStore.getState().stoppedJumpId).toBe(
-          jumpId,
-        ),
-      );
+      await waitFor(() => expect(takeBackResult).toBe(false));
       await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
 
       expect(scrollIntoView).not.toHaveBeenCalled();
@@ -4962,6 +4981,110 @@ describe("ChatMessages scroll policy", () => {
       expect(targetRow?.dataset.navigationHighlighted).toBe("true");
     });
 
+    it("a jump taken back before its tile is hidden and shown stays where it was stopped", async () => {
+      const messages = makeCompletedTranscript(30);
+      const target = messages[10];
+      const hostId = "scroll-req-stop-hide-host";
+      const chatId = "scroll-req-stop-hide-chat";
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        messages,
+        hostId,
+        taskId: chatId,
+        scrollStateKey: "scroll-req-stop-hide",
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+      const held = holdScrollToOffsetWrites(requireList());
+      try {
+        const jump = parkJumpForScrollRequest(hostId, chatId, {
+          kind: "message",
+          messageId: target.id,
+        });
+        const request: ChatMessageScrollRequest = {
+          kind: "message",
+          messageId: target.id,
+          blockId: null,
+          requestId: 61,
+          takenBack: jump.takenBack,
+        };
+        rerenderWith({ scrollRequest: request });
+        expect(held.callCount()).toBe(1);
+        act(() => {
+          expect(jump.takeBack()).toBe(false);
+        });
+        await act(async () => {
+          await advanceLegendListTime(16);
+        });
+        await fireScrollTopAndFlush(1200);
+        const readerPlace = getScrollNode().scrollTop;
+        await hideWithCollapsedScrollBox(rerenderWith);
+        expect(held.callCount()).toBe(1);
+        act(() => {
+          held.settleOldest();
+        });
+        await settleLegendList();
+        held.spy.mockRestore();
+        rerenderWith({ visible: true });
+        await waitForNavigationSettle();
+        await waitFor(() => {
+          expect(getScrollNode().scrollTop).toBe(readerPlace);
+        });
+
+        expect(onScrollRequestSettled.mock.calls).toEqual([[61, "cancelled"]]);
+        expect(
+          document.querySelector('[data-navigation-highlighted="true"]'),
+        ).toBeNull();
+      } finally {
+        held.spy.mockRestore();
+      }
+    });
+
+    it("a jump taken back while its tile is hidden stays where it was stopped", async () => {
+      const messages = makeCompletedTranscript(30);
+      const target = messages[10];
+      const hostId = "scroll-req-stop-hidden-host";
+      const chatId = "scroll-req-stop-hidden-chat";
+      const onScrollRequestSettled = vi.fn();
+      const { rerenderWith } = renderChatMessages({
+        messages,
+        hostId,
+        taskId: chatId,
+        scrollStateKey: "scroll-req-stop-hidden",
+        onScrollRequestSettled,
+      });
+      await settleLegendList();
+      const before = getScrollNode().scrollTop;
+      await hideWithCollapsedScrollBox(rerenderWith);
+      const scrollToOffset = vi.spyOn(requireList(), "scrollToOffset");
+
+      const jump = parkJumpForScrollRequest(hostId, chatId, {
+        kind: "message",
+        messageId: target.id,
+      });
+      const request: ChatMessageScrollRequest = {
+        kind: "message",
+        messageId: target.id,
+        blockId: null,
+        requestId: 61,
+        takenBack: jump.takenBack,
+      };
+      rerenderWith({ scrollRequest: request });
+      act(() => {
+        expect(jump.takeBack()).toBe(false);
+      });
+      expect(scrollToOffset).not.toHaveBeenCalled();
+      scrollToOffset.mockRestore();
+      rerenderWith({ visible: true });
+      await waitForNavigationSettle();
+
+      expect(onScrollRequestSettled.mock.calls).toEqual([[61, "cancelled"]]);
+      expect(getScrollNode().scrollTop).toBe(before);
+      expect(
+        document.querySelector('[data-navigation-highlighted="true"]'),
+      ).toBeNull();
+    });
+
     it("cancels a taken-back jump while its row is waiting to arrive", async () => {
       const full = makeCompletedTranscript(8);
       const initial = full.slice(0, 6);
@@ -4981,16 +5104,9 @@ describe("ChatMessages scroll policy", () => {
         anchorIndex: 0,
         offset: 0,
       });
-      const jumpId = useChatTranscriptJumpStore
-        .getState()
-        .requestJump(hostId, chatId, {
-          kind: "message",
-          messageId: lateTarget.id,
-        });
-      act(() => {
-        useChatTranscriptJumpStore
-          .getState()
-          .consumeJump(hostId, chatId, jumpId);
+      const jump = parkJumpForScrollRequest(hostId, chatId, {
+        kind: "message",
+        messageId: lateTarget.id,
       });
       const onScrollRequestSettled = vi.fn();
       const { rerenderWith } = renderChatMessages({
@@ -5008,7 +5124,7 @@ describe("ChatMessages scroll policy", () => {
         messageId: lateTarget.id,
         blockId: null,
         requestId: 55,
-        jumpId,
+        takenBack: jump.takenBack,
       };
       rerenderWith({ scrollRequest: request });
 
@@ -5017,11 +5133,7 @@ describe("ChatMessages scroll policy", () => {
       expect(onScrollRequestSettled).not.toHaveBeenCalled();
 
       act(() => {
-        expect(
-          useChatTranscriptJumpStore
-            .getState()
-            .dropJump(hostId, chatId, jumpId),
-        ).toBe(false);
+        expect(jump.takeBack()).toBe(false);
       });
       rerenderWith({ messages: full, scrollRequest: request });
       await waitForNavigationSettle();

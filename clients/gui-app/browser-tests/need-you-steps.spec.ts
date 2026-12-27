@@ -903,7 +903,9 @@ test.describe("open request stepping on desktop", () => {
       );
     }
 
-    const endArrow = page.getByTestId("scroll-to-end-pill-arrow");
+    const endArrow = page.getByRole("button", {
+      name: "New reply, jump to latest",
+    });
     await expect(endArrow).toBeVisible();
     await endArrow.click();
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
@@ -922,15 +924,31 @@ test.describe("open request stepping on desktop", () => {
     page,
   }) => {
     await openWindow(page, 5, "timed");
-    for (let index = 1; index <= 5; index += 1) await next(page);
-    const worker = page.locator('[data-block-id="block-worker-restore"]');
-    await expect(worker).toBeInViewport();
-    await page.evaluate(() =>
-      window.__needYou.reply("The worker's short update arrived."),
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "5 need you",
     );
-    const endArrow = page.getByTestId("scroll-to-end-pill-arrow");
+    await page.getByRole("button", { name: "Previous request" }).click();
+    const worker = page.locator('[data-block-id="block-worker-restore"]');
+    await expect(worker).toHaveAttribute("data-current-request", "");
+    await waitForCurrentInPane(page);
+    await expect(worker).toBeInViewport();
+
+    await wheelConversation(page, -900);
+    await expect(worker).toHaveAttribute("data-current-request", "");
+    await expect(worker).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "Jump to latest" }),
+    ).toBeVisible();
+    const latestReply = "The worker's short update arrived.";
+    await page.evaluate((text) => window.__needYou.reply(text), latestReply);
+    const message = page.getByText(latestReply, { exact: true });
+    await expect(message).not.toBeInViewport();
+    const endArrow = page.getByRole("button", {
+      name: "New reply, jump to latest",
+    });
     await expect(endArrow).toBeVisible();
     await endArrow.click();
+    await expect(message).toBeInViewport();
     await expect(page.locator(CURRENT)).toHaveCount(0);
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "5 need you",
@@ -961,6 +979,9 @@ test.describe("open request stepping on desktop", () => {
     page,
   }) => {
     await openWindow(page, 23, "timed");
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "23 need you",
+    );
     await page.getByRole("button", { name: "Previous request" }).click();
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
@@ -1111,6 +1132,9 @@ test.describe("open request stepping on a phone", () => {
     page,
   }) => {
     await openWindow(page, 23, "timed");
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "23 need you",
+    );
     await page.getByRole("button", { name: "Previous request" }).click();
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",

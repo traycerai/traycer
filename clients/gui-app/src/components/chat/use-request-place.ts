@@ -25,10 +25,7 @@ import {
   entryBlockId,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
-import {
-  useRequestJump,
-  type TakeBackJump,
-} from "@/components/chat/use-open-chat-requests";
+import { useRequestJump } from "@/components/chat/use-open-chat-requests";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -42,6 +39,7 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import type { TakeBackJump } from "@/stores/chats/chat-transcript-jump-store";
 
 /** How long the answered card stays before the chat goes on to the next. */
 const ANSWER_SHOWN_MS = 1_200;

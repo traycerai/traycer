@@ -1106,17 +1106,13 @@ describe("stepping through open requests", () => {
         useChatTranscriptJumpStore.getState().requestsByChatId[
           chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
         ];
-      expect(parked).toMatchObject({
-        target: { kind: "block", blockId: REGION.blockId },
-      });
+      if (parked === undefined) throw new Error("the next jump was not parked");
+      expect(parked.takenBack.aborted).toBe(false);
+      expect(parked.target).toEqual({ kind: "block", blockId: REGION.blockId });
 
       input();
 
-      expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-        ],
-      ).toMatchObject({ dropped: true });
+      expect(parked.takenBack.aborted).toBe(true);
       expect(document.querySelector("[data-current-request]")).toBeNull();
       expect(words()).toBe("2 need you");
 
@@ -1137,14 +1133,15 @@ describe("stepping through open requests", () => {
     press("Next request");
     press("Answer currency");
     wait(1_200);
+    const parked =
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ];
+    if (parked === undefined) throw new Error("the next jump was not parked");
 
     seat([ACCOUNT]);
 
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-      ],
-    ).toMatchObject({ dropped: true });
+    expect(parked.takenBack.aborted).toBe(true);
     expect(document.querySelector("[data-current-request]")).toBeNull();
     expect(words()).toBe("1 needs you");
   });
@@ -1167,13 +1164,15 @@ describe("stepping through open requests", () => {
 
     press("Next request");
     expect(jumpedTo(PARENT)).toMatchObject({ blockId: CURRENCY.blockId });
-    press("Next request");
-
-    expect(
+    const parked =
       useChatTranscriptJumpStore.getState().requestsByChatId[
         chatTranscriptJumpKey("host-a", PARENT)
-      ],
-    ).toMatchObject({ dropped: true });
+      ];
+    if (parked === undefined)
+      throw new Error("the own-request jump was not parked");
+    press("Next request");
+
+    expect(parked.takenBack.aborted).toBe(true);
     expect(
       document
         .querySelector("[data-current-request]")

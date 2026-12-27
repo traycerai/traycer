@@ -302,6 +302,43 @@ describe("OpenRequestsReader with a child agent's request", () => {
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
   });
 
+  it("starts the next request at the top of its scroll box", () => {
+    warmTree();
+    seedRows([asking("child")]);
+    holdSession(PARENT, "host-a", []);
+    const worker = holdSession("child", "host-b", [
+      permissionRequest("first-worker-permission", {}),
+      permissionRequest("next-worker-permission", {}),
+    ]);
+    mocks.handles.set("child", worker);
+    renderSurface();
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+    const firstRow = list.querySelector<HTMLElement>(
+      '[data-request-row="first-worker-permission"]',
+    );
+    if (firstRow === null)
+      throw new Error("the first worker request is missing");
+    fireEvent.click(firstRow);
+    const firstSlot = screen.getByTestId("child-request-slot");
+    expect(firstSlot.textContent).toContain("For Builder");
+    const firstBox = firstSlot.querySelector<HTMLElement>(":scope > div");
+    if (firstBox === null) throw new Error("the worker scroll box is missing");
+    firstBox.scrollTop = 80;
+    fireEvent.scroll(firstBox);
+    expect(firstBox.scrollTop).toBe(80);
+
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+
+    const nextSlot = screen.getByTestId("child-request-slot");
+    expect(nextSlot.textContent).toContain("For Builder");
+    const nextBox = nextSlot.querySelector<HTMLElement>(":scope > div");
+    if (nextBox === null)
+      throw new Error("the next worker scroll box is missing");
+    expect(nextBox.scrollTop).toBe(0);
+  });
+
   it("decides on the child's session, not the parent's", () => {
     seedRows([asking("child")]);
     const parent = holdSession(PARENT, "host-a", []);

@@ -91,6 +91,9 @@ export type ChatTranscriptJumpTarget =
 /** The two ways a bot's chat or thread is drawn. */
 export type BotChatView = "conversation" | "detailed";
 
+/** Takes a jump back, for good. False when its tile had already taken it. */
+export type TakeBackJump = () => boolean;
+
 export interface ChatTranscriptJumpRequest {
   readonly target: ChatTranscriptJumpTarget;
   readonly requestId: number;
@@ -113,30 +116,27 @@ export interface ChatTranscriptJumpRequest {
    * landing expands. Such a jump gives way to the next navigation in the tile.
    */
   readonly card?: ChatScrollCardKind;
-  /** Taken back before it landed: its tile lets go of the row it waited for. */
-  readonly dropped?: true;
+  /** Aborted once the jump is taken back. It goes along with the jump to its
+   *  landing, so every step can ask, and no list of such jumps is kept. */
+  readonly takenBack: AbortSignal;
 }
 
 interface ChatTranscriptJumpStore {
   readonly requestsByChatId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
-  /** The last jump taken back after its tile had taken it: the transcript
-   *  goes no further towards it. */
-  readonly stoppedJumpId: number | null;
-  /** Returns the request's id, for {@link dropJump}. */
   readonly requestJump: (
     hostId: string,
     chatId: string,
     target: ChatTranscriptJumpTarget,
-  ) => number;
+  ) => TakeBackJump;
   /** {@link requestJump}, for one tile of the chat only. */
   readonly requestTileJump: (
     hostId: string,
     chatId: string,
     tileInstanceId: string,
     target: ChatTranscriptJumpTarget,
-  ) => number;
+  ) => TakeBackJump;
   /** {@link requestTileJump}, landed with a visible scroll (`glide`). */
   readonly requestTileGlideJump: (
     hostId: string,
@@ -159,13 +159,6 @@ interface ChatTranscriptJumpStore {
     chatId: string,
     requestId: number,
   ) => void;
-  /** Takes back a jump. False when its tile has already taken it, which then
-   *  stops where it is (`stoppedJumpId`). */
-  readonly dropJump: (
-    hostId: string,
-    chatId: string,
-    requestId: number,
-  ) => boolean;
 }
 
 export function chatTranscriptJumpKey(hostId: string, chatId: string): string {
@@ -196,22 +189,33 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
     const park = (
       hostId: string,
       chatId: string,
-      fields: Omit<ChatTranscriptJumpRequest, "requestId">,
-    ): number => {
+      fields: Omit<ChatTranscriptJumpRequest, "requestId" | "takenBack">,
+    ): TakeBackJump => {
       nextRequestId += 1;
+      const stop = new AbortController();
       const request: ChatTranscriptJumpRequest = {
         ...fields,
         requestId: nextRequestId,
+        takenBack: stop.signal,
       };
       const key = chatTranscriptJumpKey(hostId, chatId);
-      set((state) => ({
-        requestsByChatId: { ...state.requestsByChatId, [key]: request },
-      }));
-      return request.requestId;
+      const put = (parked: ChatTranscriptJumpRequest): void =>
+        set((state) => ({
+          requestsByChatId: { ...state.requestsByChatId, [key]: parked },
+        }));
+      put(request);
+      return () => {
+        stop.abort();
+        if (get().requestsByChatId[key]?.requestId !== request.requestId)
+          return false;
+        // A new object: its tile looks again, and lets go of the row it waits
+        // for.
+        put({ ...request });
+        return true;
+      };
     };
     return {
       requestsByChatId: {},
-      stoppedJumpId: null,
       requestJump: (hostId, chatId, target) =>
         park(hostId, chatId, { target, tileInstanceId: null }),
       requestTileJump: (hostId, chatId, tileInstanceId, target) =>
@@ -247,21 +251,6 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
             ),
           };
         }),
-      dropJump: (hostId, chatId, requestId) => {
-        const key = chatTranscriptJumpKey(hostId, chatId);
-        const parked = get().requestsByChatId[key];
-        if (parked?.requestId !== requestId) {
-          set({ stoppedJumpId: requestId });
-          return false;
-        }
-        set((state) => ({
-          requestsByChatId: {
-            ...state.requestsByChatId,
-            [key]: { ...parked, dropped: true },
-          },
-        }));
-        return true;
-      },
     };
   },
 );

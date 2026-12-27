@@ -422,6 +422,7 @@ describe("a jump in the Focused view over the Focused index", () => {
       detailedTailFrom: 190,
       scrollHeight: 40_000,
     });
+    await serveRanges(session, focused);
     const target = ordinalIn(focused, "message-person");
     locate = () => ({
       found: true,
@@ -433,7 +434,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     await serveRanges(session, focused);
     expect(mountedRow("message-person")).toBeNull();
 
-    const requestId = useChatTranscriptJumpStore
+    const takeBack = useChatTranscriptJumpStore
       .getState()
       .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
         kind: "message",
@@ -449,11 +450,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     ).toBe(true);
 
     act(() => {
-      expect(
-        useChatTranscriptJumpStore
-          .getState()
-          .dropJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, requestId),
-      ).toBe(true);
+      expect(takeBack()).toBe(true);
     });
     await serveRanges(session, focused);
 
@@ -469,7 +466,7 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
   });
 
-  it("stops a taken jump before the transcript request, then lets a later jump land", async () => {
+  it("stops a taken jump before its row arrives even after two later jumps are stopped", async () => {
     const messages = longChat();
     const { focused, session } = await openDense({
       ...allLoaded(messages),
@@ -488,7 +485,9 @@ describe("a jump in the Focused view over the Focused index", () => {
     const before = scrollTop();
     const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
     let requestId: number | null = null;
+    let takeBack: (() => boolean) | null = null;
     let takeBackResult: boolean | null = null;
+    const laterStops: boolean[] = [];
     const unsubscribe = useChatTranscriptJumpStore.subscribe(
       (state, previous) => {
         const id = requestId;
@@ -500,25 +499,46 @@ describe("a jump in the Focused view over the Focused index", () => {
           return;
         queueMicrotask(() => {
           act(() => {
-            takeBackResult = useChatTranscriptJumpStore
-              .getState()
-              .dropJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, id);
+            if (takeBack === null) throw new Error("the jump was not parked");
+            takeBackResult = takeBack();
+            laterStops.push(
+              useChatTranscriptJumpStore
+                .getState()
+                .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
+                  kind: "message",
+                  messageId: "message-person",
+                })(),
+            );
+            laterStops.push(
+              useChatTranscriptJumpStore
+                .getState()
+                .requestJump("another-host", "another-chat", {
+                  kind: "message",
+                  messageId: "message-person",
+                })(),
+            );
           });
         });
       },
     );
 
     act(() => {
-      requestId = useChatTranscriptJumpStore
+      takeBack = useChatTranscriptJumpStore
         .getState()
         .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
           kind: "message",
           messageId: "message-person",
         });
+      const request =
+        useChatTranscriptJumpStore.getState().requestsByChatId[key];
+      if (request === undefined) throw new Error("the jump was not parked");
+      requestId = request.requestId;
     });
     await settleLegendList();
     await waitFor(() => expect(takeBackResult).toBe(false));
     unsubscribe();
+    expect(laterStops).toEqual([true, true]);
+    await serveRanges(session, focused);
     await settleLegendList();
 
     expect(scrollTop()).toBe(before);
@@ -533,6 +553,52 @@ describe("a jump in the Focused view over the Focused index", () => {
 
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
+  });
+
+  it("does not give a taken-back jump to the new Detailed list", async () => {
+    const messages = longChat();
+    const { focused } = await openDense({
+      ...allLoaded(messages),
+      detailedTailFrom: 190,
+      detailedAnswers: false,
+    });
+    await serveRanges(streams[0], focused);
+    await wheelTo(12_000);
+    const before = scrollTop();
+    act(() => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    });
+    await waitFor(() => expect(streams).toHaveLength(2));
+
+    const key = chatTranscriptJumpKey(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id);
+    const takeBack = useChatTranscriptJumpStore
+      .getState()
+      .requestJump(CHAT_ARTIFACT.hostId, CHAT_ARTIFACT.id, {
+        kind: "message",
+        messageId: "message-person",
+      });
+    const jump = useChatTranscriptJumpStore.getState().requestsByChatId[key];
+    if (jump === undefined) throw new Error("the jump was not parked");
+    await waitFor(() => {
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+      ).toBeUndefined();
+    });
+    expect(takeBack()).toBe(false);
+    expect(scrollTop()).toBe(before);
+
+    act(() => {
+      emitPaged(streams[1], detailedChat(messages), 190, []);
+    });
+    await settleLegendList();
+    await serveRanges(streams[1], detailedChat(messages));
+    await settleLegendList();
+
+    expect(highlighted()).toBe(0);
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    expect(handle?.store.getState().jumpTargetOrdinal).toBeNull();
   });
 
   it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {

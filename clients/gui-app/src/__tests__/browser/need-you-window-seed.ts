@@ -105,7 +105,9 @@ export interface AskedQuestion {
 }
 
 export function askedQuestions(count: number): ReadonlyArray<AskedQuestion> {
-  return [...EXCHANGES, ...MORE].slice(0, count).map((exchange, index) => {
+  const exchanges = [...EXCHANGES, ...MORE];
+  return Array.from({ length: count }, (_unused, index) => {
+    const exchange = exchanges[index % exchanges.length];
     const id = `question-${String(index + 1)}`;
     return {
       exchange,
