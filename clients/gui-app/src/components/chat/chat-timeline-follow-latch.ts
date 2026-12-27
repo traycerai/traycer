@@ -119,7 +119,6 @@ function readerInputReach(
 type ReaderAnchorTravel =
   | {
       readonly kind: "gesture";
-      readonly smooth: boolean;
       accountedTop: number | null;
       observedScrollEnd: number | null;
       credited: boolean;
@@ -599,7 +598,6 @@ export type ChatTimelineReaderScrollDirection =
 export interface ChatTimelineReaderGestureIntent {
   /** Distance requested by a keyboard step, before the browser clamps it. */
   readonly stepPx?: number;
-  readonly smooth?: boolean;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -2907,18 +2905,7 @@ export function useChatTimelineFollowLatch(
   ]);
 
   const finishReaderAnchorTravel = useCallback((): void => {
-    const travel = readerAnchorTravelRef.current;
-    if (travel === null) return;
-    // Space reports intermediate positions. Only after the list flushes its
-    // last report can we rule out a landing on a shorter end.
-    if (
-      travel.kind === "gesture" &&
-      travel.smooth &&
-      readerEndCandidateRef.current?.reached === false
-    ) {
-      shortReaderGestureRef.current = readerGestureGenerationRef.current;
-      readerEndCandidateRef.current = null;
-    }
+    if (readerAnchorTravelRef.current === null) return;
     readerAnchorTravelRef.current = null;
     noteReaderAnchorActivity();
   }, [noteReaderAnchorActivity]);
@@ -3427,7 +3414,6 @@ export function useChatTimelineFollowLatch(
         mayMove && intent.direction !== "indeterminate"
           ? {
               kind: "gesture",
-              smooth: intent.smooth === true,
               accountedTop:
                 accountedBeforeInput ??
                 (reference === null ? null : restingScrollTop(reference)),
@@ -4895,7 +4881,6 @@ export function useChatTimelineFollowLatch(
         !readerEndCandidateRef.current.reached &&
         travel?.kind === "gesture" &&
         travel.credited &&
-        !travel.smooth &&
         readerEndCandidateMet(
           readerEndCandidateRef.current,
           geometry,
