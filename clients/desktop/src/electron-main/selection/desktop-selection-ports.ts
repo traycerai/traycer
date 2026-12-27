@@ -243,8 +243,8 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  *  - Rows are held and ordered PER SCOPE ({@link RegistryScope}). The local
  *    host's push speaks for the personal rows alone and replaces only those;
  *    the user-bearer read is the one reader of the team rows, and speaks for
- *    every row it returns. A push therefore never drops or freezes a team row,
- *    and a read is declined only for the scopes a newer read already covers.
+ *    every row it returns. A push can displace a team row only by
+ *    listing that same computer as personal.
  *
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
@@ -1007,11 +1007,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
+      const mergedHosts = () => {
+        const personalRows = admitted.personal ?? this.rows.personal;
+        return [
+          ...personalRows,
+          ...otherTeamRows(personalRows, admitted.team ?? this.rows.team),
+        ];
+      };
       const publishedHosts = stillCurrent
-        ? [
-            ...(admitted.personal ?? this.rows.personal),
-            ...(admitted.team ?? this.rows.team),
-          ]
+        ? mergedHosts()
         : [...(personal?.hosts ?? []), ...(team?.hosts ?? [])];
       this.registryPublishRevision += 1;
       const fleetRevision = this.registryPublishRevision;
@@ -1052,10 +1056,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           result: {
             kind: "ok",
             response: registeredHostList({
-              hosts: [
-                ...(admitted.personal ?? this.rows.personal),
-                ...(admitted.team ?? this.rows.team),
-              ],
+              hosts: mergedHosts(),
               // Never describe a row from a superseded scope as blocked.
               offered: [
                 ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
@@ -1361,6 +1362,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       watermark.generation = generation;
       this.rows[scope] = scoped[scope] ?? [];
     }
+    this.rows.team = otherTeamRows(this.rows.personal, this.rows.team);
     // The ID is fenced SEPARATELY from the rows: this refresh's row projection
     // can be the current one while the id it read before the fetch has since
     // been superseded by a local-identity change. Adopting the tuple wholesale
@@ -1496,6 +1498,16 @@ function projectFleetRows(
  * the team rows. A row with no `owner` counts as personal.
  */
 type RegistryScope = "personal" | "team";
+
+// A poll that wins both scopes replaces personal rows too. If its team row
+// overlaps a personal row, the personal push has won that scope since.
+function otherTeamRows(
+  personal: readonly HostListItem[],
+  team: readonly HostListItem[],
+): readonly HostListItem[] {
+  const ids = new Set(personal.map((row) => row.hostId));
+  return team.filter((row) => !ids.has(row.hostId));
+}
 
 function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
   return rows.filter((row) =>

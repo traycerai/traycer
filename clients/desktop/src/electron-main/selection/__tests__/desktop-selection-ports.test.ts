@@ -3707,6 +3707,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       fleet,
       identity,
       published,
+      setNow,
       coverage,
       bearerReads: () => bearerReads,
       setRegistry: (next: readonly HostListItem[]) => {
@@ -3798,6 +3799,33 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       expect(wired.coverage).not.toContain(true);
     } finally {
       engine.dispose();
+      wired.dispose();
+    }
+  });
+
+  it("lists a computer once as it moves from team to personal and back", async () => {
+    const personal = buildHostListItem("local-host");
+    const team = buildTeamHostListItem(personal.hostId);
+    const wired = await wiredWithCadence([team]);
+    const check = (row: HostListItem) => {
+      expect(wired.published.at(-1)?.response.hosts).toEqual([row]);
+      expect(wired.fleet.snapshot().hosts).toMatchObject([
+        { hostId: row.hostId, teamOwned: row === team },
+      ]);
+    };
+    try {
+      await wired.push([personal], 2_000);
+      check(personal);
+      // An older poll can still update the team while the push owns personal.
+      wired.setNow(1_500);
+      await wired.fleet.refresh();
+      check(personal);
+      wired.setNow(3_000);
+      await wired.fleet.refresh();
+      check(team);
+      await wired.push([personal], 2_500);
+      check(team);
+    } finally {
       wired.dispose();
     }
   });
