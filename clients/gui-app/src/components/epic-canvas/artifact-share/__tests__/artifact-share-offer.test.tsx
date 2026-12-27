@@ -275,7 +275,10 @@ describe("an artifact row menu's Share", () => {
 
 /** The phone's row menu decides what can be shared from the artifact's kind. */
 describe("Share by the kind of artifact", () => {
-  function openKindMenu(host: ShareHost, kind: "html" | "file"): void {
+  function openKindMenu(
+    host: ShareHost,
+    kind: "html" | "canvas" | "file",
+  ): void {
     seedArtifact(kind);
     render(
       <SwitcherRowActions
@@ -294,12 +297,23 @@ describe("Share by the kind of artifact", () => {
     });
   }
 
-  it("is neither offered nor asked about on an html artifact", () => {
+  it("is offered on an html artifact", async () => {
     const host = serve({
       methods: SHARE_METHODS,
       read: () => personalShare(),
     });
     openKindMenu(host, "html");
+
+    await waitFor(() => expect(pressable(shareItem())).toBe(true));
+    expect(host.reads).toEqual([{ epicId: EPIC_ID, artifactId: ARTIFACT_ID }]);
+  });
+
+  it("is neither offered nor asked about on a canvas", () => {
+    const host = serve({
+      methods: SHARE_METHODS,
+      read: () => personalShare(),
+    });
+    openKindMenu(host, "canvas");
 
     expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
     expect(shareItem()).toBeNull();
