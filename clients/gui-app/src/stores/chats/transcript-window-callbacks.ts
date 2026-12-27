@@ -53,5 +53,7 @@ export function transcriptWindowCallbacks(
     onChatHistoryChanged: ignored,
     onCodexGoalChanged: ignored,
     onAccumulatedChanges: ignored,
+    // The chat's own session has it, and only one view opens at a time.
+    openingTranscript: undefined,
   };
 }

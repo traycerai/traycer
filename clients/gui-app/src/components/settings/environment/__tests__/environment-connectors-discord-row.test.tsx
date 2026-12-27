@@ -78,6 +78,16 @@ vi.mock(
   () =>
     import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
+const newTask = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: newTask.start,
+  }),
+);
 
 const ACME = "Acme HQ";
 const WAITING = "Checkout Reviewer · Waiting for a server admin";
@@ -163,6 +173,7 @@ beforeEach(() => {
   unlinks = [];
   unlinkAnswer = null;
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
+  newTask.start.mockReset();
   discord = new ConnectorListDiscord();
   discord.served = true;
   client = new DiscordClient(discord);
@@ -232,7 +243,9 @@ function isTinted(row: HTMLElement): boolean {
 
 /** A trip to Discord's page that didn't go through. */
 function failedTrip(
-  about: Partial<Pick<ReturnView, "discord" | "discordInstall">>,
+  about: Partial<
+    Pick<ReturnView, "discord" | "discordInstall" | "bots" | "ownReturn">
+  >,
 ): ReturnView {
   return {
     github: false,
@@ -272,6 +285,11 @@ function standings(): string[] {
     .map(standingOf);
 }
 
+/** A server's bot count lives in its separate count button. */
+function botCountOf(row: HTMLElement): string {
+  return row.querySelector("[data-connector-count]")?.textContent ?? "";
+}
+
 /** The lines of the rows a search leaves on screen. */
 function shownStandings(): string[] {
   return connectorsNamed("Discord")
@@ -280,9 +298,24 @@ function shownStandings(): string[] {
 }
 
 async function rowSaying(line: string): Promise<HTMLElement> {
-  await waitFor(() => expect(standings()).toContain(line));
-  const row = connectorsNamed("Discord").find(
-    (item) => !isTile(item) && standingOf(item) === line,
+  const match = /^(.*) · (\d+ bots?)$/u.exec(line);
+  const status = match?.[1] ?? line;
+  const count = match?.[2];
+  const rows = (): HTMLElement[] =>
+    connectorsNamed("Discord").filter((item) => !isTile(item));
+  await waitFor(() =>
+    expect(
+      rows().some(
+        (item) =>
+          standingOf(item) === status &&
+          (count === undefined || botCountOf(item) === count),
+      ),
+    ).toBe(true),
+  );
+  const row = rows().find(
+    (item) =>
+      standingOf(item) === status &&
+      (count === undefined || botCountOf(item) === count),
   );
   if (row === undefined) throw new Error(`no row says ${line}`);
   return row;
@@ -290,10 +323,15 @@ async function rowSaying(line: string): Promise<HTMLElement> {
 
 async function pickBot(title: string): Promise<void> {
   const dialog = await screen.findByRole("dialog", {
-    name: "Add a bot to Discord",
+    name: "Which bot should be in Discord?",
   });
+  await within(dialog).findByRole("button", { name: "New bot" });
+  const choices = within(dialog)
+    .getAllByRole("button")
+    .filter((button) => !["Cancel", "Close"].includes(button.textContent));
+  expect(choices[0].textContent).toBe("New bot");
   await userEvent.click(
-    await within(dialog).findByRole("button", { name: title }),
+    await within(dialog).findByRole("button", { name: new RegExp(title, "u") }),
   );
 }
 
@@ -401,6 +439,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     onAddJiraBot: vi.fn(),
     environmentId: "env-a",
     rows: { rows: [], read: null },
+    reachProviders: [],
     slack: null,
     disconnectingKey: null,
     onPress: vi.fn(),
@@ -479,10 +518,11 @@ describe("what was open when the window took every control", () => {
         />,
         { wrapper: harness.Wrapper },
       );
-      const dialog = await opened("Add a bot to Discord");
+      const dialog = await opened("Which bot should be in Discord?");
       const disabled = (name: string): boolean =>
-        within(dialog).getByRole<HTMLButtonElement>("button", { name })
-          .disabled;
+        within(dialog).getByRole<HTMLButtonElement>("button", {
+          name: new RegExp(name, "u"),
+        }).disabled;
 
       expect(discord.bots.map(({ title }) => disabled(title))).toEqual(
         discord.bots.map(() => locked),
@@ -508,16 +548,23 @@ describe("connecting Discord from the list", () => {
     await finishPage(ACME);
 
     const row = await rowSaying("Connected · Acme HQ · 1 bot");
-    // A name wider than the row is cut short, inside it.
+    expect(standingOf(row)).toBe("Connected · Acme HQ");
+    expect(botCountOf(row)).toBe("1 bot");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "More for Discord" }),
+    );
+    const openBot = await screen.findByRole("menuitem", {
+      name: "Open Checkout Reviewer",
+    });
+    expect(openBot.classList.contains("truncate")).toBe(false);
     expect(
-      (await within(row).findByText("Open Checkout Reviewer")).className,
-    ).toContain("truncate");
+      await screen.findByRole("menuitem", { name: "Open in Discord" }),
+    ).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
     await waitForOffer(() =>
-      expect(offeredBy(row)).toEqual([
-        "Open Checkout Reviewer",
-        "Add a bot",
-        "Disconnect for Acme",
-      ]),
+      expect(
+        offeredBy(row).filter((action) => action !== "Open in Discord"),
+      ).toEqual(["Add a bot", "Open Checkout Reviewer", "Disconnect for Acme"]),
     );
     expect(client.writes.map(({ op }) => op)).toEqual([
       "discord.add",
@@ -527,6 +574,121 @@ describe("connecting Discord from the list", () => {
       serverId: null,
       waitingId: trip?.waitingId,
     });
+  });
+
+  it("shows only the connected server after a first trip expires with a known empty prior server list", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+
+    // This live trip knows there were no prior servers, so the newly read
+    // server can satisfy it when Discord's page has expired.
+    discord.join(ACME, 1, {});
+    if (!trip) throw new Error("the Discord trip was not started");
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip }),
+      failure: {
+        code: "connector_state_expired",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toEqual(["Connected · Acme HQ"]);
+    expect(botCountOf(connectorsNamed("Discord")[0])).toBe("1 bot");
+  });
+
+  it("keeps its own refusal when the same bot appears on a newly read server", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+    if (!trip) throw new Error("the Discord trip was not started");
+    discord.join(ACME, 1, {});
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip, ownReturn: true }),
+      failure: {
+        code: "connector_access_denied",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
+  });
+
+  it.each(["restored", "Channels"])(
+    "keeps a failure when an old server has the bot and prior servers are unknown (%s)",
+    async (source) => {
+      const requestedBot = discord.bots.find(
+        ({ title }) => title === "Checkout Reviewer",
+      );
+      if (requestedBot === undefined)
+        throw new Error("Discord has no bot to request");
+      // Neither source records where this bot was answering before the trip.
+      discord.join(ACME, 1, {});
+      discordPage.attempt = {
+        ...failedTrip(
+          source === "restored"
+            ? { bots: [requestedBot] }
+            : {
+                discord: {
+                  bot: requestedBot,
+                  botName: requestedBot.title,
+                  serverId: null,
+                  waitingId: "waiting",
+                },
+              },
+        ),
+        failure: {
+          code: "connector_access_denied",
+          reason: null,
+          approvalUrl: null,
+        },
+      };
+
+      await mountPage("editor");
+
+      await rowSaying("Connected · Acme HQ · 1 bot");
+      expect(standings()).toHaveLength(2);
+      expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Try again");
+      expect(discordPage.starts).toEqual([]);
+    },
+  );
+
+  it("keeps a Discord request for a different bot when another bot's first server connects", async () => {
+    const bot = discord.bots.find(({ title }) => title === "Release Notes");
+    if (!bot) throw new Error("missing Release Notes bot");
+    // The connected server has Checkout Reviewer, while this trip asks for
+    // Release Notes. A first server alone cannot satisfy the named request.
+    discordPage.attempt = {
+      ...failedTrip({
+        discord: {
+          bot,
+          botName: bot.title,
+          serverId: null,
+          waitingId: "waiting",
+          priorServers: new Map(),
+        },
+      }),
+      state: { kind: "waiting", copied: false },
+      failure: null,
+    };
+    discord.join(ACME, 1, {});
+    await mountPage("editor");
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Cancel");
   });
 
   it("stores the picture of a bot whose task is not open, then adds it", async () => {
@@ -613,12 +775,16 @@ describe("connecting Discord from the list", () => {
     choose(await rowSaying("Connected · Pixel Club · 1 bot"), "Add a bot");
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).queryByRole("button", { name: "Checkout Reviewer" }),
+      within(dialog).queryByRole("button", { name: /Checkout Reviewer/u }),
     ).toBeNull();
     await pickBot("Release Notes");
 
     await rowSaying("Connected · Pixel Club · 2 bots");
-    expect(standings()).toContain("Connected · Acme HQ · 1 bot");
+    const acme = connectorsNamed("Discord").find(
+      (row) => standingOf(row) === "Connected · Acme HQ",
+    );
+    expect(acme).toBeDefined();
+    expect(botCountOf(acme as HTMLElement)).toBe("1 bot");
     expect(discordPage.starts).toEqual([]);
     expect(client.writes).toHaveLength(1);
   });
@@ -741,7 +907,7 @@ describe("Discord while its servers aren't read", () => {
     await mountPage("editor");
 
     choose(connectorsNamed("Discord")[0], "Connect");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     within(dialog).getByText("Loading bots");
     answer();
 
@@ -751,12 +917,39 @@ describe("Discord while its servers aren't read", () => {
 });
 
 describe("the bots to add to Discord", () => {
+  it.each([null, ACME])(
+    "opens a fresh Discord wish from New bot for server %s",
+    async (serverName) => {
+      if (serverName !== null) discord.join(serverName, 0, {});
+      await mountPage("editor");
+
+      if (serverName === null) {
+        choose(connectorsNamed("Discord")[0], "Connect");
+      } else {
+        choose(await rowSaying(`Connected · ${serverName}`), "Add a bot");
+      }
+      const dialog = await opened("Which bot should be in Discord?");
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "New bot" }),
+      );
+
+      expect(newTask.start).toHaveBeenCalledExactlyOnceWith({
+        replace: false,
+        text:
+          serverName === null
+            ? "Add yourself to Discord."
+            : `Add yourself to Discord, in ${serverName}.`,
+      });
+      expect(client.writes).toEqual([]);
+    },
+  );
+
   it("can be read again where that failed, from the question itself", async () => {
     discord.fail("bots.list");
     await mountPage("editor");
 
     choose(connectorsNamed("Discord")[0], "Connect");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await within(dialog).findByText("Couldn't load bots.");
     discord.fail(null);
     await userEvent.click(
@@ -773,9 +966,11 @@ describe("the bots to add to Discord", () => {
   async function answerFromMenu(answer: string): Promise<void> {
     await mountPage("editor");
     choose(await rowSaying(ONE), "Add a bot");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await userEvent.click(
-      await within(dialog).findByRole("button", { name: answer }),
+      await within(dialog).findByRole("button", {
+        name: new RegExp("^" + answer, "u"),
+      }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
@@ -789,17 +984,14 @@ describe("the bots to add to Discord", () => {
       "name_taken" as const,
       "Acme HQ already has @Release Notes",
     ],
-  ])("give focus back to the menu after %s", async (_, answer, no, line) => {
+  ])("give focus back to Add a bot after %s", async (_, answer, no, line) => {
     discord.join(ACME, 1, {});
     discord.refusal = no;
     await answerFromMenu(answer);
 
-    await rowSaying(line);
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe(
-        "More for Discord",
-      ),
-    );
+    const row = await rowSaying(line);
+    const addBot = within(row).getByRole("button", { name: "Add a bot" });
+    await waitFor(() => expect(document.activeElement).toBe(addBot));
   });
 
   it("leave focus in the row when the add fails", async () => {
@@ -1018,7 +1210,7 @@ describe("Discord in the list's two parts", () => {
     await userEvent.click(
       within(connectorsNamed("Discord")[0]).getByRole("button"),
     );
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(dialog.isConnected).toBe(false));
 
@@ -1044,8 +1236,13 @@ describe("searching Discord's rows", () => {
 
     await userEvent.type(search, "pixel");
     await waitFor(() =>
-      expect(shownStandings()).toEqual(["Connected · Pixel Club · 1 bot"]),
+      expect(shownStandings()).toEqual(["Connected · Pixel Club"]),
     );
+    const pixel = connectorsNamed("Discord").find(
+      (row) => standingOf(row) === "Connected · Pixel Club",
+    );
+    expect(pixel).toBeDefined();
+    expect(botCountOf(pixel as HTMLElement)).toBe("1 bot");
 
     await userEvent.clear(search);
     await userEvent.type(search, "discord");
@@ -1058,7 +1255,7 @@ describe("a server that goes while its bot is being picked", () => {
     discord.join(ACME, 1, {});
     const sent = await mountPage("editor");
     choose(await rowSaying("Connected · Acme HQ · 1 bot"), "Add a bot");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
 
     discord.forget(ACME);
     act(() => {
@@ -1128,8 +1325,9 @@ describe("disconnecting one of two servers", () => {
     confirmDisconnect();
 
     await waitFor(() =>
-      expect(standings()).toEqual(["Connected · Pixel Club · 1 bot"]),
+      expect(standings()).toEqual(["Connected · Pixel Club"]),
     );
+    expect(botCountOf(connectorsNamed("Discord")[0])).toBe("1 bot");
     expect(client.writes.map(({ write }) => write)).toEqual([
       {
         environmentId: "env-a",
@@ -1195,13 +1393,13 @@ describe("the person's own Discord account", () => {
   it("is unlinked once they agree, and then not offered again", async () => {
     await mountPage("editor");
 
-    const row = await rowOffering(THREE, "Unlink Sam Rivera");
+    const row = await rowOffering(THREE, "Unlink my account");
     expect(menuOf(row)).toEqual([
-      "Add a bot",
-      "Unlink Sam Rivera",
+      "Open in Discord",
+      "Unlink my account",
       "Disconnect for Acme",
     ]);
-    choose(row, "Unlink Sam Rivera");
+    choose(row, "Unlink my account");
     const dialog = await screen.findByRole("dialog", {
       name: "Unlink Sam Rivera from Discord?",
     });
@@ -1215,8 +1413,9 @@ describe("the person's own Discord account", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(unlinks).toEqual(["env-a"]);
-    expect(menuOf(await rowSaying(THREE))).toEqual([
+    expect(offeredBy(await rowSaying(THREE))).toEqual([
       "Add a bot",
+      "Open in Discord",
       "Disconnect for Acme",
     ]);
   });
@@ -1225,7 +1424,7 @@ describe("the person's own Discord account", () => {
     unlinkAnswer = { status: 503, text: "{}" };
     await mountPage("editor");
 
-    choose(await rowOffering(THREE, "Unlink Sam Rivera"), "Unlink Sam Rivera");
+    choose(await rowOffering(THREE, "Unlink my account"), "Unlink my account");
     await userEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
         name: "Unlink",
@@ -1233,17 +1432,14 @@ describe("the person's own Discord account", () => {
     );
 
     await screen.findByText("Couldn't unlink. Try again.");
-    await rowOffering(THREE, "Unlink Sam Rivera");
+    await rowOffering(THREE, "Unlink my account");
   });
 
   it("has plain words where Discord gave no name", async () => {
     discord.account = { linked: true, name: null };
     await mountPage("editor");
 
-    choose(
-      await rowOffering(THREE, "Unlink your account"),
-      "Unlink your account",
-    );
+    choose(await rowOffering(THREE, "Unlink my account"), "Unlink my account");
 
     await screen.findByRole("dialog", {
       name: "Unlink your account from Discord?",
@@ -1254,8 +1450,8 @@ describe("the person's own Discord account", () => {
     discord.lose(ACME);
     await mountPage("viewer");
 
-    const row = await rowOffering("Removed from Acme HQ", "Unlink Sam Rivera");
-    expect(offeredBy(row)).toEqual(["Unlink Sam Rivera"]);
+    const row = await rowOffering("Removed from Acme HQ", "Unlink my account");
+    expect(offeredBy(row)).toEqual(["Unlink my account"]);
   });
 });
 

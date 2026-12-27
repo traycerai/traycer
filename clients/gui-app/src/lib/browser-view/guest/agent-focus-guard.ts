@@ -17,9 +17,7 @@ const FOCUS_EVENT_TYPES = ["blur", "focus", "focusin", "focusout"] as const;
  * The page half of the agent focus guard; desktop main holds the other.
  *
  * Main opens a bracket (`begin`) before each agent input in a browser tile and
- * closes it (`end`) once the focus it moved is handed back, over the same
- * frame channel Chromium uses to move this page's focus into a tile, so a move
- * an agent causes always lands inside one. Inside a bracket, a focus event the
+ * closes it (`end`) after handing focus back. Inside a bracket, a focus event the
  * person's input or app code caused reaches app code as it happens; the rest,
  * the agent's move and its hand-back among them, is held back. When the last
  * bracket closes, focus an agent took goes back to where the person had it,
@@ -42,6 +40,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   let agentTiles = new Set<string>();
   /** Open brackets: bracket id to the tile its input is aimed at, or null for a take-back. */
   const brackets = new Map<string, string | null>();
+  const fieldBrackets = new Set<string>();
   /**
    * Brackets held until an input-method composition ends, each with what
    * cancels its wait: main closing it first, or the guard stopping.
@@ -78,8 +77,11 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
    * which fires no blur and is caught on its ancestors.
    */
   let putBack: Element | null = null;
+  let paint: number | null = null;
   let putBackRemoval: MutationObserver | null = null;
   const clearPutBack = (): void => {
+    if (paint !== null) cancelAnimationFrame(paint);
+    paint = null;
     putBack = null;
     putBackRemoval?.disconnect();
     putBackRemoval = null;
@@ -87,6 +89,25 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
   const expectAnnouncement = (element: Element): void => {
     clearPutBack();
     putBack = element;
+    // Emulation keeps document.hasFocus() true, but Blink can still paint
+    // the restored element without its caret until this frame regains focus.
+    // If that hand-back missed paint, focus only the frame, never the element.
+    paint = requestAnimationFrame(() => {
+      paint = null;
+      // A field edit or a press in the already focused tile can take
+      // ownership after this check was queued, without another blur.
+      if (fieldBrackets.size > 0 || personPressed.size > 0) return;
+      if (
+        document.activeElement === element &&
+        intent === element &&
+        document.hasFocus() &&
+        !element.matches(":focus")
+      ) {
+        quietly(() => {
+          window.focus();
+        });
+      }
+    });
     putBackRemoval = new MutationObserver(() => {
       if (document.activeElement !== putBack) clearPutBack();
     });
@@ -318,6 +339,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       if (cancel.signal.aborted) return;
     }
     brackets.set(bracketId, signal.registrationId);
+    if (signal.holdsGuestFocus) fieldBrackets.add(bracketId);
     const guestScale = browserGuestScale(signal.registrationId);
     tell({
       kind: "bracketOpened",
@@ -333,6 +355,7 @@ export function startAgentFocusGuard(bridge: BrowserViewBridge): () => void {
       return;
     }
     brackets.delete(bracketId);
+    fieldBrackets.delete(bracketId);
     if (registrationId !== null) {
       if (bracketOpenFor(registrationId)) return;
       personPressed.delete(registrationId);

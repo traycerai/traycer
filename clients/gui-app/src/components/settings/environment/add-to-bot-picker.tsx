@@ -1,6 +1,7 @@
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactElement,
@@ -96,19 +97,33 @@ export function AddToBotPicker(props: {
   readonly onPick: (bot: PickableBot, button: HTMLElement | null) => void;
   /** Null where a new bot can't be made from here. */
   readonly onNewBot: ((button: HTMLElement | null) => void) | null;
+  /** When supplied, a pick stays open. Null shows the bots, then the next step replaces them. */
+  readonly next?: ReactElement | null | undefined;
   /** The button that opens the picker. */
   readonly children: ReactElement;
 }): ReactNode {
   const { bots, onOpenChange, taken, title } = props;
   const phone = useIsMobileViewport();
   const button = useRef<HTMLButtonElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const next = Boolean(props.next);
+  const wasNext = useRef(false);
+  useLayoutEffect(() => {
+    if (wasNext.current && !next && props.open) {
+      content.current
+        ?.querySelector<HTMLElement>(phone ? "button:enabled" : "input")
+        ?.focus();
+    }
+    wasNext.current = next;
+  }, [next, phone, props.open]);
   const newBot = props.onNewBot;
-  const straightToNew = props.open && newBot !== null && noneToPick(bots);
+  const straightToNew =
+    !props.next && props.open && newBot !== null && noneToPick(bots);
   const open = props.open && !straightToNew;
   // A closing picker is still drawn for a moment, and a press there is late.
   const onPick = (bot: PickableBot): void => {
     if (!open) return;
-    onOpenChange(false);
+    if (props.next === undefined) onOpenChange(false);
     props.onPick(bot, button.current);
   };
   const makeNew = (): void => {
@@ -133,12 +148,13 @@ export function AddToBotPicker(props: {
           {props.children}
         </PopoverTrigger>
         <PopoverContent
+          ref={content}
           align="end"
           layout="bare"
           aria-label={title}
           className="w-62.5"
         >
-          <PickerSearch {...rows} taken={taken} />
+          {props.next ?? <PickerSearch {...rows} taken={taken} />}
         </PopoverContent>
       </Popover>
     );
@@ -172,12 +188,13 @@ export function AddToBotPicker(props: {
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
         </SheetHeader>
-        <div className="min-h-0 overflow-y-auto px-4 pb-4">
-          {taken === null ? (
-            <PickerRows {...rows} taken={null} search="" />
-          ) : (
-            <SearchedRows {...rows} taken={taken} />
-          )}
+        <div ref={content} className="min-h-0 overflow-y-auto px-4 pb-4">
+          {props.next ??
+            (taken === null ? (
+              <PickerRows {...rows} taken={null} search="" />
+            ) : (
+              <SearchedRows {...rows} taken={taken} />
+            ))}
         </div>
       </SheetContent>
     </Sheet>
@@ -450,12 +467,10 @@ function PickerRows({
   );
 }
 
-/** What a press on a row does: goes on, adds the bot at once, or nothing. */
-type PickKind = "opens" | "adds" | "added";
+type PickKind = "opens" | "added";
 
 function pickOf(bot: PickableBot, taken: ReadonlySet<string> | null): PickKind {
-  if (taken === null) return "opens";
-  return taken.has(usageBotKey(bot)) ? "added" : "adds";
+  return taken?.has(usageBotKey(bot)) ? "added" : "opens";
 }
 
 function PickerRow(props: {
@@ -487,9 +502,8 @@ function PickMark({ pick }: { readonly pick: PickKind }): ReactNode {
         className="ml-auto size-4 shrink-0 text-primary"
       />
     );
-  const Mark = pick === "adds" ? Plus : ChevronRight;
   return (
-    <Mark
+    <ChevronRight
       aria-hidden
       className="ml-auto size-4 shrink-0 text-muted-foreground"
     />

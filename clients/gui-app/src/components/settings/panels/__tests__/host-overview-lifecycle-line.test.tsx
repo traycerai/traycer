@@ -1,7 +1,6 @@
 // Boundary mocks mirroring `host-overview-doctor-fixes.test.tsx`: this suite
-// is about `HostLifecycleModeLine`'s presence on the Overview card
-// (`host-overview-panel.tsx:1909`'s `host.isLocalMachine` guard), not host
-// scope resolution or streaming, so those stay stood-in the same way.
+// is about `HostStaysOnRow`'s presence on the Overview tab (its
+// `isLocalMachine` guard), not host scope resolution or streaming, so those stay stood-in the same way.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -133,8 +132,8 @@ function renderOverview(options: { readonly isLocalMachine: boolean }): {
     hostClient: fixture.client,
     directory: overviewHostDirectoryFixture(),
   };
-  // A real `hostLifecycle` on BOTH arms - the mode line's own suite
-  // (`host-lifecycle-mode-line.test.tsx`) already pins its render logic
+  // A real `hostLifecycle` on BOTH arms - the row's own suite
+  // (`host-stays-on-row.test.tsx`) already pins its render logic
   // against `desired.mode`. What is untested is the OVERVIEW's guard around
   // it, so this fixture always has a lifecycle bridge that WOULD render the
   // line; only `isLocalMachine` differs between the two tests below.
@@ -154,17 +153,15 @@ function renderOverview(options: { readonly isLocalMachine: boolean }): {
   return { queryClient };
 }
 
-describe("Overview — the lifecycle mode line's isLocalMachine guard", () => {
-  it("shows the lifecycle mode line for the local host", async () => {
+describe("Overview — Stays on's isLocalMachine guard", () => {
+  it("shows Stays on for the local host", async () => {
     renderOverview({ isLocalMachine: true });
 
     await screen.findByTestId("host-identity-name-row");
-    expect(
-      await screen.findByTestId("host-overview-lifecycle-line"),
-    ).toBeTruthy();
+    expect(await screen.findByTestId("host-overview-stays-on")).toBeTruthy();
   });
 
-  it("does not show the lifecycle mode line for a remote host, even with a lifecycle bridge available", async () => {
+  it("does not show Stays on for a remote host, even with a lifecycle bridge available", async () => {
     const { queryClient } = renderOverview({ isLocalMachine: false });
 
     await screen.findByTestId("host-identity-name-row");
@@ -177,6 +174,6 @@ describe("Overview — the lifecycle mode line's isLocalMachine guard", () => {
     await waitFor(() => {
       expect(queryClient.isFetching()).toBe(0);
     });
-    expect(screen.queryByTestId("host-overview-lifecycle-line")).toBeNull();
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
   });
 });

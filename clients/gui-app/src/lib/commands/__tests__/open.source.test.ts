@@ -62,7 +62,7 @@ describe("openSource", () => {
     expect(items.map((item) => item.label)).toEqual([
       "Bots",
       "Threads",
-      "Bots in 3D",
+      "Workers",
       "Worker office",
       "Files",
       "Diff",

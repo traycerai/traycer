@@ -158,16 +158,16 @@ test.describe("wide pane", () => {
 
     const bots = await rect(option(page, "Bots"));
     const threads = await rect(option(page, "Threads"));
-    const botsIn3d = await rect(option(page, "Bots in 3D"));
+    const workers = await rect(option(page, "Workers"));
     const office = await rect(option(page, "Worker office"));
     const files = await rect(option(page, "Files"));
     expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
     expect(threads.x).toBeGreaterThan(bots.x + 2);
-    expect(botsIn3d.y).toBeGreaterThan(bots.y + 2);
-    expect(Math.abs(botsIn3d.x - bots.x)).toBeLessThan(2);
-    expect(Math.abs(office.y - botsIn3d.y)).toBeLessThan(2);
+    expect(workers.y).toBeGreaterThan(bots.y + 2);
+    expect(Math.abs(workers.x - bots.x)).toBeLessThan(2);
+    expect(Math.abs(office.y - workers.y)).toBeLessThan(2);
     expect(Math.abs(office.x - threads.x)).toBeLessThan(2);
-    expect(files.y).toBeGreaterThan(botsIn3d.y + 2);
+    expect(files.y).toBeGreaterThan(workers.y + 2);
     expect(Math.abs(files.x - bots.x)).toBeLessThan(2);
 
     const column = await rect(page.locator("[data-pane-opener-column]"));
@@ -195,7 +195,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowLeft");
     await expectSelected(page, "Files");
     await page.keyboard.press("ArrowUp");
-    await expectSelected(page, "Bots in 3D");
+    await expectSelected(page, "Workers");
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
@@ -861,7 +861,7 @@ test.describe("narrow split pane", () => {
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Bots in 3D");
+    await expectSelected(page, "Workers");
   });
 
   test("keeps a chat's title readable beside a long computer name", async ({

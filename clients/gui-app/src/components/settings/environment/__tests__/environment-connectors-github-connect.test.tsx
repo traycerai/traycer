@@ -50,6 +50,7 @@ import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environ
 import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
 import {
   defaultSlackDisconnectedService,
+  rereadServices,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -250,7 +251,11 @@ describe("GitHub Connect over the return wire", () => {
     );
     renderPage(harness);
     const github = await githubItem();
-    const add = within(github).getByRole("button", { name: CONNECT_ANOTHER });
+    fireEvent.keyDown(
+      within(github).getByRole("button", { name: "More for GitHub" }),
+      { key: "Enter" },
+    );
+    const add = screen.getByRole("menuitem", { name: CONNECT_ANOTHER });
 
     fireEvent.click(add);
     fireEvent.click(add);
@@ -258,6 +263,11 @@ describe("GitHub Connect over the return wire", () => {
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toHaveLength(1);
+
+    // Rereading the account already there cannot finish adding another one.
+    await rereadServices(harness);
+    expect(runtime.saved()).toHaveLength(1);
+    expect(within(await githubItem()).getByText(WAITING_LINE)).toBeTruthy();
   });
 
   describe.each([
@@ -429,6 +439,31 @@ describe("GitHub Connect over the return wire", () => {
     });
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toHaveLength(1);
+  });
+
+  it("clears an initial admission conflict after the fresh list shows the first GitHub account", async () => {
+    const world = newWorld([]);
+    const { harness, wire } = await mountGithubReturns(world, "editor", {});
+    renderPage(harness);
+    const github = await githubItem();
+    const reads = servicesReads(harness);
+
+    // Someone else connects after render, before the press reads the list.
+    world.accounts = [githubAccount(2, {})];
+    world.selectionVersion = MOVED_SELECTION_VERSION;
+    pressConnect(github);
+
+    await waitFor(() =>
+      expect(servicesReads(harness)).toBeGreaterThan(reads + 1),
+    );
+    await waitFor(async () => {
+      const current = await githubItem();
+      expect(accountItem(current, "octo-2")).toBeTruthy();
+      expect(
+        within(current).queryByText(CHANGED_WHILE_CONNECTING_LINE),
+      ).toBeNull();
+    });
+    expect(wire.prepares()).toEqual([]);
   });
 
   it.each([
@@ -633,18 +668,25 @@ describe("an account line's Reconnect", () => {
       {},
     );
     renderPage(harness);
-    const line = accountItem(await githubItem(), "octo-1");
+    const github = await githubItem();
+    const line = accountItem(github, "octo-1");
     const unsuspend = { name: "Unsuspend on GitHub" };
     await settled(harness);
     fireEvent.click(within(line).getByRole("button", unsuspend));
-    const standing = () => within(line).getByRole("status").textContent;
-    expect(standing()).not.toContain("Connected");
+    expect(within(line).getByRole("status").textContent).toBe(
+      "Suspended on GitHub",
+    );
 
     answerWithAccounts(harness, [githubAccount(1, {})], false);
     fireEvent.focus(window);
 
-    await waitFor(() => expect(standing()).toMatch(/^Connected/u));
-    expect(within(line).queryByRole("button", unsuspend)).toBeNull();
+    await waitFor(() =>
+      expect(
+        github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+      ).toBe("Connected"),
+    );
+    expect(within(github).queryAllByRole("listitem")).toHaveLength(0);
+    expect(within(github).queryByRole("button", unsuspend)).toBeNull();
   });
 
   it.each([

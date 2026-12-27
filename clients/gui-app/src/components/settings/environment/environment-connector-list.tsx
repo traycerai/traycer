@@ -38,12 +38,14 @@ import {
   acknowledgeSettingsOpenIntent,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { connectorSuggestion } from "./connector-search";
 import { WEBHOOK_SERVICE } from "./bot-service";
 import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import {
   connectorApprovalEnded,
   connectorApprovalWait,
 } from "./connector-approval";
+import { RecentConnection } from "./recent-connection";
 import { ConnectorApprovalRow } from "./connector-approval-row";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { attemptPhase } from "./connector-attempt-status";
@@ -186,6 +188,7 @@ export function EnvironmentConnectorList(props: {
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
+  readonly onSuggest: (name: string) => void;
   readonly onSearch: (value: string) => void;
   /** Null where the person can't change connectors. */
   readonly onAddCustom: AddCustom | null;
@@ -282,6 +285,13 @@ export function EnvironmentConnectorList(props: {
       {searched && rows.length === 0 && tiles.length === 0 ? (
         <NoConnectorMatches
           search={search.trim()}
+          suggestion={connectorSuggestion(
+            search,
+            entries.filter(
+              (entry) => props.offersServices || entry.row !== null,
+            ),
+          )}
+          onSuggest={props.onSuggest}
           onAddCustom={props.onAddCustom}
         />
       ) : null}
@@ -642,6 +652,7 @@ function webhookEntry(
   const shared = {
     ...picker,
     service: WEBHOOK_SERVICE,
+    environmentId: page.environmentId,
     held: page.held,
     canEdit: page.canEdit && page.environmentId !== null,
   };
@@ -867,7 +878,15 @@ function settledRow(
     connected: now.connected,
     onLit: null,
     content: (
-      <SettledConnector listing={listing} page={page} usage={now.usage} />
+      <>
+        <SettledConnector listing={listing} page={page} usage={now.usage} />
+        {now.connected && listing.service && page.environmentId ? (
+          <RecentConnection
+            service={listing.service}
+            environmentId={page.environmentId}
+          />
+        ) : null}
+      </>
     ),
   };
 }
@@ -1102,12 +1121,20 @@ function githubEntry(
             connected: false,
             onLit: githubLitUp(github),
             content: (
-              <GithubListRow
-                page={page}
-                connection={connection}
-                managed={managed}
-                legacy={legacy}
-              />
+              <>
+                <GithubListRow
+                  page={page}
+                  connection={connection}
+                  managed={managed}
+                  legacy={legacy}
+                />
+                {row && connection.scope ? (
+                  <RecentConnection
+                    service={row}
+                    environmentId={connection.scope.environmentId}
+                  />
+                ) : null}
+              </>
             ),
           }
         : null,

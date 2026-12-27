@@ -310,6 +310,23 @@ function forgetConnectorServicesDenial(
   deniedEnvironments.get(auth)?.delete(denialKey(environmentId, viewerId));
 }
 
+type ServicesListener = (
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+  services: EnvironmentConnectorsResponse,
+) => void;
+
+const listeners = new Set<ServicesListener>();
+
+/** Only successful network reads in the current sign-in, never cached answers. */
+export function onConnectorServicesRead(
+  listener: ServicesListener,
+): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 const connectorServicesPrefix = ["environment", "connector-services"] as const;
 
 export function connectorServicesEnvironmentKey(environmentId: string) {
@@ -322,6 +339,50 @@ export function connectorServicesScopeKey(
   viewerId: string,
 ) {
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
+}
+
+// Several attempts can finish their status checks a few milliseconds
+// apart. Share one list read per fastest status interval.
+export const CONNECTOR_POLL_MS = 3_000;
+const lastPoll = new WeakMap<Query, number>();
+
+export function pollConnectorServices(
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+  providerKey: readonly unknown[] | null,
+): void {
+  if (document.visibilityState !== "visible") return;
+  const queryKey = connectorServicesScopeKey(environmentId, viewerId);
+  const now = Date.now();
+  const provider =
+    providerKey &&
+    client.getQueryCache().find({ queryKey: providerKey, exact: true });
+  const idle: QueryFilters = {
+    queryKey,
+    type: "active",
+    fetchStatus: "idle",
+    predicate(query) {
+      // The list key appends the numeric auth instance. Subqueries append
+      // their names, and only Teams needs a separate connection query.
+      if (
+        typeof query.queryKey[queryKey.length] !== "number" &&
+        query !== provider
+      )
+        return false;
+      const last = lastPoll.get(query);
+      return last === undefined || now - last >= CONNECTOR_POLL_MS;
+    },
+  };
+  const reads = client.getQueryCache().findAll(idle);
+  for (const query of reads) {
+    if (query !== provider) rereads.add(query);
+    lastPoll.set(query, now);
+    void client.refetchQueries(
+      { queryKey: query.queryKey, exact: true },
+      { cancelRefetch: false },
+    );
+  }
 }
 
 /**
@@ -861,6 +922,7 @@ export function useConnectorServices(
           queryClient.getQueryCache().find({ queryKey, exact: true }) ===
             issuingQuery;
         const kept = takeAnswerToKeep(issuingQuery, cached);
+        const watching = [...listeners];
         let value: EnvironmentConnectorsResponse;
         try {
           value = await listConfigurationConnectors(cloud, environmentId);
@@ -893,6 +955,9 @@ export function useConnectorServices(
         }
         if (!signal.aborted && sameIssuingQuery() && auth !== null) {
           forgetConnectorServicesDenial(auth, environmentId, viewerId);
+          for (const listener of watching)
+            if (listeners.has(listener))
+              listener(queryClient, environmentId, viewerId, value);
         }
         return connectorServicesAnswer(value, kept);
       },

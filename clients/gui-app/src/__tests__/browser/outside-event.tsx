@@ -16,12 +16,12 @@ import { SteppedConversation } from "./stepped-conversation";
 /**
  * What a trigger brings into a chat, and what the bot says about it:
  * `?scene=worker` is a worker's chat, `?scene=incident` the bot's own,
- * `?scene=paused` that one with its trigger paused, `?scene=missed` several
- * events in one message, `?scene=busy-day` four issues answered one after
- * another, then a question of the person's. `?scene=reading` is a folded
- * issue and one with a long answer, and `window.__nextMessage()` brings each
- * message after it: an issue, its long answer, one more issue, then the
- * person's question. `?scene=asked` opens the same, and only the question comes.
+ * `?scene=missed` several events in one message, `?scene=busy-day` four issues
+ * answered one after another, then a question of the person's.
+ * `?scene=reading` is a folded issue and one with a long answer.
+ * `window.__nextMessage()` brings each message after it: an issue, its long
+ * answer, one more issue, then the person's question. `?scene=asked` opens
+ * the same, and only the question comes.
  * `?scene=missed-incidents&open=1&resolved=2` is one message about so many of
  * PagerDuty's incidents.
  */
@@ -377,12 +377,7 @@ const scene = search.get("scene");
 const steps = STEPS.get(scene);
 const worker = scene === "worker";
 mountFixturePage(() => (
-  <OutsideEventBot
-    service={SENTRY_ISSUES}
-    bindingId={TRIGGER_ID}
-    paused={scene === "paused"}
-    added
-  >
+  <OutsideEventBot service={SENTRY_ISSUES} bindingId={TRIGGER_ID} added>
     {steps !== undefined ? (
       <SteppedConversation botName={BOT_NAME} steps={steps} />
     ) : (

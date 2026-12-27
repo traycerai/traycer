@@ -388,17 +388,21 @@ function telegramLine(): string {
 
 async function pickFrom(button: HTMLElement, bot: RegExp): Promise<void> {
   await setupConnectorUser().click(button);
-  const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
+  const dialog = screen.getByRole("dialog", {
+    name: "Which bot should be in Telegram?",
+  });
   await setupConnectorUser().click(
-    await within(menu).findByRole("menuitem", { name: bot }),
+    await within(dialog).findByRole("button", { name: bot }),
   );
 }
 
 /** What an open choice of a bot offers, in order. */
-function pickNames(menu: HTMLElement): string[] {
-  return within(menu)
-    .getAllByRole("menuitem")
-    .map(({ textContent }) => textContent);
+function pickNames(dialog: HTMLElement): string[] {
+  return Array.from(
+    within(dialog)
+      .getByRole("list")
+      .querySelectorAll<HTMLButtonElement>(":scope > li > button"),
+  ).map(({ textContent }) => textContent);
 }
 
 /** Waits for the code itself: its panel opens before the claim is sent. */
@@ -412,13 +416,13 @@ async function pressCancel(): Promise<void> {
   );
 }
 
-/** Opens the bots under Telegram's row, for its "Add to a bot". */
+/** Opens the bots under Telegram's row, for its "Add a bot". */
 async function addButton(count: string): Promise<HTMLElement> {
   const row = connectorNamed("Telegram");
   await setupConnectorUser().click(
     within(row).getByRole("button", { name: count }),
   );
-  return within(row).getByRole("button", { name: "Add to a bot" });
+  return within(row).getByRole("button", { name: "Add a bot" });
 }
 
 /** Whether the Telegram tile was drawn at all from here on. */
@@ -444,6 +448,19 @@ function watchForTile() {
 }
 
 describe("Telegram in the list of connectors", () => {
+  it("opens a Telegram-labeled task chooser when there are no editable bots", async () => {
+    const server = telegramServer();
+    server.editableBots = [];
+    await openPage(server, "editor");
+
+    await setupConnectorUser().click(telegramTile());
+
+    const chooser = await screen.findByRole("dialog", {
+      name: "New bot for Telegram",
+    });
+    expect(within(chooser).getByText("Choose a task")).toBeTruthy();
+  });
+
   it("is a tile that asks which bot, and only then reads the bots", async () => {
     const server = telegramServer();
     await openPage(server, "editor");
@@ -452,15 +469,17 @@ describe("Telegram in the list of connectors", () => {
 
     await setupConnectorUser().click(telegramTile());
 
-    const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
+    const dialog = screen.getByRole("dialog", {
+      name: "Which bot should be in Telegram?",
+    });
     expect(
-      await within(menu).findByRole("menuitem", { name: /Release bot/u }),
+      await within(dialog).findByRole("button", { name: /Release bot/u }),
     ).toBeTruthy();
-    expect(pickNames(menu)).toEqual([
+    expect(pickNames(dialog)).toEqual([
+      "New bot",
       "Build botCheckout",
       "Release botReleases",
       "Docs botHandbook",
-      "New bot",
     ]);
     expect(server.sent("bots.list")).toHaveLength(1);
     expect(server.sent("telegram.claim")).toEqual([]);
@@ -651,9 +670,11 @@ describe("Telegram in the list of connectors", () => {
     expect(await within(row).findByText("1 bot you can't edit")).toBeTruthy();
     await setupConnectorUser().click(add);
 
-    const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
-    await within(menu).findByRole("menuitem", { name: /Docs bot/u });
-    expect(pickNames(menu)).toEqual(["Docs botHandbook", "New bot"]);
+    const dialog = screen.getByRole("dialog", {
+      name: "Which bot should be in Telegram?",
+    });
+    await within(dialog).findByRole("button", { name: /Docs bot/u });
+    expect(pickNames(dialog)).toEqual(["New bot", "Docs botHandbook"]);
   });
 
   it("asks a new bot to add itself where every bot is there already", async () => {
@@ -672,7 +693,7 @@ describe("Telegram in the list of connectors", () => {
           name: "First message",
         })
       ).value,
-    ).toBe("Add yourself to Telegram");
+    ).toBe("Add yourself to Telegram.");
   });
 
   it("opens the choice of a bot by itself where a link asks for it, also while a bot's window is aside", async () => {
@@ -691,11 +712,11 @@ describe("Telegram in the list of connectors", () => {
       });
     });
 
-    const menu = await screen.findByRole("menu", {
-      name: "Add Telegram to a bot",
+    const dialog = await screen.findByRole("dialog", {
+      name: "Which bot should be in Telegram?",
     });
     expect(
-      await within(menu).findByRole("menuitem", { name: /Build bot/u }),
+      await within(dialog).findByRole("button", { name: /Build bot/u }),
     ).toBeTruthy();
   });
 
@@ -739,7 +760,7 @@ describe("Telegram in the list of connectors", () => {
     },
   );
 
-  it("ignores setups started elsewhere and keeps its count and Add to a bot", async () => {
+  it("ignores setups started elsewhere and keeps its count and Add a bot", async () => {
     const server = telegramServer();
     server.states.set(BUILD.botChatId, OTHER);
     const page = await openPage(server, "editor");
@@ -954,7 +975,9 @@ describe("Telegram in the list of connectors", () => {
 
     await setupConnectorUser().click(telegramTile());
     expect(
-      screen.queryByRole("menu", { name: "Add Telegram to a bot" }),
+      screen.queryByRole("dialog", {
+        name: "Which bot should be in Telegram?",
+      }),
     ).toBeNull();
 
     await act(async () => {
@@ -966,7 +989,9 @@ describe("Telegram in the list of connectors", () => {
     );
     await settled(page.harness);
     expect(
-      screen.queryByRole("menu", { name: "Add Telegram to a bot" }),
+      screen.queryByRole("dialog", {
+        name: "Which bot should be in Telegram?",
+      }),
     ).toBeNull();
     expect(server.sent("bots.list")).toEqual([]);
   });
@@ -982,7 +1007,7 @@ describe("Telegram in the list of connectors", () => {
 
     await setupConnectorUser().click(telegramTile());
     const sheet = await screen.findByRole("dialog", {
-      name: "Add Telegram to a bot",
+      name: "Which bot should be in Telegram?",
     });
     await setupConnectorUser().click(
       await within(sheet).findByRole("button", { name: /Build bot/u }),
@@ -1072,11 +1097,11 @@ describe("Telegram in the list of connectors", () => {
     const asked = server.sent("bots.telegram").length;
     server.listFailure = null;
     await setupConnectorUser().click(
-      screen.getByRole("menuitem", { name: "Retry" }),
+      screen.getByRole("button", { name: "Retry" }),
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: /Release bot/u }),
+      await screen.findByRole("button", { name: /Release bot/u }),
     ).toBeTruthy();
     expect(server.sent("bots.telegram")).toHaveLength(asked + 1);
   });

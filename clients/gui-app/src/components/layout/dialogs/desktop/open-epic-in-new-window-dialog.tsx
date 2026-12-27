@@ -1,6 +1,8 @@
 import { useCallback, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
-import type { TaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import { TaskPickerTime } from "@/components/epics/task-picker-time";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
+import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -115,7 +117,7 @@ interface OpenEpicPickerRow {
   // Raw user prompt; the render site derives the display-title fallback from it
   // via `epicDisplayTitle`.
   readonly initialUserPrompt: string;
-  readonly updatedAt: number;
+  readonly lastActiveAt: number;
 }
 
 interface OpenEpicPickerBodyProps {
@@ -217,24 +219,25 @@ function OpenEpicPickerBody(props: OpenEpicPickerBodyProps): ReactNode {
   }
   return (
     <div className="max-h-80 overflow-y-auto">
-      <ul className="grid gap-1" data-testid="open-epic-new-window-rows">
+      <ul
+        className="grid grid-cols-1 gap-1"
+        data-testid="open-epic-new-window-rows"
+      >
         {props.state.rows.map((row) => (
           <li key={row.epicId}>
             <button
               type="button"
               data-testid={`open-epic-new-window-row-${row.epicId}`}
               onClick={() => props.onSelect(row)}
-              className="grid w-full gap-1 rounded-md border border-border/70 bg-card p-3 text-left text-ui-sm transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex w-full min-w-0 items-center gap-3 rounded-md border border-border/70 bg-card p-3 text-left text-ui-sm transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <span className="truncate font-medium text-foreground">
+              <span className="min-w-0 truncate font-medium text-foreground">
                 {epicDisplayTitle({
                   title: row.title,
                   initialUserPrompt: row.initialUserPrompt,
                 })}
               </span>
-              <span className="text-ui-xs text-muted-foreground">
-                {new Date(row.updatedAt).toLocaleString()}
-              </span>
+              <TaskPickerTime at={row.lastActiveAt} />
             </button>
           </li>
         ))}
@@ -290,7 +293,7 @@ function openEpicPickerBodyState(input: {
 }
 
 function buildOpenEpicRows(
-  tasks: ReadonlyArray<TaskLight>,
+  tasks: ReadonlyArray<ListTaskLight>,
 ): readonly OpenEpicPickerRow[] {
   return tasks.flatMap((task) => {
     const light = task.epic?.light;
@@ -303,7 +306,7 @@ function buildOpenEpicRows(
         // fallback must be applied only at the render site below.
         title: light.title,
         initialUserPrompt: light.initialUserPrompt,
-        updatedAt: light.updatedAt,
+        lastActiveAt: taskActivityAt(light.updatedAt, task.recentAt),
       },
     ];
   });

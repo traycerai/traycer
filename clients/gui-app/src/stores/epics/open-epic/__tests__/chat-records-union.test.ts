@@ -9,6 +9,7 @@ import type {
   ChatRecordSummaryV17,
   ChatRecordSummaryStreamV112,
   ChatRecordSummaryStreamV114,
+  ChatRecordSummaryV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   answeringWorkspaceContext,
@@ -17,6 +18,15 @@ import {
   laneTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { threadWritten } from "@/components/task-bots/chat-authority";
+import { censusOf } from "@/lib/bots-in-tasks/classify-task-chat";
+import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
+import { taskPanelBotsAndThreads } from "@/components/task-bots/chat-rows";
+import {
+  chatWorkerRows,
+  summarizeTaskBots,
+  taskChatRowOf,
+  threadPathCandidates,
+} from "@/components/task-bots/task-panel/task-bots-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
@@ -29,7 +39,19 @@ type ListedWatermark = Pick<
   ChatRecordSummaryStreamV112,
   "publicId" | "ownerEpoch"
 >;
-type ListedRow = ChatRecordSummaryV17 & ListedWatermark;
+type ListedRow = ChatRecordSummaryV17 &
+  ListedWatermark &
+  Partial<
+    Pick<
+      ChatRecordSummaryV116,
+      | "chatKind"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "parentKind"
+      | "firstMessageAt"
+    >
+  >;
 /**
  * An `epic.listChatRecords@1.7` row. `docResident: false` by default because
  * that is what this builder models - a row the host's chat REGISTRY answered
@@ -648,6 +670,131 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
     session.handle.dispose();
   });
 
+  describe("a revoked chat the viewer can see again", () => {
+    type RemovalReason = "revoked" | "deleted" | "moved";
+
+    function removal(reason: RemovalReason) {
+      return {
+        kind: "remove" as const,
+        epicId: "epic-test",
+        chatId: "shared",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason,
+      };
+    }
+
+    function openWithRemoved(reason: RemovalReason) {
+      const session = newLaneSession();
+      const store = session.handle.store;
+      store.getState().applyChatRecords([record({ chatId: "shared" })], null);
+      const issuedBefore = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecordDeltas([removal(reason)]);
+      expect(store.getState().chats.allIds).toEqual([]);
+      return { handle: session.handle, store, issuedBefore };
+    }
+
+    it("comes back, banner and all, on a list issued after the removal", () => {
+      const { handle, store } = openWithRemoved("revoked");
+
+      // The same revision and owner epoch: nothing about the chat changed.
+      store
+        .getState()
+        .applyChatRecords(
+          [record({ chatId: "shared" })],
+          store.getState().peekChatIngestSeq(),
+        );
+
+      expect(store.getState().chats.allIds).toEqual(["shared"]);
+      expect(store.getState().chatRetractions).toEqual({});
+      handle.dispose();
+    });
+
+    it("stays gone on a list issued before the removal, and asks for a full one", () => {
+      const { handle, store, issuedBefore } = openWithRemoved("revoked");
+      const incomplete = store.getState().chatSnapshotIncompleteSeq;
+
+      store
+        .getState()
+        .applyChatRecords([record({ chatId: "shared" })], issuedBefore);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatRetractions).toEqual({
+        shared: { "host-1": { "user-a": "revoked" } },
+      });
+      expect(store.getState().chatSnapshotIncompleteSeq).toBe(incomplete + 1);
+      handle.dispose();
+    });
+
+    it("stays gone on a list issued before the removal was delivered again", () => {
+      const { handle, store } = openWithRemoved("revoked");
+      const issuedBetween = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecordDeltas([removal("revoked")]);
+
+      store
+        .getState()
+        .applyChatRecords([record({ chatId: "shared" })], issuedBetween);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      handle.dispose();
+    });
+
+    it("stays gone on an upsert, which asks for the list that decides", () => {
+      const { handle, store } = openWithRemoved("revoked");
+      const incomplete = store.getState().chatDeltaIncompleteSeq;
+
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: record({ chatId: "shared", revision: 99 }),
+        },
+      ]);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatDeltaIncompleteSeq).toBe(incomplete + 1);
+      handle.dispose();
+    });
+
+    it.each(["deleted", "moved"] as const)(
+      "never comes back this way when it was %s",
+      (reason) => {
+        const { handle, store } = openWithRemoved(reason);
+        const incomplete = store.getState().chatSnapshotIncompleteSeq;
+
+        store
+          .getState()
+          .applyChatRecords(
+            [record({ chatId: "shared" })],
+            store.getState().peekChatIngestSeq(),
+          );
+
+        expect(store.getState().chats.allIds).toEqual([]);
+        expect(store.getState().chatSnapshotIncompleteSeq).toBe(incomplete);
+        handle.dispose();
+      },
+    );
+
+    it("stays deleted when the same copy's access is taken away too", () => {
+      const { handle, store } = openWithRemoved("deleted");
+      store.getState().applyChatRecordDeltas([removal("revoked")]);
+
+      store
+        .getState()
+        .applyChatRecords(
+          [record({ chatId: "shared" })],
+          store.getState().peekChatIngestSeq(),
+        );
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatRetractions).toEqual({
+        shared: { "host-1": { "user-a": "deleted" } },
+      });
+      handle.dispose();
+    });
+  });
+
   it("is idempotent on a redelivered removal", () => {
     const session = newLaneSession();
     const store = session.handle.store;
@@ -692,6 +839,230 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
       .getState()
       .applyChatRecords([record({ chatId: "a", revision: 2 })], null);
     expect(store.getState().chats).toBe(afterFirstRemove);
+    session.handle.dispose();
+  });
+});
+
+describe("a chat's changed place reaches task panel views", () => {
+  function move(session: LaneSession, row: ListedRow): void {
+    session.handle.store
+      .getState()
+      .applyChatRecordDeltas([
+        { kind: "upsert", epicId: "epic-test", record: row },
+      ]);
+  }
+
+  function view(session: LaneSession) {
+    const state = session.handle.store.getState();
+    const chats = state.chats.allIds.map((id) =>
+      taskChatRowOf(state.chats.byId[id], state.chatRecordStarters),
+    );
+    const census = censusOf({
+      chatIds: chats.map((chat) => chat.id),
+      uncheckedChatIds: [],
+    });
+    const bots = summarizeTaskBots({
+      chats,
+      census,
+      activity: EMPTY_EPIC_AGENT_ACTIVITY,
+      needsYou: new Map(),
+      failures: new Map(),
+    });
+    return {
+      panel: taskPanelBotsAndThreads(state),
+      bots,
+      chats,
+      census,
+      state,
+    };
+  }
+
+  it("shows a worker moved to bot with its own worker under it", () => {
+    const session = newLaneSession();
+    session.handle.store.getState().applyChatRecords(
+      [
+        record({ chatId: "parent-bot", chatKind: "bot" }),
+        record({
+          chatId: "moving",
+          chatKind: "agent",
+          parentChatId: "parent-bot",
+        }),
+        record({
+          chatId: "child-worker",
+          chatKind: "agent",
+          parentChatId: "moving",
+        }),
+      ],
+      null,
+    );
+
+    move(session, record({ chatId: "moving", revision: 2, chatKind: "bot" }));
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toContain("moving");
+    expect(views.bots.map(({ chat }) => chat.id)).toContain("moving");
+    expect(
+      chatWorkerRows({
+        chatId: "moving",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["child-worker"]);
+    session.handle.dispose();
+  });
+
+  it("shows a bot moved to worker under its new bot", () => {
+    const session = newLaneSession();
+    session.handle.store
+      .getState()
+      .applyChatRecords(
+        [
+          record({ chatId: "bot-a", chatKind: "bot" }),
+          record({ chatId: "bot-b", chatKind: "bot" }),
+        ],
+        null,
+      );
+
+    move(
+      session,
+      record({
+        chatId: "bot-a",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "bot-b",
+      }),
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-b"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-b",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["bot-a"]);
+    session.handle.dispose();
+  });
+
+  it("removes a thread moved to worker from its bot and its path", () => {
+    const session = newLaneSession();
+    session.handle.store.getState().applyChatRecords(
+      [
+        record({ chatId: "bot-a", chatKind: "bot" }),
+        record({
+          chatId: "thread-a",
+          chatKind: "thread",
+          parentChatId: "bot-a",
+          threadOf: "bot-a",
+          anchorMessageId: "start-a",
+          anchorAt: 10,
+          firstMessageAt: 11,
+        }),
+      ],
+      null,
+    );
+
+    move(
+      session,
+      record({
+        chatId: "thread-a",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "bot-a",
+      }),
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-a"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-a",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["thread-a"]);
+    expect(
+      threadPathCandidates({
+        chats: views.chats,
+        census: views.census,
+        botId: "bot-a",
+        threadId: "thread-a",
+      }),
+    ).toEqual([]);
+    session.handle.dispose();
+  });
+
+  it("accepts a worker before its new bot arrives and resolves it when both rows are present", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store
+      .getState()
+      .applyChatRecords([record({ chatId: "moving", chatKind: "bot" })], null);
+
+    move(
+      session,
+      record({
+        chatId: "moving",
+        revision: 2,
+        chatKind: "agent",
+        parentChatId: "new-bot",
+      }),
+    );
+    expect(view(session).panel.map(({ chat }) => chat.id)).toEqual([]);
+
+    move(session, record({ chatId: "new-bot", chatKind: "bot" }));
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["new-bot"]);
+    expect(
+      chatWorkerRows({
+        chatId: "new-bot",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["moving"]);
+    session.handle.dispose();
+  });
+
+  it("shows the changed place on a later list after this session missed its frame", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store
+      .getState()
+      .applyChatRecords(
+        [
+          record({ chatId: "bot-a", chatKind: "bot" }),
+          record({ chatId: "moving", chatKind: "bot" }),
+        ],
+        null,
+      );
+    expect(view(session).panel.map(({ chat }) => chat.id)).toEqual([
+      "bot-a",
+      "moving",
+    ]);
+
+    store.getState().applyChatRecords(
+      [
+        record({ chatId: "bot-a", chatKind: "bot" }),
+        record({
+          chatId: "moving",
+          revision: 2,
+          chatKind: "agent",
+          parentChatId: "bot-a",
+        }),
+      ],
+      null,
+    );
+
+    const views = view(session);
+    expect(views.panel.map(({ chat }) => chat.id)).toEqual(["bot-a"]);
+    expect(
+      chatWorkerRows({
+        chatId: "bot-a",
+        chats: views.chats,
+        uncheckedChatIds: [],
+      }).map(({ id }) => id),
+    ).toEqual(["moving"]);
     session.handle.dispose();
   });
 });
@@ -1840,6 +2211,104 @@ describe("a chat's old-history state follows its record", () => {
       .getState()
       .applyChatRecords(
         [recordWith({ revision: 2, oldHistory: { ...FOLDED } })],
+        null,
+      );
+
+    expect(store.getState().chats.byId["chat-1"]).toBe(before);
+    session.handle.dispose();
+  });
+
+  it.each([
+    [
+      "snapshot",
+      { version: 1, state: "unfolded" },
+      { version: 1, state: "unfolded", parentBefore: null },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: null },
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      { version: 1, state: "unfolded", parentBefore: "parent-2" },
+    ],
+    [
+      "stream",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      {
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+        madeNew: true,
+      },
+    ],
+    [
+      "stream",
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: null,
+      },
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: "parent-1",
+      },
+    ],
+  ] as const)(
+    "publishes place-before changes from a %s",
+    (route, beforeHistory, afterHistory) => {
+      const session = newLaneSession();
+      const { store } = session.handle;
+      store
+        .getState()
+        .applyChatRecords(
+          [recordWith({ revision: 1, oldHistory: beforeHistory })],
+          null,
+        );
+
+      const next = recordWith({ revision: 2, oldHistory: afterHistory });
+      if (route === "snapshot") {
+        store.getState().applyChatRecords([next], null);
+      } else {
+        store
+          .getState()
+          .applyChatRecordDeltas([
+            { kind: "upsert", epicId: "epic-test", record: next },
+          ]);
+      }
+
+      expect(store.getState().chats.byId["chat-1"].oldHistory).toStrictEqual(
+        afterHistory,
+      );
+      session.handle.dispose();
+    },
+  );
+
+  it("keeps the row object when a newer record repeats its place-before fact", () => {
+    const session = newLaneSession();
+    const { store } = session.handle;
+    const oldHistory = {
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    } as const;
+    store
+      .getState()
+      .applyChatRecords([recordWith({ revision: 1, oldHistory })], null);
+    const before = store.getState().chats.byId["chat-1"];
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, oldHistory: { ...oldHistory } })],
         null,
       );
 

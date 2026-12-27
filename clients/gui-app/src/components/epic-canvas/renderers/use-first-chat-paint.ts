@@ -97,7 +97,10 @@ export function useFirstChatPaint(input: {
     let current = true;
     function settle(): void {
       const handle = transcript.current;
-      if (handle === null) return layout.reveal();
+      // The closed tab's reading place can already be drawn while its
+      // restore command is still waiting for the list to acknowledge it.
+      if (handle === null || handle.showsClosedReading?.())
+        return layout.reveal();
       void handle.whenLaidOut().then((outcome) => {
         if (!current || outcome === "hidden" || insetChanged()) return;
         if (outcome === "laid-out" && handle === transcript.current)

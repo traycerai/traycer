@@ -1,3 +1,4 @@
+import { useConfigurationTarget } from "./use-configuration-target";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -90,19 +91,6 @@ const CONFIGURATION_UNAVAILABLE = "These settings are no longer available.";
 export type CloudConfigurationTarget =
   | { readonly kind: "team"; readonly environmentId: string }
   | { readonly kind: "personal" };
-
-function useConfigurationTarget(target: CloudConfigurationTarget) {
-  const list = useEnvironmentListQuery(
-    target.kind === "personal" ? "personal" : true,
-  );
-  const descriptor = environmentReadData(list)?.environments.find((entry) =>
-    target.kind === "team"
-      ? entry.environmentId === target.environmentId &&
-        entry.ownerKind === "organization"
-      : entry.ownerKind === "user",
-  );
-  return { list, descriptor };
-}
 
 /**
  * Pages read `target` from the cloud. Nothing mounts with the host source

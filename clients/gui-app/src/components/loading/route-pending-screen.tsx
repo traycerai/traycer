@@ -40,10 +40,19 @@ export function RoutePendingScreen() {
  * pending screen - so a fast load shows nothing rather than a spinner flash.
  */
 export function DelayedRoutePendingScreen(): ReactNode {
+  return (
+    <DelayedPending>
+      <RoutePendingScreen />
+    </DelayedPending>
+  );
+}
+
+/** Mount only while a wait is visible. Finishing it never waits for the timer. */
+export function DelayedPending({ children }: { readonly children: ReactNode }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setVisible(true), ROUTE_PENDING_MS);
     return () => window.clearTimeout(timer);
   }, []);
-  return visible ? <RoutePendingScreen /> : null;
+  return visible ? children : null;
 }

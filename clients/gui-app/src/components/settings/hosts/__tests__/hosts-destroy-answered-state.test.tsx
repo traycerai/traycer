@@ -236,6 +236,7 @@ export function DestroyAnsweredList(): ReactNode {
         onExpandSuspended={() => undefined}
         onShowMoreOffline={() => undefined}
         onShowLocalOffline={() => undefined}
+        onFoldGroup={() => undefined}
         onOpenRemoveOffline={() => setRemoveOpen(true)}
       />
       <SandboxRemoveOfflineDialog
