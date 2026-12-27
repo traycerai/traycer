@@ -1,21 +1,19 @@
 import {
-  closeReconnectDesktopBridge,
   desktopMain,
   landingMain,
   landingRequests,
   landingSends,
-} from "./chat-tile-reconnect-send-desktop-bridge-setup";
-import "./chat-tile-evicted-send-stubs";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+  WINDOW_ID,
+  flushDesktop,
+  holdPublication,
+  holdProjections,
+  installDesktopFixture,
+  mainDraftContent,
+  putText,
+  rowFor,
+  waitingRows,
+} from "./chat-tile-reconnect-send-desktop-controls";
+import { describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -24,10 +22,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import {
-  parseMirroredDraftRow,
-  type LandingSendsRequest,
-} from "@traycer-clients/shared/landing-send-operations";
+import { type LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
@@ -37,11 +32,8 @@ import {
   TEAM_CREATOR_CHAT_SOURCE,
   mountOnItsHost,
   openStream,
-  resetEvictedSendFixture,
   sendFramesOf,
-  settleEvictedSendHostTier,
   streams,
-  teardownEvictedSendFixture,
   textInContent,
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
@@ -49,7 +41,11 @@ import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
-const WINDOW_ID = "chat-reconnect-window";
+import {
+  editorOf,
+  typeInto,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+
 type TrackChatDraft = Extract<
   LandingSendsRequest,
   { readonly kind: "track-chat-draft-send" }
@@ -73,37 +69,10 @@ function refusedDrafts(): RefuseChatDraft[] {
   );
 }
 
-function waitingRows(): HTMLElement[] {
-  return screen.queryAllByText("Sends when reconnected");
-}
-
-function mainDraftContent(tracked: TrackChatDraft): unknown {
-  const address = tracked.send.drafts[0]?.source?.address;
-  if (!address) throw new Error("expected a desktop draft address");
-  const id = desktopMain.service.currentDraftSlotId(address);
-  if (id === null) return null;
-  return parseMirroredDraftRow(desktopMain.service.composerSlotRow(address, id))
-    ?.content;
-}
-
 function draftParagraphText(
   content: Parameters<typeof textInContent>[0],
 ): string {
   return content.content?.map(textInContent).join("\n") ?? "";
-}
-
-function putText(text: string): void {
-  act(() => {
-    useComposerDraftStore
-      .getState()
-      .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(text), null);
-  });
-}
-
-function rowFor(text: string): HTMLElement {
-  const row = screen.getByText(text).closest<HTMLElement>("[data-row-key]");
-  if (row === null) throw new Error(`expected a transcript row for ${text}`);
-  return row;
 }
 
 async function parkFromEnter(text: string): Promise<TrackChatDraft> {
@@ -122,19 +91,64 @@ async function parkFromEnter(text: string): Promise<TrackChatDraft> {
   return tracked[0];
 }
 
-beforeAll(settleEvictedSendHostTier);
+const combinedText = `${FIRST_TEXT}\n\n${SECOND_TEXT}`;
 
-beforeEach(() => {
-  landingRequests.splice(0);
-  resetEvictedSendFixture();
-});
+function combinedDraft() {
+  return {
+    type: "doc",
+    content: [
+      ...(textOnlyDraftOf(FIRST_TEXT).content ?? []),
+      { type: "paragraph" },
+      ...(textOnlyDraftOf(SECOND_TEXT).content ?? []),
+    ],
+  };
+}
 
-afterEach(teardownEvictedSendFixture);
+function storeText(): string {
+  const draft =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
+  return draft ? draftParagraphText(draft.content) : "";
+}
 
-afterAll(async () => {
-  cleanup();
-  await closeReconnectDesktopBridge();
-});
+async function editLosingReply() {
+  landingMain.loseNextReply(WINDOW_ID, "restore-draft");
+  fireEvent.click(
+    within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
+  );
+  await waitFor(() => expect(waitingRows()).toHaveLength(0));
+  await settleLegendList();
+}
+
+function expectCombined(tracked: TrackChatDraft, suffix: string) {
+  expect(
+    editorOf(screen.getByTestId("composer-editor")).getText({
+      blockSeparator: "\n",
+    }),
+  ).toBe(combinedText + suffix);
+  expect(storeText()).toBe(combinedText + suffix);
+  expect(mainDraftContent(tracked)).toEqual(
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+      ?.content,
+  );
+  expect(waitingRows()).toHaveLength(0);
+}
+
+function typeX() {
+  const box = screen.getByTestId("composer-editor");
+  fireEvent.keyDown(box, { key: "x", code: "KeyX" });
+  typeInto(box, " x");
+}
+
+function reopenStream() {
+  openStream(
+    streams[0],
+    ADMITTED_SAVED_CREATOR_ACCESS,
+    undefined,
+    TEAM_ENVIRONMENT_OWNER_ID,
+  );
+}
+
+installDesktopFixture();
 
 describe("a reconnecting send backed by the desktop draft bridge", () => {
   it("tracks the stored draft at Enter and dispatches without taking it a second time", async () => {
@@ -178,6 +192,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     fireEvent.click(
       within(rowFor(FIRST_TEXT)).getByRole("button", { name: "Edit" }),
     );
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -228,6 +243,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -254,6 +270,7 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
+    await flushDesktop();
     await waitFor(() => {
       const draft =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -327,6 +344,10 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
       ],
     };
     expect(mainDraftContent(tracked)).toEqual(expected);
+    // Main updates the slot before its queued turn publishes the draft to the window.
+    await act(async () => {
+      await desktopMain.flush();
+    });
     await waitFor(() => {
       expect(
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
@@ -349,5 +370,127 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
           request.savedHandBack === true,
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps the box and store populated through late take records and shows Edit before publication", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    const editor = editorOf(screen.getByTestId("composer-editor"));
+    const box = () => editor.getText({ blockSeparator: "\n" });
+    const samples = { box: [box()], store: [storeText()] };
+    const sampleBox = () => {
+      samples.box.push(box());
+    };
+    editor.on("transaction", sampleBox);
+    const unsubscribe = useComposerDraftStore.subscribe(() => {
+      samples.store.push(storeText());
+    });
+    const release = holdPublication();
+    try {
+      await editLosingReply();
+      expect(mainDraftContent(tracked)).toEqual(combinedDraft());
+      expect(samples.box).not.toContain("");
+      expect(samples.store).not.toContain("");
+      expect(box()).toBe(combinedText);
+      expect(storeText()).toBe(combinedText);
+    } finally {
+      try {
+        await release();
+      } finally {
+        editor.off("transaction", sampleBox);
+        unsubscribe();
+      }
+    }
+    expect(samples.box).not.toContain("");
+    expect(samples.store).not.toContain("");
+    expectCombined(tracked, "");
+  });
+
+  it("shows both paragraphs even if main's combined publication is dropped", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    const release = holdPublication();
+    try {
+      await editLosingReply();
+    } finally {
+      const projection = holdProjections();
+      try {
+        await release();
+      } finally {
+        projection.drop();
+      }
+      expect(projection.count()).toBeGreaterThan(0);
+    }
+    expectCombined(tracked, "");
+  });
+
+  it("appends typing to the combined draft during the hold and keeps it on release", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    const release = holdPublication();
+    try {
+      await editLosingReply();
+      const beforeTyping = editorOf(
+        screen.getByTestId("composer-editor"),
+      ).getText({ blockSeparator: "\n" });
+      typeX();
+      expectCombined(tracked, " x");
+      expect(beforeTyping).toBe(combinedText);
+    } finally {
+      await release();
+    }
+    expectCombined(tracked, " x");
+  });
+
+  it("sends the edited draft with new typing once and never restores it on release", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    const release = holdPublication();
+    const checkSent = () => {
+      const frames = streams.flatMap(sendFramesOf);
+      expect(frames).toHaveLength(1);
+      expect(draftParagraphText(frames[0].content)).toBe(combinedText + " x");
+      expect(waitingRows()).toHaveLength(0);
+      expect(mainDraftContent(tracked)).toBeNull();
+    };
+    try {
+      await editLosingReply();
+      const beforeTyping = editorOf(
+        screen.getByTestId("composer-editor"),
+      ).getText({ blockSeparator: "\n" });
+      typeX();
+      const beforeEnter = storeText();
+      reopenStream();
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+      await waitFor(() =>
+        expect(streams.flatMap(sendFramesOf)).toHaveLength(1),
+      );
+      checkSent();
+      expect(beforeEnter).toBe(combinedText + " x");
+      expect(beforeTyping).toBe(combinedText);
+    } finally {
+      await release();
+    }
+    checkSent();
+  });
+
+  it("shows the combined draft on reopening the tile while publication is held", async () => {
+    const tracked = await parkFromEnter(FIRST_TEXT);
+    putText(SECOND_TEXT);
+    const release = holdPublication();
+    try {
+      await editLosingReply();
+      cleanup();
+      await mountOnItsHost(
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        TEAM_CREATOR_CHAT_SOURCE,
+      );
+      expectCombined(tracked, "");
+    } finally {
+      await release();
+    }
+    expectCombined(tracked, "");
   });
 });
