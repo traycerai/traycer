@@ -72,6 +72,7 @@ import {
   useBotStartsThreads,
 } from "@/components/task-bots/task-panel-actions";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   useOpenBotSkills,
   type OpenBotSkills,
@@ -98,6 +99,10 @@ import {
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import {
+  useChangeOnItsWay,
+  useTakesLong,
+} from "@/lib/chat-role-change/change-on-its-way";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
@@ -213,6 +218,7 @@ import {
   RowPressMenuContext,
   useRowPressOpensMenu,
 } from "./row-press-menu-context";
+import { useBotChangeList } from "./bot-change-to";
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useArchivedBotMenuEntries } from "./use-archived-bot-menu-entries";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
@@ -1723,6 +1729,15 @@ function TaskBotRow(props: {
   const mayManage = useMayManageBot(bot.chat, setAside);
   useMissingBotPicture(epicId, bot.chat, mayManage);
   const privacy = useTaskBotRowPrivacy(epicId, bot.chat, mayManage);
+  const opener = (): HTMLElement | null =>
+    menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
+    null;
+  const changeList = useBotChangeList(epicId, bot.chat.id, opener);
+  const change = useChangeOnItsWay(epicId, bot.chat.id);
+  // One that takes long gives the "…" back: the bot is managed meanwhile.
+  const takesLong = useTakesLong(change?.sentAt ?? null);
+  const isBeingChanged = change !== null && !takesLong;
+  const listOver = changeList.isOpen ? "list" : null;
   const menuTarget: BotRowMenuTarget = {
     epicId,
     sessionHostId: props.sessionHostId,
@@ -1732,9 +1747,7 @@ function TaskBotRow(props: {
     // or is not answered for yet. Its computer refuses one anyway.
     offersThread:
       startsThreads && powers === "full" && bot.ordinaryTeamChat !== true,
-    opener: () =>
-      menuRow.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
-      null,
+    opener,
     holdAnchor,
     openSkills: () =>
       openSkills({
@@ -1742,6 +1755,7 @@ function TaskBotRow(props: {
         chatId: bot.chat.id,
         hostId: bot.chat.hostId,
       }),
+    openChangeList: changeList.open,
     privacy: privacy.control,
   };
   const {
@@ -1811,9 +1825,10 @@ function TaskBotRow(props: {
           <div
             className={cn(
               "flex min-w-0 flex-1 flex-col gap-px",
-              // Report, all a set-aside row offers, is always shown.
-              (setAside || !pressOpensMenu) &&
-                botControlsInset(setAside, revealed),
+              // Report, all a set-aside row offers, is always shown, and so
+              // are the dots of a change.
+              (setAside || isBeingChanged || !pressOpensMenu) &&
+                botControlsInset(setAside || isBeingChanged, revealed),
             )}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1878,9 +1893,12 @@ function TaskBotRow(props: {
             setAside={setAside}
             pressOpensMenu={pressOpensMenu}
             revealed={revealed}
+            over={isBeingChanged ? "change" : listOver}
           />
+          {isBeingChanged ? <BotChangeDots /> : null}
         </div>
       </SidebarRowMenuHost>
+      {changeList.node}
       {privacy.confirm}
     </>
   );
@@ -1898,9 +1916,15 @@ function BotRowControl(props: {
   readonly setAside: boolean;
   readonly pressOpensMenu: boolean;
   readonly revealed: boolean;
+  /** What stands at the "…": the list its menu opened, or the dots. */
+  readonly over: "list" | "change" | null;
 }): ReactNode {
   const { target, title, setAside } = props;
-  const drawn = useBotMenuTrigger(props.pressOpensMenu, props.revealed);
+  const drawn = useBotMenuTrigger(
+    props.pressOpensMenu,
+    props.revealed,
+    props.over,
+  );
   return (
     <span
       className={
@@ -1937,22 +1961,45 @@ function BotRowControl(props: {
 const BOT_CONTROL_PLACE_CLASS =
   "absolute end-1.5 top-1/2 flex -translate-y-1/2 items-center";
 
+/** The dots of a change, over a "…" that keeps the focus. */
+function BotChangeDots(): ReactNode {
+  return (
+    <span
+      role="status"
+      className={cn(
+        BOT_CONTROL_PLACE_CLASS,
+        "pointer-events-none h-6 min-w-6 justify-center text-muted-foreground",
+      )}
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant="typing"
+      />
+      <span className="sr-only">Changing</span>
+    </span>
+  );
+}
+
 /** How a bot row's "…" is drawn; `null` where a long press opens its menu. */
 function useBotMenuTrigger(
   pressOpensMenu: boolean,
   revealed: boolean,
+  over: "list" | "change" | null,
 ): ComponentProps<typeof SidebarRowMoreMenu>["drawn"] {
   // The row is two lines tall, so in the phone layout its "…" is a
   // finger-sized control of its own, as the panel's other icon controls are.
   const phone = useIsMobileViewport();
   if (pressOpensMenu) return null;
+  const shown = revealed || over === "list";
   return {
     size: phone ? "icon-sm-touch" : rowControlSize(revealed),
     className: cn(
       "transition-opacity",
-      revealed
+      shown
         ? "opacity-100"
         : "opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100",
+      over === "change" && "pointer-events-none opacity-0!",
     ),
   };
 }

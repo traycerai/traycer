@@ -1,18 +1,16 @@
 import { useRef, type ComponentProps, type ReactNode } from "react";
 import { ChangeTo } from "@/components/chat-role-change/change-to";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
-import { wholeChatList } from "@/components/migration-lesson/use-lesson-rows";
+import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-places";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
-import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   changeChatRole,
   refuseWhileOff,
 } from "@/lib/chat-role-change/change-chat-role";
+import { useTakesLong } from "@/lib/chat-role-change/change-on-its-way";
 import {
   canTryAgain,
   refusalWords,
@@ -24,24 +22,13 @@ import {
   type Refusal,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import {
-  offeredPlaces,
-  useComputerIsOff,
-  useLacksRoleChange,
-  useSupportedChanges,
-  type OfferedPlace,
-} from "@/lib/chat-role-change/supported-changes";
+import { useComputerIsOff } from "@/lib/chat-role-change/supported-changes";
 import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
-import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-/** A change that was sent takes long after this. */
-const LONG_AFTER_MS = 10_000;
 
 /**
  * Takes no room from the name until the row is pointed at, or lit. Where there
@@ -115,9 +102,7 @@ function OnItsWay(props: {
   readonly hostId: string;
 }): ReactNode {
   const { sentAt } = props;
-  const takesLong = useDeadlineReached(
-    sentAt === null ? null : sentAt + LONG_AFTER_MS,
-  );
+  const takesLong = useTakesLong(sentAt);
   const isOff = useComputerIsOff(props.hostId);
   const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
   if (takesLong)
@@ -236,46 +221,4 @@ function TryAgain({
       Try again
     </Button>
   );
-}
-
-function isOwnBotOrWorker(chat: ChatProjection): boolean {
-  return (
-    chat.chatKind !== "thread" &&
-    chat.threadOf === undefined &&
-    chat.ownedByViewer &&
-    chat.archivedAt === null &&
-    !chat.pendingMove
-  );
-}
-
-/**
- * What the list of the chat offers, `null` where it has no button. Nothing yet
- * for a computer that is off and was not asked before.
- */
-function useOfferedPlaces({
-  epicId,
-  chat,
-  hostId,
-}: RowEndProps): readonly OfferedPlace[] | null {
-  const supported = useSupportedChanges(epicId, hostId);
-  const isOff = useComputerIsOff(hostId);
-  const lacksChange = useLacksRoleChange(hostId);
-  const powers = useChatRowPowers(chat.id, hostId);
-  const mayEdit = isEditableRole(useEpicPermissionRole());
-  const isAssistants = useIsAssistantTask(epicId);
-  const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  const { chatKind } = chat;
-  if (
-    chatKind === undefined ||
-    !isOwnBotOrWorker(chat) ||
-    powers !== "full" ||
-    !mayEdit ||
-    isAssistants ||
-    // Nothing is sent to a computer that is off, so there it does not matter.
-    (!isListWhole && !isOff)
-  )
-    return null;
-  if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, chatKind);
-  return offered.length === 0 ? null : offered;
 }

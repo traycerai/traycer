@@ -3,6 +3,7 @@ import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
 import { LoginImportAnnouncementController } from "@/components/layout/bridges/login-import-announcement-controller";
@@ -453,6 +454,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
         rather than beside `ReportIssueDialogHost` (which sits outside it).
       */}
       <ChatUsageDialog />
+      <RoleChangeNotices />
     </>
   );
 }
