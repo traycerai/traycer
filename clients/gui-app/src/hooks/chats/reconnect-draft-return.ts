@@ -4,6 +4,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatDraftRestoreClaim,
   ChatDraftSendScope,
+  DesktopDraftDelivery,
 } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { contentHasInput } from "@/lib/composer/composer-blocks";
@@ -33,6 +34,7 @@ import {
   projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
+  mergeWaitingDraftDeliveries,
   restoreBrowserComposerDraft,
   useComposerDraftProjection,
   useComposerDraftStore,
@@ -46,6 +48,7 @@ import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 interface DesktopTake {
   readonly scope: ChatDraftSendScope;
   readonly transferId: string;
+  readonly owed: readonly DesktopDraftDelivery[];
   pending?: PendingEdit;
 }
 
@@ -53,6 +56,8 @@ interface PendingEdit {
   readonly claim: ChatDraftRestoreClaim;
   readonly extras: ClaimedDraftExtras | null;
   saved: boolean;
+  projection?: number;
+  retirement?: number;
 }
 
 const desktopTakes = new WeakMap<ChatSendRestore, DesktopTake>();
@@ -66,19 +71,26 @@ export function reconnectEditBlocksSend(restore: ChatSendRestore): boolean {
 export function watchPendingReconnectEdits(
   parked: readonly ParkedEvictedSend[],
   finish: (send: ParkedEvictedSend) => void,
+  resume: (send: ParkedEvictedSend) => void,
 ): (() => void) | undefined {
   const blocked = parked.filter((send) =>
     reconnectEditBlocksSend(send.input.restore),
   );
   if (blocked.length === 0) return;
+  let checking = false;
   const check = () => {
-    for (const send of blocked) {
-      const pending = desktopTakes.get(send.input.restore)?.pending;
-      if (!pending || !send.onOriginSignIn()) continue;
-      const { claim } = pending;
-      if (currentDraftOwner() !== claim.accountId) continue;
-      if (claimedDesktopDraftSettled(claim, readComposerDraftSnapshot(claim)))
-        finish(send);
+    if (checking) return;
+    checking = true;
+    try {
+      for (const send of blocked) {
+        const take = desktopTakes.get(send.input.restore);
+        if (!take?.pending || !send.onOriginSignIn()) continue;
+        const result = checkPendingEdit(take, take.pending);
+        if (result === true) finish(send);
+        else if (result === "waiting") resume(send);
+      }
+    } finally {
+      checking = false;
     }
   };
   const stopProjection = useComposerDraftProjection.subscribe(check);
@@ -88,6 +100,24 @@ export function watchPendingReconnectEdits(
     stopProjection();
     stopRetirement();
   };
+}
+
+function checkPendingEdit(
+  take: DesktopTake,
+  pending: PendingEdit,
+): boolean | "waiting" {
+  const { claim } = pending;
+  if (currentDraftOwner() !== claim.accountId) return false;
+  if (claimedDesktopDraftSettled(claim, readComposerDraftSnapshot(claim)))
+    return true;
+  // A notification can follow two lost answers, or a key may have advanced
+  // the restored edit. Ask for evidence once per change, never on a render.
+  if (
+    pending.projection === useComposerDraftProjection.getState().revision &&
+    pending.retirement === useLandingDraftRetirements.getState().revision
+  )
+    return false;
+  return resolvePendingEdit(take, pending, "edit");
 }
 
 export function finishReconnectDraft(restore: ChatSendRestore): void {
@@ -121,6 +151,14 @@ export function parkReconnectDraft(
   if (source === undefined || accountId !== source.target.accountId)
     return null;
   const scope = { ...address, hostId, accountId };
+  // Keep the prior deliveries included in this take, separate from the
+  // live source and any retraction generated for the submitted draft.
+  const owed =
+    readComposerDraftSnapshot(address).returnedDraftDeliveries?.filter(
+      (entry) =>
+        entry.target.accountId === accountId &&
+        draftDeliveries?.some((delivery) => delivery.draftId === entry.draftId),
+    ) ?? [];
   const transferId = desktopAttempt?.messageId ?? crypto.randomUUID();
   if (
     !trackDesktopChatDraftSend(scope, transferId, draftDeliveries, {
@@ -136,7 +174,7 @@ export function parkReconnectDraft(
     return null;
   }
   // No delivery source rides the later send. It cannot take the next draft.
-  desktopTakes.set(waiting, { scope, transferId });
+  desktopTakes.set(waiting, { scope, transferId, owed });
   return { ...input, restore: waiting };
 }
 
@@ -231,6 +269,10 @@ function writeWaiting(
       address,
       messages.flatMap((message) => message.browserAnnotations),
     );
+    mergeWaitingDraftDeliveries(
+      address,
+      messages.flatMap((message) => desktopTakes.get(message)?.owed ?? []),
+    );
     const { browserAnnotations, returnedDraftDeliveries } =
       readComposerDraftSnapshot(address);
     extras = { browserAnnotations, returnedDraftDeliveries };
@@ -263,6 +305,8 @@ function resolvePendingEdit(
   source: DraftReturn["source"],
 ): boolean | "waiting" {
   const { claim, extras } = pending;
+  pending.projection = useComposerDraftProjection.getState().revision;
+  pending.retirement = useLandingDraftRetirements.getState().revision;
   const result = projectClaimedComposerDraft(claim, extras);
   if (!pending.saved && result === "waiting") {
     delete take.pending;
@@ -403,9 +447,9 @@ export function returnReconnectDrafts(
   // the other waiting messages get their own handback on close.
   const returning = sends.filter((send) => {
     const pending = desktopTakes.get(send.input.restore)?.pending;
-    // An ambiguous earlier Edit covered only this message. Never let its
-    // eventual receipt stand for a different batch on close.
-    if (pending && !pending.saved) {
+    // Resolve each earlier Edit separately. A saved slot may still be
+    // missing here and must be the base for the remaining handback.
+    if (pending) {
       returnToOwner(
         {
           source: "close",
@@ -419,8 +463,7 @@ export function returnReconnectDrafts(
       );
       return false;
     }
-    if (pending) finishReconnectDraft(send.input.restore);
-    else if (!hasSavedEdit(send.row.messageId)) return true;
+    if (!hasSavedEdit(send.row.messageId)) return true;
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
   });

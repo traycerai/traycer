@@ -3022,6 +3022,28 @@ export function detachComposerDraftAfterDispatch(
   scheduleLandingImageReconcile();
 }
 
+/** Preserve both the parked prompts' deliveries and the newer draft's identity. */
+export function mergeWaitingDraftDeliveries(
+  address: ChatDraftAddress,
+  owed: readonly DesktopDraftDelivery[],
+): void {
+  if (owed.length === 0) return;
+  const key = writableChatDraftKey(address);
+  if (key === null) return;
+  useComposerDraftStore.setState((state) => {
+    const draft = ensureDraft(state.drafts, key);
+    const deliveries = new Map<string, DesktopDraftDelivery>();
+    for (const entry of [...owed, ...(draft.returnedDraftDeliveries ?? [])])
+      if (entry.draftId !== draft.draftId) deliveries.set(entry.draftId, entry);
+    return {
+      drafts: {
+        ...state.drafts,
+        [key]: { ...draft, returnedDraftDeliveries: [...deliveries.values()] },
+      },
+    };
+  });
+}
+
 /** A refused send returns the same draft so a later send can retire its host row. */
 export function restoreComposerDraftIdentity(
   address: ChatDraftAddress,

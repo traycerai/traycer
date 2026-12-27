@@ -466,10 +466,17 @@ export function useEvictedChatSend(input: {
 
   useEffect(
     () =>
-      watchPendingReconnectEdits(parked, (send) => {
-        void withdraw(send, false);
-      }),
-    [parked, withdraw],
+      watchPendingReconnectEdits(
+        parked,
+        (send) => {
+          void withdraw(send, false);
+        },
+        (send) => {
+          if (parkedRef.current.includes(send))
+            replaceParked([...parkedRef.current]);
+        },
+      ),
+    [parked, replaceParked, withdraw],
   );
 
   const resumeLater = useCallback(

@@ -1750,6 +1750,7 @@ export class LandingSendStore {
       takes.every(
         (take) =>
           !this.readyState().retirements.entries.has(take.draftId) &&
+          !this.takenDraftReceipts.has(take.draftId) &&
           !this.chatDraftTakeWasCleared(take) &&
           !this.heldConfirmedChatDraftIds().has(take.draftId),
       )
