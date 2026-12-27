@@ -2,15 +2,13 @@ import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
-import baseConfig, { compiledAsShipped } from "./vitest.config";
+import baseConfig, { APP_SOURCE, compiledAsShipped } from "./vitest.config";
 
 // The hidden-screens guard runs the app as shipped: the whole of `src` gets the
 // production JSX step and then the React Compiler. Uncompiled, a hidden screen
 // renders for reasons the app does not have. `vitest.config.ts` compiles only
 // its listed files, and `vitest.react-compiler.config.ts` compiles after the
 // development JSX step, where the compiler skips every component.
-const APP_SOURCE =
-  /[/\\]clients[/\\]gui-app[/\\]src[/\\](?!.*(?:__tests__|test-support)[/\\]).*\.tsx?$/;
 const COMPILER_PROBE = /react-compiler-harness-probe\.tsx$/;
 
 export default defineConfig({

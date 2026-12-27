@@ -167,15 +167,13 @@ export function compiledAsShipped(files: RegExp[]) {
   ];
 }
 
-export default defineConfig({
-  // Run the affected composer boundary through the packaged desktop
-  // renderer's compiler preset. The regression that motivated it was
-  // invisible when tests skipped this pass because the compiler may replace a
-  // React imperative-handle facade during an ordinary editor render. The filter
-  // keeps unrelated GUI tests on their existing fast transform path.
-  plugins: [
+export const APP_SOURCE =
+  /[/\\]clients[/\\]gui-app[/\\]src[/\\](?!.*(?:__tests__|test-support)[/\\]).*\.tsx?$/;
+
+export function testPlugins(files: RegExp[]) {
+  return [
     vitestRunTemp(),
-    ...compiledAsShipped([REACT_COMPILER_REGRESSION_FILES]),
+    ...compiledAsShipped(files),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
     // from - every driver in `scripts/*-browser.mjs` spawns vite with
@@ -195,7 +193,16 @@ export default defineConfig({
     // jsdom runs are unaffected: vitest does not process CSS by default, so
     // this changes what the dev server serves, not what the suite transforms.
     tailwindcss(),
-  ],
+  ];
+}
+
+export default defineConfig({
+  // Run the affected composer boundary through the packaged desktop
+  // renderer's compiler preset. The regression that motivated it was
+  // invisible when tests skipped this pass because the compiler may replace a
+  // React imperative-handle facade during an ordinary editor render. The filter
+  // keeps unrelated GUI tests on their existing fast transform path.
+  plugins: testPlugins([REACT_COMPILER_REGRESSION_FILES]),
   resolve: {
     alias: [
       { find: "@", replacement: path.resolve(__dirname, "src") },

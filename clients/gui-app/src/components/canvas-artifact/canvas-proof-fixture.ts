@@ -10,11 +10,11 @@ import { RecordsCanvasLayoutStore } from "./records-canvas-layout-store";
  * The canvas on a server that sends it once and answers no edit. The store
  * shows unanswered edits on top, so every change stays until the page closes.
  */
-export function openProofCanvas(
+export function proofCanvasSession(
   artifactId: string,
   layout: CanvasLayoutSnapshot,
-): RecordsCanvasLayoutStore {
-  const session: IStreamSession = {
+): IStreamSession {
+  return {
     sendClientFrame: () => undefined,
     onServerFrame: (handler) =>
       handler(
@@ -45,6 +45,13 @@ export function openProofCanvas(
     }),
     close: () => undefined,
   };
+}
+
+export function openProofCanvas(
+  artifactId: string,
+  layout: CanvasLayoutSnapshot,
+): RecordsCanvasLayoutStore {
+  const session = proofCanvasSession(artifactId, layout);
   const store = new RecordsCanvasLayoutStore("canvas-proof", artifactId);
   store.setPeer({
     hostId: "canvas-proof",
