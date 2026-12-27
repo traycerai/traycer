@@ -1,10 +1,12 @@
 export const CONNECT_FAILED_LINE = "Couldn't connect.";
+const SETUP_TIME =
+  "Teams is still setting up this bot. This can take a few hours.";
 
 /** Visible words of a bot's Teams row, its list of teams and its Remove. */
 export const TEAMS_ROW_COPY = {
   adding: (name: string) => `Adding @${name}`,
-  setupWait:
-    "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+  setupTime: SETUP_TIME,
+  setupWait: `${SETUP_TIME} Traycer tells you when it's ready.`,
   stillAdding: (name: string, teams: readonly string[]) =>
     `Still adding @${name} to ${teams.length === 1 ? teams[0] : `${teams.length.toLocaleString()} teams`}.`,
   noTeamYet: "Not in a team yet",

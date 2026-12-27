@@ -162,6 +162,15 @@ export function tripParts(
   };
 }
 
+/** When a team is already live, adding another won't trigger a notification. */
+export function pendingTeamWait(row: TeamsRow): string | null {
+  return row.note !== null &&
+    row.tone === "plain" &&
+    row.inTeams?.change !== "asked"
+    ? COPY.setupTime
+    : null;
+}
+
 /** A bot that is in Teams, or on its way there. */
 export function standingParts(args: {
   readonly teams: TeamsRowControl;
@@ -174,6 +183,7 @@ export function standingParts(args: {
 }): TeamsRowParts {
   const { teams, row, openUrl, disabled } = args;
   const { action, detail, end, request } = row;
+  const wait = pendingTeamWait(row);
   return {
     status: {
       text: row.line,
@@ -225,7 +235,7 @@ export function standingParts(args: {
           role="status"
           className="order-last basis-full text-ui-xs wrap-anywhere text-muted-foreground"
         >
-          {row.note}
+          {wait === null ? row.note : `${row.note} ${wait}`}
         </p>
       ),
   };

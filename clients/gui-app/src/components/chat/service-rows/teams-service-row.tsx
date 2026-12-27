@@ -7,6 +7,7 @@ import {
 } from "@/components/task-bots/bot-channels/teams-row";
 import { TEAMS_ROW_COPY as COPY } from "@/components/task-bots/bot-channels/teams-row-copy";
 import {
+  pendingTeamWait,
   standingParts,
   tripParts,
   unreadParts,
@@ -172,7 +173,13 @@ function partsInChat(args: {
       : null;
   const status: TeamsRow =
     row.note !== null && isFine(row)
-      ? { ...row, line: row.note, detail: null, note: null, tone: "waiting" }
+      ? {
+          ...row,
+          line: row.note,
+          detail: null,
+          note: pendingTeamWait(row),
+          tone: "waiting",
+        }
       : row;
   // A line has room for one thing to do. The request to copy stays in Edit bot.
   const nextOnly = !leads && row.action !== null;

@@ -434,9 +434,9 @@ describe("adding a bot with full access", () => {
     const server = teamsServer(TEAMS_PAGE_STATES["partial-add"].app, {});
     open(server);
     await screen.findByText(statusLine("@Reviewer · mentions only"));
-    expect(
-      screen.getByText("Still adding @Reviewer to Marketing."),
-    ).not.toBeNull();
+    const note =
+      "Still adding @Reviewer to Marketing. Teams is still setting up this bot. This can take a few hours.";
+    expect(screen.getByText(note)).not.toBeNull();
     server.state.teamsApp = CONNECTED;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(59_000);
@@ -446,11 +446,7 @@ describe("adding a bot with full access", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
     await screen.findByText("@Reviewer");
-    await waitFor(() =>
-      expect(
-        screen.queryByText("Still adding @Reviewer to Marketing."),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull());
   });
 
   it("lets the owner retry where the bot can't answer yet", async () => {

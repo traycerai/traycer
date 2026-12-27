@@ -1719,6 +1719,12 @@ describe("a request to add the bot to Teams", () => {
     mount(server, proposal("teams", ASKED, false), CONVERSATION);
 
     await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText(/Traycer tells you when it's ready/)).toBeNull();
     expect(screen.queryByText("Added to Teams")).toBeNull();
     expect(screen.queryByText("Needs you")).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
