@@ -20,6 +20,7 @@ import type { NewBotDraftHost } from "@/lib/composer/new-bot-draft-host";
 import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
 import {
   composerHonorsPin,
+  stageHonorsPin,
   taskPinStands,
 } from "@/lib/composer/composer-host-snapshot";
 import { pickNewBotHost } from "@/lib/composer/new-bot-pick";
@@ -174,7 +175,7 @@ export function useNewBotHostChoice(epicId: string): {
   const fleet = useSurfacePinFleet();
   const selection = draft.ownHostId ?? taskPin;
   const honoredSelection =
-    selection !== null && composerHonorsPin(stageKey, selection, fleet)
+    selection !== null && stageHonorsPin(stage, selection, fleet)
       ? selection
       : null;
   return {

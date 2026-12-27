@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import * as hostRead from "@/hooks/environment/use-environment-host-read-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   emptyHostDirectory,
   type EmptyHostDirectory,
@@ -7,6 +15,8 @@ import {
   focusManager,
   QueryClient,
   QueryClientProvider,
+  queryOptions,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -232,7 +242,7 @@ vi.mock("@/components/settings/details/settings-details-button", () => ({
 }));
 // Whether this build reads host bindings from the pool: the no-binding export
 // stands in only where it does not.
-const poolMock = vi.hoisted((): { readsPool: boolean } => ({
+const poolMock = vi.hoisted((): { readsPool: boolean; answerer?: string } => ({
   readsPool: false,
 }));
 vi.mock(
@@ -248,7 +258,7 @@ vi.mock(
       hostEnvironmentBindingQueryKey: (hostId: string, viewerUserId: string) =>
         poolMock.readsPool
           ? hostQueryKeys.environmentBindingForViewer(
-              hostId,
+              poolMock.answerer ?? hostId,
               hostId,
               viewerUserId,
             )
@@ -3570,6 +3580,82 @@ describe("<MoveProgressDialog />", () => {
         environmentId: "env-team-b",
       });
       expect(useHostsPageStore.getState().reveal?.hostId).toBe(HOST_ID);
+    });
+
+    it("confirms a move when another computer answers the same placement read", async ({
+      onTestFinished,
+    }) => {
+      poolMock.readsPool = true;
+      poolMock.answerer = "first";
+      const notifications = new Set<() => void>();
+      const peers: string[] = [];
+      const held = Promise.withResolvers<EnvironmentHostBinding>();
+      const destination = teamBinding("env-team-b", "Beta", 5);
+
+      // Keep the requester, account and target fixed. Only the serving peer
+      // in the query key changes during the outstanding read.
+      function usePlacement(): hostRead.EnvironmentHostRead {
+        const peer = useSyncExternalStore(
+          (notify) => {
+            notifications.add(notify);
+            return () => {
+              notifications.delete(notify);
+            };
+          },
+          () => poolMock.answerer ?? HOST_ID,
+        );
+        const queryKey = hostQueryKeys.environmentBindingForViewer(
+          peer,
+          HOST_ID,
+          "user-me",
+        );
+        const client = useQueryClient();
+        const query = useQuery(
+          queryOptions<EnvironmentHostBinding, HostRpcError>({
+            queryKey,
+            queryFn: () => {
+              peers.push(peer);
+              return peer === "first" ? held.promise : destination;
+            },
+          }),
+        );
+        return {
+          kind: "binding",
+          query: Object.assign({}, query, {
+            computerNeeded: false,
+            entryHash: client.defaultQueryOptions({ queryKey }).queryHash,
+          }),
+        };
+      }
+
+      const placement = vi
+        .spyOn(hostRead, "useEnvironmentHostReadQuery")
+        .mockImplementation(usePlacement);
+      onTestFinished(() => {
+        placement.mockRestore();
+        delete poolMock.answerer;
+        held.resolve(destination);
+      });
+      mount(settledTeam("Beta", 5));
+      openLostTeamB({ kind: "team", environmentId: "env-team-a" });
+      await settle();
+      expect(peers).toContain("first");
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(1);
+      act(() => {
+        poolMock.answerer = "second";
+        for (const notify of notifications) notify();
+      });
+      await settle();
+      expect(peers).toContain("second");
+      expect(
+        useSettingsEnvironmentPickStore.getState().pendingMoves,
+      ).toHaveLength(0);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "team",
+        environmentId: "env-team-b",
+      });
     });
 
     it("keeps missing-generation compatibility for older host reads (null) and pool binding.read (omitted field)", async () => {

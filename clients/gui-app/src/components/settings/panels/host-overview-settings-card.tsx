@@ -1,4 +1,3 @@
-import type { QueryKey } from "@tanstack/react-query";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
@@ -73,11 +72,8 @@ import {
   type EnvironmentHostRead,
   useEnvironmentHostReadQuery,
 } from "@/hooks/environment/use-environment-host-read-query";
-import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
-import {
-  hostEnvironmentBindingQueryKey,
-  readsHostBindingsFromPool,
-} from "@/hooks/environment/use-host-environment-bindings-query";
+import { useBindingAnswer } from "@/components/settings/panels/use-overview-inventory";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -760,7 +756,6 @@ function confirmedRailBindingSubject(
   userId: string | null,
   status: EnvironmentStatusResponseV14 | null,
 ): {
-  readonly key: QueryKey;
   readonly subject: string | null;
   readonly generation: number | null;
 } {
@@ -775,10 +770,9 @@ function confirmedRailBindingSubject(
     status.sharingGeneration < confirmed.commitGeneration ||
     status.moveDestination !== null
   ) {
-    return { key: [], subject: null, generation };
+    return { subject: null, generation };
   }
   return {
-    key: hostEnvironmentBindingQueryKey(hostId, userId),
     subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
     generation: status.sharingGeneration,
   };
@@ -795,14 +789,13 @@ function useConfirmedRailBinding(
   const confirmed = useSettingsEnvironmentPickStore(
     (state) => state.confirmedMove,
   );
-  const { key, subject, generation } = confirmedRailBindingSubject(
+  const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,
     userId,
     status,
   );
-  const answer = useInventoryAnswer(
-    key,
+  const answer = useBindingAnswer(
     placement.kind === "binding" ? placement.query : null,
     subject,
   );

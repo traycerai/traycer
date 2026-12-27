@@ -1,13 +1,19 @@
 import { finishCanvasTyping } from "@/components/canvas-artifact/finish-canvas-typing";
-import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
-import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { useShallow } from "zustand/react/shallow";
+import {
+  readAssistantTaskId,
+  useAssistantTaskId,
+} from "@/hooks/epic/use-is-assistant-task";
 import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { batchHeaderTabRecovery } from "@/lib/tab-recovery/history";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
-import { readTabStripLayout } from "@/stores/tabs/store";
+import {
+  readTabStripLayout,
+  selectTabStripLayout,
+  useTabsStore,
+} from "@/stores/tabs/store";
 import {
   findStripItemForRef,
   flattenLayoutRefs,
@@ -15,10 +21,16 @@ import {
   tabRefKey,
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
-import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import { getHeaderTabs, useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import { inVisualOrder } from "@/stores/tabs/tab-visual-order-store";
-import { isTabCloseLocked } from "@/stores/tabs/tab-structural-lock";
+import {
+  visualTabRows,
+  useTabVisualOrderStore,
+} from "@/stores/tabs/tab-visual-order-store";
+import {
+  isTabCloseLocked,
+  subscribeTabStructuralLocks,
+} from "@/stores/tabs/tab-structural-lock";
 import { tabMatchesPath, tabResolveIntent } from "@/stores/tabs/registry";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import { useTabCloseCommand } from "@/components/layout/tabs/use-tab-close-command";
@@ -160,31 +172,53 @@ function pendingDraftRefs(layout: PersistedTabStripLayout): readonly TabRef[] {
  * The tabs drawn after the target's strip item, in the order the person sees
  * them: the Activity view's sections when the side strip draws those, the
  * strip's own order otherwise. A split's other half belongs to the target's
- * item and stays. A tab that cannot close is left out, so the menu item is disabled when nothing
- * after the target can close.
+ * item and stays.
  */
-export function tabsDrawnAfter(
+function followingRows(
   target: TabRef,
   layout: PersistedTabStripLayout,
+  drawn: ReadonlyArray<HeaderTab>,
 ): ReadonlyArray<HeaderTab> {
   const targetItem = findStripItemForRef(layout, target);
   if (targetItem === null) return [];
   const ownItem = new Set(flattenStripItemRefs(targetItem).map(tabRefKey));
-  // The fixed Tracy, Settings and History rows are drawn above every task,
-  // never below one.
-  const tabs = inVisualOrder(getHeaderTabs());
-  const tracy = assistantTabsOf(layout.items, tabs, readAssistantTaskId()).tabs;
-  const drawn = tabs.filter(
-    (tab) =>
-      !tracy.includes(tab) &&
-      ((tab.kind !== "settings" && tab.kind !== "history") ||
-        fixedSystemTabItemId(layout, tab.kind) === null),
-  );
   const lastOwnIndex = drawn.findLastIndex((tab) =>
     ownItem.has(tabRefKey(tab)),
   );
   if (lastOwnIndex < 0) return [];
-  return drawn.slice(lastOwnIndex + 1).filter((tab) => !isTabCloseLocked(tab));
+  return drawn.slice(lastOwnIndex + 1);
+}
+
+// The menu can reopen on the same tab while its exit animation is running.
+export function useHasTabsAfter(target: TabRef): boolean {
+  const layout = useTabsStore(useShallow(selectTabStripLayout));
+  const keys = useTabVisualOrderStore((state) => state.keys);
+  const { rows } = visualTabRows(
+    useHeaderTabs(),
+    layout,
+    keys,
+    useAssistantTaskId(),
+  );
+  const following = followingRows(target, layout, rows);
+  return useSyncExternalStore(subscribeTabStructuralLocks, () =>
+    following.some((tab) => !isTabCloseLocked(tab)),
+  );
+}
+
+// Recheck the live order and locks when the command runs.
+function tabsDrawnAfter(
+  target: TabRef,
+  layout: PersistedTabStripLayout,
+): ReadonlyArray<HeaderTab> {
+  const { rows } = visualTabRows(
+    getHeaderTabs(),
+    layout,
+    useTabVisualOrderStore.getState().keys,
+    readAssistantTaskId(),
+  );
+  return followingRows(target, layout, rows).filter(
+    (tab) => !isTabCloseLocked(tab),
+  );
 }
 
 /**
