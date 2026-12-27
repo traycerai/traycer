@@ -792,15 +792,17 @@ export function formatHostVersion(version: string | null): string | null {
 export function unlistedHostOption(
   hostId: string,
   name: string,
-  lists: HostListStatus,
+  lists: HostListStatus & { readonly isLoading: boolean },
 ): HostScopeOption {
   const state = missingHostState(lists);
-  if (state === "connecting") return connectingHostOption(hostId, null);
+  if (state === "connecting" && lists.isLoading) {
+    return connectingHostOption(hostId, null);
+  }
   const row = unavailableHostOption(hostId, name);
-  // A failed lookup can offer Retry, but says nothing about connectivity.
-  return state === "unknown"
-    ? { ...row, health: { ...row.health, state, label: "" } }
-    : row;
+  if (state === "vanished") return row;
+  // A disabled registry (unverified sign-in) leaves the lists unresolved
+  // indefinitely. Like a failed read, it says nothing about connectivity.
+  return { ...row, health: { ...row.health, state: "unknown", label: "" } };
 }
 
 /**
