@@ -124,6 +124,10 @@ interface EyeProbe {
   readonly sent: () => readonly string[];
   readonly setWorking: (turnId: string | null) => void;
   readonly hostRecordsSend: (text: string) => void;
+  readonly settleHistory: (
+    state: "new" | "unfolded" | "none",
+    reconnect: boolean,
+  ) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
   readonly endLayoutSession: () => void;
@@ -371,7 +375,10 @@ function unevenMessages(answerAs: typeof assistantMessage): Chat["messages"] {
 }
 
 function oldMessages(): Chat["messages"] {
-  if (UNEVEN_TURNS > 0) return unevenMessages(assistantMessage);
+  if (UNEVEN_TURNS > 0)
+    return unevenMessages(
+      PARAMS.has("replies") ? bubbleReply : assistantMessage,
+    );
   const repeats = LONG ? 6 : 1;
   const result: Chat["messages"] = [];
   for (let cycle = 0; cycle < repeats; cycle += 1) {
@@ -642,9 +649,7 @@ function wholeAnswer(
         pinnedUserProviderHandle: null,
       },
       access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      chatRole: { kind: THREAD ? "thread" : "bot" },
-      accessVerdict: { kind: "allowed" },
-      publication: { kind: "published" },
+      ...accessForAnswer(),
       history: {
         value: liveHistoryFactFor(currentHistory),
         revision: currentHistoryRevision,
@@ -729,7 +734,8 @@ const resetHost = PARAMS.has("resetRows")
       remount: (id) => remountTile?.(id),
     })
   : null;
-if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
+if (resetHost && !PARAMS.has("parkHistory"))
+  setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
 
 // The page's connections are fakes, so nothing else tells the app that the
 // chat's computer is connected, and the wait would name a computer that starts.
@@ -791,7 +797,35 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
-const BOT_KIND = { chatKind: "bot" } as const;
+let initialKind = PARAMS.get("lateKind");
+function accessForAnswer() {
+  if (initialKind === "updating") {
+    return {
+      chatRole: { kind: "historical", historical: { state: "updating" } },
+      accessVerdict: { kind: "refused", code: "updating" },
+      publication: {
+        kind: "owed",
+        reason: "unlabelled",
+        disposition: "retryable",
+      },
+    } as const;
+  }
+  return {
+    chatRole: { kind: roleForAnswer() },
+    accessVerdict: { kind: "allowed" },
+    publication: { kind: "published" },
+  } as const;
+}
+function roleForAnswer() {
+  if (initialKind === "missing") return "pending";
+  if (initialKind === "agent") return "agent";
+  return THREAD ? "thread" : "bot";
+}
+function botKind() {
+  if (initialKind === "missing" || initialKind === "updating") return {};
+  if (initialKind === "agent") return { chatKind: "agent" } as const;
+  return { chatKind: "bot" } as const;
+}
 
 // The chat as the task lists it: the viewer's own bot.
 function chatRecord(
@@ -832,7 +866,7 @@ function listChat(state: HistoryParam, revision: number): void {
           ...chatRecord(BOT_ID, "An old bot", revision, {
             oldHistory: { version: 1, state: "new" },
           }),
-          ...BOT_KIND,
+          ...botKind(),
         },
         {
           ...chatRecord(CHAT_ID, "A thread", revision, {
@@ -845,7 +879,7 @@ function listChat(state: HistoryParam, revision: number): void {
     : [
         {
           ...chatRecord(CHAT_ID, "An old bot", revision, history),
-          ...BOT_KIND,
+          ...botKind(),
         },
       ];
   SESSION.store.getState().applyChatRecords(records, null);
@@ -1248,6 +1282,39 @@ window.__eyeProbe = {
     currentHistoryRevision += 1;
     listChat(currentHistory, currentHistoryRevision);
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, transcript);
+  },
+  settleHistory: (state, reconnect) => {
+    if (!liveCallbacks) throw new Error("Expected a subscribed chat");
+    currentHistory = state;
+    currentHistoryRevision++;
+    if (initialKind !== null) {
+      const updating = initialKind === "updating";
+      initialKind = null;
+      if (updating) {
+        liveCallbacks.onAccessPublicationChanged({
+          kind: "accessPublicationChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          ...accessForAnswer(),
+        });
+      }
+      listChat(state, currentHistoryRevision);
+    } else if (reconnect) {
+      liveCallbacks.onConnectionStatus("reconnecting", null, null, null);
+      sendSnapshot(liveCallbacks, transcript);
+    } else {
+      liveCallbacks.onChatHistoryChanged({
+        kind: "chatHistoryChanged",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hasBinaryPayload: false,
+        history: {
+          value: liveHistoryFactFor(state),
+          revision: currentHistoryRevision,
+        },
+      });
+    }
   },
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

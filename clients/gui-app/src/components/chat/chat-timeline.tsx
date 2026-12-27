@@ -207,6 +207,7 @@ interface ChatTimelineItemSizeOscillationInfo {
  * toggle does.
  */
 export interface ChatTimelineOldHistory {
+  readonly whole?: boolean;
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
   readonly foldRef: (row: HTMLDivElement | null) => void;
@@ -446,6 +447,17 @@ export const ChatTimeline = memo(function ChatTimeline({
   // A bot's conversation adds no footer of its own: what is docked under the
   // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
+  // An old conversation opened in classic rows keeps its bottom spacing
+  // until the rows themselves change. A known bot opens as before.
+  const [openedClassic] = useState(!courierSkin);
+  const keepClassicFooter = useMemo(
+    () => !courierSkin || (openedClassic && oldHistory?.whole === true),
+    [courierSkin, openedClassic, oldHistory],
+  );
+  const readerView = useMemo(
+    () => rowIndex && { focused: courierSkin, index: rowIndex },
+    [courierSkin, rowIndex],
+  );
 
   const keySequenceChanged = useCommittedKeySequenceChanged(mount, rows);
 
@@ -516,6 +528,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     initialScrollAtEnd,
     rows.length > 0,
     {
+      readerView,
       onFollowIntentChange,
       onReaderGesture,
       isCorrectionSuppressed: isFollowCorrectionSuppressed,
@@ -636,10 +649,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : null}
       </>
     ),
-    [courierSkin],
+    [keepClassicFooter],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -752,7 +765,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           />
         );
       }
-      if (oldHistory?.isOldRow(item) === true) {
+      if (!courierSkin || oldHistory?.isOldRow(item) === true) {
         return (
           <CourierSkinContext value={false}>
             <CourierThreadContext value={null}>
@@ -763,13 +776,13 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       return renderTranscriptRow(item);
     },
-    [oldHistory, renderTranscriptRow, takeFoldArrival],
+    [courierSkin, oldHistory, renderTranscriptRow, takeFoldArrival],
   );
   // An old row and a bubble draw the same message differently, so they never
   // share a measured height.
   const getItemType = useMemo(
     () =>
-      oldHistory === null
+      oldHistory === null || oldHistory.whole
         ? chatTimelineGetItemType
         : (item: TranscriptListRow) =>
             oldHistory.isOldRow(item)
@@ -778,8 +791,8 @@ export const ChatTimeline = memo(function ChatTimeline({
     [oldHistory],
   );
   const extraData = useMemo(
-    () => ({ setupRows, oldHistory }),
-    [oldHistory, setupRows],
+    () => ({ setupRows, oldHistory, courierSkin }),
+    [oldHistory, setupRows, courierSkin],
   );
 
   const handleScroll = useCallback(() => {

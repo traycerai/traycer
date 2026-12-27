@@ -624,6 +624,41 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     }));
   }
 
+  it("keeps a clipped paragraph and prefers a surviving row below disappearing work to the prompt above", () => {
+    const shown = [user("prompt", 1), turn, user("below", 3)];
+    const drawn = rowsOf(shown);
+    const captured = captureIn("text-later", "nested-block");
+    if (!captured.reading) throw new Error("missing paragraph");
+    const input = {
+      ...captured,
+      reading: { ...captured.reading, screenOffset: -13 },
+      view: { index: buildRowKeyToIndex(drawn), focused: false, top: 42 },
+    };
+    function remap(messages: ChatMessageModel[]) {
+      const rows = rowsOf(messages);
+      return placeChatReaderAnchor(
+        input,
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      )[0];
+    }
+    expect(remap(shown)).toMatchObject({
+      key: "assistant:t#text-later",
+      screenOffset: -13,
+    });
+    const reply = assistant("assistant:t:part:2", 2);
+    expect(remap([shown[0], reply, shown[2]])).toMatchObject({
+      key: reply.id,
+      screenOffset: 0,
+    });
+    expect(remap([shown[0], shown[2]])).toMatchObject({
+      key: "below",
+      screenOffset: 0,
+    });
+    expect(remap([shown[0]])).toMatchObject({ key: "prompt" });
+  });
+
   it("keeps the offset in the row while the part still has its key", () => {
     expect(placed(captureIn("text-later", "nested-block"))).toEqual([
       { key: "assistant:t#text-later", offsetInRow: 30, screenOffset: 18 },

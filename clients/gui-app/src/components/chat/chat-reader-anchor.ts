@@ -78,12 +78,33 @@ function remapReadingRow(
   );
 }
 
+// During an automatic change keep the actual paragraph, even when clipped.
+// When work disappears, a reply in its own turn wins, then the next row
+// below the reading line. A deliberate switch uses placeInOtherView instead.
+function adjacentReadingKey(
+  view: NonNullable<ChatTimelineReaderAnchorCapture["view"]>,
+  source: string,
+  current: ReadonlyMap<string, number>,
+): string | undefined {
+  const at = view.index.get(source);
+  if (at === undefined) return undefined;
+  let above: string | undefined;
+  for (const [key, index] of view.index) {
+    if (!current.has(key)) continue;
+    if (index > at) return key;
+    above = key;
+  }
+  return above;
+}
+
 export function placeChatReaderAnchor(
   capture: ChatTimelineReaderAnchorCapture,
   {
     rows,
     listIndex,
+    focused,
   }: {
+    readonly focused?: boolean;
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
   },
@@ -165,7 +186,47 @@ export function placeChatReaderAnchor(
       });
     }
   }
-  return Array.from(placements.values());
+  return placementsForView(
+    capture,
+    { focused, listIndex, rows },
+    Array.from(placements.values()),
+  );
+}
+
+function placementsForView(
+  capture: ChatTimelineReaderAnchorCapture,
+  view: {
+    focused: boolean | undefined;
+    rows: readonly TranscriptListRow[];
+    listIndex: ReadonlyMap<string, number>;
+  },
+  placements: readonly ReaderAnchorPlacement[],
+): readonly ReaderAnchorPlacement[] {
+  const origin = capture.view;
+  if (!origin || view.focused === undefined || origin.focused === view.focused)
+    return placements;
+  const at = capture.reading?.row ?? capture.rows.at(0);
+  if (!at) return placements;
+  const saved =
+    at.segmentId === null ? at.rowId : at.rowId + "#" + at.segmentId;
+  const same = placements.find((candidate) => candidate.captureKey === saved);
+  if (same) return [same, ...placements.filter((other) => other !== same)];
+  // The visible reply can be a different slice of this turn even when
+  // none of the blocks from the work under the reader survived.
+  const turn = assistantRowTurnKey(at.rowId);
+  const reply =
+    turn === null
+      ? undefined
+      : view.rows.find(
+          (row) =>
+            row.kind === "hydrated" &&
+            assistantRowTurnKey(row.model.id) === turn,
+        );
+  const key = reply?.key ?? adjacentReadingKey(origin, saved, view.listIndex);
+  if (key === undefined) return placements;
+  return [
+    { key, captureKey: saved, offsetInRow: 0, screenOffset: 0, reading: null },
+  ];
 }
 
 export function sameReaderAnchorPlacements(

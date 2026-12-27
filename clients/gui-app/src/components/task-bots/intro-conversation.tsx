@@ -28,6 +28,7 @@ import { INTRO_SCRIPTS, type IntroScript } from "./intro-scripts";
  * other chat keeps `children`' header.
  */
 export function ChatGreetingHeader(props: {
+  readonly enabled?: boolean;
   readonly taskId: string;
   readonly chatId: string;
   readonly opening: TranscriptOpening;
@@ -36,6 +37,7 @@ export function ChatGreetingHeader(props: {
   const outer = use(ChatTimelineHeaderContext);
   const recorded = useChatGreeting(props.chatId);
   const greeting =
+    props.enabled !== false &&
     recorded?.mode === "fixed" &&
     recorded.taskId === props.taskId &&
     props.opening === "other"

@@ -2535,24 +2535,18 @@ interface ActiveNavigationSettleCleanup {
  * inset math.
  */
 export function ChatMessages(props: ChatMessagesProps) {
-  // One identity built once per mount, threaded to
-  // every registry in the dual-key restoration family - the tab instanceId
-  // stays primary; `epicId`/`taskId` (chatId) are
-  // the durable fallback. Stable for the component's whole lifetime (a chat
-  // tile fully remounts on any real identity change), so a
-  // `useState` initializer is enough; no need to react to prop changes. The
-  // tile remounts this when it switches between the chat's two views.
+  // A local pick mounts a new list. For late history on the current list,
+  // switch persistence keys and open-card stores without replaying a mount.
   const courierSkin = useCourierSkin();
-  const [identity] = useState<ChatTabPersistenceIdentity>(() =>
-    chatViewPersistenceIdentity(
-      {
-        tileInstanceId: props.instanceId,
-        epicId: props.epicId,
-        chatId: props.taskId,
-        hostId: props.hostId,
-      },
-      courierSkin,
-    ),
+  const [tab] = useState<ChatTabPersistenceIdentity>(() => ({
+    tileInstanceId: props.instanceId,
+    epicId: props.epicId,
+    chatId: props.taskId,
+    hostId: props.hostId,
+  }));
+  const identity = useMemo(
+    () => chatViewPersistenceIdentity(tab, courierSkin),
+    [tab, courierSkin],
   );
   // The transcript's own chat, for segments that ask its live session whether
   // a shell still exists. Memoised so the provider does not re-render every
@@ -2600,7 +2594,10 @@ export function ChatMessages(props: ChatMessagesProps) {
   // AND an inactive (never-mounted) view's close, which a component-owned
   // commit structurally cannot (nothing here ever runs for a view that
   // never rendered).
-  const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
+  const a2aOpenStore = useMemo(
+    () => getOrCreateA2AOpenStore(identity),
+    [identity],
+  );
   // Once per transcript render, and kept by identity while no step's state
   // moves, so a streamed flush re-renders no step.
   const unsent = use(UnsentPersonMessagesContext);
@@ -3768,8 +3765,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   //
   // No longer commits to durable on its own
   // unmount - see the matching comment on `a2aOpenStore` above.
-  const [activityGroupOpenStore] = useState(() =>
-    getOrCreateActivityGroupOpenStore(identity),
+  const activityGroupOpenStore = useMemo(
+    () => getOrCreateActivityGroupOpenStore(identity),
+    [identity],
   );
   const [oldHistoryOpen, setOldHistoryOpen] = useState(false);
   // The fold arrives when the old conversation folds while the chat is open:
@@ -4133,6 +4131,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const cut = oldHistoryCutNow;
     if (cut === null) return null;
     return {
+      whole: cut.kind === "whole",
       isOldRow: (row) => {
         if (row.kind === "fold") return false;
         if (cut.kind === "whole") return true;
@@ -4157,9 +4156,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // Restore the persisted reading position once, on mount (tries
   // the tab-key entry first, then the durable chat-key entry - RESTORE-FIRST).
-  // The identity is stable for the mount, so re-reading per
-  // render would only repeat an O(n) row scan whose result the
-  // initializers below already captured.
+  // When late facts change the view the live reader anchor takes over.
+  // The saved position belongs only to the view that opened the pane.
   //
   // `raw` is the saved state WITHOUT `restoreChatTabState`'s messages-dependent
   // clamp: hydration retry needs the original anchor id to replay a measured
@@ -4401,6 +4399,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // it needs) resolves this against `messages` as it grows, then nulls it out
   // permanently, so an ordinary NEW live message arriving later can never
   // re-trigger a jump back here.
+  const [openingIdentity] = useState(identity);
+  const committedIdentity = useRef(identity);
+  useInsertionEffect(() => {
+    committedIdentity.current = identity;
+  }, [identity]);
   const pendingHydrationRestoreAnchorIdRef = useRef<string | null>(
     pendingHydrationRestoreAnchorId,
   );
@@ -4445,9 +4448,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [identity, holdsSavedCoordinate]);
   useLayoutEffect(() => {
     if (pendingHydrationRestoreAnchorId !== null && rawSavedTabState !== null) {
-      rememberPendingHydrationRestore(identity, rawSavedTabState);
+      rememberPendingHydrationRestore(openingIdentity, rawSavedTabState);
     }
-  }, [identity, pendingHydrationRestoreAnchorId, rawSavedTabState]);
+  }, [openingIdentity, pendingHydrationRestoreAnchorId, rawSavedTabState]);
   // A pending coordinate that was replaced must not outlive this mount in the
   // registry: a same-instance remount prefers that entry over the position
   // this mount goes on to save, and would replay the pre-steer anchor over it.
@@ -4460,12 +4463,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // scrolled to.
   useLayoutEffect(() => {
     if (!mountRestore.settled) return;
-    forgetPendingHydrationRestore(identity);
-    const commit = isEpicCanvasTileInstanceLive(identity.tileInstanceId)
+    forgetPendingHydrationRestore(openingIdentity);
+    const commit = isEpicCanvasTileInstanceLive(openingIdentity.tileInstanceId)
       ? saveChatTabState
       : commitChatTabStateToDurable;
-    commit({ identity, ...mountRestore.restored });
-  }, [identity, mountRestore]);
+    commit({ identity: openingIdentity, ...mountRestore.restored });
+  }, [openingIdentity, mountRestore]);
   const pendingMeasuredFreeRestoreRef =
     useRef<PendingMeasuredFreeRestore | null>(
       resolvePendingMeasuredFreeRestore(restoredTabState),
@@ -4555,6 +4558,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () =>
       readerSession?.store.subscribe((next, previous) => {
         if (
+          next.history !== previous.history ||
+          next.chatRole !== previous.chatRole ||
           next.transcriptWindow.epoch !== previous.transcriptWindow.epoch ||
           next.transcriptWindow.skeleton !==
             previous.transcriptWindow.skeleton ||
@@ -5145,11 +5150,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? []
         : placeChatReaderAnchor(
             readerCapture,
-            { rows: chatRows, listIndex },
+            { rows: chatRows, listIndex, focused: courierSkin },
             renderedMessages,
             splitLongTurns,
           ),
-    [chatRows, listIndex, readerCapture, renderedMessages, splitLongTurns],
+    [
+      chatRows,
+      listIndex,
+      readerCapture,
+      renderedMessages,
+      splitLongTurns,
+      courierSkin,
+    ],
   );
   const inSlice = useMemo(
     () => placements.filter(({ key }) => listIndex.has(key)),
@@ -5191,6 +5203,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     revealRowInSlice,
     sliceRequest,
   ]);
+  // A history notice leaving above the pane changes the viewport origin.
+  // Keep a detached reader at the same screen coordinate, not merely the
+  // same distance from the new top. The end latch owns bottom readers.
+  const origin = readerCapture?.view;
+  const [rebase, setRebase] = useState<{
+    generation: number | undefined;
+    delta: number;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (!origin || origin.focused === courierSkin) return;
+    const node = chatTimelineRef.current?.getScrollableNode();
+    if (!node) return;
+    const delta = origin.top - node.getBoundingClientRect().top;
+    setRebase({ generation: readerGeneration, delta });
+  }, [origin, courierSkin, readerGeneration]);
+  const shift =
+    origin &&
+    rebase &&
+    rebase.generation === readerGeneration &&
+    origin.focused !== courierSkin
+      ? rebase.delta
+      : 0;
   const readerAnchor = useMemo(() => {
     if (
       readerGeneration === undefined ||
@@ -5216,11 +5250,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     reading,
                   ),
           offsetInRow,
-          screenOffset,
+          screenOffset: screenOffset + shift,
         }),
       ),
     };
-  }, [blockedReaderSlice, readerGeneration, sliceRequest, stablePlacements]);
+  }, [
+    blockedReaderSlice,
+    readerGeneration,
+    sliceRequest,
+    stablePlacements,
+    shift,
+  ]);
   const retainedReaderAnchorGeneration = readerAnchor?.generation;
   const heldOrdinal = useMemo(() => {
     if (preferredReaderKey === undefined) return null;
@@ -6376,6 +6416,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // storage at all).
   useLayoutEffect(() => {
     const persistCurrentScroll = (): void => {
+      // On an in-place handoff the live DOM already belongs to the next view.
+      if (committedIdentity.current !== identity) return;
       const isLive = isEpicCanvasTileInstanceLive(instanceId);
       if (
         restorePersistencePendingRef.current ||
@@ -9125,16 +9167,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [claimNavigationSettle, phoneRestore, noteRestoreIssued],
   );
 
+  const restoreIdentity = useRef(identity);
   // A jump can be waiting for a cold row of its own before there is a
   // scroll command. Do not leave that request behind a saved-row retry.
   useLayoutEffect(() => {
-    if (!transcriptJumpPending) return;
-    if (pendingHydrationRestoreAnchorIdRef.current === null) return;
+    const previous = restoreIdentity.current;
+    if (previous !== identity) {
+      restoreIdentity.current = identity;
+      readerPositionGenerationRef.current += 1;
+      navigationRestoreRecoveryRef.current = null;
+      handoffBodyRef.current = null;
+      forgetPendingHydrationRestore(identity);
+      restoreSourceSnapshotRef.current = null;
+    } else if (
+      !transcriptJumpPending ||
+      pendingHydrationRestoreAnchorIdRef.current === null
+    )
+      return;
     releaseParkedRow();
     pendingHydrationRestoreAnchorIdRef.current = null;
     pendingMeasuredFreeRestoreRef.current = null;
     resolvePendingRestoreEndLandingRef.current = null;
-    forgetPendingHydrationRestore(identity);
+    forgetPendingHydrationRestore(previous);
     restorePersistencePendingRef.current = false;
     // The saved body can have arrived while its placement still waits on
     // layout. Retire the retry before releasing that command's promise.
@@ -10735,31 +10789,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   className="contents"
                   inert={subagentDrillIn.openId !== null}
                 >
-                  {courierSkin ? (
-                    <CourierThreadProvider
-                      rowStartRef={rowStartRef}
-                      closedOver={closedOutsideRows}
-                      rows={chatRows}
-                      chatId={taskId}
-                      onUnreadLineChange={setUnreadReport}
-                    >
-                      <CourierTouchLayer holdView={holdCourierView}>
-                        {transcript}
-                      </CourierTouchLayer>
-                    </CourierThreadProvider>
-                  ) : (
-                    <DetailedUnreadRowContext
-                      value={unreadLine?.rowKey ?? null}
-                    >
+                  {/* History and kind may arrive after first paint. Keep the list
+                      in one slot while its presentation settles. */}
+                  <DetailedUnreadRowContext
+                    value={courierSkin ? null : (unreadLine?.rowKey ?? null)}
+                  >
+                    {!courierSkin && (
                       <DetailedUnreadReport
                         closedOver={closedOutsideRows}
                         rows={chatRows}
                         project={projectForBotView}
                         onUnreadLineChange={setUnreadReport}
                       />
-                      {transcript}
-                    </DetailedUnreadRowContext>
-                  )}
+                    )}
+                    <CourierThreadProvider
+                      enabled={courierSkin}
+                      rowStartRef={rowStartRef}
+                      closedOver={closedOutsideRows}
+                      rows={chatRows}
+                      chatId={taskId}
+                      onUnreadLineChange={setUnreadReport}
+                    >
+                      <CourierTouchLayer
+                        enabled={courierSkin}
+                        holdView={holdCourierView}
+                      >
+                        {transcript}
+                      </CourierTouchLayer>
+                    </CourierThreadProvider>
+                  </DetailedUnreadRowContext>
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout

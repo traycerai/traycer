@@ -52,6 +52,7 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
+import { useLandedViewPick } from "@/stores/courier/courier-detailed-view-store";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
@@ -9777,8 +9778,10 @@ export function ChatSessionMessagesSurface(
     if (visible && reader) return displayChatStore(instanceId, reader.getState);
   }, [instanceId, reader, visible]);
   const courierSkin = useCourierSkin();
+  const pick = useLandedViewPick(props.node.id, courierSkin);
   const fadeTarget = useViewSwitchFade({
     chatId: props.node.id,
+    pick,
     courierSkin,
     shown: props.snapshotLoaded && visible,
   });
@@ -9830,9 +9833,9 @@ export function ChatSessionMessagesSurface(
     <WorkerSkillChangesContext value={props.workerSkillChanges}>
       <CourierOldHistoryContext value={props.oldHistory}>
         <ChatMessages
-          // The conversation and the full transcript list different rows, so a
-          // switch between them starts a fresh list rather than reconciling one.
-          key={courierSkin ? "courier" : "transcript"}
+          // A local switch starts a fresh list at its handed-over position.
+          // Late facts update the list that already owns the viewport.
+          key={pick}
           firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}
@@ -9890,8 +9893,9 @@ export function ChatSessionMessagesSurface(
                 tabId={props.viewTabId}
                 workspaceRoots={props.workspaceRoots}
               >
-                {courierSkin ? (
+                <DetailedBotScope chatId={props.node.id}>
                   <CourierConversationScope
+                    enabled={courierSkin}
                     taskId={props.epicId}
                     chatId={props.node.id}
                     sessionHostId={props.tabHostId}
@@ -9901,6 +9905,7 @@ export function ChatSessionMessagesSurface(
                     transcriptWindow={props.transcriptWindow}
                   >
                     <ChatGreetingHeader
+                      enabled={courierSkin}
                       taskId={props.epicId}
                       chatId={props.node.id}
                       opening={transcriptOpening(
@@ -9911,11 +9916,7 @@ export function ChatSessionMessagesSurface(
                       {messagesView}
                     </ChatGreetingHeader>
                   </CourierConversationScope>
-                ) : (
-                  <DetailedBotScope chatId={props.node.id}>
-                    {messagesView}
-                  </DetailedBotScope>
-                )}
+                </DetailedBotScope>
               </ChatMarkdownLinkProvider>
             </ThinkingTokensSourceContext.Provider>
           </WorkingVerbContext.Provider>
@@ -9940,15 +9941,16 @@ const VIEW_SWITCH_FADE_MS = 150;
  * Returns where the list hands its element.
  */
 function useViewSwitchFade(input: {
+  readonly pick: number;
   readonly chatId: string;
   readonly courierSkin: boolean;
   /** The transcript is loaded and its pane is on screen. */
   readonly shown: boolean;
 }): (node: HTMLElement | null) => void {
-  const { chatId, courierSkin, shown } = input;
+  const { chatId, pick, courierSkin, shown } = input;
   const motionEnabled = useMotionEnabled();
   const nodeRef = useRef<HTMLElement | null>(null);
-  const laidOutRef = useRef({ chatId, courierSkin, shown });
+  const laidOutRef = useRef({ chatId, pick, courierSkin, shown });
   const fadeRef = useRef<Animation | null>(null);
   const setNode = useCallback((node: HTMLElement | null) => {
     // A list going away takes a settled fade with it, so nothing keeps its
@@ -9960,7 +9962,12 @@ function useViewSwitchFade(input: {
   }, []);
   useLayoutEffect(() => {
     const before = laidOutRef.current;
-    laidOutRef.current = { chatId, courierSkin, shown };
+    laidOutRef.current = { chatId, pick, courierSkin, shown };
+    if (before.courierSkin !== courierSkin && before.pick === pick) {
+      fadeRef.current?.cancel();
+      fadeRef.current = null;
+      return;
+    }
     const switched =
       before.chatId === chatId &&
       before.courierSkin !== courierSkin &&
@@ -9983,7 +9990,7 @@ function useViewSwitchFade(input: {
       if (fadeRef.current === fade) fadeRef.current = null;
     };
     void fade.finished.then(release, release);
-  }, [chatId, courierSkin, shown, motionEnabled]);
+  }, [chatId, pick, courierSkin, shown, motionEnabled]);
   useLayoutEffect(() => {
     if (motionEnabled && shown) return;
     fadeRef.current?.cancel();

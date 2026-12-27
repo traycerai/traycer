@@ -2030,9 +2030,20 @@ function AgentChatNotice(props: {
       readOnlyChatNotice(migrationReason, chatKind)
     );
   const olderHostId = olderNoticeHostId(migrationReason);
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  // Keep the last message in place when an update unlocks the composer.
+  // Its empty box takes 24.5 spacing units, the gap 3 and the workspace
+  // row 7 plus two borders. Never mount an editor to measure it here.
+  const reserveComposer =
+    migrationReason === "updating" && props.workspace !== null && !focusLayout;
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <div
+        className={cn(
+          "flex flex-col gap-3",
+          reserveComposer && "min-h-[calc(--spacing(34.5)+2px)] justify-end",
+        )}
+      >
         <ReadOnlyComposerNotice
           notice={notice}
           actions={
