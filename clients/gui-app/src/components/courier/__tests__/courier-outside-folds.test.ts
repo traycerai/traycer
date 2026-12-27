@@ -104,19 +104,35 @@ function summaries(
 }
 
 describe("outside activity intervals", () => {
+  const midnight = new Date(2026, 11, 12).getTime();
+  const before = midnight - 5_000;
+  const after = midnight + 500;
+  const reasoning: ContentBlock = {
+    type: "reasoning",
+    blockId: "thought",
+    content: "worked",
+    status: "completed",
+    startedAt: midnight + 600,
+    timestamp: midnight + 700,
+  };
+  const read = call("read", midnight + 1_000);
+  const postAfterMidnight = posted("sent", midnight + 1_000, "ask");
+
   it.each([
-    { part: "untimed words", tool: false },
-    { part: "a hidden tool", tool: true },
-  ])("keeps one Focused line across hydration for $part after midnight", ({ tool }) => {
-    const midnight = new Date(2026, 11, 12).getTime();
-    const start = midnight - 5_000;
+    { part: "untimed words", start: before, blocks: [words("words", midnight + 1_000, null)], focused: 1, worker: 1 },
+    { part: "a private tool", start: before, blocks: [read], focused: 1, worker: 2 },
+    { part: "reasoning", start: after, blocks: [reasoning], focused: 1, worker: 2 },
+    { part: "reasoning and a private tool", start: after, blocks: [reasoning, read], focused: 1, worker: 2 },
+    { part: "reasoning and a post", start: after, blocks: [reasoning, postAfterMidnight], focused: 2, worker: 2 },
+  ])("keeps the same lines across hydration for $part after midnight", ({ start, blocks, focused: focusedCount, worker }) => {
     const messages = [
       outsideRow(priya("ask", midnight - 10_000)),
-      turn("t", start, [
-        tool ? call("read", midnight + 1_000) : words("words", midnight + 1_000, null),
-      ]),
+      { ...turn("t", start, blocks), timestamp: midnight + 5_000 },
     ];
-    const events = [event("turn.started", "t", "ask", start)];
+    const events = [
+      event("turn.started", "t", "ask", start),
+      event("turn.completed", "t", null, midnight + 6_000),
+    ];
     const input = { messages, events, activeTurnId: null, chatId: "chat" };
     const skeleton = buildRowSkeleton(input, transcriptPreviewProjection, null);
     const { classes } = focusedRowClasses(projectTranscriptRows(input), messages, events, null);
@@ -158,10 +174,10 @@ describe("outside activity intervals", () => {
       });
     };
     const loaded = drawRun(messages, { events, activeTurn: null }, [], asListed);
-    expect(loaded.lines.size).toBe(1);
+    expect(loaded.lines.size).toBe(focusedCount);
     expect([...cold("ordinary").lines.keys()]).toEqual([...loaded.lines.keys()]);
     expect([...cold("focused").lines.keys()]).toEqual([...loaded.lines.keys()]);
-    expect(cold("worker").lines.size).toBe(tool ? 2 : 1);
+    expect(cold("worker").lines.size).toBe(worker);
   });
 
   it("folds an arrival and its confirmed post into one line with exact counts", () => {

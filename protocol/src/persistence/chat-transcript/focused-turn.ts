@@ -4,6 +4,7 @@ import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-fee
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   drawsRequestCard,
+  focusedWorkDraws,
   toolDraws,
   liftedToolCard,
   isUncheckedCommandNoticeId,
@@ -316,9 +317,6 @@ function sliceModelOf(
         case "card":
           drawnIds.push(...liftedIds(segment.children));
           break;
-        case "artifact_operation":
-          drawnIds.push(segment.id);
-          break;
         case "interview":
           if (block.type !== "interview") break;
           if (block.metadata?.["forkedWithoutAnswer"] === true) break;
@@ -336,14 +334,6 @@ function sliceModelOf(
           if (block.decision === null) pendingApprovalIds.push(segment.id);
           else if (!isRepeatWaitingOnRequest(block)) drawnIds.push(segment.id);
           break;
-        case "file_change":
-          if (
-            block.type === "file_change" &&
-            (block.request ?? null) !== null
-          ) {
-            drawnIds.push(segment.id);
-          }
-          break;
         case "error":
           if (segment.id === manualRungAnchorId) drawnIds.push(segment.id);
           break;
@@ -355,17 +345,18 @@ function sliceModelOf(
             drawnIds.push(segment.id);
           }
           break;
+        case "artifact_operation":
+        case "file_change":
         case "text":
-          if (block.type !== "text") break;
-          if (block.externalReply !== undefined) wholeRow = true;
-          else if (block.answersEvent !== undefined) drawnIds.push(segment.id);
-          break;
         case "command":
         case "reasoning":
         case "todo":
         case "plan":
         case "compaction":
         case "autonomous_resume":
+          if (block.type === "text" && block.externalReply !== undefined)
+            wholeRow = true;
+          else if (focusedWorkDraws(block)) drawnIds.push(segment.id);
           break;
       }
     }

@@ -1,7 +1,7 @@
 import {
   isRequestAnswerMessageId,
   sliceBlockIndicesHomedToCards,
-  toolDraws,
+  focusedWorkDraws,
 } from "./bots-view";
 import {
   assistantSliceRowId,
@@ -398,7 +398,7 @@ function workOf(
   const posts: OutsidePost[] = [];
   let end = last && turn.stopped;
   let fold = false;
-  let privateToolsOnly = true;
+  let visibleInFocused = false;
   let quiet = false;
   let at: number | undefined;
   let time = rowTime;
@@ -417,7 +417,7 @@ function workOf(
     else if (disposition === "quiet") quiet = true;
     else {
       fold = true;
-      if (block.type !== "tool_call" || toolDraws(block)) privateToolsOnly = false;
+      if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
       if (block.type !== "tool_call" || block.connectorPost === undefined)
@@ -456,7 +456,7 @@ function workOf(
   return {
     kind: "work",
     ...inputs,
-    ...(fold && privateToolsOnly ? { workerOnly: true } : {}),
+    ...(fold && !visibleInFocused ? { workerOnly: true } : {}),
     ...(at === undefined ? {} : { at }),
     ...(posts.length === 0 ? {} : { posts }),
   };

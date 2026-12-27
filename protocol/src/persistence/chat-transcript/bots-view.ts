@@ -55,6 +55,22 @@ export const BOTS_VIEW_RULE_VERSION = 16;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
+/** Work visible on its own in Focused. A card's children are checked separately. */
+export function focusedWorkDraws(block: OpenContentBlock): boolean {
+  switch (block.type) {
+    case "tool_call":
+      return toolDraws(block);
+    case "text":
+      return block.externalReply !== undefined || block.answersEvent !== undefined;
+    case "file_change":
+      return block.request != null;
+    case "artifact_operation":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** `projectToolSegment`: a top-level call the bots view draws. */
 export function toolDraws(block: ToolBlock): boolean {
   if (drawsRequestCard(block)) return true;
