@@ -365,7 +365,6 @@ function renderConnectorProposal(
         catalogueId={catalogueId}
         channel={channel}
         dismissed={dismissed}
-        keepsDismissed={false}
         renderRequest={(request) => (
           <ProposalRequestShell
             blockId={props.id}

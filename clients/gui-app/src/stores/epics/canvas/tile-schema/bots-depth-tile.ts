@@ -7,7 +7,7 @@ import type { BotsDepthTileRef } from "../types";
 import type { TileSchema } from "./index";
 import { readTileInstanceId } from "./instance-id";
 
-export const BOTS_DEPTH_TILE_NAME = "Bots in 3D";
+export const BOTS_DEPTH_TILE_NAME = "Workers";
 
 export function makeBotsDepthTileRef(epicId: string): BotsDepthTileRef {
   return {

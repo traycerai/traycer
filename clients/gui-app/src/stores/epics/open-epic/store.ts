@@ -57,6 +57,7 @@ import {
   applyAwarenessUpdate,
   encodeAwarenessUpdate,
 } from "y-protocols/awareness";
+import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type {
   EpicArtifactSync,
@@ -76,6 +77,7 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
+  ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -683,13 +685,14 @@ export interface OpenEpicState {
    * poll included, unless a later copy of it comes back (a chat moved away and
    * back), which also takes it out of here. So an in-flight
    * `epic.listChatRecords` that was issued before the retraction cannot
-   * resurrect the row seconds after the tab announced it was gone. The cost is
-   * the re-share case - a chat unshared and then shared again stays hidden
-   * until the epic session is disposed and rebuilt (closing and reopening the
-   * epic) - which is the contract the stream declares ("removal is terminal and
-   * absorbing; no later upsert resurrects the row on this client") and is
-   * strictly preferable to a tile that flickers back to life after saying it
-   * was revoked.
+   * resurrect the row seconds after the tab announced it was gone.
+   *
+   * `revoked` alone can end, because access can come back: a list answer
+   * issued AFTER the removal that still carries the chat takes it out of here,
+   * and the open tab shows the chat again. An upsert never does that by itself
+   * ("removal is terminal and absorbing; no later upsert resurrects the row on
+   * this client"); it asks for that list read. `deleted` never ends that
+   * way.
    */
   readonly chatRetractions: ChatRetractions;
   /** Projected - see `EpicRecordsProjection.holdsPendingChatCreations`. */
@@ -838,6 +841,18 @@ export interface OpenEpicState {
   readonly refusedChanges: readonly RefusedChange[];
   /** Items affected when this task was converted (`epic.status.subscribe@1.5`), or `null`. */
   readonly conversionLoss: EpicConversionLoss | null;
+  /**
+   * The host's last word on the migration lesson (`epic.status.subscribe@1.6`),
+   * or `null` for none. A surface reads it through `useMigrationLesson`.
+   */
+  readonly lesson: EpicMigrationLesson | null;
+  /**
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
+   */
+  readonly hasCurrentStatusSnapshot: boolean;
   /**
    * Whether the peer serving this stream negotiated the `@1.6` minor that
    * carries the three legs above - `s5-status-truthfulness`. Every one of
@@ -7426,6 +7441,12 @@ export function createOpenEpicStore(
         storeApi = api;
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
+        /**
+         * The removals above that only took access away, each with the refs
+         * counter from before it. The removal's own ref delta advances that
+         * counter, so only a list asked afterwards carries a higher one.
+         */
+        const mainThreadRevocations = new Map<string, number>();
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
@@ -7596,6 +7617,32 @@ export function createOpenEpicStore(
               : { chatRecordInitialPermissionModes: modes.result() }),
           };
         };
+        /** Ends each revocation that a list asked after it shows to be over. */
+        const endMainThreadRevocations = (
+          rows: readonly CompatibleChatRecordSummary[],
+          refsIssuedAtSeq: number | null,
+        ): void => {
+          if (mainThreadRevocations.size === 0 || refsIssuedAtSeq === null) {
+            return;
+          }
+          for (const row of rows) {
+            if (row.ownerEpoch === null) continue;
+            const key = chatRecordKey(
+              row.ownerUserId,
+              row.originHostId,
+              row.chatId,
+            );
+            const revokedAfterSeq = mainThreadRevocations.get(key);
+            if (
+              revokedAfterSeq === undefined ||
+              refsIssuedAtSeq <= revokedAfterSeq
+            ) {
+              continue;
+            }
+            mainThreadRevocations.delete(key);
+            mainThreadRemovalWatermarks.delete(key);
+          }
+        };
         const admitMainThreadRemoval = (removal: {
           readonly ownerUserId: string;
           readonly originHostId: string;
@@ -7604,6 +7651,7 @@ export function createOpenEpicStore(
             CompatibleChatRecordSummary["ownerEpoch"],
             null
           >;
+          readonly reason: ChatRecordRemovalReasonV112;
         }): string | null => {
           const key = chatRecordKey(
             removal.ownerUserId,
@@ -7615,6 +7663,12 @@ export function createOpenEpicStore(
           if (removedRank !== undefined && rank < removedRank) return null;
           const heldRank = mainThreadRowWatermarks.get(key);
           if (heldRank !== undefined && rank < heldRank) return null;
+          // Lost access never softens a delete or a move of the same copy.
+          if (removal.reason !== "revoked") {
+            mainThreadRevocations.delete(key);
+          } else if (removedRank !== rank || mainThreadRevocations.has(key)) {
+            mainThreadRevocations.set(key, get().chatRecordRefs.seq);
+          }
           mainThreadRemovalWatermarks.set(key, rank);
           mainThreadRowWatermarks.delete(key);
           const droppedEvicted = mainThreadEvictedByKey.delete(key);
@@ -8169,6 +8223,7 @@ export function createOpenEpicStore(
               refsIssuedAtSeq,
               publicIdStated,
             );
+            endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {

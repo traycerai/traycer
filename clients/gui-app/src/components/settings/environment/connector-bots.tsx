@@ -43,7 +43,9 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { AddToBotButton } from "./add-to-bot-button";
+import { BotServiceRemoval } from "./bot-service-removal";
 import { BotTriggerActivity } from "./bot-trigger-activity";
 import { isAddedTo, type AddingBots } from "./connector-added-bot";
 import {
@@ -64,13 +66,9 @@ import { UsageBotMascot } from "./usage-bot-mascot";
 import { usePausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
-/**
- * Opens what a connector's row says of the bots that use it. The same button
- * in every row; where no bot does, `whenNone` stands in its place.
- */
+/** Opens the bots under the row, including a known empty list. */
 export function ConnectorBotsButton(props: {
   readonly usedBy: ConnectorBots;
-  readonly whenNone: ReactNode;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -78,26 +76,15 @@ export function ConnectorBotsButton(props: {
   if (usedBy === null) return null;
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
-  const count = usedBy.bots.length + usedBy.more;
-  if (usedBy.configuredOnly)
-    return count === 0 ? (
-      props.whenNone
-    ) : (
-      <Button
-        type="button"
-        variant="ghost"
-        size="row-count"
-        aria-expanded={props.expanded}
-        onClick={props.onToggle}
-      >
-        Bots {props.expanded ? <ChevronUp /> : <ChevronDown />}
-      </Button>
-    );
-  return count === 0 ? (
-    props.whenNone
-  ) : (
+  // Every bot of a team answers on GitHub when named. Those behind the fold
+  // aren't set up for it, so they don't count here.
+  const { configured, named, fold } = githubGroups(usedBy.bots, "");
+  const count =
+    configured.length + (fold === null ? named.length : 0) + usedBy.more;
+  const unsure = usedBy.configuredOnly && count > 0;
+  return (
     <BotCountButton
-      count={count}
+      count={unsure || (fold !== null && count === 0) ? null : count}
       expanded={props.expanded}
       onToggle={props.onToggle}
     />
@@ -106,7 +93,7 @@ export function ConnectorBotsButton(props: {
 
 /** How many bots use a connector, over the list of them. */
 export function BotCountButton(props: {
-  readonly count: number;
+  readonly count: number | null;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -117,17 +104,19 @@ export function BotCountButton(props: {
       type="button"
       variant="ghost"
       size="row-count"
+      data-connector-count=""
       aria-expanded={expanded}
       onClick={props.onToggle}
     >
-      {COPY.bots(count)}
+      {count === null ? "Bots" : COPY.bots(count)}
       <Chevron aria-hidden />
     </Button>
   );
 }
 
-/** Gives a connector that no bot uses to the first one. */
-export function AddToFirstBotButton(props: {
+/** Offers a trigger-based service to another bot. */
+export function AddConnectorBotButton(props: {
+  readonly picker?: FirstBotPicker;
   readonly usedBy: ConnectorBots;
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
@@ -143,12 +132,12 @@ export function AddToFirstBotButton(props: {
     <AddToBotButton
       title={title}
       environmentId={usedBy.environmentId}
+      place={usedBy.place ?? null}
       catalogueId={catalogueId}
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
       using={usedBy.bots}
       adding={props.adding}
-      variant="default"
-      size="default"
+      picker={props.picker}
       held={props.held}
     />
   );
@@ -188,6 +177,12 @@ interface BotListProps {
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
   const { bots, more } = props.usedBy;
+  if (bots.length === 0 && more === 0)
+    return (
+      <div className="border-t py-2 text-ui-sm text-muted-foreground">
+        No bots yet
+      </div>
+    );
   return (
     <>
       {bots.length === 0 ? null : <NamedBots {...props} />}
@@ -263,7 +258,6 @@ function BotsByTrigger(props: BotListProps): ReactNode {
     usedBy.connectedBy === null
       ? null
       : displayPersonName(nameOf(usedBy.connectedBy)?.displayName ?? null);
-  const title = props.canEdit ? addToBotTitle(catalogueId) : null;
   return (
     <div className="flex min-w-0 flex-col divide-y border-t text-ui-sm">
       <ul className="min-w-0 divide-y">
@@ -282,27 +276,10 @@ function BotsByTrigger(props: BotListProps): ReactNode {
           ))
         )}
       </ul>
-      {connectedBy === null && title === null ? null : (
-        <div className="flex min-w-0 items-center justify-end gap-2 py-2">
-          {connectedBy === null ? null : (
-            <span className="min-w-0 flex-1 wrap-anywhere text-muted-foreground">
-              Connected by {connectedBy}
-            </span>
-          )}
-          {title === null ? null : (
-            <AddToBotButton
-              title={title}
-              environmentId={usedBy.environmentId}
-              catalogueId={catalogueId}
-              triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
-              using={usedBy.bots}
-              adding={props.adding}
-              variant="outline"
-              size="sm"
-              held={false}
-            />
-          )}
-        </div>
+      {connectedBy === null ? null : (
+        <span className="min-w-0 py-2 wrap-anywhere text-muted-foreground">
+          Connected by {connectedBy}
+        </span>
       )}
     </div>
   );
@@ -467,11 +444,14 @@ interface UsingBotProps {
 }
 
 function UsingBot(props: UsingBotProps): ReactNode {
+  const service = props.catalogueId;
+  const perBot = service === "telegram" || service === "webhook";
   return props.catalogueId === "pagerduty" ? (
     <PagerDutyUsingBot {...props} />
   ) : (
     <BotRow
       bot={props.bot}
+      multipleTextButtons={perBot}
       lines={
         <>
           {props.catalogueId === "gitlab" ? (
@@ -498,6 +478,7 @@ function UsingBot(props: UsingBotProps): ReactNode {
         }
         label="Edit"
       />
+      {perBot ? <BotServiceRemoval bot={props.bot} service={service} /> : null}
       {props.catalogueId === "gitlab" ? (
         <GitlabUsingBotMenu bot={props.bot} />
       ) : null}
@@ -536,7 +517,11 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
           <TriggerLine>{line}</TriggerLine>
           {added?.trigger.bindingId === bindingId ? (
             <TriggerLine>
-              <PagerDutyWeek bot={bot} installKey={added.installKey} />
+              <PagerDutyWeek
+                bot={bot}
+                installKey={added.installKey}
+                serviceId={added.trigger.serviceId}
+              />
             </TriggerLine>
           ) : null}
           {/* An older server doesn't say where the answers go. */}

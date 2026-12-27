@@ -133,10 +133,13 @@ import {
 import {
   connectorPlaceAnswerReaderSchema,
   connectorPlaceRefusalBodySchema,
+  connectorPlacesPauseAnswerReaderSchema,
+  connectorPlacesPauseWriteSchema,
   connectorPlacesQuerySchema,
   connectorPlacesResponseReaderSchema,
   connectorPlaceWriteSchema,
   type ConnectorPlaceRow,
+  type ConnectorPlacesPauseAnswer,
   type ConnectorPlacesResponse,
 } from "@traycer/protocol/environment/connector-places";
 import {
@@ -252,6 +255,27 @@ const mentionNameTarget = z.preprocess((value) => {
   }
   return value;
 }, connectorMentionNameQuerySchema);
+
+// A Discord channel without a configured level hears mentions. Normalize the
+// explicit null before the general reader discards rows with unknown levels.
+const discordChannelPage = z
+  .looseObject({
+    places: z.array(
+      z
+        .unknown()
+        .transform((row) =>
+          row !== null &&
+          typeof row === "object" &&
+          "thread" in row &&
+          row.thread === null &&
+          "level" in row &&
+          row.level === null
+            ? { ...row, level: "mentions" }
+            : row,
+        ),
+    ),
+  })
+  .pipe(connectorPlacesResponseReaderSchema);
 
 const mentionAnswer = z.object({
   mention: z.union([connectorMentionChoiceSchema, connectorChatMentionSchema]),
@@ -443,6 +467,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("places.list"),
     query: connectorPlacesQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.pause"),
+    write: connectorPlacesPauseWriteSchema,
   }),
   z.strictObject({
     op: z.literal("places.update"),
@@ -781,6 +809,10 @@ export type BotConnectorSettingsAnswer =
       readonly op: "places.list";
       /** Null when this server does not serve them: no panel is offered. */
       readonly page: ConnectorPlacesResponse | null;
+    }
+  | {
+      readonly op: "places.pause";
+      readonly paused: ConnectorPlacesPauseAnswer["paused"];
     }
   | {
       readonly op: "places.update";
@@ -1378,6 +1410,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "places.pause":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "places/pause",
+        query: null,
+        body: request.write,
+      };
     case "chat-services.update":
     case "places.update":
       return {
@@ -1899,8 +1939,19 @@ function answerOf(
         : null;
     }
     case "places.list": {
-      const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
+      const reader =
+        request.query.provider === "discord" && request.query.view === "all"
+          ? discordChannelPage
+          : connectorPlacesResponseReaderSchema;
+      const parsed = reader.safeParse(body);
       return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.pause": {
+      const parsed = connectorPlacesPauseAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        (parsed.data.paused !== null) === request.write.paused
+        ? { op: request.op, ...parsed.data }
+        : null;
     }
     case "places.update": {
       const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);

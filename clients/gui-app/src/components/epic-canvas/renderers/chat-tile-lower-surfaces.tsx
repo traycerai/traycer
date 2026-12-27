@@ -1,3 +1,4 @@
+import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
@@ -15,6 +16,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -2643,6 +2645,12 @@ function LiveChatComposer(props: {
   readonly liveMoveBanner: ChatLiveMoveComposerBanner | null;
 }) {
   const { model, liveMoveBanner } = props;
+  const report = useContext(FirstComposerContext);
+  useLayoutEffect(() => {
+    if (report === null) return;
+    report(true);
+    return () => report(false);
+  }, [report]);
   const tabHostId = useTabHostId();
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);

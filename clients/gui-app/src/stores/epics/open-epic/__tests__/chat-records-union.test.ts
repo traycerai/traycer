@@ -670,6 +670,131 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
     session.handle.dispose();
   });
 
+  describe("a revoked chat the viewer can see again", () => {
+    type RemovalReason = "revoked" | "deleted" | "moved";
+
+    function removal(reason: RemovalReason) {
+      return {
+        kind: "remove" as const,
+        epicId: "epic-test",
+        chatId: "shared",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason,
+      };
+    }
+
+    function openWithRemoved(reason: RemovalReason) {
+      const session = newLaneSession();
+      const store = session.handle.store;
+      store.getState().applyChatRecords([record({ chatId: "shared" })], null);
+      const issuedBefore = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecordDeltas([removal(reason)]);
+      expect(store.getState().chats.allIds).toEqual([]);
+      return { handle: session.handle, store, issuedBefore };
+    }
+
+    it("comes back, banner and all, on a list issued after the removal", () => {
+      const { handle, store } = openWithRemoved("revoked");
+
+      // The same revision and owner epoch: nothing about the chat changed.
+      store
+        .getState()
+        .applyChatRecords(
+          [record({ chatId: "shared" })],
+          store.getState().peekChatIngestSeq(),
+        );
+
+      expect(store.getState().chats.allIds).toEqual(["shared"]);
+      expect(store.getState().chatRetractions).toEqual({});
+      handle.dispose();
+    });
+
+    it("stays gone on a list issued before the removal, and asks for a full one", () => {
+      const { handle, store, issuedBefore } = openWithRemoved("revoked");
+      const incomplete = store.getState().chatSnapshotIncompleteSeq;
+
+      store
+        .getState()
+        .applyChatRecords([record({ chatId: "shared" })], issuedBefore);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatRetractions).toEqual({
+        shared: { "host-1": { "user-a": "revoked" } },
+      });
+      expect(store.getState().chatSnapshotIncompleteSeq).toBe(incomplete + 1);
+      handle.dispose();
+    });
+
+    it("stays gone on a list issued before the removal was delivered again", () => {
+      const { handle, store } = openWithRemoved("revoked");
+      const issuedBetween = store.getState().peekChatIngestSeq();
+      store.getState().applyChatRecordDeltas([removal("revoked")]);
+
+      store
+        .getState()
+        .applyChatRecords([record({ chatId: "shared" })], issuedBetween);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      handle.dispose();
+    });
+
+    it("stays gone on an upsert, which asks for the list that decides", () => {
+      const { handle, store } = openWithRemoved("revoked");
+      const incomplete = store.getState().chatDeltaIncompleteSeq;
+
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: "epic-test",
+          record: record({ chatId: "shared", revision: 99 }),
+        },
+      ]);
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatDeltaIncompleteSeq).toBe(incomplete + 1);
+      handle.dispose();
+    });
+
+    it.each(["deleted", "moved"] as const)(
+      "never comes back this way when it was %s",
+      (reason) => {
+        const { handle, store } = openWithRemoved(reason);
+        const incomplete = store.getState().chatSnapshotIncompleteSeq;
+
+        store
+          .getState()
+          .applyChatRecords(
+            [record({ chatId: "shared" })],
+            store.getState().peekChatIngestSeq(),
+          );
+
+        expect(store.getState().chats.allIds).toEqual([]);
+        expect(store.getState().chatSnapshotIncompleteSeq).toBe(incomplete);
+        handle.dispose();
+      },
+    );
+
+    it("stays deleted when the same copy's access is taken away too", () => {
+      const { handle, store } = openWithRemoved("deleted");
+      store.getState().applyChatRecordDeltas([removal("revoked")]);
+
+      store
+        .getState()
+        .applyChatRecords(
+          [record({ chatId: "shared" })],
+          store.getState().peekChatIngestSeq(),
+        );
+
+      expect(store.getState().chats.allIds).toEqual([]);
+      expect(store.getState().chatRetractions).toEqual({
+        shared: { "host-1": { "user-a": "deleted" } },
+      });
+      handle.dispose();
+    });
+  });
+
   it("is idempotent on a redelivered removal", () => {
     const session = newLaneSession();
     const store = session.handle.store;
@@ -2086,6 +2211,104 @@ describe("a chat's old-history state follows its record", () => {
       .getState()
       .applyChatRecords(
         [recordWith({ revision: 2, oldHistory: { ...FOLDED } })],
+        null,
+      );
+
+    expect(store.getState().chats.byId["chat-1"]).toBe(before);
+    session.handle.dispose();
+  });
+
+  it.each([
+    [
+      "snapshot",
+      { version: 1, state: "unfolded" },
+      { version: 1, state: "unfolded", parentBefore: null },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: null },
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      { version: 1, state: "unfolded", parentBefore: "parent-2" },
+    ],
+    [
+      "stream",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      {
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+        madeNew: true,
+      },
+    ],
+    [
+      "stream",
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: null,
+      },
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: "parent-1",
+      },
+    ],
+  ] as const)(
+    "publishes place-before changes from a %s",
+    (route, beforeHistory, afterHistory) => {
+      const session = newLaneSession();
+      const { store } = session.handle;
+      store
+        .getState()
+        .applyChatRecords(
+          [recordWith({ revision: 1, oldHistory: beforeHistory })],
+          null,
+        );
+
+      const next = recordWith({ revision: 2, oldHistory: afterHistory });
+      if (route === "snapshot") {
+        store.getState().applyChatRecords([next], null);
+      } else {
+        store
+          .getState()
+          .applyChatRecordDeltas([
+            { kind: "upsert", epicId: "epic-test", record: next },
+          ]);
+      }
+
+      expect(store.getState().chats.byId["chat-1"].oldHistory).toStrictEqual(
+        afterHistory,
+      );
+      session.handle.dispose();
+    },
+  );
+
+  it("keeps the row object when a newer record repeats its place-before fact", () => {
+    const session = newLaneSession();
+    const { store } = session.handle;
+    const oldHistory = {
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    } as const;
+    store
+      .getState()
+      .applyChatRecords([recordWith({ revision: 1, oldHistory })], null);
+    const before = store.getState().chats.byId["chat-1"];
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, oldHistory: { ...oldHistory } })],
         null,
       );
 

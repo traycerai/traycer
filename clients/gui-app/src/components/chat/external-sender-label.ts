@@ -278,20 +278,6 @@ function messagePlaceLabel(place: HeardPlace, provider: string): string {
 
 const GITLAB_THREAD = /^([!#]\d+)(?:#note_\d+)?$/;
 
-const NO_WRITE_ACCESS =
-  /^No (write access to (?:this repository|\S+))\.(?: |$)/;
-
-/**
- * What a row says about the writer. GitHub has a line about everyone's access,
- * which is for the bot: a row draws only the one that says "No write access".
- */
-function writerDetail(sender: ExternalMessage["sender"]): string {
-  const detail = connectorHeaderLabel(sender.detail ?? "");
-  if (sender.provider !== "github") return detail;
-  const access = NO_WRITE_ACCESS.exec(detail)?.[1];
-  return access === undefined ? "" : `no ${access}`;
-}
-
 /**
  * The merge request or issue a thread in GitLab is, "!42" or "#7", also from a
  * comment on it. `null` elsewhere: other services' ids say nothing to a person.
@@ -306,17 +292,11 @@ export function threadNumber(
 }
 
 /** What a message's row says after the writer's name, in its order. */
-export interface ExternalHead {
+interface ExternalHead {
   readonly place: string;
   readonly isReference: boolean;
   /** Beside the place: one project has many. */
   readonly number: string | null;
-  /** The service's line about the writer. */
-  readonly detail: string;
-}
-
-function afterDot(part: string): string {
-  return part.length === 0 ? "" : ` · ${part}`;
 }
 
 export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
@@ -326,13 +306,12 @@ export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
       ? ""
       : reference || messagePlaceLabel(place, sender.provider);
   return {
-    place: afterDot(name),
+    place: name.length === 0 ? "" : ` · ${name}`,
     isReference: reference.length > 0,
     number:
       place === undefined || reference.length > 0 || name.length === 0
         ? null
         : threadNumber(sender.provider, place.thread),
-    detail: afterDot(writerDetail(sender)),
   };
 }
 
@@ -347,7 +326,7 @@ export function externalWriterAndPlace(
 /** The whole head of a message's row, as one text. */
 export function externalHeadText(external: ExternalMessage): string {
   const { label, number } = externalWriterAndPlace(external);
-  return `${label}${number === null ? "" : ` ${number}`}${externalHead(external).detail}`;
+  return number === null ? label : `${label} ${number}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */

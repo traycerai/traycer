@@ -1392,6 +1392,12 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Deleting a chat permanently removes its collaboration record.
   "epic.deleteChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  // The same, with every chat under it.
+  "epic.deleteChatGroup": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Reparenting a chat changes document hierarchy.
   "epic.reparentChat": {
     mode: "fifo",
@@ -1520,6 +1526,18 @@ export const HOST_METHOD_POLL_TABLE = {
   // on the host, so the client queues rather than coalesces; never polled.
   "epic.retryChatMigration": {
     mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // Closing the lesson of a migrated task saves that it was seen, and the tick.
+  "epic.closeMigrationLesson": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // One method reads the person's setting for the lesson and saves its tick.
+  "epic.migrationLessonSettings": {
+    mode: (params) => (params.action === "read" ? "latest" : "fifo"),
     joinResponseTimeoutMs: null,
     poll: null,
   },

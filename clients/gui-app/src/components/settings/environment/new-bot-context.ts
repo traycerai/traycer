@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 /** What opens `NewBotWindow` over the Connectors page. */
 export interface NewBotRequest {
   readonly environmentId: string;
+  readonly service?: string;
   /** The first message written for the person, or empty. */
   readonly message: string;
   /** What closing gives focus back to. */

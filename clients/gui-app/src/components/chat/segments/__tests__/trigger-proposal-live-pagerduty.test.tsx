@@ -73,6 +73,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
+  useHostMethodSchemaVersion: () => ({ major: 1, minor: 2 }),
 }));
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({
@@ -84,6 +85,8 @@ vi.mock("@/hooks/host/use-host-query", () => ({
 
 const BLOCK_ID = "proposal-block-1";
 const WORDS = "All services · Incident triggered · High and low urgency";
+const PAGERDUTY_STANDING_LABEL =
+  "Allow this bot to add and change alerts for this PagerDuty account";
 const WATCHING = "Watching all PagerDuty services. New incidents appear here.";
 const HOST_SENTENCE =
   "I only answer while Old Mac is on. Incidents wait until it’s back.";
@@ -368,10 +371,10 @@ describe("a proposed PagerDuty trigger", () => {
     expect(screen.queryByText(/Last 7 days/)).toBeNull();
   });
 
-  it("saves Always allow and becomes the running trigger while the count never comes", async () => {
+  it("saves the account standing permission and becomes the running trigger while the count never comes", async () => {
     const server = pagerdutyServer({ ...UNSEEN, byLevel: "never" });
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
-    const always = await pressable("Always allow");
+    const always = await pressable(PAGERDUTY_STANDING_LABEL);
     await waitFor(() => expect(only(server, "counts.list")).toHaveLength(1));
 
     fireEvent.click(always);
@@ -443,7 +446,12 @@ describe("a proposed PagerDuty trigger", () => {
     screen.getByText(WORDS);
     expect(buttons()).toEqual(["Not now"]);
     // So "Not now" stands where it stood while the right was read.
-    expect(places()).toEqual(["Not now", "Edit", "Always allow", "Allow"]);
+    expect(places()).toEqual([
+      "Not now",
+      "Edit",
+      PAGERDUTY_STANDING_LABEL,
+      "Allow",
+    ]);
   });
 
   it("has every answer in its place from the start, those that add not to press until the right is read", async () => {
@@ -459,9 +467,14 @@ describe("a proposed PagerDuty trigger", () => {
       expect(queryClient.isFetching()).toBe(1);
     });
 
-    expect(buttons()).toEqual(["Not now", "Edit", "Always allow", "Allow"]);
+    expect(buttons()).toEqual([
+      "Not now",
+      "Edit",
+      PAGERDUTY_STANDING_LABEL,
+      "Allow",
+    ]);
     expect(button("Not now")).toHaveProperty("disabled", false);
-    for (const name of ["Edit", "Always allow", "Allow"])
+    for (const name of ["Edit", PAGERDUTY_STANDING_LABEL, "Allow"])
       expect(button(name)).toHaveProperty("disabled", true);
   });
 
@@ -779,11 +792,11 @@ describe("a proposed PagerDuty trigger", () => {
     });
   });
 
-  it("allows this trigger and the bot's later ones with Always allow", async () => {
+  it("allows this trigger and the bot's later ones for the PagerDuty account", async () => {
     const server = pagerdutyServer(UNSEEN);
     mount(server, { ...PROPOSAL, heldBecause: "allow" }, true);
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(PAGERDUTY_STANDING_LABEL));
 
     await waitFor(() => expect(only(server, "standing.allow")).toHaveLength(1));
     expect(only(server, "bindings.allow")).toHaveLength(1);
@@ -800,10 +813,10 @@ describe("a proposed PagerDuty trigger", () => {
     {
       account: "the account before it",
       installKey: "PD0",
-      offered: ["Always allow"],
+      offered: [PAGERDUTY_STANDING_LABEL],
     },
   ])(
-    "offers $offered where Always allow was given for $account",
+    "offers $offered where standing permission was given for $account",
     async ({ installKey, offered }) => {
       const server = pagerdutyServer({
         ...UNSEEN,
@@ -825,14 +838,14 @@ describe("a proposed PagerDuty trigger", () => {
     },
   );
 
-  it("leaves its buttons to the card of a change the bot makes right after Always allow", async () => {
+  it("leaves its buttons to the card of a change the bot makes right after standing permission", async () => {
     const server = pagerdutyServer(UNSEEN);
     const queryClient = mount(
       server,
       { ...PROPOSAL, heldBecause: "allow" },
       true,
     );
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(PAGERDUTY_STANDING_LABEL));
     await pressable("Pause");
     await waitFor(() => {
       expect(only(server, "standing.allow")).toHaveLength(1);

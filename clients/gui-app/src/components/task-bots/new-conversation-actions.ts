@@ -5,7 +5,11 @@ import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { onNewDraftOpened } from "@/lib/drafts/new-draft-opened";
-import { markOpenedDraftAsNewTask, openIntroDraft } from "./intro-drafts";
+import {
+  markOpenedDraftAsNewTask,
+  openIntroDraft,
+  openIntroDraftWithText,
+} from "./intro-drafts";
 
 /**
  * What only the task list can do: bring a task forward, and say the colour a
@@ -60,7 +64,7 @@ export function registerNewTaskTarget(target: NewTaskTarget): () => void {
   const requested = newTaskRequested;
   if (requested !== null) {
     newTaskRequested = null;
-    openIntroDraft(target.navigate, { replace: requested.replace });
+    startNewTask(requested);
   }
   return () => {
     if (useNewTaskTargetStore.getState().current === target) {
@@ -80,6 +84,7 @@ export function __resetNewTaskActionsForTesting(): void {
 
 /** `replace`: the new task takes the place of the entry being left. */
 export interface NewTaskOptions {
+  readonly text?: string;
   readonly replace: boolean;
 }
 
@@ -93,6 +98,10 @@ export function startNewTask(options: NewTaskOptions): void {
   const target = useNewTaskTargetStore.getState().current;
   if (target === null) {
     newTaskRequested = options;
+    return;
+  }
+  if (options.text !== undefined) {
+    openIntroDraftWithText(target.navigate, options.text, null);
     return;
   }
   openIntroDraft(target.navigate, { replace: options.replace });

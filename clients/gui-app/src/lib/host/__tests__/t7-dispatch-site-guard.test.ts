@@ -50,7 +50,7 @@ const censusRows: ReadonlyArray<{
     sites: [
       {
         name: "Desktop History Pin",
-        source: "src/components/epics/epics-list-panel.tsx",
+        source: "src/components/epics/use-history-row-actions.ts",
         evidence: "historyRowPeerId(hostId, servingPeerId, row, false)",
       },
       {
@@ -175,7 +175,7 @@ const censusRows: ReadonlyArray<{
             evidence: "useHistoryTitleRename(",
           },
           {
-            source: "src/components/epics/epics-list-panel.tsx",
+            source: "src/components/epics/use-history-row-actions.ts",
             evidence: "return resolveHistoryTitleRequester(",
           },
           {
@@ -521,6 +521,41 @@ const censusRows: ReadonlyArray<{
           "() => batch.isCurrent() && pinIsCurrent(),",
           "requester: client.createRequesterForHostId(authority.hostId),",
         ],
+      },
+    ],
+  },
+  {
+    firstId: 46,
+    route: "history-row-peer",
+    sites: [
+      {
+        name: "Phone task list Pin",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "onSetPinned={actions.setPinned}",
+      },
+    ],
+  },
+  {
+    firstId: 47,
+    route: "accepted-history-rows",
+    sites: [
+      {
+        name: "Phone task list Delete",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "actions.requestDelete([item.epicId])",
+      },
+    ],
+  },
+  {
+    firstId: 48,
+    route: "history-row-requester",
+    exceptionReason:
+      "History title edits resolve the requester from the current row and list scope.",
+    sites: [
+      {
+        name: "Phone task list Rename",
+        source: "src/components/layout/shell/sidebar-task-row-menu.tsx",
+        evidence: "title.commit(next)",
       },
     ],
   },
@@ -1056,7 +1091,7 @@ describe("T7 task-write dispatch census", () => {
 
   it("generates one source-checkable entry for each audited send marker", () => {
     expect(dispatchSites.map((site) => site.id)).toEqual(
-      Array.from({ length: 45 }, (_, index) => index + 1),
+      Array.from({ length: 48 }, (_, index) => index + 1),
     );
 
     for (const site of dispatchSites) {
@@ -1175,10 +1210,12 @@ describe("T7 task-write dispatch census", () => {
   it("keeps History and no-handle title routes outside the task session queue", () => {
     for (const path of [
       "src/components/epics/epics-list-panel.tsx",
+      "src/components/epics/use-history-row-actions.ts",
       "src/components/epics/history-list-row.tsx",
       "src/components/epics/history-page-row.tsx",
       "src/components/epics/use-history-selection.ts",
       "src/components/epics/mobile/mobile-history-row.tsx",
+      "src/components/layout/shell/sidebar-task-row-menu.tsx",
       "src/components/epics/history-title-rename.tsx",
       "src/hooks/epic/use-epic-title-mutation.ts",
       "src/lib/epic-title-requester.ts",

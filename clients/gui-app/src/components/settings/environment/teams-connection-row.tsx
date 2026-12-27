@@ -5,7 +5,7 @@ import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/conne
 import { Button } from "@/components/ui/button";
 import { AddToBotButton } from "./add-to-bot-button";
 import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
-import { useConfigurationIsPersonal } from "./configuration-source";
+import { useDisconnectLabel } from "./connector-row-actions";
 import { CopyMessageButton } from "./connector-attempt";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import { listedBots, type ConnectorListing } from "./connector-list-model";
@@ -17,7 +17,6 @@ import {
   type ConnectorMenuItem,
 } from "./connector-list-row";
 import type { ConnectorListPage } from "./connector-settled-row";
-import { useKnownConfigurationName } from "./mcp-servers-model";
 import {
   ownTeamsConnection,
   sharedTeamsBots,
@@ -44,18 +43,6 @@ interface TeamsRowProps {
   readonly connection: TeamsRowConnection;
 }
 
-/**
- * Full access being asked for takes the bots' place, not the way to add one. A
- * missing sign-in takes both.
- */
-function addsWithoutCount(
-  connection: TeamsRowConnection,
-  addsIn: string | null,
-): string | null {
-  if (connection.state !== "connected") return null;
-  return connection.signIn === null ? addsIn : null;
-}
-
 /** Teams' row, where each bot has an app of its own there. */
 export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const { listing, page, connection } = props;
@@ -65,14 +52,13 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
   const usage = useLastUsage(page.usage);
   const read = connected ? teamsBots(usage) : sharedTeamsBots(usage);
   const standing = teamsStanding(connection, read);
-  // What needs somebody takes the bots' place on a connected row.
-  const counted =
-    !connected || (standing.request === null && standing.signIn === null);
-  const usedBy = teamsUse(environmentId, counted ? read : null);
+  const usedBy = teamsUse(environmentId, read);
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
-  const addsIn = connected && page.canEdit ? environmentId : null;
-  const addsInstead = counted ? null : addsWithoutCount(connection, addsIn);
+  const addsIn =
+    connected && page.canEdit && connection.signIn === null
+      ? environmentId
+      : null;
   return (
     <>
       <ConnectorRowHead
@@ -90,29 +76,23 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
         }
         actions={
           <>
-            {addsInstead === null ? null : (
-              <AddTeamsToBot
-                environmentId={addsInstead}
-                held={page.held}
-                variant="outline"
-                size="default"
-              />
-            )}
             <ConnectorBotsButton
               usedBy={usedBy}
-              whenNone={
-                addsIn === null ? null : (
-                  <AddTeamsToBot
-                    environmentId={addsIn}
-                    held={page.held}
-                    variant="default"
-                    size="default"
-                  />
-                )
-              }
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
+            {addsIn === null ? null : (
+              <AddToBotButton
+                title={ADD_TO_BOT}
+                place={connected ? connection.organization : null}
+                environmentId={addsIn}
+                catalogueId={TEAMS}
+                triggersOn={null}
+                using={[]}
+                adding={null}
+                held={page.held || props.teams.changing}
+              />
+            )}
             {page.canEdit ? (
               <TeamsActions
                 {...props}
@@ -128,44 +108,12 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
           <ConnectorBotList
             usedBy={listed}
             catalogueId={TEAMS}
-            // Its own "Add to a bot" follows.
             canEdit={false}
             adding={null}
           />
-          {addsIn === null ? null : (
-            <div className="flex min-w-0 justify-end border-t py-2">
-              <AddTeamsToBot
-                environmentId={addsIn}
-                held={page.held}
-                variant="outline"
-                size="sm"
-              />
-            </div>
-          )}
         </ConnectorRowPanel>
       )}
     </>
-  );
-}
-
-function AddTeamsToBot(props: {
-  readonly environmentId: string;
-  readonly held: boolean;
-  readonly variant: "default" | "outline";
-  readonly size: "default" | "sm";
-}): ReactNode {
-  return (
-    <AddToBotButton
-      title={ADD_TO_BOT}
-      environmentId={props.environmentId}
-      catalogueId={TEAMS}
-      triggersOn={null}
-      using={[]}
-      adding={null}
-      variant={props.variant}
-      size={props.size}
-      held={props.held}
-    />
   );
 }
 
@@ -311,12 +259,7 @@ function TeamsMenu(props: {
   readonly items: readonly ConnectorMenuItem[];
 }): ReactNode {
   const { service, page, changing } = props;
-  const environment = useKnownConfigurationName();
-  const personal = useConfigurationIsPersonal();
-  const disconnect =
-    personal || environment === null
-      ? COPY.disconnect
-      : `${COPY.disconnect} for ${environment}`;
+  const disconnect = useDisconnectLabel();
   return (
     <ConnectorMenu
       name="Teams"

@@ -4,9 +4,24 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  peekSavedChatTabState,
+  exactChatTabState,
+  restoreChatTabStateForMount,
+  saveChatTabState,
+  commitChatTabStateToDurable,
+} from "@/stores/chats/chat-tab-state-cache";
+import {
+  pendingHydrationRestore,
+  rememberPendingHydrationRestore,
+} from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { goBack, goForward } from "@/lib/commands/actions/history-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  rememberClosedCourierPosition,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import type {
   EpicArtifactRef,
   EpicCanvasTileRef,
@@ -635,6 +650,71 @@ describe("goBack / goForward — skip closed Tasks", () => {
 });
 
 describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
+  it.each(["pending", "scrolled"])(
+    "Back restores the same Focused tile's %s position for both the opening and the list",
+    (kind) => {
+      const hostId = bindActiveHost();
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("e1", "Task");
+      const chat = chatRef(hostId);
+      store.openTileInTab(tabId, SPEC_A);
+      store.openTileInTab(tabId, chat);
+      const paneId = requirePaneId(tabId);
+      const view = chatViewPersistenceIdentity(
+        {
+          tileInstanceId: chat.instanceId,
+          epicId: "e1",
+          chatId: chat.id,
+          hostId,
+        },
+        true,
+      );
+      const other = { ...view, tileInstanceId: "other" };
+      const place = {
+        mode: "free-scrolling" as const,
+        anchorMessageId: "target",
+        anchorIndex: 1,
+        offset: 23,
+      };
+      if (kind === "pending") {
+        saveChatTabState({ identity: other, ...place });
+        rememberPendingHydrationRestore(view, place);
+      } else {
+        saveChatTabState({
+          identity: view,
+          ...place,
+          anchorMessageId: "click",
+        });
+      }
+      store.closeCanvasTab(tabId, paneId, chat.instanceId);
+      expect(pendingHydrationRestore(view)).toBeNull();
+      expect(exactChatTabState(view)).toBeNull();
+      // Unmount publishes the latest position after the synchronous sweep.
+      const final = commitChatTabStateToDurable({ identity: view, ...place });
+      if (kind === "scrolled")
+        rememberClosedCourierPosition(chat.instanceId, view, final);
+      saveChatTabState({ identity: other, ...place, anchorMessageId: "later" });
+      const landing = nestedHref("e1", tabId, paneId, chat.instanceId);
+      const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
+      vi.spyOn(history, "go").mockImplementation(() => {});
+      goBack({ history });
+      expect(requirePreviewTabId(tabId)).toBe(chat.instanceId);
+      expect(pendingHydrationRestore(view)).toEqual(
+        kind === "pending" ? place : null,
+      );
+      expect(
+        pendingHydrationRestore(view) ?? peekSavedChatTabState(view),
+      ).toEqual(place);
+      expect(
+        restoreChatTabStateForMount(view, ["click", "target", "later"]),
+      ).toEqual(place);
+      expect(
+        peekSavedChatTabState({ ...view, tileInstanceId: "fresh" })
+          ?.anchorMessageId,
+      ).toBe("later");
+    },
+  );
+
   it("reopens a closed tile as a preview, reusing its original instanceId in its original pane", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");

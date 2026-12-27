@@ -15,7 +15,7 @@ export interface A2AOpenState {
   readonly setReceivedOpen: (messageId: string, open: boolean) => void;
 }
 
-interface A2AOpenSnapshot {
+export interface A2AOpenSnapshot {
   readonly sentOpenIds: ReadonlySet<string>;
   readonly receivedOpenIds: ReadonlySet<string>;
 }
@@ -83,6 +83,17 @@ export function getOrCreateA2AOpenStore(
   return store;
 }
 
+export function readA2AChoices(key: string): A2AOpenSnapshot | undefined {
+  const state = a2aOpenStoreRegistry.get(key)?.getState();
+  if (!state) return;
+  const { sentOpenIds, receivedOpenIds } = state;
+  return { sentOpenIds, receivedOpenIds };
+}
+
+export function restoreA2AChoices(key: string, choices: A2AOpenSnapshot): void {
+  a2aOpenStoreRegistry.set(key, createA2AOpenStore(choices));
+}
+
 export function evictA2AOpenStores(
   tileInstanceIds: ReadonlyArray<string>,
 ): void {
@@ -100,13 +111,8 @@ export function evictA2AOpenStores(
 export function promoteA2AOpenStoreToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
-  const store = a2aOpenStoreRegistry.get(chatTabPersistenceTabKey(identity));
-  if (store === undefined) return;
-  const state = store.getState();
-  durableA2AOpenCache.set(identity, {
-    sentOpenIds: state.sentOpenIds,
-    receivedOpenIds: state.receivedOpenIds,
-  });
+  const choices = readA2AChoices(chatTabPersistenceTabKey(identity));
+  if (choices) durableA2AOpenCache.set(identity, choices);
 }
 
 /** Drops the durable chat-key entry - called when the CHAT itself is

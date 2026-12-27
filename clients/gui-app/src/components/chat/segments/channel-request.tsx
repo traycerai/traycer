@@ -1,3 +1,8 @@
+import {
+  setupApprovalFailure,
+  setupApprovalLabel,
+} from "./setup-approval-label";
+import { AskConnectorAgain } from "./ask-again";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -9,6 +14,10 @@ import {
   connectorCatalogueName,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
+import type {
+  ConnectorPlaceLevelRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
@@ -25,9 +34,18 @@ import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
+import {
+  discordMemberships,
+  useBotDiscordHistoryQuery,
+} from "@/hooks/bot-connectors/use-bot-discord";
+import {
+  useBotSetPlacesQuery,
+  useDiscordChannelPageQuery,
+} from "@/hooks/bot-connectors/use-bot-places";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
+import { OfferedButton } from "./offered-button";
 import { proposalFindUnitId } from "./proposal-card-text";
 import {
   REQUEST_END_TARGET,
@@ -48,8 +66,6 @@ interface ChannelRequestProps {
   readonly catalogueId: string;
   readonly channel: Channel;
   readonly dismissed: boolean;
-  /** Whether a dismissed request leaves its closed card behind. */
-  readonly keepsDismissed: boolean;
   readonly renderRequest: RenderProposalRequest;
 }
 
@@ -59,6 +75,15 @@ function requestedService(catalogueId: string): string | null {
   return connectorCatalogueProvider(catalogueId) === "jira"
     ? "Jira"
     : connectorCatalogueName(catalogueId);
+}
+
+/** Discord asks to join by the name in Traycer. Other services use a mention. */
+function askingName(
+  bot: Pick<ServiceRowBot, "name"> | null,
+  joins: boolean,
+): string {
+  if (bot === null) return outsideBotName(null);
+  return joins ? bot.name : `@${bot.name}`;
 }
 
 /**
@@ -75,10 +100,8 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const canEdit = useCanEditProposals();
   const service = requestedService(catalogueId);
   if (service === null) return null;
-  // A Discord bot joins one server, by the name it has in Traycer.
   const joins = catalogueId === "discord";
-  const named = bot === null ? outsideBotName(null) : bot.name;
-  const name = bot === null || joins ? named : `@${named}`;
+  const name = askingName(bot, joins);
   const card = {
     ...props,
     name,
@@ -88,20 +111,25 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   };
   if (channel.state === "added")
     return (
-      <AddedRequest {...card} name={channel.name ?? name} url={channel.url} />
+      <AddedRequest
+        {...card}
+        rowBot={canEdit ? rowBot : null}
+        name={channel.name ?? name}
+        url={channel.url}
+      />
     );
+  const canAnswer = canEdit && rowBot !== null;
   if (props.dismissed)
-    return props.keepsDismissed
-      ? renderRequest({
-          kind: "Connector",
-          readOnly: true,
-          subject: `Add ${name} to ${service}`,
-          verdict: "Dismissed",
-          body: <ChannelAsk {...card} />,
-          footer: null,
-        })
-      : null;
-  if (!canEdit || rowBot === null) {
+    return renderRequest({
+      kind: "Connector",
+      readOnly: true,
+      subject: `Add ${name} to ${service}`,
+      verdict: "Dismissed",
+      link: canAnswer ? <AskConnectorAgain blockId={props.blockId} /> : null,
+      body: <ChannelAsk {...card} />,
+      footer: null,
+    });
+  if (!canAnswer) {
     const ask = (footer: ReactNode): ReactNode =>
       renderRequest({
         kind: "Connector",
@@ -147,19 +175,14 @@ function OpenChannelRequest(
     const release = take("dismiss");
     if (release === null) return;
     void (async () => {
-      if (alsoLeave && leave !== null && !(await leave.run())) {
-        release();
-        return;
-      }
-      if (session === null || !hostCanDismiss) {
-        release();
-        return;
-      }
-      const answer = await dismissMutation
-        .mutateAsync(proposalDismissRequest(session, blockId))
-        .catch(() => null);
-      if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
-    })();
+      if (alsoLeave && leave !== null && !(await leave.run())) return;
+      if (session === null || !hostCanDismiss) return;
+      await dismissMutation.mutateAsync(
+        proposalDismissRequest(session, blockId),
+      );
+    })()
+      .catch(() => undefined)
+      .finally(release);
   };
   return (
     <ServiceRowFor
@@ -202,13 +225,12 @@ function OpenChannelRequest(
   );
 }
 
-interface AlwaysAllow {
-  readonly save: () => void;
-}
+type AlwaysAllow = "reserved" | { readonly save: () => void };
 
 /**
- * Lets the bot join Discord servers without asking. Null where the bot may
- * already, and where the server can't say or keeps no such list.
+ * Only Discord has this option. Keep its height even if it isn't offered.
+ * A chat following its end would otherwise move the buttons under the pointer
+ * as a permission read completes or another view revokes the grant.
  */
 function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
   const { allow, rows, status } = useBotStanding(bot);
@@ -216,12 +238,13 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     ({ provider, action }) =>
       provider === "discord" && action === CONNECTOR_SET_UP_ACTION,
   );
-  if (status !== "ready" || allowed) return null;
+  if (bot === null) return null;
+  if (status !== "ready" || allowed) return "reserved";
   return {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
         () => {
-          toast.error("Couldn’t save Always allow");
+          toast.error(setupApprovalFailure("discord"));
         },
       );
     },
@@ -258,19 +281,113 @@ function ChannelAsk(props: ChannelAskProps): ReactNode {
   );
 }
 
+const ANY_DISCORD_CHANNEL = "a channel it's in";
+
+function isDiscordChannel(row: ConnectorPlaceLevelRow): boolean {
+  return (
+    row.thread === null &&
+    row.kind !== "direct" &&
+    row.level !== "off" &&
+    row.name.trim() !== ""
+  );
+}
+
+function firstChannel(
+  page: ConnectorPlacesResponse,
+  off: ReadonlySet<string> | null,
+): string | null {
+  const channel = page.places.find(
+    (row) => isDiscordChannel(row) && !off?.has(row.place),
+  );
+  return channel === undefined
+    ? null
+    : `#${channel.name.trim().replace(/^#+/, "")}`;
+}
+
+function DefaultDiscordChannel(props: {
+  readonly bot: ConnectorBotKey;
+  readonly installKey: string;
+  readonly configured: readonly ConnectorPlaceLevelRow[];
+}): ReactNode {
+  const read = useDiscordChannelPageQuery(props.bot, props.installKey);
+  const page = read.data?.pages[0];
+  if (read.isError || !page || page.paused) return ANY_DISCORD_CHANNEL;
+  // Opening Channels can refresh "set" while "all" still lists old defaults.
+  const off = new Set<string>();
+  for (const row of props.configured) {
+    if (row.thread === null && row.level === "off") off.add(row.place);
+  }
+  return firstChannel(page, off) ?? ANY_DISCORD_CHANNEL;
+}
+
+function DiscordChannel(props: {
+  readonly bot: ConnectorBotKey;
+  readonly server: ServiceRowServer | null;
+  readonly url: string | null;
+}): ReactNode {
+  const { bot, server, url } = props;
+  const discord = useBotDiscordHistoryQuery(bot);
+  // A server picked on Discord's page may be known only by the saved link.
+  const matches = discordMemberships(discord.data).filter(
+    (entry) =>
+      (server === null || server.id === entry.serverId) &&
+      (url === null || url === entry.url),
+  );
+  const installKey =
+    discord.isError || matches.length !== 1 ? null : matches[0].installKey;
+  const places = useBotSetPlacesQuery(
+    bot,
+    "discord",
+    installKey,
+    installKey === null ? false : "history",
+  );
+  if (
+    installKey === null ||
+    places.isError ||
+    !places.data ||
+    places.data.paused
+  )
+    return ANY_DISCORD_CHANNEL;
+  return (
+    firstChannel(places.data, null) ?? (
+      <DefaultDiscordChannel
+        bot={bot}
+        installKey={installKey}
+        configured={places.data.places}
+      />
+    )
+  );
+}
+
 function AddedRequest(
   props: ChannelAskProps & {
+    readonly rowBot: ServiceRowBot | null;
     readonly url: string | null;
     readonly renderRequest: RenderProposalRequest;
   },
 ): ReactNode {
-  const { name, service, url } = props;
+  const { rowBot, joins, server, service, url } = props;
+  const name = joins ? `@${props.name.replace(/^@+/, "")}` : props.name;
   const openLink = useOpenLink();
   return props.renderRequest({
     kind: "Connector",
     readOnly: true,
     subject: name,
     verdict: `Added to ${service}`,
+    verdictNotice: joins ? (
+      <p
+        data-find-skip=""
+        className="text-ui-xs text-muted-foreground wrap-anywhere"
+      >
+        In{" "}
+        {rowBot === null ? (
+          ANY_DISCORD_CHANNEL
+        ) : (
+          <DiscordChannel bot={rowBot.key} server={server} url={url} />
+        )}
+        , write {name} and your question.
+      </p>
+    ) : null,
     link:
       url === null ? null : (
         <Button
@@ -332,21 +449,6 @@ function ChannelActions(props: {
       >
         {props.addLabel}
       </Button>
-      {always === null ? null : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className={REQUEST_TARGET}
-          disabled={locked || add === null}
-          onClick={() => {
-            always.save();
-            add?.();
-          }}
-        >
-          Always allow
-        </Button>
-      )}
       <Button
         type="button"
         variant="ghost"
@@ -357,6 +459,24 @@ function ChannelActions(props: {
       >
         {props.dismissLabel}
       </Button>
+      {/* A later standing read must never put a grant where Not now was,
+          including when the buttons would fit side by side. */}
+      {always === null ? null : (
+        <OfferedButton
+          offer={always === "reserved" ? "gone" : "ready"}
+          variant="outline"
+          size="two-line"
+          className={`${REQUEST_TARGET} w-full whitespace-normal`}
+          disabled={locked || add === null}
+          onClick={() => {
+            if (always === "reserved") return;
+            always.save();
+            add?.();
+          }}
+        >
+          {setupApprovalLabel("discord")}
+        </OfferedButton>
+      )}
     </>
   );
 }

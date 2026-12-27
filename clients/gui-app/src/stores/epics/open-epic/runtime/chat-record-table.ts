@@ -19,6 +19,7 @@ import type {
  * holds stand-ins for creations no record has come back for yet.
  */
 import type {
+  ChatOldHistory,
   ChatRecordFirstMessageFields,
   ChatRecordRemovalReason,
   ChatRecordRemovalReasonV112,
@@ -274,8 +275,11 @@ function isOlderInAnswer(
 function holdChatRecord(
   row: HeldChatRecordRow & ChatRecordFirstMessageFields,
 ): HeldChatRecordRow {
-  if (row.firstMessageWithoutTime === undefined) return row;
-  const { firstMessageWithoutTime: _wireFact, ...held } = row;
+  const paired = statesUnpairedMadeNew(row.oldHistory)
+    ? { ...row, oldHistory: withoutPlaceBefore(row.oldHistory) }
+    : row;
+  if (paired.firstMessageWithoutTime === undefined) return paired;
+  const { firstMessageWithoutTime: _wireFact, ...held } = paired;
   return { ...held, firstMessageAt: FIRST_MESSAGE_WITHOUT_TIME };
 }
 
@@ -463,6 +467,7 @@ function preserveEqualRevisionCreatorOwnership(
       ? { archived: candidate.archived, archivedAt: candidate.archivedAt }
       : {}),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
+    oldHistory: filledOldHistory(held, candidate),
     docResident: held.docResident ?? candidate.docResident,
     parentKind: restatesParentKind(candidate, held)
       ? candidate.parentKind
@@ -686,6 +691,73 @@ function mergeFirstMessageAt(
   return incoming;
 }
 
+type PlacedOldHistory = Exclude<
+  ChatOldHistory,
+  { readonly state: "unavailable" }
+> & { readonly parentBefore: string | null };
+
+/** Whether a history fact says where the chat stood before, nowhere included. */
+function statesPlaceBefore(
+  history: ChatOldHistory | undefined,
+): history is PlacedOldHistory {
+  return (
+    history !== undefined &&
+    history.state !== "unavailable" &&
+    history.parentBefore !== undefined
+  );
+}
+
+/** `madeNew` is only stated beside `parentBefore`, so on its own it says nothing. */
+function statesUnpairedMadeNew(history: ChatOldHistory | undefined): boolean {
+  return (
+    history !== undefined &&
+    history.state !== "unavailable" &&
+    history.madeNew !== undefined &&
+    history.parentBefore === undefined
+  );
+}
+
+/**
+ * What `row` says of its history, with what `source`, another row of the same
+ * copy, adds to it: where the chat stood before (`parentBefore`, `madeNew`).
+ * That place never changes once stated, so a row without it comes from a view
+ * that does not know it. A row that says nothing of its history takes the whole
+ * fact, which the place cannot stand without, but only of its own revision.
+ */
+function filledOldHistory(
+  row: HeldChatRecordRow,
+  source: HeldChatRecordRow,
+): ChatOldHistory | undefined {
+  const history = row.oldHistory;
+  if (!statesPlaceBefore(source.oldHistory)) return history;
+  if (history === undefined) {
+    return row.revision === source.revision ? source.oldHistory : undefined;
+  }
+  if (history.state === "unavailable" || statesPlaceBefore(history)) {
+    return history;
+  }
+  const { parentBefore, madeNew } = source.oldHistory;
+  return { ...history, parentBefore, madeNew };
+}
+
+/** `row` with the history that another row of one answer adds, if of its copy. */
+function withHistoryOf(
+  row: HeldChatRecordRow,
+  other: HeldChatRecordRow | undefined,
+): HeldChatRecordRow {
+  return other === undefined || other.ownerEpoch !== row.ownerEpoch
+    ? row
+    : { ...row, oldHistory: filledOldHistory(row, other) };
+}
+
+function withoutPlaceBefore(
+  history: ChatOldHistory | undefined,
+): ChatOldHistory | undefined {
+  if (history === undefined || history.state === "unavailable") return history;
+  const { parentBefore: _parentBefore, madeNew: _madeNew, ...rest } = history;
+  return rest;
+}
+
 const THREAD_ORIGIN_FIELDS = [
   "threadOf",
   "anchorMessageId",
@@ -750,6 +822,7 @@ function fillLandedChatFacts(
     ...held,
     docResident: statesRegistryHome ? false : held.docResident,
     firstMessageAt,
+    oldHistory: filledOldHistory(held, candidate),
     parentKind: restatesParentKind(candidate, held)
       ? candidate.parentKind
       : held.parentKind,
@@ -857,6 +930,7 @@ function landedChatRow(
     placeRevision: Math.max(placeRevisionOf(held), candidate.revision),
     parentKind: landedParentKind(row, held),
     firstMessageAt: mergeFirstMessageAt(row, held),
+    oldHistory: filledOldHistory(row, held),
   };
 }
 
@@ -1006,7 +1080,8 @@ export function createChatRecordTable(
     refinesRemoteArchive(candidate, held) ||
     restatesParentKind(candidate, held) ||
     (candidate.revision === held.revision &&
-      mergeFirstMessageAt(candidate, held) !== held.firstMessageAt);
+      (mergeFirstMessageAt(candidate, held) !== held.firstMessageAt ||
+        filledOldHistory(held, candidate) !== held.oldHistory));
   const stampIfUnanswered = (): void => {
     if (answeredForViewer === null) answeredForViewer = getCurrentUserId();
   };
@@ -1311,6 +1386,7 @@ export function createChatRecordTable(
         : {
             ...withoutExternalLink(row),
             remoteArchive: undefined,
+            oldHistory: withoutPlaceBefore(row.oldHistory),
             origin:
               row.origin === "own" && row.ownerUserId !== viewer
                 ? "foreign"
@@ -1580,7 +1656,10 @@ export function createChatRecordTable(
         const key = chatRefKey(record);
         if (confirmedDeletions.has(key)) continue;
         const earlier = snapshotRows.get(key);
-        if (earlier !== undefined && isOlderInAnswer(record, earlier)) continue;
+        if (earlier !== undefined && isOlderInAnswer(record, earlier)) {
+          snapshotRows.set(key, withHistoryOf(earlier, holdChatRecord(record)));
+          continue;
+        }
         const candidate = preserveBatchCreatorOwnership(
           preserveEqualRevisionCreatorOwnership(
             holdChatRecord(record),
@@ -1589,7 +1668,7 @@ export function createChatRecordTable(
           ),
           earlier ?? null,
         );
-        snapshotRows.set(key, candidate);
+        snapshotRows.set(key, withHistoryOf(candidate, earlier));
       }
       const result = published(
         table.applySnapshot([...snapshotRows.values()], issuedAtSeq),

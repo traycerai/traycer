@@ -175,8 +175,8 @@ describe("Off for a place", () => {
     expect(connectorPlacesResponseSchema.parse(page)).toEqual(page);
   });
 
-  it("lets a reader without Off keep the other rows and choices", () => {
-    expect(connectorPlacesResponseReaderSchema.parse(page)).toEqual(ANSWER);
+  it("keeps Off alongside the other rows and choices", () => {
+    expect(connectorPlacesResponseReaderSchema.parse(page)).toEqual(page);
   });
 
   it("allows four choices and refuses a fifth", () => {

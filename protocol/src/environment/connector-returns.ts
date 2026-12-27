@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { linearNamingUrlSchema } from "./connector-linear-app";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBotAddressSchema,
@@ -808,6 +809,7 @@ function outcomeAnswerSchema(reader: boolean) {
     object({
       kind: z.literal("connected"),
       workspaceLabel: label,
+      linearNamingUrl: linearNamingUrlSchema.optional(),
       botName: names.botName,
     }),
     refused,

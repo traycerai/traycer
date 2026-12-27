@@ -152,7 +152,7 @@ describe("Disconnect asks before it sends", () => {
     const harness = mountDiscord(Promise.resolve());
     await renderReady(harness, "Discord");
 
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
 
     const cancel = within(await screen.findByRole("dialog")).getByRole(
       "button",
@@ -170,10 +170,7 @@ describe("Disconnect asks before it sends", () => {
       if (source.kind !== "pool") throw new Error("poolSource reads the pool");
       page.becomes({ ...source, configuration: "personal" });
 
-      await press(
-        row,
-        row === "Slack" ? "Disconnect for Personal" : "Disconnect",
-      );
+      await press(row, "Disconnect");
 
       expect(
         within(
@@ -210,7 +207,7 @@ describe("Disconnect asks before it sends", () => {
   it("sends one request when the question's Disconnect for a connector added by hand is pressed twice before it redraws", async () => {
     const harness = mountHandAddedOAuth();
     await renderReady(harness, CUSTOM_NAME);
-    await press(CUSTOM_NAME, "Disconnect");
+    await press(CUSTOM_NAME, disconnectEntry(CUSTOM_NAME));
     const confirm = within(screen.getByRole("dialog")).getByRole("button", {
       name: "Disconnect",
     });
@@ -238,7 +235,7 @@ describe("Disconnect asks before it sends", () => {
       const harness = mountDiscord(Promise.resolve());
       await renderReady(harness, "Discord");
       const behind = screen.getByRole("button", { name: "Add custom" });
-      await press("Discord", "Disconnect");
+      await press("Discord", disconnectEntry("Discord"));
       confirmDisconnect();
 
       fireEvent.click(behind, { detail });
@@ -251,7 +248,7 @@ describe("Disconnect asks before it sends", () => {
   it("does not answer a service's question with the second press of the double press that opened it", async () => {
     const harness = mountDiscord(Promise.resolve());
     await renderReady(harness, "Discord");
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
     const confirm = within(screen.getByRole("dialog")).getByRole("button", {
       name: "Disconnect",
     });
@@ -267,7 +264,7 @@ describe("Disconnect asks before it sends", () => {
   it("closes the question without sending when the right to edit is lost, and leaves it closed when it returns", async () => {
     const harness = mountDiscord(Promise.resolve());
     const page = await renderAs(harness, "Discord");
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     page.becomes(poolSource("viewer"));
@@ -288,7 +285,7 @@ describe("Disconnect asks before it sends", () => {
     const page = await renderAs(harness, "Discord");
     const source = poolSource("editor");
     if (source.kind !== "pool") throw new Error("poolSource reads the pool");
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
 
     page.becomes({ ...source, environmentId: "env-b" });
     expect(screen.queryByRole("dialog")).toBeNull();

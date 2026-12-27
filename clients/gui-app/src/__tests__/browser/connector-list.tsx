@@ -44,6 +44,7 @@ import {
 import { ConnectorListDiscord } from "./connector-list-discord";
 import {
   ConnectorPageHarness,
+  ConnectorSettingsSearchFixture,
   ConnectorSettingsDialogFixture,
 } from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
@@ -93,6 +94,14 @@ interface ConnectorListProbe {
   readonly rereadPage: () => Promise<void>;
   readonly hold: (request: string) => void;
   readonly release: () => void;
+  readonly heldCount: () => number;
+  readonly createdTrigger: () => unknown;
+  readonly failBindingCreate: () => void;
+  readonly loseBindingCreateAnswer: () => void;
+  readonly pagerDutyServices: (
+    first: readonly { readonly key: string; readonly label: string }[],
+    later: readonly { readonly key: string; readonly label: string }[],
+  ) => void;
 }
 
 declare global {
@@ -745,6 +754,12 @@ window.__connectorList = {
   rereadPage: () => queryClient.invalidateQueries(),
   hold: (request) => world.hold(request),
   release: () => world.release(),
+  heldCount: () => world.heldCount(),
+  createdTrigger: () => world.createdTrigger(),
+  failBindingCreate: () => world.failNextBindingCreate(),
+  loseBindingCreateAnswer: () => world.loseNextBindingCreateAnswer(),
+  pagerDutyServices: (first, later) =>
+    world.setPagerDutyServicePages(first, later),
 };
 
 const card = query.get("card");
@@ -799,10 +814,25 @@ if (root === null) throw new Error("fixture root missing");
 const settingsDialog = window.location.pathname.endsWith(
   "/connector-settings-dialog.html",
 );
-if (settingsDialog)
+const settingsSearch = window.location.pathname.endsWith(
+  "/connector-settings-search.html",
+);
+if (settingsSearch && query.has("holdMcpServers"))
+  world.hold("GET mcp-servers");
+if (settingsSearch && query.has("localPick"))
+  useSettingsEnvironmentPickStore.getState().setPick({
+    kind: "local",
+    hostId: HOST_ID,
+    hostName: "Sam's Mac",
+  });
+else if (settingsDialog || settingsSearch)
   useSettingsEnvironmentPickStore
     .getState()
     .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+let settingsPage: ReactNode;
+if (settingsSearch) settingsPage = <ConnectorSettingsSearchFixture />;
+else if (settingsDialog) settingsPage = <ConnectorSettingsDialogFixture />;
+else settingsPage = shownPage();
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
@@ -811,6 +841,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
-    page={settingsDialog ? <ConnectorSettingsDialogFixture /> : shownPage()}
+    page={settingsPage}
   />,
 );

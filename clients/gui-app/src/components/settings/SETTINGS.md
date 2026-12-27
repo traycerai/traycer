@@ -279,6 +279,12 @@ predicates; it never imports the assembled index or the search consumer.
   it for the switch's accessible name, so the result and the row print the
   same chord.
 
+**Connector results.** While the rail has a query, it reads the picked
+environment's connector listings with the page's viewer and membership checks.
+Only names go into search. An exact name takes priority, including a custom
+connector's. Its `connectorAnchor` opens the part holding that row or tile,
+clears the page filters and uses the usual scroll and flash.
+
 **Region results (Layout).** `components/layout-editor/layout-search.definitions.ts`
 generates a search entry for each region from the region registry, with its
 surface as group. `settings-search-entries.ts` appends these entries to the
@@ -1363,7 +1369,9 @@ for every other service, filtered by category. A switch that stays in sight
 shows one part at a time, with each part's whole count. Where only one part
 holds anything, that part shows under its heading and there is no switch. A
 search looks through both parts and every category, and shows both under their
-headings. The words and the order of the services are the dashboard's
+headings. A search with no matches offers a single close spelling from this
+list when unambiguous. Choosing it searches again. Only an address or command
+starts **Add custom** with the search text. The words and the order of the services are the dashboard's
 too, so they live in `protocol/src/environment/connector-list.ts`.
 The switch opens on **Your connectors** when there is one. After that the person
 moves it, or a connector they are busy with does (`connector-list-parts.ts`):
@@ -1383,15 +1391,20 @@ removed leaves focus on the open tab, or on its tile where it was the last.
 Moving focus never scrolls by itself: only what a press of the person's (Done,
 Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
-**Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
+**Open the page again**, **Having trouble?** (Copy link, Enter return code, and Copy request where available) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
 browser by itself when the app gets the focus. A cancel that didn't go through
 says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`). Tool
 switches, **Enable all** and **Disable all** save at once. Presses during a save
-go together on the revision it returns, even after Settings closes. There is no
-shared Mixed switch. Reading never changes a toggle. Each provider keeps its
-existing cache and discovery polling.
+go together on the revision it returns, even after Settings closes. Once a bulk
+change saves, **Undo** restores each provider's previous settings, including
+tools with no stored override. The notice goes away on another tool or server
+change, or when the account or environment changes. There is no shared Mixed
+switch. The list and switch labels show tool names as words, keeping the
+original names when labels would coincide. Reads and writes use the original
+names. Reading never changes a toggle. Each provider keeps its existing cache
+and discovery polling.
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
 **Disconnect** in its own ⋯. **Add account** lists the accounts the person's

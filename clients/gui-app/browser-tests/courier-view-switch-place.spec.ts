@@ -8,6 +8,7 @@ import {
   restHydrated,
   wheel,
 } from "./support/chat-scroll-windowed-line";
+import { installFrameReader } from "./support/painted-frames";
 import { fixture, nextFrames } from "./support/fixtures";
 
 /**
@@ -295,9 +296,7 @@ async function readIntoUnloadedMessages(
   const leftAt = await topParagraph(page);
   await switchView(page, "detailed");
   await wheelTranscript(page, 6_000);
-  await page.evaluate(() =>
-    window.__chatScrollProbe.setHydrationLatency(4_000),
-  );
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
   // Past the 80 loaded rows even if the text moves no farther than the wheel
   // turns.
   await wheel(
@@ -314,10 +313,23 @@ async function readIntoUnloadedMessages(
   return leftAt;
 }
 
-async function switchWhileUnloaded(page: Page): Promise<void> {
+async function switchWhileUnloaded(
+  page: Page,
+  latency: number,
+  ordinal: number | null,
+): Promise<void> {
+  const detailed = await page.locator(SCROLL).elementHandle();
   await page.evaluate(() => window.__burstProbe.setView("bots"));
-  await nextFrames(page, 5);
-  await page.evaluate(() => window.__chatScrollProbe.setHydrationLatency(50));
+  await page.waitForFunction((oldView) => !oldView.isConnected, detailed);
+  await page.evaluate(
+    ({ latency, ordinal }) => {
+      const probe = window.__chatScrollProbe;
+      probe.setHydrationLatency(latency);
+      if (ordinal === null) probe.releaseRanges();
+      else probe.resumeRangesFrom(ordinal);
+    },
+    { latency, ordinal },
+  );
   await restHydrated(page);
 }
 
@@ -352,44 +364,102 @@ async function rowsInView(page: Page): Promise<RowPlace[]> {
   }, SCROLL);
 }
 
-test("a reader in messages not loaded yet lands there in the other view", async ({
-  page,
-}) => {
-  await readIntoUnloadedMessages(page, "");
-  // Down to a message of the person's, which both views draw, just across the
-  // top. The odd ordinals between are the bot's replies, which Focused omits.
-  const nextOfPerson = async () =>
-    (await rowsInView(page)).find(
-      ({ ordinal, top }) => ordinal % 2 === 0 && top >= 0,
+for (const latency of [50, 100]) {
+  test(`a reader in messages not loaded yet lands there in the other view (${String(latency)} ms)`, async ({
+    page,
+  }) => {
+    await readIntoUnloadedMessages(page, "");
+    // Down to a message of the person's, which both views draw, just across the
+    // top. The odd ordinals between are the bot's replies, which Focused omits.
+    const nextOfPerson = async () =>
+      (await rowsInView(page)).find(
+        ({ ordinal, top }) => ordinal % 2 === 0 && top >= 0,
+      );
+    await expect
+      .poll(async () => {
+        const found = await nextOfPerson();
+        if (found === undefined) {
+          // A reply can fill the view. The message it answers is above it.
+          await wheel(page, [-300], 3);
+          await settle(page, 12);
+        }
+        return found;
+      })
+      .toBeDefined();
+    const next = await nextOfPerson();
+    if (next === undefined)
+      throw new Error("no message of the person's in view");
+    await wheel(page, [Math.round(next.top) + 10], 3);
+    await settle(page, 12);
+    const before = (await rowsInView(page)).at(0);
+    if (before === undefined) throw new Error("no row at the reading line");
+    expect(before.ordinal).toBe(next.ordinal);
+    const key = `message-${String(next.ordinal)}`;
+    expect(
+      await page.evaluate(
+        (id) => window.__chatScrollProbe.isPlaceholder(id),
+        key,
+      ),
+    ).toBe(true);
+
+    // A cold message can open the day until the page above it arrives.
+    // Keep the text where it first painted, even as the row loses its heading.
+    await installFrameReader(page);
+    const track = await page.evaluateHandle(
+      ({ scroll, key, latency }) => {
+        const frames: { row: number; text: number; heading: boolean }[] = [];
+        const stop = window.__inEveryFrame((frame) => {
+          const node = document.querySelector(scroll);
+          const row = node?.querySelector(
+            `[data-message-id="${CSS.escape(key)}"]`,
+          );
+          const text = row?.querySelector("p");
+          if (!text && !frames.length) return;
+          // The old view can still have a request spanning both the target
+          // and its predecessor. Only answer it after the target paints.
+          if (!frames.length) window.__chatScrollProbe.releaseRangesIn(latency);
+          const top = node?.getBoundingClientRect().top ?? NaN;
+          frames[frame] = {
+            row: (row?.getBoundingClientRect().top ?? NaN) - top,
+            text: (text?.getBoundingClientRect().top ?? NaN) - top,
+            heading: !!row?.querySelector("[data-courier-day-heading]"),
+          };
+        });
+        return () => {
+          stop();
+          return frames.filter(Boolean);
+        };
+      },
+      { scroll: SCROLL, key, latency },
     );
-  await expect
-    .poll(async () => {
-      const found = await nextOfPerson();
-      if (found === undefined) {
-        // A reply can fill the view. The message it answers is above it.
-        await wheel(page, [-300], 3);
-        await settle(page, 12);
-      }
-      return found;
-    })
-    .toBeDefined();
-  const next = await nextOfPerson();
-  if (next === undefined) throw new Error("no message of the person's in view");
-  await wheel(page, [Math.round(next.top) + 10], 3);
-  await settle(page, 12);
-  const before = (await rowsInView(page)).at(0);
-  expect(before?.ordinal).toBe(next.ordinal);
-
-  await switchWhileUnloaded(page);
-
-  const after = (await rowsInView(page)).find(
-    ({ ordinal }) => ordinal === next.ordinal,
-  );
-  if (before === undefined || after === undefined)
-    throw new Error("the message is not in view in both");
-  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(40);
-  expect((await readView(page)).mode).toBe("free-scrolling");
-});
+    await switchWhileUnloaded(page, latency, next.ordinal);
+    // Wait for both earlier messages, including the one that takes the
+    // heading from the first predecessor.
+    await page.waitForFunction((ordinal) => {
+      const probe = window.__chatScrollProbe;
+      return (
+        probe.pendingRestore() === null &&
+        probe
+          .hydratedRange()
+          ?.spans.some(
+            (span) =>
+              span.fromOrdinal <= ordinal - 4 && span.toOrdinal > ordinal,
+          )
+      );
+    }, next.ordinal);
+    await settle(page, 12);
+    const frames = await track.evaluate((finish) => finish());
+    const first = frames.at(0);
+    if (!first) throw new Error("the message never painted");
+    expect(Math.abs(first.row - before.top)).toBeLessThanOrEqual(40);
+    expect(first.heading).toBe(true);
+    expect(frames.at(-1)?.heading).toBe(false);
+    const tops = frames.map((frame) => frame.text);
+    expect(Math.max(...tops) - Math.min(...tops), key).toBeLessThanOrEqual(1);
+    await expectInView(page, key);
+    expect((await readView(page)).mode).toBe("free-scrolling");
+  });
+}
 
 test("the other view opens where it was for a row with no name", async ({
   page,
@@ -397,7 +467,7 @@ test("the other view opens where it was for a row with no name", async ({
   const leftAt = await readIntoUnloadedMessages(page, "&skeletonChunkMs=60000");
   expect((await readView(page)).reading?.messageId).toBeNull();
 
-  await switchWhileUnloaded(page);
+  await switchWhileUnloaded(page, 50, null);
 
   expect(await topParagraph(page)).toBe(leftAt);
 });

@@ -14,6 +14,8 @@ import type { TaskBotSummary } from "./task-bots-model";
 export interface TaskRailBots {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly rowCount: number;
+  /** The last confirmed total during a refresh of this list. */
+  readonly lastCount: number | null;
   readonly frontBotId: string | null;
   readonly sessionHostId: string;
 }
@@ -63,27 +65,30 @@ export function useBotListPresentation(input: {
     onlyBot && opening?.chatId === first,
     incomplete && onlyBot,
   );
-  if (chatPending) return { count: null, pending: true, notice: null };
-  const count = incomplete && (waiting || !onlyBot) ? null : rowCount;
-  // Archived rows and independent message searches can supply content
-  // before the active count is known. Only the chat holds them back.
-  const pending =
-    status === "pending" && rowCount === 0 && !hasContent && opening === null;
-  return {
+  const last = use(TaskRailBotsContext)?.lastCount;
+  if (chatPending) return { count: null, pending: true, failed: false };
+  const count = last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount);
+  if (opening !== null) return { count, pending: false, failed: false };
+  return botListState(
     count,
-    pending,
-    notice:
-      pending || opening !== null ? null : listNotice(count, alone, status),
-  };
+    status,
+    alone,
+    rowCount > 0 || hasContent === true,
+  );
 }
 
-/** A total known without the rest of the list doesn't hide that it failed. */
-function listNotice(
+// Archived rows and independent message searches can supply content
+// before the active count is known. Only the chat holds them back.
+function botListState(
   count: number | null,
-  alone: boolean,
   status: BotListStatus,
-): BotListStatus | null {
-  return count === null || (alone && status === "failed") ? status : null;
+  alone: boolean,
+  hasRows: boolean,
+) {
+  const pending = status === "pending" && !hasRows && count !== 0;
+  // A total known without the rest of the list doesn't hide that it failed.
+  const failed = status === "failed" && (alone || count === null);
+  return { count, pending, failed };
 }
 
 export const TaskRailBotsContext = createContext<TaskRailBots | null>(null);

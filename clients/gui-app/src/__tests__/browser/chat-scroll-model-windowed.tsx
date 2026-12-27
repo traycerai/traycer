@@ -1068,27 +1068,41 @@ class WindowedHostDouble {
         this.pendingRanges -= 1;
       }
     };
-    if (this.heldRanges !== null) {
-      this.heldRanges.push(answer);
+    this.scheduleRange(request.fromOrdinal, answer);
+  }
+
+  private scheduleRange(from: number, answer: () => void): void {
+    if (from < this.holdBefore) {
+      this.heldRanges.push({ from, answer });
       return;
     }
     window.setTimeout(answer, this.latencyMs);
   }
 
-  /** Ranges requested from now on wait for `releaseRanges`. */
+  /** Ranges requested from now on wait for `answerHeldRanges`. */
   holdRanges(): void {
-    this.heldRanges ??= [];
+    this.holdBefore = Infinity;
   }
 
-  /** Answers every held range at once, and stops holding. */
-  releaseRanges(): void {
-    const held = this.heldRanges ?? [];
-    this.heldRanges = null;
+  /** Let a later page arrive first, including requests already in flight. */
+  resumeRangesFrom(ordinal: number): void {
+    this.holdBefore = ordinal;
+    for (const { from, answer } of this.heldRanges.splice(0)) {
+      this.scheduleRange(from, answer);
+    }
+  }
+
+  answerHeldRanges(followUps: "hold" | "release"): void {
+    const held = this.heldRanges.splice(0);
+    // Answering a range can synchronously request the page beside it.
+    // Install its queue before invoking any of the answers.
+    this.holdBefore = followUps === "hold" ? Infinity : 0;
     this.note(`release ${String(held.length)} held ranges`);
-    for (const answer of held) answer();
+    for (const { answer } of held) answer();
   }
 
-  private heldRanges: Array<() => void> | null = null;
+  private holdBefore = 0;
+  private readonly heldRanges: { from: number; answer: () => void }[] = [];
   private spanReviewOmitTail = false;
 
   startSpanReview(): void {
@@ -1787,7 +1801,7 @@ if (params.has("passiveFollow") || params.has("proofSession")) {
     holdRanges: () => host.holdRanges(),
     replay: () => {
       host.replayDigestReviewChange();
-      host.releaseRanges();
+      host.answerHeldRanges("release");
     },
     snapshot: () => {
       const windowState = handle.store.getState().transcriptWindow;
@@ -1806,7 +1820,7 @@ if (params.has("passiveFollow") || params.has("proofSession")) {
   });
   Reflect.set(window, "__spanReview", {
     start: () => host.startSpanReview(),
-    finish: () => host.releaseRanges(),
+    finish: () => host.answerHeldRanges("release"),
     snapshot: (key: string) => {
       const state = handle.store.getState();
       const windowState = state.transcriptWindow;
@@ -2922,12 +2936,20 @@ function WindowedFixtureBody(): ReactElement {
       // anchor in; `null` once that restore validated or a reader superseded
       // it.
       pendingRestore: () =>
-        pendingHydrationRestore({
-          tileInstanceId: instance.id,
-          epicId: EPIC_ID,
-          chatId: TASK_ID,
-          hostId: params.has("proofSession") ? HOST_ID : null,
-        }),
+        pendingHydrationRestore(
+          chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId:
+                params.has("proofSession") || params.has("passiveFollow")
+                  ? HOST_ID
+                  : null,
+            },
+            view === "bots",
+          ),
+        ),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
@@ -2950,13 +2972,16 @@ function WindowedFixtureBody(): ReactElement {
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
       holdRanges: (): void => host.holdRanges(),
+      resumeRangesFrom: (ordinal: number): void =>
+        host.resumeRangesFrom(ordinal),
+      releaseRangeBatch: (): void => host.answerHeldRanges("hold"),
       releaseRangesIn: (ms: number): void => {
-        window.setTimeout(() => host.releaseRanges(), ms);
+        window.setTimeout(() => host.answerHeldRanges("release"), ms);
       },
       // Answers every held range in the caller's own task: the store has the
       // rows before this returns, so a caller that sampled the list in the
       // same task knows what it looked like at delivery.
-      releaseRanges: (): void => host.releaseRanges(),
+      releaseRanges: (): void => host.answerHeldRanges("release"),
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
@@ -2983,7 +3008,7 @@ function WindowedFixtureBody(): ReactElement {
         };
       },
     });
-  }, [instance.id]);
+  }, [instance.id, view]);
 
   const hidden = hideKind !== "none";
   return (

@@ -198,6 +198,8 @@ export interface ConnectorPress {
    * not on the service's own page.
    */
   readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
+  /** A bot may follow up only on the installation verified by this return. */
+  readonly approvedInstall?: (installKey: string) => void;
   /**
    * Whether the page goes on with what the bots can use, so that it has to be
    * read before the attempt ends. That can take seconds.
@@ -496,6 +498,7 @@ async function restoreRecord(
   );
   spendRetries(key);
   owners.get(key)?.remove();
+  recentInstalls.delete(key);
   owners.set(key, owner);
   await owner.restore(record);
 }
@@ -554,6 +557,65 @@ function savedOrigin(selection: Attempt["selection"]): Origin {
         person: part === "person",
         discord: null,
       };
+}
+
+// A service read ends the waiting row before the query publishes its replacement.
+// Keep just the installation identity across that gap, scoped to the original sign-in.
+interface RecentInstall {
+  readonly installKey: string;
+  readonly ownershipGeneration?: string;
+}
+
+export function serviceInstall(
+  service: EnvironmentConnectorSummary,
+): RecentInstall | null {
+  if ("github" in service) {
+    const { accounts } = service.github;
+    const account = accounts.length === 1 ? accounts[0] : undefined;
+    return account?.status === "connected" && account.installKey
+      ? { installKey: account.installKey }
+      : null;
+  }
+  return service.actionSnapshot.install;
+}
+
+const recentInstalls = new Map<
+  string,
+  RecentInstall & { live: () => boolean }
+>();
+
+function rememberConnection(
+  key: string,
+  service: EnvironmentConnectorSummary,
+  app: ConnectorRuntime,
+  cloud: EnvironmentCloud,
+): void {
+  const install = serviceInstall(service);
+  if (!install) return;
+  const recent = {
+    ...install,
+    live: () => cloud.onOriginSignIn() && app.stillCurrent(cloud),
+  };
+  recentInstalls.set(key, recent);
+  window.setTimeout(() => {
+    if (recentInstalls.get(key) !== recent) return;
+    recentInstalls.delete(key);
+    publish();
+  }, 60_000);
+}
+
+export function justConnected(
+  environmentId: string,
+  service: EnvironmentConnectorSummary,
+): boolean {
+  const key = connectorKey(environmentId, service.catalogueId, null);
+  const recent = recentInstalls.get(key);
+  if (!recent || !recent.live()) return false;
+  const install = serviceInstall(service);
+  return (
+    install?.installKey === recent.installKey &&
+    install.ownershipGeneration === recent.ownershipGeneration
+  );
 }
 
 const listeners = new Set<() => void>();
@@ -966,6 +1028,15 @@ function matchesCommittedService(
   );
 }
 
+/** A tools-only approval does not verify an events installation. */
+function approvedBotInstall(
+  selection: ConnectorReturnSelection,
+  committed: ConnectorServiceActionSnapshot,
+): string | null {
+  if (selection.catalogueId === null || selection.part === "tools") return null;
+  return committed.install?.installKey ?? null;
+}
+
 function matchesCommittedServer(
   servers: readonly ConfigurationConnectorServer[],
   expected: NonNullable<ConnectorServiceActionSnapshot["tools"]>,
@@ -1085,7 +1156,7 @@ interface ConnectionSubject {
 
 type Follower = Pick<
   ConnectorPress,
-  "bot" | "ended" | "lifetime" | "needsBots" | "refused"
+  "bot" | "ended" | "approvedInstall" | "lifetime" | "needsBots" | "refused"
 >;
 
 class Connection {
@@ -1347,18 +1418,24 @@ class Connection {
     )
       return;
 
-    const connected = () => {
+    const connected = (service: EnvironmentConnectorSummary | null) => {
       if (!this.live() || this.cancelling) return;
+      const remember = () => {
+        if (service)
+          rememberConnection(this.key, service, this.app, this.cloud);
+      };
       if (
         this.view.state.kind === "failed" ||
         this.view.state.kind === "rereading"
       ) {
+        remember();
         this.remove();
       } else if (
         this.attempt?.selection === selection &&
         this.view.state.kind === "waiting" &&
         !this.view.busy
       ) {
+        remember();
         this.finishFromRead();
       }
     };
@@ -1373,7 +1450,8 @@ class Connection {
         const row = services.connectors.find(
           (service) => service.catalogueId === catalogueId,
         );
-        if (row && connectorServiceConnection(row) === "connected") connected();
+        if (row && connectorServiceConnection(row) === "connected")
+          connected(row);
       },
     );
     // Teams' own apps have their own read under the services key.
@@ -1392,7 +1470,7 @@ class Connection {
               client.getQueryData<TeamsConnection>(teamsKey)?.state ===
                 "connected"
             )
-              connected();
+              connected(null);
           })
         : undefined;
     this.stopReadingServices = () => {
@@ -1531,7 +1609,7 @@ class Connection {
       this.fail("revision_conflict", null);
       return false;
     }
-    this.end("connected");
+    this.end("connected", null);
     return true;
   }
 
@@ -1575,7 +1653,11 @@ class Connection {
     const { bots } = this.view;
     if (bots.some((waiting) => sameConnectorBot(waiting, bot))) {
       // A bot goes on once, however often it was pressed for.
-      this.followers.push({ ...press, ended: undefined });
+      this.followers.push({
+        ...press,
+        ended: undefined,
+        approvedInstall: undefined,
+      });
       return;
     }
     this.followers.push(press);
@@ -1587,13 +1669,20 @@ class Connection {
     publish();
   }
   /** Over, with nothing for its row to say: only its presses are told. */
-  private end(how: ReturnEnd): void {
+  private end(how: ReturnEnd, approvedInstallKey: string | null): void {
     // Whoever cancelled doesn't go on, even where the approval came first.
     const told = this.cancelling ? "cancelled" : how;
     this.remove();
-    for (const press of [this.press, ...this.followers])
+    for (const press of [this.press, ...this.followers]) {
+      if (
+        press.bot !== undefined &&
+        told === "connected" &&
+        approvedInstallKey !== null
+      )
+        press.approvedInstall?.(approvedInstallKey);
       if (press.bot !== undefined || press.lifetime())
         press.ended?.(told, this.cancelling);
+    }
   }
   /** Tells every press whose page is still there why the attempt failed. */
   private tellRefused(code: string, serverId: string | null): void {
@@ -2103,6 +2192,7 @@ class Connection {
       }
       this.app.handOver(environmentId);
     }
+    const approvedInstallKey = approvedBotInstall(selection, committed);
     await this.app.refresh(
       environmentId,
       this.botsOnceConnected(),
@@ -2125,7 +2215,7 @@ class Connection {
         return;
       }
     }
-    this.end("connected");
+    this.end("connected", approvedInstallKey);
   }
 
   /** What is read of the bots before a finished connection ends its attempt. */
@@ -2139,7 +2229,7 @@ class Connection {
   /** The list's own row says who has to approve, so it is read before this ends. */
   private async handToWaitingRow(attempt: Attempt): Promise<void> {
     if (this.github !== null) {
-      this.end("awaiting_approval");
+      this.end("awaiting_approval", null);
       await this.app.refresh(this.environmentId, this.botsReread, false, false);
       return;
     }
@@ -2147,7 +2237,7 @@ class Connection {
     this.update({ kind: "pending" }, "checking", null);
     await this.app.refresh(this.environmentId, this.botsReread, false, false);
     if (this.live() && epoch === this.epoch && this.attempt === attempt)
-      this.end("awaiting_approval");
+      this.end("awaiting_approval", null);
   }
 
   private recoverCancellation(
@@ -2330,7 +2420,7 @@ class Connection {
       return;
     }
     if (result.kind === "linked" && attempt.selection.part === "person") {
-      this.end("connected");
+      this.end("connected", null);
       await this.app.refresh(
         this.environmentId,
         "awaited",
@@ -2395,7 +2485,7 @@ class Connection {
       case "cancelled":
         this.rememberEnded(attempt, envelope.expiresAtMs);
         if (this.gaveWay()) return;
-        this.end("cancelled");
+        this.end("cancelled", null);
         await this.app.refresh(
           this.environmentId,
           this.botsReread,
@@ -2551,7 +2641,7 @@ class Connection {
     this.epoch++;
     this.queuedReceipt = null;
     if (!attempt || !this.prepared) {
-      this.end("cancelled");
+      this.end("cancelled", null);
       return Promise.resolve(true);
     }
     this.update({ kind: "pending" }, "cancelling", null);
@@ -3025,6 +3115,7 @@ function beginOwner(
 ): Promise<void> {
   spendRetries(owner.key);
   owners.get(owner.key)?.remove();
+  recentInstalls.delete(owner.key);
   owners.set(owner.key, owner);
   publish();
   return runConnectorOperation(app.client, () => run(owner));

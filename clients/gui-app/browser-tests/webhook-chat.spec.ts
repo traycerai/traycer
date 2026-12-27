@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 declare global {
@@ -25,6 +25,8 @@ const SCENES = [
 ] as const;
 
 const MIN_TOUCH_PX = 43.5;
+const WEBHOOK_STANDING_LABEL =
+  "Allow this bot to set up future webhooks with a key";
 
 /** How tall the area is that a finger can press, the room around it included. */
 function fingerHeight(button: Locator): Promise<number> {
@@ -86,6 +88,59 @@ function leftEdge(element: Locator): Promise<number> {
 async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await button.focus();
   await page.keyboard.press("Enter");
+}
+
+for (const width of [158, 390, 1280]) {
+  test(`dismissed card status and Ask again do not overlap at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "dismissed-cards");
+    await nextFrames(page, 2);
+
+    for (const testId of [
+      "dismissed-webhook",
+      "dismissed-connector",
+      "dismissed-trigger",
+      "dismissed-channel",
+    ]) {
+      const card = page.getByTestId(testId);
+      const status = card.getByText("Dismissed", { exact: true });
+      const askAgain = card.getByRole("button", {
+        name: "Ask again",
+        exact: true,
+      });
+      await expect(status).toBeAttached();
+      await expect(askAgain).toBeVisible();
+
+      const statusText = await status.evaluate((element) => {
+        const text = [...element.childNodes].find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE &&
+            node.textContent?.trim() === "Dismissed",
+        );
+        if (text === undefined)
+          throw new Error("dismissed status text is missing");
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const rect = range.getBoundingClientRect();
+        return {
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      });
+      const button = await askAgain.boundingBox();
+      if (button === null) throw new Error("Ask again has no drawn box");
+      const overlaps =
+        statusText.left < button.x + button.width &&
+        statusText.right > button.x &&
+        statusText.top < button.y + button.height &&
+        statusText.bottom > button.y;
+      expect.soft(overlaps, `${testId} at ${String(width)}px`).toBe(false);
+    }
+  });
 }
 
 for (const form of [
@@ -289,6 +344,65 @@ for (const form of [
   });
 }
 
+test("webhooks stays intact and the actions stack inside a 100px card", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await open(page, "c-ask");
+  const card = page.getByTestId("webhook-card");
+  const grant = card.getByRole("button", { name: WEBHOOK_STANDING_LABEL });
+  await expect(grant).toBeVisible();
+  // The side panels leave a 158px chat and about 100px for the card.
+  await card.evaluate((element) => {
+    element.style.width = "100px";
+  });
+  await nextFrames(page, 2);
+  const buttons = [
+    card.getByRole("button", { name: "Not now", exact: true }),
+    grant,
+    card.getByRole("button", { name: "Allow", exact: true }),
+  ];
+  const contentWidth = await card.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      element.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+  const boxes = await Promise.all(buttons.map((button) => boxOf(button)));
+  for (const [index, box] of boxes.entries()) {
+    expect(box.width).toBeCloseTo(contentWidth, 0);
+    expect(box.x).toBeCloseTo(boxes[0].x, 0);
+    if (index > 0)
+      expect(box.y).toBeGreaterThanOrEqual(
+        boxes[index - 1].y + boxes[index - 1].height,
+      );
+  }
+
+  const lines = await grant.evaluate((button) => {
+    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      const word = "webhooks";
+      const start = (node.textContent ?? "").indexOf(word);
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + word.length);
+      return range.getClientRects().length;
+    }
+    return 0;
+  });
+  expect(lines).toBe(1);
+  expect(
+    await grant.evaluate((button) => button.scrollWidth - button.clientWidth),
+  ).toBe(0);
+});
+
 /** The words find is lighting now, or null where none are painted. */
 function litWords(page: Page): Promise<string | null> {
   return page.evaluate(() => {
@@ -372,7 +486,7 @@ for (const width of [390, 1152]) {
         page,
         card: page.getByRole("region", { name: /Alerts/ }),
         op: "mentions.list",
-        adding: ["Allow", "Always allow"],
+        adding: ["Allow", WEBHOOK_STANDING_LABEL],
         mayAdd: right === "may",
       });
     });

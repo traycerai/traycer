@@ -770,9 +770,13 @@ import {
   hostFileCopyCancelV10,
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
+  hostFileCopyStatusV11,
+  hostFileCopyStatusUpgradeV10ToV11,
   hostFileTransferCloseV10,
   hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
+  hostFileTransferEnumerateV11,
+  hostFileTransferEnumerateUpgradeV10ToV11,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
   hostFileTransferReadV10,
@@ -996,13 +1000,17 @@ import {
 import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
 import {
   chatConnectorProposalUpgradeV10ToV11,
+  chatConnectorProposalUpgradeV11ToV12,
   chatConnectorProposalV10,
   chatConnectorProposalV11,
+  chatConnectorProposalV12,
 } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   chatTriggerProposalUpgradeV10ToV11,
+  chatTriggerProposalUpgradeV11ToV12,
   chatTriggerProposalV10,
   chatTriggerProposalV11,
+  chatTriggerProposalV12,
 } from "@traycer/protocol/host/chat/trigger-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
@@ -1045,6 +1053,7 @@ import {
   epicCreateUpgradeV11ToV12,
   epicCreateUpgradeV12ToV13,
   epicDeleteArtifactV10,
+  epicDeleteChatGroupV10,
   epicDeleteChatV10,
   epicDeleteChatV11,
   epicDeleteChatUpgradeV10ToV11,
@@ -1246,6 +1255,7 @@ import {
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
   epicStatusSubscribeV15,
+  epicStatusSubscribeV16,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1269,6 +1279,10 @@ import {
   epicRetryChatMigrationV10,
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
+import {
+  epicCloseMigrationLessonV10,
+  epicMigrationLessonSettingsV10,
+} from "@traycer/protocol/host/epic/migration-lesson";
 import {
   epicChangeChatRoleV10,
   epicPreviewChatRoleChangeV10,
@@ -10813,6 +10827,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Off the released floor, as every new method is: a host without it answers
+  // E_HOST_UNSUPPORTED for this call and deletes nothing.
+  "epic.deleteChatGroup": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeleteChatGroupV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.reparentChat": {
     degrade: { kind: "unsupported" },
     1: {
@@ -12034,6 +12063,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional (non-floor) capabilities: the lesson of a migrated task, closed
+  // for good, and the person's own setting for it. An app shows no lesson and
+  // no card for it on a peer that does not serve them.
+  "epic.closeMigrationLesson": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCloseMigrationLessonV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.migrationLessonSettings": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMigrationLessonSettingsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional and off the released floor: a person's own chats on this computer
   // while their task's data is migrating (`epic/chats-during-migration.ts`). A
   // host without it leaves the client with the server's list alone.
@@ -12226,7 +12284,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.connectorProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatConnectorProposalV10,
@@ -12236,6 +12294,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           contract: chatConnectorProposalV11,
           upgradeFromPreviousVersion: chatConnectorProposalUpgradeV10ToV11,
         },
+        2: {
+          contract: chatConnectorProposalV12,
+          upgradeFromPreviousVersion: chatConnectorProposalUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -12243,7 +12305,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   },
   "chat.triggerProposal": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: chatTriggerProposalV10,
@@ -12256,6 +12318,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
           // dispatch serves that caller
           // `projectChatTriggerProposalResponseToV10`.
           responseGrowthProjectionGated: true,
+        },
+        2: {
+          contract: chatTriggerProposalV12,
+          upgradeFromPreviousVersion: chatTriggerProposalUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -12735,11 +12801,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileCopy.status": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileCopyStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileCopyStatusV11,
+          upgradeFromPreviousVersion: hostFileCopyStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -12761,11 +12831,15 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "host.fileTransfer.enumerate": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFileTransferEnumerateV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFileTransferEnumerateV11,
+          upgradeFromPreviousVersion: hostFileTransferEnumerateUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -17726,10 +17800,13 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // frame, which the host drops for older peers
   // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`). `@1.4` adds the snapshot's
   // `artifactPair` and the `artifactPairSelected` frame, which the host drops
-  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
+  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`). `@1.5` adds
+  // `conversionLoss` and `@1.6` adds `lesson` to `snapshot` and
+  // `cloudSyncStatus`, each dropped for older peers the same way
+  // (`EPIC_STATUS_CONVERSION_LOSS_MINOR`, `EPIC_STATUS_LESSON_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17748,6 +17825,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         5: {
           contract: epicStatusSubscribeV15,
+        },
+        6: {
+          contract: epicStatusSubscribeV16,
         },
       },
     },
