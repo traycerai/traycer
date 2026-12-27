@@ -109,6 +109,17 @@ export function currentPlace(
 }
 
 /**
+ * Whether the conversation stands at the current request. A child's card is
+ * above the message box, so the conversation stands anywhere.
+ */
+export function isConversationAtRequest(
+  place: OpenRequestPlace | null,
+): boolean {
+  const current = currentPlace(place);
+  return current !== null && current.entry.child === null;
+}
+
+/**
  * "2 of 5" while one of several requests is the current one, else `null`: one
  * open on its own has no place to tell.
  */

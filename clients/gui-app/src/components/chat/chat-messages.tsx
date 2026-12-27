@@ -15,6 +15,10 @@ import {
   useNewestConnectionNotes,
 } from "@/components/chat/newest-connection-notes";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
+import {
+  isConversationAtRequest,
+  OpenRequestsShownContext,
+} from "@/components/chat/open-requests-shown";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   sameUsedReplyNextSteps,
@@ -4919,11 +4923,33 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useInsertionEffect(() => {
     pendingTranscriptJumpRef.current = transcriptJumpPending === true;
   }, [transcriptJumpPending]);
+  // The request the person went to keeps its place while they answer it: the
+  // chat does not follow its end until they are done with it.
+  const openRequests = use(OpenRequestsShownContext);
+  const isAtRequest = useCallback(
+    (): boolean =>
+      openRequests !== null &&
+      isConversationAtRequest(openRequests.store.getState().place),
+    [openRequests],
+  );
   const isReattachSuppressed = useCallback(
     (): boolean =>
       pendingTranscriptJumpRef.current ||
-      isTranscriptWindowRecovering(transcriptWindowRef.current),
-    [],
+      isTranscriptWindowRecovering(transcriptWindowRef.current) ||
+      isAtRequest(),
+    [isAtRequest],
+  );
+  useEffect(
+    () =>
+      openRequests?.store.subscribe((state, before) => {
+        if (
+          isConversationAtRequest(before.place) &&
+          !isConversationAtRequest(state.place)
+        ) {
+          followLatchRef.current?.followEndIfPermitted();
+        }
+      }),
+    [openRequests],
   );
   const isTailOutsideList = useCallback(
     (): boolean => !resolvedRowSliceRef.current.touchesTail,
@@ -7840,6 +7866,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               ? CHAT_TIMELINE_UNREAD_LINE_PEEK_PX + 1
               : undefined,
           );
+          // A landing at the end follows it, which a request does not.
+          if (isAtRequest()) setTimelineMode("free-scrolling", false);
         } else followLatchRef.current?.cancelOwnedFreeNavigation();
         return true;
       };
@@ -8029,9 +8057,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       claimNavigationSettle,
       finishImperativeScrollOperation,
       identity,
+      isAtRequest,
       resumeRestoreAfterCancellation,
       revealRowInSlice,
       screenOwner,
+      setTimelineMode,
       settleScrollRequest,
       showNavigationHighlight,
       splitLongTurns,
