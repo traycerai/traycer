@@ -55,7 +55,7 @@ describe("CourierChangeLine", () => {
 
     expect(openLink).toHaveBeenCalledExactlyOnceWith(
       URL,
-      "markdown",
+      "service",
       expect.anything(),
     );
   });
@@ -84,7 +84,7 @@ describe("CourierChangeLine", () => {
     fireEvent.click(screen.getByRole("button", { name }));
     expect(openLink).toHaveBeenCalledExactlyOnceWith(
       "https://acme.pagerduty.com/1",
-      "markdown",
+      "service",
       expect.anything(),
     );
     expect(container.textContent).toContain("· Open in PagerDuty");

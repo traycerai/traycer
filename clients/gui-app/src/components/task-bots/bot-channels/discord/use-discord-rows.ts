@@ -230,7 +230,7 @@ export function useDiscordRows(args: {
   const press = (entry: BotInDiscord, pressed: DiscordPress): void => {
     const { state } = entry;
     if (pressed === "open") {
-      if (state.kind === "live") void openLink(state.openUrl, "app", null);
+      if (state.kind === "live") void openLink(state.openUrl, "service", null);
       return;
     }
     if (

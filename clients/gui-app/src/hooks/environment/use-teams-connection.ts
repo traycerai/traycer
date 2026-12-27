@@ -36,7 +36,10 @@ const TEAMS_CHANGE_FAILED = "Couldn't change Teams. Try again.";
 const ANSWER_POLL_MS = 60_000;
 
 /** Under the connector list's key, so whatever reads that list again reads this too. */
-function teamsConnectionKey(environmentId: string | null, viewerId: string) {
+export function teamsConnectionKey(
+  environmentId: string | null,
+  viewerId: string,
+) {
   return [
     ...connectorServicesScopeKey(environmentId ?? "", viewerId),
     "teams-connection",

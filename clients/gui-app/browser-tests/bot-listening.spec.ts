@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// "Listening in Slack" beside the bot's settings and as the phone's sheet: it
+// "Listening in Slack" in the bot's settings and as the phone's sheet: it
 // never scrolls sideways, and under long names a level and a count stay whole.
 // A picture of each is saved with the test's output path.
 
@@ -53,6 +53,31 @@ function sideways(panel: Locator): Promise<number> {
     ),
   );
 }
+
+test("GitHub shows both repository names under one long owner", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("task-panel-bot-row")}?settings-dialog&settings-mentions=github&settings-title=QA+GitHub+Two`,
+  );
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  await page.getByTestId(`epic-sidebar-more-${BOT_ID}`).click();
+  await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
+  await page.getByRole("tab", { name: "Channels" }).click();
+  await page.getByRole("button", { name: "GitHub settings" }).click();
+  const panel = page.getByRole("dialog", { name: "Listening in GitHub" });
+  const triggers = panel.getByRole("list", { name: "Triggers" });
+  for (const repo of ["web", "api"]) {
+    const row = triggers.getByRole("listitem").filter({
+      has: page.getByRole("combobox", {
+        name: `New issues, a-long-organization-name/${repo}`,
+      }),
+    });
+    const title = row.getByText(`${repo} · New issues`, { exact: true });
+    await expect(title).toBeVisible();
+    expect(await cutBy(title)).toEqual([0]);
+  }
+});
 
 for (const form of [
   { width: 1280, height: 800, label: "dialog" },

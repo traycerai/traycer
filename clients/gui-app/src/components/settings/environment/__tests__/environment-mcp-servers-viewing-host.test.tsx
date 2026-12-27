@@ -3,6 +3,7 @@ import { useContext } from "react";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -83,9 +84,12 @@ const METHODS = {
 } as const;
 
 describe("The MCP servers page, viewing another host", () => {
-  it("sends the revision the first save stored when the next staged tool change is saved", async () => {
+  it("uses the returned revision and readback toggles for the next tool press", async () => {
     negotiateMethods(METHODS);
-    const host = { revision: 4 };
+    const host = {
+      revision: 4,
+      toolToggles: {} as Record<string, Record<string, boolean>>,
+    };
     const sentRevisions: Array<number | null> = [];
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       "environment.configuration.mcpServers.list": () => ({
@@ -96,7 +100,7 @@ describe("The MCP servers page, viewing another host", () => {
             item: {
               key: "github",
               revision: host.revision,
-              toolToggles: {},
+              toolToggles: host.toolToggles,
               offFor: [],
             },
           }),
@@ -104,8 +108,11 @@ describe("The MCP servers page, viewing another host", () => {
       }),
       "environment.configuration.items.put": (request) => {
         sentRevisions.push(request.revision);
-        host.revision = 5;
-        return { outcome: "saved" as const, revision: 5 };
+        host.revision += 1;
+        host.toolToggles = authnMcpServerItemValueSchema.parse(
+          request.value,
+        ).toolToggles;
+        return { outcome: "saved" as const, revision: host.revision };
       },
       "environment.host.list": () => ({
         hosts: [
@@ -148,11 +155,6 @@ describe("The MCP servers page, viewing another host", () => {
       "environment.configuration.mcpServers.list",
     ).length;
     await userEvent.click(search);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-
     await waitFor(() => {
       expect(sentRevisions).toEqual([4]);
     });
@@ -176,9 +178,12 @@ describe("The MCP servers page, viewing another host", () => {
           .hasAttribute("disabled"),
       ).toBe(false);
     });
+    expect(
+      screen
+        .getByRole("switch", { name: "github search" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
     await userEvent.click(screen.getByRole("switch", { name: "github open" }));
-    expect(sentRevisions).toEqual([4]);
-    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(sentRevisions).toEqual([4, 5]);
@@ -189,7 +194,10 @@ describe("The MCP servers page, viewing another host", () => {
       revision: 5,
       value: {
         toolToggles: {
-          [providerIdToGuiHarnessId("codex")]: { open: false },
+          [providerIdToGuiHarnessId("codex")]: {
+            search: false,
+            open: false,
+          },
         },
       },
     });
