@@ -1,4 +1,4 @@
-import type {} from "../src/__tests__/browser/deleted-thread-probe.ts";
+import { DRAFT_MESSAGE } from "../src/__tests__/browser/deleted-thread-probe.ts";
 import { test, expect, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 test.use({ viewport: { width: 1040, height: 620 } });
@@ -33,6 +33,50 @@ test("a collaborator deletes a thread", async ({ page }) => {
   await page.evaluate(() => window.deletedThread?.remove("deleted"));
   await expect.poll(() => count(page)).toBe(0);
 });
+
+async function openPausedThread(page: Page) {
+  await open(page, "&away=1");
+  const body = page.getByTestId("stable-tile-surface-record-t-instance");
+  const editor = body
+    .locator("[data-chat-composer] [contenteditable=true]")
+    .first();
+  const paused = body.getByTestId("chat-composer-offline");
+  await expect(editor).toBeVisible();
+  await expect(paused).toHaveCount(0);
+  await page.evaluate(() => window.deletedThread?.disconnect());
+  await expect(paused).toContainText("is offline — sending is paused");
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveText("");
+  return { body, editor };
+}
+
+test("a collaborator's deletion keeps the tab and message typed while offline", async ({
+  page,
+}) => {
+  const { body, editor } = await openPausedThread(page);
+  const hasDraft = () =>
+    page.evaluate(() => window.deletedThread?.hasDraft("message"));
+  await editor.click();
+  await page.keyboard.type(DRAFT_MESSAGE);
+  await expect(editor).toHaveText(DRAFT_MESSAGE);
+  await expect.poll(hasDraft).toBe(true);
+  await page.evaluate(() => window.deletedThread?.remove("deleted"));
+  await expect(page.getByTestId("deleted-node-body")).toBeVisible();
+  await expect(body).toHaveCount(0);
+  await nextFrames(page, 3);
+  expect(await count(page)).toBe(1);
+  expect(await hasDraft()).toBe(true);
+});
+
+test("a collaborator's deletion closes an empty tab while offline", async ({
+  page,
+}) => {
+  const { body } = await openPausedThread(page);
+  await page.evaluate(() => window.deletedThread?.remove("deleted"));
+  await expect(body).toHaveCount(0);
+  await expect.poll(() => count(page)).toBe(0);
+});
+
 test("the restored published tab goes away on a positive cloud answer", async ({
   page,
 }, info) => {
@@ -80,9 +124,7 @@ for (const kind of ["message", "picture", "interview", "answer"] as const) {
           .first();
         await editor.click();
         if (kind === "message") {
-          await page.keyboard.type(
-            "Please keep these notes for the on-call team.",
-          );
+          await page.keyboard.type(DRAFT_MESSAGE);
         } else {
           await editor.evaluate(async (node) => {
             const canvas = document.createElement("canvas");

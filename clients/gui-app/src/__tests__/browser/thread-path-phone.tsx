@@ -3,7 +3,7 @@ import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import type {} from "./deleted-thread-probe";
+import { DRAFT_MESSAGE } from "./deleted-thread-probe";
 import {
   parseTileRef,
   serializeTileRef,
@@ -121,6 +121,7 @@ const INSTANCE_IDS = [
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const DESKTOP = PARAMS.has("deletions");
+const AWAY = DESKTOP && PARAMS.has("away");
 const PATH_PARAM = PARAMS.get("path");
 const PATH_LEVEL =
   PATH_PARAM === null ? null : Math.max(2, Math.floor(Number(PATH_PARAM)));
@@ -272,6 +273,7 @@ const SPEC: ArtifactProjection = {
   createdManually: true,
 };
 session.store.setState({
+  ...(AWAY ? { permissionRole: "editor" as const } : {}),
   chats: {
     allIds: CHAT_ROWS.map((row) => row.id),
     byId: Object.fromEntries(CHAT_ROWS.map((row) => [row.id, row])),
@@ -734,10 +736,17 @@ const fixtureMessengerFactory = createFixtureMessengerFactory({
     "epic.readThreadStarts": () => ({ threads: [] }),
   },
 });
-const runner = new MockRunnerHost({
+class ThreadRunner extends MockRunnerHost {
+  override readonly poolBaseUrl = AWAY
+    ? "wss://pool.test.invalid/v1/session"
+    : "";
+}
+const runner = new ThreadRunner({
   signInUrl: "http://127.0.0.1:8765/sign-in",
   authnBaseUrl: "http://127.0.0.1:8765",
   localHost,
+  // Losing the live host does not remove this computer from the fleet.
+  ...(AWAY ? { lastKnownLocalHostId: HOST_ID } : {}),
   hosts: [],
   workspaceFolderPickerPaths: undefined,
   hasLocalHost: true,
@@ -828,6 +837,7 @@ function DesktopPanes() {
   useEffect(() => {
     const stop = listenForOwnChatDeletions();
     window.deletedThread = {
+      disconnect: () => runner.setLocalHost(null),
       count: () =>
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
@@ -856,7 +866,7 @@ function DesktopPanes() {
           draftAddress,
         );
         return JSON.stringify(draft?.content ?? null).includes(
-          kind === "message" ? "Please keep these notes" : "imageAttachment",
+          kind === "message" ? DRAFT_MESSAGE : "imageAttachment",
         );
       },
       deleteHere: async () => {
