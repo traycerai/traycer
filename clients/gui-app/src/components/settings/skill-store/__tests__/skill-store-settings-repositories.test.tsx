@@ -20,7 +20,6 @@ import {
   NEW_FROM_AGENTS,
   NO_NEW_ARRIVE,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   followedSkill,
   isSpinning,
   moreFor,
@@ -418,54 +417,34 @@ describe("SO5: Check now", () => {
     expect(await findListRow("came")).toBeTruthy();
   });
 
-  it.each([
-    {
-      failure: "GitHub is limiting requests",
-      arrange: (shell: SkillStoreShell) => {
-        shell.onRepositoryCheck = () => {
-          const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
-          shell.repositories = [{ ...writableRepository(), failure }];
-          return answered({
-            added: 0,
-            updated: 0,
-            removed: 0,
-            waiting: 0,
-            failures: [failure],
-          });
-        };
-      },
-      cause: GITHUB_LIMITS,
-      mark: "Couldn't check",
-    },
-    {
-      failure: "Traycer does not answer",
-      arrange: (shell: SkillStoreShell) => {
-        shell.failing.set("repository/check", { kind: "no_response" });
-      },
-      cause: UNREACHABLE,
-      mark: null,
-    },
-  ])(
-    "says what went wrong, and not what came, when $failure",
-    async ({ arrange, cause, mark }) => {
-      const shell = shellWith([writableRepository()]);
-      arrange(shell);
-      await openSources(shell, "admin");
-      const user = userEvent.setup();
-
-      await pickMore(user, HANDLE, "Check now");
-
-      const notice = await findNotice("Couldn't check acme/skills.");
-      expect(within(notice).getByText(cause)).toBeTruthy();
-      await waitFor(() => {
-        expect(said(HANDLE)).toBe("");
-        expect(
-          within(sourceRow(HANDLE)).queryByText("Couldn't check") === null,
-        ).toBe(mark === null);
+  it("says what went wrong, and not what came, when GitHub is limiting requests", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => {
+      const failure = { kind: "rate_limited", message: GITHUB_LIMITS };
+      shell.repositories = [{ ...writableRepository(), failure }];
+      return answered({
+        added: 0,
+        updated: 0,
+        removed: 0,
+        waiting: 0,
+        failures: [failure],
       });
-      expect(noticeIsShown("Nothing new")).toBe(false);
-    },
-  );
+    };
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+
+    await pickMore(user, HANDLE, "Check now");
+
+    const notice = await findNotice("Couldn't check acme/skills.");
+    expect(within(notice).getByText(GITHUB_LIMITS)).toBeTruthy();
+    await waitFor(() => {
+      expect(said(HANDLE)).toBe("");
+      expect(
+        within(sourceRow(HANDLE)).getByText("Couldn't check"),
+      ).toBeTruthy();
+    });
+    expect(noticeIsShown("Nothing new")).toBe(false);
+  });
 
   it("keeps the keyboard on the row's menu button while a check runs and after", async () => {
     const shell = shellWith([writableRepository()]);

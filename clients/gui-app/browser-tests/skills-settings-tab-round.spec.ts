@@ -1,6 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf } from "./support/fixtures.ts";
+import {
+  openSkillsSettings,
+  PERSONAL_ENVIRONMENT,
+} from "./support/skills-settings.ts";
 
 // SETTINGS > SKILLS, IN REAL CHROME: the page's Sources tab, where Tab goes on
 // it and how the answer of Check now stands in a narrow window.
@@ -49,43 +53,28 @@ const FOLLOWED = {
 
 /** Opens the page's Sources tab in Personal, where agents can't add or edit skills and one repository is followed. */
 async function openSkillSources(page: Page): Promise<void> {
-  await page.goto(
-    `${fixture("settings-modal-only")}?kind=settings&section=skills&theme=dark`,
-  );
-  await page.waitForFunction("window.__settingsModalOnly?.ready === true");
-  await page.evaluate(`(async () => {
-    const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
-    const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
-    const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
-    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
-    const { auth } = getHostBindingSnapshot();
-    const userId = "keyboard-viewer";
-    const { cloud } = fakeEnvironmentCloud(() => ({ status: 404, body: {} }));
-    auth.environmentCloud = () => cloud;
-    auth.listEnvironments = async () => ({ kind: "ok", list: { environments: [
-      { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
-    ] } });
-    const answers = {
+  await openSkillsSettings(page, {
+    query: "",
+    environments: [PERSONAL_ENVIRONMENT],
+    pick: { kind: "personal" },
+    answers: {
       list: {
-        skills: [${JSON.stringify(MADE_HERE)}],
+        skills: [MADE_HERE],
         reviewer: true,
         newSkillsMode: "self_evolving",
         agentsChangeSkills: false,
       },
-      "repository/list": { repositories: [${JSON.stringify(FOLLOWED)}] },
-      "repository/check": { added: 1, updated: 2, removed: 0, waiting: 1, failures: [] },
+      "repository/list": { repositories: [FOLLOWED] },
+      "repository/check": {
+        added: 1,
+        updated: 2,
+        removed: 0,
+        waiting: 1,
+        failures: [],
+      },
       deleted: { skills: [] },
-    };
-    auth.skillsRequest = async (route) =>
-      route in answers
-        ? { kind: "answered", status: 200, text: JSON.stringify(answers[route]) }
-        : { kind: "no_response" };
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId, username: "Keyboard" },
-    });
-    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
-  })()`);
+    },
+  });
   await page
     .getByRole("dialog")
     .getByRole("tab", { name: "Sources", exact: true })

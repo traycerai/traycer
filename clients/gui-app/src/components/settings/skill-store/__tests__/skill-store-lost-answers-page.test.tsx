@@ -9,6 +9,7 @@ import {
   newFrom,
   openSources,
   pick,
+  pickMore,
   picker,
   pressesSent,
   settingsSent,
@@ -43,6 +44,32 @@ import {
 afterEach(unmountSkillsPage);
 
 describe("a change in Sources whose answer is lost", () => {
+  it("Check now says the check may have run where the answer is lost, and that it couldn't check where the store refuses it", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => ({
+      status: 403,
+      body: { code: "skill_reviewer_only" },
+    });
+    shell.failing.set("repository/check", { kind: "no_response" });
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const couldNot = "Couldn't check acme/skills.";
+
+    await pickMore(user, "acme/skills", "Check now");
+
+    const lost = await findNotice(NO_REACH);
+    expect(within(lost).getByText("The check may have run.")).toBeTruthy();
+    expect(noticeIsShown(couldNot)).toBe(false);
+    expect(screen.queryByText("Couldn't check")).toBeNull();
+    expect(screen.queryByText("Nothing new")).toBeNull();
+    await dismissNotices();
+    shell.failing.delete("repository/check");
+    await pickMore(user, "acme/skills", "Check now");
+
+    expect(await findNotice(couldNot)).toBeTruthy();
+    expect(noticeIsShown(NO_REACH)).toBe(false);
+  });
+
   it("a setting says it may have been made where it never arrived, and stands as set where only the answer was lost", async () => {
     const shell = shellWith([writableRepository()]);
     await openSources(shell, "admin");
@@ -134,6 +161,24 @@ function refuseAlphaLoseBeta(shell: SkillStoreShell, made: boolean): void {
   };
 }
 
+/**
+ * The store's own answers, but beta's write is lost and not made, and alpha's
+ * is refused where `refused`.
+ */
+function loseBetaAmongOthers(shell: SkillStoreShell, refused: boolean): void {
+  const store = shell.onWrite;
+  shell.onWrite = (operation) => {
+    const lost = operation.skillId === "beta";
+    if (lost) shell.losing.add("write");
+    else shell.losing.delete("write");
+    if (refused && operation.skillId === "alpha")
+      return { status: 403, body: { code: "skill_reviewer_only" } };
+    return lost
+      ? answered({ outcome: "turned", skillId: "beta", on: false })
+      : store(operation);
+  };
+}
+
 function shellOfTwo(): SkillStoreShell {
   const shell = new SkillStoreShell();
   shell.skills = ["alpha", "beta"].map((skillId) =>
@@ -176,7 +221,7 @@ describe("several at once, where one answer is lost", () => {
     {
       what: "that one is not",
       made: false,
-      said: "Turned off 1 skill. 1 changed meanwhile or may not be saved.",
+      said: "Turned off 1 skill. 1 may have been turned off.",
     },
   ])("counts the others, where $what", async ({ made, said }) => {
     const shell = shellOfTwo();
@@ -196,6 +241,65 @@ describe("several at once, where one answer is lost", () => {
     expect(await findNotice(said)).toBeTruthy();
     expect(shell.writes()).toHaveLength(2);
   });
+
+  it("says that a refused one and a lost one among them changed, couldn't be saved or may have been turned off", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = ["alpha", "beta", "gamma"].map((skillId) =>
+      turnable(listedSkill({ skillId }), true),
+    );
+    loseBetaAmongOthers(shell, true);
+
+    await turnOff(shell, ["alpha", "beta", "gamma"]);
+
+    expect(
+      await findNotice(
+        "Turned off 1 skill. 2 changed, couldn't be saved or may have been turned off.",
+      ),
+    ).toBeTruthy();
+    expect(shell.writes()).toHaveLength(3);
+  });
+
+  it.each([
+    {
+      decide: "Approve",
+      refused: false,
+      said: "Approved 2 of 3. The rest may have been approved.",
+    },
+    {
+      decide: "Decline",
+      refused: false,
+      said: "Declined 2 of 3. The rest may have been declined.",
+    },
+    {
+      decide: "Decline",
+      refused: true,
+      said: "Declined 1 of 3. The rest changed, couldn't be saved or may have been declined.",
+    },
+  ] as const)(
+    "counts what $decide did in Needs approval, where one answer is lost and a refusal is among them: $refused",
+    async ({ decide, refused, said }) => {
+      const shell = new SkillStoreShell();
+      shell.skills = ["alpha", "beta", "gamma"].map((name, index) =>
+        ordinaryChangeSkill(name, `${name}-w1`, name, minutesAgo(60 - index)),
+      );
+      loseBetaAmongOthers(shell, refused);
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const table = await openNeedsApproval();
+      await user.click(
+        within(table).getByRole("checkbox", {
+          name: "Select all waiting changes",
+        }),
+      );
+
+      await user.click(
+        within(selectionBar()).getByRole("button", { name: decide }),
+      );
+
+      expect(await findNotice(said)).toBeTruthy();
+      expect(shell.writes()).toHaveLength(3);
+    },
+  );
 
   it("says some may have been made, and not why another was refused, where none is known to be", async () => {
     const shell = shellOfTwo();

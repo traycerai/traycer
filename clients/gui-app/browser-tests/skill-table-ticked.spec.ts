@@ -233,3 +233,54 @@ for (const action of ["Turn off", "Set mode", "Delete"] as const) {
     });
   }
 }
+
+test("leaves the list where it is as the keyboard goes to the bar at its foot, and stops a row's box above the bar", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await page.goto(`${fixture("skill-review-keyboard")}?many`);
+  await expect(
+    page.getByRole("button", { name: "alpha", exact: true }),
+  ).toBeVisible();
+  const pane = page.locator("[data-settings-panel-pane]");
+  await pane.evaluate((element) => {
+    element.scrollTop = 1500;
+  });
+  await nextFrames(page, 10);
+  const boxes = page.getByRole("checkbox", { name: /^Select filler-/ });
+  // The first row whose box can be seen.
+  const seen = await boxes.evaluateAll(
+    (all) =>
+      all.find((box) => box.getBoundingClientRect().top > 100)?.ariaLabel,
+  );
+  await page.getByRole("checkbox", { name: String(seen) }).click();
+  const bar = page.getByTestId("skills-selection-action-bar");
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await nextFrames(page, 10);
+  const scrolled = () => pane.evaluate((element) => element.scrollTop);
+  const before = await scrolled();
+
+  await bar
+    .getByRole("button", { name: "Clear" })
+    .evaluate((button) => button.focus({ preventScroll: true }));
+  for (const name of ["Set mode", "Turn off", "Delete"]) {
+    await page.keyboard.press("Tab");
+    await expect(bar.getByRole("button", { name })).toBeFocused();
+    await nextFrames(page, 3);
+    expect(await scrolled()).toBe(before);
+  }
+
+  // A box that the bar covers, which the keyboard brings out above it.
+  const { y: barTop } = await boxOf(bar);
+  const covered = await boxes.evaluateAll(
+    (all, top) =>
+      all.find((box) => box.getBoundingClientRect().bottom > top)?.ariaLabel,
+    barTop,
+  );
+  const box = page.getByRole("checkbox", { name: String(covered) });
+  await box.focus();
+  await expect(box).toBeFocused();
+  await nextFrames(page, 3);
+  const [under, above] = [await boxOf(box), await boxOf(bar)];
+  expect(under.y + under.height).toBeLessThanOrEqual(above.y);
+});
