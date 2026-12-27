@@ -101,7 +101,10 @@ export async function readBarTexts(page: Page): Promise<BarTexts> {
         const boxes = [...rangeOf(node).getClientRects()];
         const isInside = boxes.every(
           (box) =>
-            box.left >= around.left - 0.5 && box.right <= around.right + 0.5,
+            box.left >= around.left - 0.5 &&
+            box.right <= around.right + 0.5 &&
+            box.top >= around.top - 1.5 &&
+            box.bottom <= around.bottom + 1.5,
         );
         const shown = drawnOf(holder, boxes);
         return shown === "whole" && !isInside ? "cut" : shown;
