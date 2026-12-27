@@ -178,8 +178,8 @@ describe("readIndexedArtifactExport", () => {
     ]);
     expect(client.bodies.map((body) => [body.request, body.closed])).toEqual([
       [bodyRequest("a-1"), true],
-      [bodyRequest("a-1"), true],
       [bodyRequest("a-2"), true],
+      [bodyRequest("a-1"), true],
     ]);
     expect(client.plans).toHaveLength(1);
     expect(result.skipped).toBe(0);
@@ -374,18 +374,18 @@ describe("readIndexedArtifactExport", () => {
     client.serveBodies(() => undefined);
     const pending = read(SELECTION);
     const plan = client.plans[0];
-    await expect.poll(() => client.bodies.length).toBe(1);
+    expect(plan.closed).toBe(false);
 
     plan.setStatus("reconnecting");
 
     await expect(pending).rejects.toThrow(INTERRUPTED);
     expect(client.plans).toHaveLength(1);
     expect(plan.closed).toBe(true);
-    expect(client.bodies[0].closed).toBe(true);
+    expect(client.bodies).toHaveLength(0);
   });
 
   it("is interrupted when the caller aborts while a body is being read", async () => {
-    start([entry("a-1", null)]);
+    start([entry("a-1", null), end(1, 0)]);
     client.serveBodies(() => undefined);
     const pending = read(SELECTION);
     await expect.poll(() => client.bodies.length).toBe(1);
