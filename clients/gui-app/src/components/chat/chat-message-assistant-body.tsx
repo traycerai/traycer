@@ -1190,18 +1190,7 @@ function CourierTextBubble({
             />
           </CourierBubbleWithNextSteps>
         </div>
-        {segment.externalReply === undefined ? null : (
-          <div className="self-start">
-            <ExternalReplyStatus status={segment.externalReply.status} />
-          </div>
-        )}
-        {segment.connectorPost === undefined ||
-        (inConversation && segment.connectorPost.status === "posted") ? null : (
-          <ConnectorPostMark
-            blockId={segment.id}
-            post={segment.connectorPost}
-          />
-        )}
+        <CourierTextDelivery segment={segment} inConversation={inConversation} />
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
@@ -1212,6 +1201,31 @@ function CourierTextBubble({
         )}
       </div>
     </div>
+  );
+}
+
+function CourierTextDelivery({
+  segment,
+  inConversation,
+}: {
+  readonly segment: CourierTextItemProps["segment"];
+  readonly inConversation: boolean;
+}): ReactNode {
+  return (
+    <>
+      {segment.externalReply === undefined ? null : (
+        <div className="self-start">
+          <ExternalReplyStatus status={segment.externalReply.status} />
+        </div>
+      )}
+      {segment.connectorPost === undefined ||
+      (inConversation && segment.connectorPost.status === "posted") ? null : (
+        <ConnectorPostMark
+          blockId={segment.id}
+          post={segment.connectorPost}
+        />
+      )}
+    </>
   );
 }
 

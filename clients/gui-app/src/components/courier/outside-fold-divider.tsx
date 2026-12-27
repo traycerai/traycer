@@ -14,6 +14,7 @@ import {
   externalSenderOwnName,
   slackSenderName,
 } from "@/components/chat/external-sender-label";
+import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
 import { computeInitials } from "@/lib/auth/compute-initials";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
@@ -99,12 +100,12 @@ function postOf(part: OutsidePart) {
     : null;
 }
 
-function writerOf(model: ChatMessage | null, group: Conversation): string {
+function writerOf(model: ChatMessage | null, fallback: string): string {
   const incoming = model?.externalMessage;
   if (incoming)
     return incoming.webhook?.name ?? externalSenderName(incoming.sender);
   if (model?.slackMessage) return slackSenderName(model.slackMessage);
-  return group.name;
+  return fallback;
 }
 
 function partUrl(part: OutsidePart) {
@@ -127,22 +128,26 @@ function avatarColor(writer: string): string {
   return colors[hash];
 }
 
+function previewText(
+  part: OutsidePart,
+  model: ChatMessage | null,
+): string | undefined {
+  const incoming = model?.externalMessage;
+  if (incoming?.webhook) return webhookRequestParts(incoming.webhook).title;
+  if (incoming?.event) return incoming.event.title;
+  const post = postOf(part);
+  if (post) return post.text || post.files.join(", ");
+  return model?.content;
+}
+
 function preview(group: Conversation) {
   const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
   const model = first.row.kind === "hydrated" ? first.row.model : null;
-  const incoming = model?.externalMessage;
   const sent = group.parts.findLast((part) => part.post?.status === "posted");
-  const post = postOf(first);
-  const text =
-    incoming?.webhook?.title ??
-    incoming?.event?.title ??
-    post?.text ??
-    post?.files.join(", ") ??
-    model?.content;
   const answer = sent && sent !== first ? postOf(sent) : null;
   return {
-    writer: writerOf(model, group),
-    text,
+    writer: writerOf(model, group.name),
+    text: previewText(first, model),
     answer: answer?.text ?? answer?.files.join(", "),
     url: partUrl(first),
     at: first.at,
@@ -238,9 +243,7 @@ function CardHeading({
       {group.provider ? (
         <ExternalProviderMark provider={group.provider} />
       ) : null}
-      <span className="truncate font-semibold" title={group.name}>
-        {group.name}
-      </span>
+      <span className="truncate font-semibold">{group.name}</span>
       {at === null ? null : (
         <time className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
           {courierClockLabel(at)}
@@ -301,19 +304,11 @@ function CardMessage({
   if (part.row.kind === "placeholder")
     return <span className="my-1 h-3 w-2/3 rounded-sm bg-foreground/10" />;
   const model = part.row.model;
-  const incoming = model.externalMessage;
-  const post = postOf(part);
-  const bot = scope?.botName ?? "Bot";
-  const writer = incoming
-    ? (incoming.webhook?.name ?? externalSenderName(incoming.sender))
-    : bot;
-  const text = incoming
-    ? (incoming.webhook?.title ?? incoming.event?.title ?? model.content)
-    : post && part.answers === undefined
-      ? post.text || post.files.join(", ")
-      : post?.status === "posted"
-        ? "Sent"
-        : null;
+  const writer = writerOf(model, scope?.botName ?? "Bot");
+  let text: string | undefined;
+  if (part.arrival || (part.post && part.answers === undefined))
+    text = previewText(part, model);
+  else if (part.post?.status === "posted") text = "Sent";
   return (
     <>
       {single ? (
@@ -459,7 +454,11 @@ function ActivityCards({
     </button>
   ) : null;
   return (
-    <div data-testid="outside-activity-cards" data-find-skip="" className="@container min-w-0 text-ui-sm">
+    <div
+      data-testid="outside-activity-cards"
+      data-find-skip=""
+      className="@container min-w-0 text-ui-sm"
+    >
       {cards.length === 1 ? (
         <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border bg-foreground/3 px-2 pt-3 pb-2.5">
           <div className="px-1.5 pb-1.5">
