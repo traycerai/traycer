@@ -58,12 +58,12 @@ import {
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
-  WebhookAdding,
   WebhookCard,
   WebhookCardAnswers,
   WebhookCardBar,
   WebhookCardOutcome,
   WebhookNoKeyLine,
+  WebhookPending,
 } from "./webhook-card";
 import { WebhookCardMenu } from "./webhook-card-menu";
 import {
@@ -93,6 +93,7 @@ export function WebhookCardLive(props: CardProps): ReactNode {
           stamp: props.stamp,
           known: { kind: "unknown" },
           running: props.stamp.forkedWithoutAnswer === true ? false : running,
+          allowing: false,
         })}
         section={undefined}
         receiver={null}
@@ -140,7 +141,8 @@ function BotWebhookCard(
   const view = webhookCardView({
     stamp,
     known,
-    running: props.running || answer.sending === "allow",
+    running: props.running,
+    allowing: answer.sending === "allow",
   });
   // The computer never took the answer this card was given: say it again, so
   // the bot is told of a webhook that is there.
@@ -264,8 +266,10 @@ function Outcome(props: {
 }): ReactNode {
   const { body } = props;
   switch (body.kind) {
+    case "preparing":
+      return <WebhookPending label="Preparing" />;
     case "adding":
-      return <WebhookAdding />;
+      return <WebhookPending label="Adding" />;
     case "failed":
       return (
         <WebhookCardOutcome

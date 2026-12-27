@@ -41,7 +41,12 @@ function view(
   known: WebhookKnown,
   running: boolean,
 ): WebhookCardView {
-  return webhookCardView({ stamp: stamp(changes), known, running });
+  return webhookCardView({
+    stamp: stamp(changes),
+    known,
+    running,
+    allowing: false,
+  });
 }
 
 /** The heading and the body, with what each body carries. */
@@ -183,9 +188,25 @@ describe("webhookCardView", () => {
     });
   });
 
-  it("reads an add as under way only while its call runs", () => {
+  it.each([true, false])(
+    "says it adds only for a person's Allow, with the bot's call running: %s",
+    (running) => {
+      const adding = stamp({ state: "adding" });
+
+      expect(
+        webhookCardView({
+          stamp: adding,
+          known: UNKNOWN,
+          running,
+          allowing: true,
+        }).body,
+      ).toEqual({ kind: "adding" });
+    },
+  );
+
+  it("prepares while the bot's own call runs", () => {
     expect(view({ state: "adding" }, UNKNOWN, true).body).toEqual({
-      kind: "adding",
+      kind: "preparing",
     });
   });
 

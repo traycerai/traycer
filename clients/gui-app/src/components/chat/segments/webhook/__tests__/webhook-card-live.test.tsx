@@ -471,15 +471,16 @@ describe("WebhookCardLive, asking", () => {
     expect(button("Not now")).toBeTruthy();
   });
 
-  it("reads an add as under way only while its own turn runs", async () => {
+  it("says it prepares the bot's own add, only while its own turn runs", async () => {
     chatStore.setState({ runStatus: "running" });
     mount({ stamp: stamp({ state: "adding" }) });
 
-    expect(button("Adding")).toBeTruthy();
+    expect(button("Preparing").hasAttribute("disabled")).toBe(true);
+    expect(maybeButton("Adding")).toBeNull();
     act(() => chatStore.setState({ runStatus: "idle" }));
 
     expect(await screen.findByText("Couldn’t add the webhook")).toBeTruthy();
-    expect(maybeButton("Adding")).toBeNull();
+    expect(maybeButton("Preparing")).toBeNull();
   });
 
   it("does not take another turn's run for its own", () => {

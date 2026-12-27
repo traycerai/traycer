@@ -25,6 +25,9 @@ export type WebhookCardBody =
   | { readonly kind: "ask"; readonly always: boolean }
   /** Its webhook is null until a current list has it: resuming needs its version. */
   | { readonly kind: "ask-resume"; readonly webhook: ConnectorWebhook | null }
+  /** The bot's own call, before the server says whether a person has to allow it. */
+  | { readonly kind: "preparing" }
+  /** A person's Allow on its way. */
   | { readonly kind: "adding" }
   | { readonly kind: "failed"; readonly reason: string | null }
   | { readonly kind: "dismissed" }
@@ -51,6 +54,8 @@ export function webhookCardView(input: {
   readonly known: WebhookKnown;
   /** Whether the call that wrote the card still runs. */
   readonly running: boolean;
+  /** Whether a person's Allow is on its way. */
+  readonly allowing: boolean;
 }): WebhookCardView {
   const { stamp, known } = input;
   const body = cardBody(input);
@@ -71,8 +76,9 @@ function cardBody(input: {
   readonly stamp: WebhookStamp;
   readonly known: WebhookKnown;
   readonly running: boolean;
+  readonly allowing: boolean;
 }): WebhookCardBody {
-  const { stamp, known, running } = input;
+  const { stamp, known, running, allowing } = input;
   if (stamp.kind === "resume") return resumeBody(stamp, known);
   // The list is what happened: an add whose answer was lost, or that someone
   // else had turned down, is in it too.
@@ -83,7 +89,8 @@ function cardBody(input: {
     case "waiting":
       return { kind: "ask", always: stamp.kind !== "no-key" };
     case "adding":
-      return running ? { kind: "adding" } : { kind: "failed", reason: null };
+      if (allowing) return { kind: "adding" };
+      return running ? { kind: "preparing" } : { kind: "failed", reason: null };
     case "failed":
       return { kind: "failed", reason: stamp.reason };
     case "done":
