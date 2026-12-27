@@ -30,6 +30,7 @@ import {
   type SkillPageOpen,
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { HostOverviewTabCount } from "@/components/settings/panels/host-overview-tabs";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
@@ -995,8 +996,10 @@ function useBellReview(input: {
 function WaitingCount(props: { readonly count: number }): ReactNode {
   if (props.count === 0) return null;
   return (
-    <span className="text-ui-xs font-normal text-muted-foreground tabular-nums">
-      {props.count}
-    </span>
+    <HostOverviewTabCount
+      count={props.count}
+      counted="waiting"
+      testId="skills-needs-approval-count"
+    />
   );
 }

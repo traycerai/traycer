@@ -135,6 +135,8 @@ export function SkillTable(props: {
       runsDown={false}
       sort={sort}
       align="start"
+      // Narrow, "Sort by" over the table has the others.
+      shownNarrow={column === "name"}
       className={className}
       onSort={(pressed) =>
         onView((set) => ({

@@ -138,7 +138,7 @@ export function TickableTable(props: {
     >
       <TableBox label={props.label} rowCount={props.rowCount}>
         <TableHeads columns={props.columns}>
-          <span role="columnheader" className="flex">
+          <span role="columnheader" className="flex min-w-4">
             {tickAll === null ? null : <TickAllBox {...tickAll} />}
           </span>
           {props.heads}

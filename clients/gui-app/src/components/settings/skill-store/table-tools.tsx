@@ -27,7 +27,8 @@ export function TableSearch(props: {
 }): ReactNode {
   const { field, label, value, onChange } = props;
   return (
-    <InputGroup className="h-7 w-full sm:max-w-60">
+    // It gives way first, so that the line over a table stays one line.
+    <InputGroup className="h-7 w-full sm:w-auto sm:max-w-60 sm:min-w-36 sm:flex-1 sm:basis-36">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>

@@ -34,6 +34,7 @@ import {
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import type { ValueMark } from "./table-values";
 import {
   listPlaces,
   ownedHere,
@@ -341,37 +342,50 @@ export function acceptingStopsFollowingNotice(personal: boolean): string {
 /** A chip beside a skill's name, and what its tooltip says, null for one with none. */
 export interface SkillMark {
   readonly label: string;
+  /** The picture before it; null for none. */
+  readonly mark: ValueMark | null;
+  /** It asks for a look, as edits do that an update would replace. */
+  readonly warns: boolean;
   readonly tooltip: string | null;
 }
 
-export const MADE_HERE_MARK: SkillMark = { label: "Made here", tooltip: null };
+export const MADE_HERE_MARK: SkillMark = {
+  label: "Made here",
+  mark: { kind: "made_here" },
+  warns: false,
+  tooltip: null,
+};
 
 /** The source chip beside the name of a skill from a repository: "Follows <repo>", or "Imported from" it. */
 export function sourceMark(source: ListedSkillSource): SkillMark {
-  const label = `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`;
+  return {
+    label: `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`,
+    mark: { kind: "repository" },
+    warns: false,
+    tooltip: takenFrom(source),
+  };
+}
+
+function takenFrom(source: ListedSkillSource): string | null {
   if (source.refKind === "pinned") {
     const shortSha =
       source.commitSha !== null
         ? source.commitSha.slice(0, 7)
         : (source.ref ?? "");
-    return {
-      label,
-      tooltip: `Taken at commit ${shortSha}. It will not update.`,
-    };
+    return `Taken at commit ${shortSha}. It will not update.`;
   }
   if (source.ref !== null) {
     const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
-    return {
-      label,
-      tooltip: `From ${source.label}, ${source.ref}${pathPart}.`,
-    };
+    return `From ${source.label}, ${source.ref}${pathPart}.`;
   }
-  return { label, tooltip: null };
+  return null;
 }
 
 /** The chip beside one of Traycer's skills. */
 export const TRAYCER_SKILL_MARK: SkillMark = {
   label: "Traycer built-in",
+  mark: { kind: "traycer" },
+  warns: false,
   tooltip: null,
 };
 
@@ -384,6 +398,8 @@ export function customizedMark(
 ): SkillMark {
   return {
     label: CUSTOMIZED,
+    mark: null,
+    warns: true,
     // Nothing updates a Frozen or a pinned one, so no update waits either.
     tooltip:
       mode === "frozen" || source.refKind === "pinned"

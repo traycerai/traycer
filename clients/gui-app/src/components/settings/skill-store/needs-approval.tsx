@@ -290,6 +290,7 @@ function WaitingTable(props: {
       runsDown={column === "when"}
       sort={sort}
       align={column === "when" ? "end" : "start"}
+      shownNarrow={column === "name" || column === "when"}
       className=""
       onSort={(pressed) =>
         kept.onSort(sortAfterPress(sort, pressed, NEWEST_FIRST))

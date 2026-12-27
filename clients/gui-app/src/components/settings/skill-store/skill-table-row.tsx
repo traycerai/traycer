@@ -38,7 +38,7 @@ import {
   TableRow,
   type TableColumns,
 } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /** What the environment's computers set differently, for the "Differs on …" beside a skill. */
@@ -251,13 +251,20 @@ function SourceCell(props: {
   return (
     <span
       role="cell"
-      className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
+      className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
     >
       {props.blank ? null : (
-        <>
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{label}</span>
-        </>
+        <TooltipWrapper
+          label={mark?.kind === "repository" ? label : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {mark === null ? null : <SkillValueMark mark={mark} />}
+            <SkillValueName mark={mark} name={label} />
+          </span>
+        </TooltipWrapper>
       )}
     </span>
   );

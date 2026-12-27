@@ -13,14 +13,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Folder, Upload } from "lucide-react";
+import { Folder, Upload, XIcon } from "lucide-react";
 import { utf8Text } from "@traycer-clients/shared/cloud-chat/bytes";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -184,12 +184,12 @@ export function AddSkillDialog(props: {
     >
       <DialogContent
         layout="banded"
-        showCloseButton={!busy}
+        showCloseButton={false}
         aria-describedby={undefined}
         className="flex max-h-[min(85dvh,48rem)] flex-col overflow-hidden sm:max-w-xl"
       >
-        <DialogHeader>
-          <div className="flex min-w-0 items-baseline gap-2">
+        <div className="flex min-w-0 shrink-0 items-center gap-2.5 border-b py-3 ps-5 pe-3">
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
             <DialogTitle>
               {found === null ? "Add skill" : "Add from GitHub"}
             </DialogTitle>
@@ -197,7 +197,18 @@ export function AddSkillDialog(props: {
               {environment.name}
             </span>
           </div>
-        </DialogHeader>
+          <DialogClose asChild>
+            <Button
+              type="button"
+              variant="muted"
+              size="icon-sm"
+              aria-label="Close"
+              disabled={busy}
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+        </div>
         {skill === null ? null : (
           <ReadSkillForm
             skill={skill}
