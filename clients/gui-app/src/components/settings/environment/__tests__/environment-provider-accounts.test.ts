@@ -5,8 +5,8 @@ import type {
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  environmentAccountDetails,
   environmentLocalSignInStatus,
-  environmentProviderAccounts,
 } from "@/components/settings/environment/environment-provider-accounts";
 import type { EnvironmentProviderComputer } from "@/components/settings/environment/use-environment-provider-computers";
 import { providerState } from "./mcp-skills-test-support";
@@ -132,9 +132,7 @@ describe("environmentLocalSignInStatus", () => {
   });
 });
 
-describe("environmentProviderAccounts", () => {
-  const HINT = "To manage a computer's own sign-in, use Choose host.";
-
+describe("environmentAccountDetails", () => {
   it("names a computer under the profile its local sign-in matches, and says when it is offline", () => {
     const matched: Partial<ProviderRow> = {
       localSignIn: { status: "signed-in", needsSignIn: false },
@@ -148,7 +146,7 @@ describe("environmentProviderAccounts", () => {
       ],
     };
 
-    const { accountDetails } = environmentProviderAccounts(
+    const accountDetails = environmentAccountDetails(
       [computer("Studio", matched), wentOffline("Mac mini", matched)],
       "claude-code",
       new Map([["work", "row-work"]]),
@@ -160,7 +158,7 @@ describe("environmentProviderAccounts", () => {
   });
 
   it("names no computer whose local sign-in matches no profile", () => {
-    const { accountDetails } = environmentProviderAccounts(
+    const accountDetails = environmentAccountDetails(
       [
         computer("Studio", {
           localSignIn: { status: "signed-in", needsSignIn: false },
@@ -173,21 +171,4 @@ describe("environmentProviderAccounts", () => {
 
     expect([...accountDetails]).toEqual([]);
   });
-
-  it.each([
-    { when: "signed out", claude: signedOut, hint: HINT },
-    { when: "signed in", claude: configured, hint: HINT },
-    { when: "not checked", claude: unchecked, hint: null },
-  ])(
-    "answers an empty list with $hint when the computer is $when",
-    ({ claude, hint }) => {
-      expect(
-        environmentProviderAccounts(
-          [computer("Studio", claude)],
-          "claude-code",
-          new Map(),
-        ).noProfilesHint,
-      ).toBe(hint);
-    },
-  );
 });

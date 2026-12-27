@@ -61,7 +61,6 @@ import { configurationProviderItemsKey } from "@/hooks/environment/team/use-prov
 import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { AccountProfileRow } from "./account-profile-rows";
-import type { EnvironmentAccounts } from "./environment-provider-accounts";
 import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
@@ -76,7 +75,7 @@ export function ConfigurationProfiles(props: {
   readonly providerLabel: string;
   readonly environmentName: string;
   readonly profiles: readonly AccountProfileRow<ConfigurationItem>[];
-  readonly accounts: EnvironmentAccounts;
+  readonly accountDetails: ReadonlyMap<string, string>;
   readonly focusProfileKey: string | null;
   readonly onProfileSignIn: ((profileKey: string | null) => void) | undefined;
   readonly matchedHostProfile: (rowKey: string) => ProviderProfile | null;
@@ -114,11 +113,7 @@ export function ConfigurationProfiles(props: {
     return (
       <>
         {renderAddProfileButton("self-start")}
-        {props.accounts.noProfilesHint === null ? null : (
-          <p className="text-ui-sm text-muted-foreground">
-            {props.accounts.noProfilesHint}
-          </p>
-        )}
+        <p className="text-ui-sm text-muted-foreground">No profiles yet</p>
       </>
     );
   const selectedItem = selected.item;
@@ -155,11 +150,11 @@ export function ConfigurationProfiles(props: {
         showTerminalBadge={false}
         terminalComputerName={null}
         offersSignIns={false}
-        accountDetails={props.accounts.accountDetails}
+        accountDetails={props.accountDetails}
       />
-      {props.accounts.accountDetails.has(selectedItem.key) ? (
+      {props.accountDetails.has(selectedItem.key) ? (
         <p className="text-ui-xs text-muted-foreground">
-          {props.accounts.accountDetails.get(selectedItem.key)}
+          {props.accountDetails.get(selectedItem.key)}
         </p>
       ) : null}
       <ProfileSummaryActions

@@ -162,10 +162,9 @@ import { EnvironmentLocalSignInDialog } from "./environment-local-sign-in-dialog
 import { EnvironmentProfileLaunchCommand } from "./environment-profile-launch-command";
 import {
   computerProviderState,
+  environmentAccountDetails,
   environmentLocalSignInStatus,
-  environmentProviderAccounts,
   matchedHostProfileForRow,
-  type EnvironmentAccounts,
 } from "./environment-provider-accounts";
 import {
   OFFLINE_REPORT_CACHE_MS,
@@ -250,6 +249,8 @@ function restoredProviderTab(
   provider: SharedScope["provider"],
 ): ProviderTabKey | null {
   switch (provider?.segment) {
+    case "sign-in":
+      return "usage";
     case "cli":
       return "general";
     case "env":
@@ -311,6 +312,7 @@ function EnvironmentProviders(
     scope.hosts,
     keyScope,
     personal,
+    null,
   );
   const { hosts: overrideHosts, complete: hostsComplete } =
     useEnvironmentOverrideHostList();
@@ -433,7 +435,7 @@ function EnvironmentProviders(
     answeredRecords.list,
     providerId,
   );
-  const accounts = environmentProviderAccounts(
+  const accountDetails = environmentAccountDetails(
     computers,
     providerId,
     profileRowsById,
@@ -516,7 +518,7 @@ function EnvironmentProviders(
       providerLabel={providerName}
       environmentName={environmentName}
       profiles={profileRows}
-      accounts={accounts}
+      accountDetails={accountDetails}
       focusProfileKey={personalFocusKey}
       onProfileSignIn={resolvePersonalProfileSignIn({
         personal,
@@ -560,7 +562,7 @@ function EnvironmentProviders(
       keyScope={keyScope}
       keyQuery={keyQuery}
       profiles={profiles}
-      accounts={accounts}
+      accountDetails={accountDetails}
       signInRequest={signInRequest}
       onSignInHandled={() => setSignInRequest(null)}
       viewingComputer={viewingComputer}
@@ -1003,6 +1005,8 @@ interface ProviderScopeProps {
 /** The host view's tab for an Environment view tab; null where the host has none. */
 function hostSegmentOfTab(tab: ProviderTabKey): HostProviderSegment | null {
   switch (tab) {
+    case "usage":
+      return "sign-in";
     case "general":
       return "cli";
     case "env":
@@ -1226,7 +1230,7 @@ function EnvironmentProviderTabSection(props: {
   readonly keyScope: CloudProviderKeyScope;
   readonly keyQuery: UseQueryResult<EnvironmentProfileRecords, HostRpcError>;
   readonly profiles: ReactNode;
-  readonly accounts: EnvironmentAccounts;
+  readonly accountDetails: ReadonlyMap<string, string>;
   readonly signInRequest: TeamSignInRequest | null;
   readonly onSignInHandled: () => void;
   readonly viewingComputer: EnvironmentProviderComputer | null;
@@ -1248,7 +1252,7 @@ function EnvironmentProviderTabSection(props: {
           ) : (
             <TeamSyncedProviderProfiles
               providerId={props.providerId}
-              accounts={props.accounts}
+              accountDetails={props.accountDetails}
               signInRequest={
                 props.signInRequest?.providerId === props.providerId &&
                 props.signInRequest.profileId !== AMBIENT_PROFILE_ID_SENTINEL

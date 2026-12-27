@@ -523,9 +523,6 @@ async function mountReadOnlyPersonal(
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 }
 
-const LOCAL_SIGN_IN_HINT =
-  "To manage a computer's own sign-in, use Choose host.";
-
 /** Asks for the computer's own sign-in, as a chat's Sign in does. */
 function requestLocalSignIn(): void {
   act(() =>
@@ -542,7 +539,7 @@ describe("a local sign-in on an environment's Providers page", () => {
   it("drops a request whose permission is lost, and starts none when it returns", async () => {
     const harness = await mountSignIn("editor");
 
-    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    await screen.findByText("not signed in");
     requestLocalSignIn();
     await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
     await waitFor(() => {
@@ -578,7 +575,7 @@ describe("a local sign-in on an environment's Providers page", () => {
     });
   });
 
-  it("points a signed-out OpenCode to Choose host, with no empty limits card beside it", async () => {
+  it("offers a signed-out OpenCode no sign-in and no empty limits card", async () => {
     const harness = mountTeamPageThroughBoundary(
       "editor",
       {
@@ -605,7 +602,7 @@ describe("a local sign-in on an environment's Providers page", () => {
       await screen.findByRole("button", { name: /^OpenCode/ }),
     );
 
-    expect(await screen.findByText(LOCAL_SIGN_IN_HINT)).toBeTruthy();
+    expect(await screen.findByText("not signed in")).toBeTruthy();
     expect(screen.queryByText("Local sign-ins")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Sign in on Mac mini" }),
@@ -616,7 +613,7 @@ describe("a local sign-in on an environment's Providers page", () => {
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 
-    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    await screen.findByText("not signed in");
     requestLocalSignIn();
 
     expect(
@@ -627,7 +624,7 @@ describe("a local sign-in on an environment's Providers page", () => {
   it("is not offered to a viewer on the same read-only computer", async () => {
     await mountReadOnlyPersonal("viewer");
 
-    await screen.findByText(LOCAL_SIGN_IN_HINT);
+    await screen.findByText("not signed in");
     requestLocalSignIn();
 
     // The request is consumed, and opens nothing.
@@ -703,7 +700,7 @@ describe("which computers an environment's Providers page reads", () => {
       await admit();
       render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
-      await screen.findByText(LOCAL_SIGN_IN_HINT);
+      await screen.findByText("local sign-in");
       expect(hostIdsOf(harness, "providers.list")).toEqual([
         reachableHost.hostId,
       ]);
@@ -711,7 +708,7 @@ describe("which computers an environment's Providers page reads", () => {
       setTeamPageHostDirectoryAvailability(reachableHost.hostId, false);
       await act(() => harness.queryClient.invalidateQueries());
 
-      expect(screen.getByText(LOCAL_SIGN_IN_HINT)).toBeTruthy();
+      expect(screen.getByText("local sign-in")).toBeTruthy();
       expect(hostIdsOf(harness, "providers.list")).toHaveLength(1);
     },
   );

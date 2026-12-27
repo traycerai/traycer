@@ -7,14 +7,6 @@ import type { EnvironmentProviderComputer } from "./use-environment-provider-com
 
 export type ComputerProviderState = ProvidersListResponse["providers"][number];
 
-/** What an environment's profile list says about its computers' own sign-ins. */
-export interface EnvironmentAccounts {
-  /** By profile row: the computers whose local sign-in is that same account. */
-  readonly accountDetails: ReadonlyMap<string, string>;
-  /** Where to manage a computer's own sign-in, for a list with no profiles. */
-  readonly noProfilesHint: string | null;
-}
-
 const computerNames = new Intl.ListFormat("en", { type: "conjunction" });
 
 export function computerProviderState(
@@ -24,11 +16,12 @@ export function computerProviderState(
   return computer?.list?.providers.find((row) => row.providerId === providerId);
 }
 
-export function environmentProviderAccounts(
+/** By profile row: the computers whose local sign-in is that same account. */
+export function environmentAccountDetails(
   computers: readonly EnvironmentProviderComputer[],
   providerId: ProviderId,
   profileRowsById: ReadonlyMap<string, string>,
-): EnvironmentAccounts {
+): ReadonlyMap<string, string> {
   const computersByProfile = new Map<string, string[]>();
   for (const computer of computers) {
     const state = computerProviderState(computer, providerId);
@@ -46,18 +39,12 @@ export function environmentProviderAccounts(
     names.push(name);
     computersByProfile.set(rowId, names);
   }
-  return {
-    accountDetails: new Map(
-      [...computersByProfile].map(([id, names]) => [
-        id,
-        `Also the local sign-in on ${computerNames.format(names)}`,
-      ]),
-    ),
-    noProfilesHint:
-      environmentLocalSignInStatus(computers, providerId) === null
-        ? null
-        : "To manage a computer's own sign-in, use Choose host.",
-  };
+  return new Map(
+    [...computersByProfile].map(([id, names]) => [
+      id,
+      `Also the local sign-in on ${computerNames.format(names)}`,
+    ]),
+  );
 }
 
 /** A computer also lists a row for a sign-in it could not check, such as an API key. */
