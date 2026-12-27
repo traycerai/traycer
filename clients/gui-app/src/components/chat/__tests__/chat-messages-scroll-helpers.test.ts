@@ -693,6 +693,81 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
     },
   );
 
+  it.each([
+    [0, 18, 18],
+    [16, 19, 16],
+    [2, 18, 18],
+  ])(
+    "finds the nearest surviving text part to 17 between %i and %i",
+    (first, last, expected) => {
+      const all = Array.from({ length: 20 }, (_, i) =>
+        textSegment("text" + String(i)),
+      );
+      const capture = captureIn("text17", "text17");
+      const messages = [{ ...turn, segments: [all[first], all[last]] }];
+      const rows = rowsOf(messages);
+      const result = placeChatReaderAnchor(
+        {
+          ...capture,
+          view: {
+            index: buildRowKeyToIndex(rowsOf([{ ...turn, segments: all }])),
+            focused: false,
+            top: 0,
+          },
+        },
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]).toMatchObject({
+        key:
+          expected === first ? turn.id : turn.id + "#text" + String(expected),
+        reading: null,
+        offsetInRow: 0,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "does not send missing newer work to an unrelated fold (reply %s)",
+    (reply) => {
+      const past = user("old", 1);
+      const current = assistant("assistant:t:part:17", 30);
+      const later = assistant("assistant:t:part:18", 31);
+      const next = user("next", 32);
+      const shown = [past, user("prompt", 29), current, later, next];
+      const messages = shown.filter(
+        (m) => m !== current && (reply || m !== later),
+      );
+      const cut = { kind: "fold", before: 10 } as const;
+      const rows = transcriptListRows({
+        window: null,
+        rendered: messages,
+        splitLongTurns: true,
+        oldHistory: { cut, open: false },
+      });
+      expect(rows[0].kind).toBe("fold");
+      const row = { rowId: current.id, segmentId: null, screenTop: -10 };
+      const capture = {
+        generation: 1,
+        rows: [row],
+        reading: null,
+        view: {
+          index: buildRowKeyToIndex(rowsOf(shown)),
+          focused: false,
+          top: 0,
+        },
+      };
+      const result = placeChatReaderAnchor(
+        capture,
+        { rows, listIndex: buildRowKeyToIndex(rows), focused: true },
+        messages,
+        true,
+      );
+      expect(result[0]?.key).toBe(reply ? later.id : next.id);
+    },
+  );
+
   it("keeps the offset in the row while the part still has its key", () => {
     expect(placed(captureIn("text-later", "nested-block"))).toEqual([
       { key: "assistant:t#text-later", offsetInRow: 30, screenOffset: 18 },

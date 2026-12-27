@@ -46,6 +46,7 @@ import {
   showsClosedReading,
   readingViewOffset,
   resolveReaderAnchorNode,
+  foldTookReading,
   placeChatReaderAnchor,
   placeInDrawnPart,
   placeInOtherView,
@@ -534,6 +535,9 @@ interface ChatMessagesProps {
   /** A frontmost system modal overlays the chat; body-portaled quote UI must stay hidden. */
   systemOverlayActive: boolean;
   scrollRequest: ChatMessageScrollRequest | null;
+  /** An end command has reached the tail slice and taken follow ownership.
+   * It has no message landing to report to external settlement listeners. */
+  onEndRequestTaken?: (requestId: number) => void;
   /**
    * How a `kind: "message"` scroll request ended. `landed` means the hydrated
    * target row was mounted at the navigation offset; `exhausted` means the
@@ -2688,7 +2692,11 @@ export function ChatMessages(props: ChatMessagesProps) {
         <ChatTranscriptProvider value={transcriptIdentity}>
           <UsedReplyNextStepsContext value={usedNextSteps}>
             <IncidentNewsContext value={incidentNews}>
-              <ChatListHandoff revision={key} container={container}>
+              <ChatListHandoff
+                key={props.taskId}
+                revision={key}
+                container={container}
+              >
                 <ChatMessagesInner
                   key={key}
                   {...props}
@@ -3774,7 +3782,7 @@ const subscribeToNoReaderAnchor = () => () => undefined;
 
 // eslint-disable-next-line complexity
 function ChatMessagesInner(props: ChatMessagesInnerProps) {
-  const { noteReaderIntent } = props;
+  const { noteReaderIntent, onEndRequestTaken } = props;
   const {
     getMessageActions,
     backgroundItems,
@@ -5237,18 +5245,43 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       cancelPendingRowSliceCommit,
     ],
   );
+  const foldedReading = useMemo(
+    () =>
+      foldTookReading(
+        readerCapture,
+        oldHistoryCutNow?.kind === "fold" &&
+          !oldHistoryOpen &&
+          chatRows[0]?.kind === "fold"
+          ? { cut: oldHistoryCutNow, messages, window: transcriptWindow }
+          : null,
+      ),
+    [
+      readerCapture,
+      oldHistoryCutNow,
+      oldHistoryOpen,
+      chatRows,
+      messages,
+      transcriptWindow,
+    ],
+  );
   const placements = useMemo(
     () =>
       readerCapture === null
         ? []
         : placeChatReaderAnchor(
             readerCapture,
-            { rows: chatRows, listIndex, focused: courierSkin },
+            {
+              rows: chatRows,
+              listIndex,
+              focused: courierSkin,
+              folded: foldedReading,
+            },
             renderedMessages,
             splitLongTurns,
           ),
     [
       chatRows,
+      foldedReading,
       listIndex,
       readerCapture,
       renderedMessages,
@@ -6019,19 +6052,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       animated: boolean,
       cause: ChatEndNavigationCause,
       isCurrent: (() => boolean) | undefined,
+      onTaken: (() => void) | undefined,
     ): boolean => {
       if (cause === "pill" || cause === "end-key" || cause === "end-request")
         noteReaderIntent();
       cancelUnissuedScrollRequest();
-      const placement = revealChatEnd(
-        "tail",
-        () => {
-          if (isCurrent?.() !== false) scrollListToEnd(false, cause);
-        },
-        null,
-      );
-      if (placement === "in-slice" && isCurrent?.() !== false)
-        scrollListToEnd(animated, cause);
+      const take = (animate: boolean) => {
+        if (isCurrent?.() === false) return;
+        scrollListToEnd(animate, cause);
+        onTaken?.();
+      };
+      const placement = revealChatEnd("tail", () => take(false), null);
+      if (placement === "in-slice") take(animated);
       return placement !== "blocked";
     },
     [
@@ -6137,7 +6169,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollAction === "bottom" &&
         !resolvedRowSliceRef.current.touchesTail
       ) {
-        scrollToEnd(false, "end-key", undefined);
+        scrollToEnd(false, "end-key", undefined, undefined);
         return;
       }
       const towardEnd =
@@ -9173,11 +9205,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     if (landedFoldArrivals.current === foldArrivals) return;
     landedFoldArrivals.current = foldArrivals;
-    if (readerCapture === null || placements.length > 0) return;
+    if (!foldedReading || placements.length > 0) return;
     // Set down on it, the reader sees the fold there, not arriving.
     setFoldArrivalsEased(foldArrivals);
     landOnFold();
-  }, [foldArrivals, landOnFold, placements, readerCapture]);
+  }, [foldArrivals, foldedReading, landOnFold, placements]);
 
   // The iOS status-bar tap asks for the top. A bare scroll there would read
   // to the follow latch as layout settling and be pulled back to the newest
@@ -9355,7 +9387,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // to preserve. A current absence permits its owned fallback; a reader
         // gesture or newer jump still wins through the generation checks.
         if (parkedRestoreOwnsEnd) {
-          scrollToEnd(false, "saved-anchor-gone", isCurrent);
+          scrollToEnd(false, "saved-anchor-gone", isCurrent, undefined);
           return;
         }
         pendingHydrationRestoreAnchorIdRef.current = null;
@@ -9378,7 +9410,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           "saved-anchor-gone",
           fallbackIsCurrent,
           () => {
-            scrollToEnd(false, "saved-anchor-gone", undefined);
+            scrollToEnd(false, "saved-anchor-gone", undefined, undefined);
           },
         );
       });
@@ -10545,7 +10577,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       unreadChipArmedRef.current = false;
       unreadChipRetiredRef.current = true;
       setUnreadChipSide(null);
-      scrollToEnd(request.animated ?? true, "end-request", undefined);
+      scrollToEnd(request.animated ?? true, "end-request", undefined, () =>
+        onEndRequestTaken?.(request.requestId),
+      );
       scrollRequestRef.current = null;
       return;
     }
@@ -10637,6 +10671,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openOutsideFoldOver,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
+    onEndRequestTaken,
     scrollRequest?.requestId,
     scrollToEnd,
     setScrolledActiveUserMessageIdIfChanged,
@@ -10854,6 +10889,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             <LayoutClusterContextMenu>
               <div
                 ref={attachTranscript}
+                data-chat-empty={empty ? "" : undefined}
                 data-testid="chat-transcript-container"
                 // The conversation the lower dock's line covers: a press on the
                 // line never reaches what it hides here (`chat-lower-dock.tsx`).
@@ -10952,7 +10988,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   {hasContent ? (
                     <ScrollToEndPill
                       state={scrollToEndPillState}
-                      onClick={() => scrollToEnd(true, "pill", undefined)}
+                      onClick={() =>
+                        scrollToEnd(true, "pill", undefined, undefined)
+                      }
                       bottomOffsetPx={endInset + 4}
                       // A bot's conversation says what the bot is doing in
                       // its working line; its button is only an arrow.

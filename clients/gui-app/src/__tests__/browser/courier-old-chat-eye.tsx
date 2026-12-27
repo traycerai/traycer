@@ -134,6 +134,7 @@ interface EyeProbe {
     reconnect: boolean,
   ) => void;
   readonly setDefaultDetailed: (value: boolean) => void;
+  readonly jumpEnd: () => void;
   readonly jumpTo: (messageId: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
@@ -422,8 +423,31 @@ function sendRows(text: string): Chat["messages"] {
 function extraFoldedRows(): Chat["messages"] {
   if (!LONG) return [];
   const result: Chat["messages"] = [];
-  for (let i = 1; i <= 8; i += 1) {
+  const work = PARAMS.get("postCutWork");
+  const steps = work ? 24 : 8;
+  for (let i = 1; i <= steps; i += 1) {
     const at = NEW_AT + i * 10;
+    if (work && i === 12) {
+      const draft = assistantMessage(
+        "long-work",
+        "Checking the newer branch. " + "Only work appears here. ".repeat(520),
+        at + 1,
+      );
+      const reply = bubbleReply(
+        "surviving",
+        "The newer branch is ready.",
+        at + 2,
+      );
+      if (draft.role !== "assistant" || reply.role !== "assistant")
+        throw new Error("Expected assistant blocks");
+      result.push(
+        userMessage("message-new-extra-12", "Check the newer branch.", at),
+        work === "reply"
+          ? { ...draft, blocks: [...draft.blocks, ...reply.blocks] }
+          : draft,
+      );
+      continue;
+    }
     result.push(
       userMessage(
         `message-new-extra-${String(i)}`,
@@ -528,7 +552,7 @@ let transcript: Chat["messages"] = EMPTY
   ? []
   : [
       ...(HISTORY === "new" ? unevenMessages(bubbleReply) : oldMessages()),
-      ...(HISTORY === "folded" || HISTORY === "new"
+      ...(!PARAMS.has("rewound") && (HISTORY === "folded" || HISTORY === "new")
         ? [...sendRows("Now add a tag to it"), ...extraFoldedRows()]
         : []),
       ...(SUBAGENT ? [subagentMessage()] : []),
@@ -1347,6 +1371,10 @@ window.__eyeProbe = {
       });
     }
   },
+  jumpEnd: () =>
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, { kind: "end" }),
   jumpTo: (messageId) =>
     useChatTranscriptJumpStore
       .getState()

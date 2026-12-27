@@ -17,6 +17,7 @@ interface Window {
       reconnect: boolean,
     ) => void;
     readonly setDefaultDetailed: (value: boolean) => void;
+    readonly jumpEnd: () => void;
     readonly jumpTo: (messageId: string) => void;
     readonly chooseView: (detailed: boolean) => void;
     readonly beginLayoutSession: () => void;

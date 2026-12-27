@@ -4502,14 +4502,20 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // switch starts with nothing handled and would otherwise land the old
   // request again, over the place the reader had. Only a report drops it - a
   // request the surface has not taken yet (no snapshot, no list) still waits.
-  const onSurfaceScrollRequestSettled = useCallback(
+  const retireScrollRequest = useCallback(
     (requestId: number): void => {
-      onScrollRequestSettled(requestId);
       setIssuedScrollRequest((current) =>
         current?.request.requestId === requestId ? null : current,
       );
     },
-    [onScrollRequestSettled, setIssuedScrollRequest],
+    [setIssuedScrollRequest],
+  );
+  const onSurfaceScrollRequestSettled = useCallback(
+    (requestId: number): void => {
+      onScrollRequestSettled(requestId);
+      retireScrollRequest(requestId);
+    },
+    [onScrollRequestSettled, retireScrollRequest],
   );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
@@ -5078,6 +5084,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                             view.lower.backgroundItems
                                           }
                                           scrollRequest={scrollRequest}
+                                          onEndRequestTaken={
+                                            retireScrollRequest
+                                          }
                                           onScrollRequestSettled={
                                             onSurfaceScrollRequestSettled
                                           }
@@ -9711,6 +9720,7 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly coldRewrittenMessageIds: ReadonlySet<string>;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   readonly scrollRequest: ChatMessageScrollRequest | null;
+  readonly onEndRequestTaken: (requestId: number) => void;
   readonly onScrollRequestSettled: (requestId: number) => void;
   readonly systemOverlayActive: boolean;
   readonly getMessageActions: (
@@ -9857,6 +9867,7 @@ export function ChatSessionMessagesSurface(
           coldRewrittenMessageIds={props.coldRewrittenMessageIds}
           backgroundItems={props.backgroundItems}
           scrollRequest={props.scrollRequest}
+          onEndRequestTaken={props.onEndRequestTaken}
           onScrollRequestSettled={props.onScrollRequestSettled}
           onReaderMoved={props.onReaderMoved ?? null}
           getMessageActions={props.getMessageActions}

@@ -12,6 +12,10 @@ import {
   tailBlockHead,
   type ChatTimelineReaderAnchorCapture,
 } from "@/components/chat/chat-timeline-follow-latch";
+import {
+  foldHoldsRowId,
+  type ClosedOldHistoryFold,
+} from "@/lib/chat/old-history-cut";
 import { contentFingerprint } from "@/lib/text-hash";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import {
@@ -62,20 +66,33 @@ function turnMessageWithBlock(
   );
 }
 
-function remapReadingRow(
-  messages: ReadonlyArray<ChatMessageModel>,
-  rowId: string,
-  blockId: string | null,
+function readingCandidates(
+  reading: ChatTimelineReaderAnchorCapture["reading"],
+  messages: readonly ChatMessageModel[],
   splitLongTurns: boolean,
-): string {
-  const steerOwner =
-    blockId === null ? null : turnMessageWithBlock(messages, rowId, blockId);
-  return chatTimelineRowKeyForBlock(
+  switching: boolean,
+) {
+  if (reading === null) return null;
+  const { rowId, segmentId } = reading.row;
+  const savedKey = segmentId === null ? rowId : rowId + "#" + segmentId;
+  const blockId = reading.blockId ?? segmentId;
+  const owner =
+    blockId === null ? rowId : turnMessageWithBlock(messages, rowId, blockId);
+  // Navigation can target the beginning of a turn. That fallback says
+  // nothing about whether a paragraph survived a change of view.
+  if (switching && owner === null) return { savedKey, choices: [] };
+  const mappedKey = chatTimelineRowKeyForBlock(
     messages,
-    steerOwner ?? rowId,
+    owner ?? rowId,
     blockId,
     splitLongTurns,
   );
+  if (switching) return { savedKey, choices: [mappedKey] };
+  // A named part still describes the captured point when no painted block
+  // supplied a better identity. A guessed segment can map to its unsplit owner.
+  const choices =
+    reading.blockId === null ? [savedKey, mappedKey] : [mappedKey, savedKey];
+  return { savedKey, choices };
 }
 
 // During an automatic change keep the actual paragraph, even when clipped.
@@ -97,13 +114,24 @@ function adjacentReadingKey(
   return above;
 }
 
+/** Only the closed fold that actually took the reading can own a miss. */
+export function foldTookReading(
+  capture: ChatTimelineReaderAnchorCapture | null,
+  fold: ClosedOldHistoryFold | null,
+): boolean {
+  const at = capture?.reading?.row ?? capture?.rows.at(0);
+  return !!at && fold !== null && foldHoldsRowId(fold, at.rowId);
+}
+
 export function placeChatReaderAnchor(
   capture: ChatTimelineReaderAnchorCapture,
   {
     rows,
     listIndex,
+    folded = false,
     focused,
   }: {
+    readonly folded?: boolean;
     readonly focused?: boolean;
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
@@ -112,7 +140,9 @@ export function placeChatReaderAnchor(
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
   const switching =
-    capture.view && focused !== undefined && capture.view.focused !== focused;
+    capture.view !== undefined &&
+    focused !== undefined &&
+    capture.view.focused !== focused;
   const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
@@ -125,27 +155,12 @@ export function placeChatReaderAnchor(
     };
   });
   const reading = capture.reading;
-  let preferred: { savedKey: string; choices: string[] } | null = null;
-  if (reading !== null) {
-    const { rowId, segmentId } = reading.row;
-    const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
-    const mappedKey = remapReadingRow(
-      messages,
-      rowId,
-      reading.blockId ?? segmentId,
-      splitLongTurns,
-    );
-    // A named part still describes the captured point when no painted block
-    // supplied a better identity. A segment guessed from its key may also
-    // map through the unsplit owner, which would move the reader up a part.
-    preferred = {
-      savedKey,
-      choices:
-        reading.blockId === null
-          ? [savedKey, mappedKey]
-          : [mappedKey, savedKey],
-    };
-  }
+  const preferred = readingCandidates(
+    reading,
+    messages,
+    splitLongTurns,
+    switching,
+  );
 
   // A preferred key outside the height-capped slice can still trigger a
   // re-seat. On a miss, check all the capture's alternatives in one pass,
@@ -181,6 +196,8 @@ export function placeChatReaderAnchor(
     }
   }
   for (const { savedKey, choices, screenTop } of candidates) {
+    // The same row key can now name a different first block.
+    if (switching && preferred?.savedKey === savedKey) continue;
     const key = choices.find(hasKey);
     if (key !== undefined && !placements.has(key)) {
       placements.set(key, {
@@ -194,7 +211,7 @@ export function placeChatReaderAnchor(
   }
   return placementsForView(
     capture,
-    { focused, listIndex, rows },
+    { focused, listIndex, rows, folded },
     Array.from(placements.values()),
   );
 }
@@ -214,7 +231,14 @@ function nearestReply(
     if (row.kind !== "hydrated" || assistantRowTurnKey(row.model.id) !== turn)
       continue;
     best ??= row.key;
-    const position = before.get(row.key) ?? before.get(row.model.id);
+    // Part zero loses its suffix. Its first surviving segment can have
+    // occupied a much later part in the original turn.
+    const first =
+      row.key === row.model.id ? row.model.segments.at(0) : undefined;
+    const position =
+      (first && before.get(row.model.id + "#" + first.id)) ??
+      before.get(row.key) ??
+      before.get(row.model.id);
     if (position === undefined || at === undefined) continue;
     const gap = Math.abs(position - at);
     if (gap < distance || (gap === distance && position > at)) {
@@ -228,6 +252,7 @@ function nearestReply(
 function placementsForView(
   capture: ChatTimelineReaderAnchorCapture,
   view: {
+    folded: boolean;
     focused: boolean | undefined;
     rows: readonly TranscriptListRow[];
     listIndex: ReadonlyMap<string, number>;
@@ -245,7 +270,7 @@ function placementsForView(
   if (same) return [same, ...placements.filter((other) => other !== same)];
   // A closed fold owns the missing rows. Keep a surviving visible row,
   // or let the fold arrival place the reader before inventing a neighbour.
-  if (view.rows[0]?.kind === "fold") return placements;
+  if (view.folded) return placements;
   // The visible reply can be a different slice of this turn even when
   // none of the blocks from the work under the reader survived.
   const turn = assistantRowTurnKey(at.rowId);

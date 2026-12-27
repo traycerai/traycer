@@ -778,6 +778,145 @@ test("late fold: the visible old rows give way to their fold", async ({
   await expect(page.getByTestId("old-history-fold")).toBeInViewport();
 });
 
+for (const work of ["reply", "next"] as const) {
+  test(`late fold: work after the cut gives way to the ${work} in the newer conversation`, async ({
+    page,
+  }) => {
+    await openOldChat(
+      page,
+      "folded",
+      null,
+      "&long=1&lateKind=missing&postCutWork=" + work,
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    await expect(
+      pane.getByText("Checked step 24:", { exact: false }),
+    ).toBeInViewport();
+    await pane.hover();
+    const paragraph = pane
+      .locator("p")
+      .filter({ hasText: "Checking the newer branch." })
+      .first();
+    for (
+      let attempt = 0;
+      attempt < 12 && !(await paragraph.count());
+      attempt++
+    ) {
+      await page.mouse.wheel(0, -550);
+      await nextFrames(page, 6);
+    }
+    await expect(paragraph).toBeAttached();
+    await paragraph.evaluate((p) => p.scrollIntoView({ block: "center" }));
+    await nextFrames(page, 12);
+    await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    const rect = await paragraph.boundingBox();
+    const view = await pane.boundingBox();
+    if (!rect || !view) throw new Error("Missing work paragraph");
+    expect(rect.y).toBeLessThan(view.y);
+    expect(rect.y + rect.height).toBeGreaterThan(view.y + view.height);
+    await page.evaluate(() =>
+      window.__eyeProbe?.settleHistory("folded", false),
+    );
+    await expect(eye(page)).toHaveAccessibleName("Detailed view");
+    await nextFrames(page, 20);
+    await expect(page.getByTestId("old-history-fold")).not.toBeInViewport();
+    const target = pane.getByText(
+      work === "reply" ? "The newer branch is ready." : "Follow-up step 13:",
+      { exact: false },
+    );
+    await expect(target).toBeInViewport();
+    await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    expect(await pane.evaluate((n) => n.scrollTop)).toBeGreaterThan(100);
+  });
+}
+
+test("late end: a completed jump retires before a second jump or a later scroll and view change", async ({
+  page,
+}) => {
+  await openOldChat(page, "folded", null, "&long=1&lateKind=missing");
+  const pane = page.getByTestId("chat-messages-scroll");
+  const tail = pane.getByText("Checked step 8:", { exact: false });
+  await expect(tail).toBeInViewport();
+  for (let i = 0; i < 3; i++) {
+    await pane.hover();
+    await page.mouse.wheel(0, -700);
+    await nextFrames(page, 12);
+    await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    await expect(tail).not.toBeInViewport();
+    if (i === 2) break;
+    await page.evaluate(() => window.__eyeProbe?.jumpEnd());
+    await expect(tail).toBeInViewport();
+    await expect(pane).toHaveAttribute("data-scroll-mode", "following-end");
+    await nextFrames(page, 20);
+  }
+  const handle = await pane.evaluateHandle((n) => n);
+  await page.evaluate(() => window.__eyeProbe?.settleHistory("folded", false));
+  await expect(eye(page)).toHaveAccessibleName("Detailed view");
+  await nextFrames(page, 16);
+  expect(await handle.evaluate((n) => n.isConnected)).toBe(true);
+  await expect(tail).not.toBeInViewport();
+  await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+});
+
+test("late end: an end jump arriving with the kind still takes the reader to the end", async ({
+  page,
+}) => {
+  await openOldChat(page, "folded", null, "&long=1&lateKind=missing");
+  const pane = page.getByTestId("chat-messages-scroll");
+  const tail = pane.getByText("Checked step 8:", { exact: false });
+  await expect(tail).toBeInViewport();
+  await pane.hover();
+  await page.mouse.wheel(0, -900);
+  await expect(tail).not.toBeInViewport();
+  await page.evaluate(() => {
+    window.__eyeProbe?.jumpEnd();
+    window.__eyeProbe?.settleHistory("folded", false);
+  });
+  await expect(eye(page)).toHaveAccessibleName("Detailed view");
+  await expect(tail).toBeInViewport();
+  await expect(pane).toHaveAttribute("data-scroll-mode", "following-end");
+});
+
+for (const motion of ["reduce", "no-preference"] as const) {
+  test(`late fold: only the divider remains on a remote change with ${motion}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: motion });
+    await openOldChat(page, "folded", null, "&rewound");
+    const divider = page.getByTestId("old-history-fold");
+    await expect(divider).toBeInViewport();
+    for (const detailed of [true, false]) {
+      const frames = await page.evaluate(async (pick) => {
+        window.__eyeProbe?.setDefaultDetailed(pick);
+        const samples = [];
+        for (let i = 0; i < 14; i++) {
+          await new Promise<void>((done) =>
+            requestAnimationFrame(() => done()),
+          );
+          const layer = document.querySelector("[data-chat-handoff]");
+          const painted = Array.from(
+            document.querySelectorAll(
+              '[data-row-key],[data-testid="old-history-fold"]',
+            ),
+          ).some(
+            (el) =>
+              el.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+              }) && el.getBoundingClientRect().height > 0,
+          );
+          samples.push({ painted, held: !!layer });
+        }
+        return samples;
+      }, detailed);
+      expect(frames.filter((f) => f.painted === f.held)).toEqual([]);
+      if (detailed) await expectDrawn(page, OLD_ROW);
+      else await expect(divider).toBeInViewport();
+      await expect(page.locator("[data-chat-handoff]")).toHaveCount(0);
+    }
+  });
+}
+
 async function watchText(page: Page) {
   const tracker = await page.evaluateHandle(() => {
     const blank: number[] = [];
