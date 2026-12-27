@@ -1,5 +1,4 @@
 import { act, render, renderHook, screen } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -66,14 +65,11 @@ function renderTab(): void {
 
 function renderGraph() {
   const hostIds = [MACHINE];
-  const queryClient = new QueryClient();
   return renderHook(() => useCommGraphComposition(EPIC_ID, hostIds, MACHINE), {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>
-        <HostDirectoryTestProvider directory={directory}>
-          {children}
-        </HostDirectoryTestProvider>
-      </QueryClientProvider>
+      <HostDirectoryTestProvider directory={directory}>
+        {children}
+      </HostDirectoryTestProvider>
     ),
   });
 }

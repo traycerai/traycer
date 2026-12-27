@@ -25,17 +25,6 @@ import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-polic
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  askedOf,
-  CloudFeed,
-  feedsUpdate,
-} from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
-import {
-  __resetCommGraphCloudRegistryForTests,
-  acquireCommGraphCloudSubscription,
-  getCommGraphCloudFeeds,
-  useCommGraphCloudTask,
-} from "@/lib/comm-graph/comm-graph-cloud-registry";
-import {
   isAttachEnvironmentUnsupported,
   useEpicAttachEnvironment,
 } from "../use-epic-attach-environment-mutation";
@@ -201,7 +190,6 @@ afterEach(() => {
   cleanup();
   rig.dispose();
   disposeBinding();
-  __resetCommGraphCloudRegistryForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
@@ -248,30 +236,6 @@ describe("useEpicAttachEnvironment on the modal surface", () => {
       "auth.listEnvironments",
       "auth.attachTaskEnvironment",
     ]);
-  });
-
-  it("asks the team's computers for the task's messages again once it is attached", async () => {
-    const team = new CloudFeed("team", 0);
-    team.refuse();
-    const task = renderHook(() => useCommGraphCloudTask("epic-1")).result
-      .current;
-    const feeds = getCommGraphCloudFeeds(task);
-    acquireCommGraphCloudSubscription(task, {}, (request) =>
-      team.open(request),
-    );
-    feeds.reconcile(
-      feedsUpdate(
-        { "team:team-9": askedOf(["team-computer"]) },
-        { "team-computer": "team:team-9" },
-      ),
-    );
-    expect(team.openedBy).toEqual(["team-computer"]);
-    team.allow();
-    const view = mountAttach(rig.poolClient);
-
-    await view.result.current.mutateAsync(attachRequest());
-
-    expect(team.openedBy).toEqual(["team-computer", "team-computer"]);
   });
 
   it("prepares the task on a computer before attaching it on the sign-in", async () => {

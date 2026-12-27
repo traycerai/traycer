@@ -4,7 +4,7 @@ import { useHeldCommGraphEvents } from "@/components/epic-canvas/comm-graph/use-
 import {
   __resetCommGraphCloudRegistryForTests,
   acquireCommGraphCloudSubscription,
-  getCommGraphCloudFeeds,
+  getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   useCommGraphCloudTask,
   type CommGraphCloudTask,
@@ -18,10 +18,13 @@ function taskOf(epicId: string): CommGraphCloudTask {
 function openAndClose(epicId: string): void {
   const claim = {};
   const task = taskOf(epicId);
-  getCommGraphCloudFeeds(task);
-  acquireCommGraphCloudSubscription(task, claim, () => ({
-    close: () => undefined,
-  }));
+  getCommGraphCloudSubscriptionManager(task);
+  acquireCommGraphCloudSubscription(
+    task,
+    claim,
+    () => ({ close: () => undefined }),
+    [],
+  );
   releaseCommGraphCloudSubscription(task, claim);
 }
 
@@ -31,22 +34,22 @@ describe("useHeldCommGraphEvents", () => {
 
   it("leaves nothing behind of a feed that only it looked at", () => {
     const { unmount } = renderHook(() => useHeldCommGraphEvents("looked-at"));
-    const feeds = getCommGraphCloudFeeds(taskOf("looked-at"));
+    const manager = getCommGraphCloudSubscriptionManager(taskOf("looked-at"));
 
     unmount();
 
-    expect(feeds.isDisposed()).toBe(true);
+    expect(manager.isDisposed()).toBe(true);
   });
 
   it("keeps a closed graph's feed while other tasks' graphs open and close", async () => {
     openAndClose("looked-at");
     renderHook(() => useHeldCommGraphEvents("looked-at"));
-    const feeds = getCommGraphCloudFeeds(taskOf("looked-at"));
+    const manager = getCommGraphCloudSubscriptionManager(taskOf("looked-at"));
 
     ["second", "third", "fourth"].forEach(openAndClose);
     // The registry lets go of the oldest closed feed in a microtask.
     await Promise.resolve();
 
-    expect(feeds.isDisposed()).toBe(false);
+    expect(manager.isDisposed()).toBe(false);
   });
 });

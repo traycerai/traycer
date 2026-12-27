@@ -28,13 +28,8 @@ const hostDirectoryMock = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
-const directory = vi.hoisted(() => ({
-  current: [] as ReadonlyArray<HostDirectoryEntry>,
-  listed: null as ReadonlyArray<HostDirectoryEntry> | null,
-}));
-vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: directory.current }),
-  useHostDirectoryListQuery: () => ({ data: directory.current }),
+const listedDirectory = vi.hoisted(() => ({
+  rows: null as ReadonlyArray<HostDirectoryEntry> | null,
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -70,7 +65,7 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
     websocketUrl: null,
     transportDialability: "not-dialable" as const,
   }));
-  return { useListedHosts: () => directory.listed ?? listed };
+  return { useListedHosts: () => listedDirectory.rows ?? listed };
 });
 
 vi.mock("@/providers/use-resolved-theme", () => ({
@@ -128,6 +123,8 @@ import {
   within,
   renderHook,
 } from "@testing-library/react";
+import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,16 +132,11 @@ import type {
   EpicCommunicationGraphEvent,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
-import {
-  computer,
-  PERSON_OWNER,
-} from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
   __resetCommGraphCloudRegistryForTests,
-  getCommGraphCloudFeeds,
+  getCommGraphCloudSubscriptionManager,
   useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -189,10 +181,6 @@ const HOST_B = "host-b";
 const LATE_CREATED_AT = 5_000;
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
-directory.current = [
-  computer(HOST_A, PERSON_OWNER),
-  computer(HOST_B, PERSON_OWNER),
-];
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
@@ -524,7 +512,7 @@ beforeEach(() => {
   __setCommGraphDataCommitWindowMsForTests(0);
   relayHandlers.current = null;
   nextIngestVersion = 0;
-  directory.listed = null;
+  listedDirectory.rows = null;
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -1128,8 +1116,11 @@ describe("comm-graph subscription sharing", () => {
     await renderTile();
 
     // One claim, one manager, one relay - not one dial per origin host.
-    const { result } = renderHook(() => useCommGraphCloudTask(EPIC_ID));
-    expect(getCommGraphCloudFeeds(result.current).isAttached()).toBe(true);
+    expect(
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
+    ).toBe(true);
     expect(openRequests).toHaveLength(1);
   });
 
@@ -1155,8 +1146,11 @@ describe("comm-graph subscription sharing", () => {
     // The surface goes away: the claim releases and the manager DETACHES
     // (keeping its events and cursor) rather than being disposed.
     cleanup();
-    const { result } = renderHook(() => useCommGraphCloudTask(EPIC_ID));
-    expect(getCommGraphCloudFeeds(result.current).isAttached()).toBe(false);
+    expect(
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
+    ).toBe(false);
 
     await renderTile();
 
@@ -1681,7 +1675,7 @@ describe("comm-graph transport", () => {
     // A task with neither agents nor messages has no bar. No agent's computer
     // can relay its messages then, only one the directory lists.
     harness.install({ ...SEED, chats: [] }, "owner");
-    directory.listed = [computer(HOST_A, PERSON_OWNER)];
+    listedDirectory.rows = [personComputer(HOST_A)];
     const store = useCommGraphTimelineStore.getState();
     store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
     store.setPlaying(EPIC_ID, true);

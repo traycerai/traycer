@@ -102,11 +102,6 @@ export type CommGraphHostStatus =
   | "unreachable"
   | "failed";
 
-/** Statuses under which a feed delivers nothing until it recovers. */
-export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
-  ["reconnecting", "unreachable", "failed", "unsupported"],
-);
-
 /**
  * A host's INITIALIZATION LINE: where its own log stood when its snapshot was
  * handed off.

@@ -815,7 +815,7 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, "ready", false, false);
+    publishEnvironmentArmScope(null, "ready", false);
     resetNegotiatedManifests();
     resetHostConnectionRegistryForTest();
     useSurfaceHostSelectionStore.getState().resetForTests();
@@ -1144,7 +1144,6 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
       },
       "ready",
       false,
-      false,
     );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));
     expect(pool.armSessions).toHaveLength(1);
@@ -1192,7 +1191,6 @@ describe("ChatForkDialog continuing a personal task on a team host", () => {
         supported: new Set(["environment.chats.subscribe"]),
       },
       "ready",
-      false,
       false,
     );
     const arm = renderHook(() => useEnvironmentArmChats("epic-test"));

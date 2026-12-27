@@ -1,6 +1,8 @@
 import { useMemo } from "react";
-import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import type { CommGraphHistoryState } from "@/lib/comm-graph/comm-graph-feed-plan";
+import {
+  useCommGraphComposition,
+  type CommGraphHistoryState,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   COMM_GRAPH_FIRST_POSITION,
