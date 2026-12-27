@@ -1,4 +1,5 @@
 import { type ReactNode } from "react";
+import { TaskIcon } from "@/components/epics/task-icon";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { useTraycerReferenceOpenHandler } from "./use-traycer-reference-open";
 
@@ -31,23 +32,29 @@ export function makeTraycerReference(config: {
   readonly requiresNode: boolean;
 }) {
   return function TraycerReference(props: TraycerReferenceProps) {
+    const epicId = props["data-epic-id"];
     const rawNodeId = config.idAttr === null ? undefined : props[config.idAttr];
     const { onOpen, sameEpicNodeRef, withheld } =
       useTraycerReferenceOpenHandler({
-        epicId: props["data-epic-id"],
+        epicId,
         nodeId: typeof rawNodeId === "string" ? rawNodeId : undefined,
         requiresNode: config.requiresNode,
         nodeIsArtifact: config.refKind !== "epic",
       });
     return (
       <TraycerReferenceChip
-        icon={config.icon}
+        icon={
+          config.icon ??
+          (epicId !== undefined && (
+            <TaskIcon taskId={epicId} unknown="task" className="size-3.5" />
+          ))
+        }
         title={props["data-title"]}
         refKind={config.refKind}
         onOpen={onOpen}
         sameEpicNodeRef={sameEpicNodeRef}
         withheld={withheld}
-        epicId={props["data-epic-id"]}
+        epicId={epicId}
       >
         {props.children}
       </TraycerReferenceChip>
