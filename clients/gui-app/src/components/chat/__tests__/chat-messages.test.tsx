@@ -91,6 +91,9 @@ import {
   type ChatTabPersistenceIdentity,
 } from "@/stores/chats/chat-tab-persistence-key";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { ReadingPositionPersistLifecycleBridge } from "@/providers/reading-position-persist-lifecycle-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   OrdinalRange,
   TranscriptWindow,
@@ -1458,6 +1461,64 @@ describe("ChatMessages scroll policy", () => {
     // chat-key cache rather than a leftover following-end/free-scrolling seed.
     evictChatTabPersistenceForEpic("epic-1");
   });
+
+  it.each(["handoff", "hide", "close", "view pick"] as const)(
+    "does not give the next account the signed-out list's place on %s",
+    async (capture) => {
+      const signIn = (userId: string): void => {
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId, userName: userId, email: `${userId}@example.com` },
+            { userId, username: userId },
+            [],
+          );
+      };
+      signIn("reading-owner");
+      const bridge = render(
+        <ReadingPositionPersistLifecycleBridge>
+          {null}
+        </ReadingPositionPersistLifecycleBridge>,
+      );
+      onTestFinished(() => {
+        act(() => useAuthStore.getState().setSignedOut());
+        bridge.unmount();
+      });
+      tileLiveness.live = true;
+      const reader = renderChatMessages({
+        messages: makeCompletedTranscript(20),
+        taskId: `retired-reader-chat-${capture}`,
+      });
+      const { identity, instanceId, taskId } = reader;
+      const otherView = chatViewPersistenceIdentity(identity, true);
+      await settleLegendList();
+      await enterFreeScrollingAwayFromEnd();
+      flushChatTabViewportHandoff([instanceId]);
+      expect(peekSavedChatTabState(identity)?.mode).toBe("free-scrolling");
+
+      // Keep the list mounted until the bridge has retired the account.
+      act(() => useAuthStore.getState().setSignedOut());
+      expect(peekSavedChatTabState(identity)).toBeNull();
+      switch (capture) {
+        case "handoff":
+          flushChatTabViewportHandoff([instanceId]);
+          break;
+        case "hide":
+          reader.rerenderWith({ visible: false });
+          break;
+        case "close":
+          reader.unmount();
+          break;
+        case "view pick":
+          act(() => setCourierDetailedView(taskId, true));
+          break;
+      }
+      act(() => signIn("reading-next"));
+
+      expect(peekSavedChatTabState(identity)).toBeNull();
+      expect(peekSavedChatTabState(otherView)).toBeNull();
+    },
+  );
 
   it("reports ordinals from the rows committed with a child layout callback", () => {
     const reported: Array<OrdinalRange | null> = [];
