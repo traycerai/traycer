@@ -99,12 +99,18 @@ function GithubTriggerRow(props: {
     )
     .join(", ");
   const { place, gone } = useTriggerPlace(bot, binding, account, props);
+  const repository =
+    props.alone && binding.scopeKey !== ALL_SCOPE
+      ? place.slice(place.indexOf("/") + 1)
+      : place;
   // This choice's own: `changes.failed` also names what failed in Triggers.
   const [failed, setFailed] = useState(false);
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-2.5">
       <div className="min-w-0 flex-1">
-        <div className="text-ui-sm wrap-anywhere text-foreground">{events}</div>
+        <div className="text-ui-sm wrap-anywhere text-foreground">
+          {gone ? events : `${repository} · ${events}`}
+        </div>
         {gone ? (
           <div className="mt-0.5 text-ui-xs wrap-anywhere text-warning-foreground">
             {COPY.notConnected(place)}
@@ -114,8 +120,8 @@ function GithubTriggerRow(props: {
             bot={bot}
             provider="github"
             receiverChatId={binding.receiverChatId ?? null}
-            beside={place}
-            cut="first"
+            beside={null}
+            cut="never"
           />
         )}
       </div>

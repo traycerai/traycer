@@ -401,3 +401,42 @@ describe("chat role change partial support", () => {
     ]);
   });
 });
+
+describe("chat listing during migration support", () => {
+  it("refuses an older computer and sends the request to one that states the method", async () => {
+    const rig = makeClient(hostRpcRegistry);
+    const oldComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.listChatsDuringMigration",
+      params: { epicId: "epic-1" },
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.retryChatMigration": { major: 1, minor: 0 } }),
+    });
+    await expect(oldComputer.pending).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED",
+    );
+    expect(oldComputer.socket.sent).toHaveLength(0);
+
+    const currentComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.listChatsDuringMigration",
+      params: { epicId: "epic-1" },
+      requiredHostMethodVersion: null,
+      openAck: ack({
+        "epic.listChatsDuringMigration": { major: 1, minor: 0 },
+      }),
+    });
+    const request = await currentComputer.socket.nextRequest();
+    expect(request.method).toBe("epic.listChatsDuringMigration");
+    expect(request.params).toEqual({ epicId: "epic-1" });
+    const result = {
+      kind: "chats",
+      epicId: "epic-1",
+      ownerUserId: "user-1",
+      chats: [],
+    };
+    answer(currentComputer.socket, request, result);
+    await expect(currentComputer.pending).resolves.toEqual(result);
+  });
+});
