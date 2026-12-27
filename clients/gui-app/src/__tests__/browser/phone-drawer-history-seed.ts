@@ -3,6 +3,7 @@ import type {
   ListTaskLight,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
@@ -153,6 +154,41 @@ function listed(index: number, nowMs: number): ListTaskLight {
   };
 }
 
+function listedAssistant(ownerId: string, nowMs: number): ListTaskLight {
+  const base = listed(0, nowMs);
+  return {
+    ...base,
+    epic: {
+      light: {
+        id: assistantTaskIdFor(ownerId),
+        title: "Assistant task",
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "draft",
+        createdAt: nowMs,
+        updatedAt: nowMs,
+        createdBy: "fixture-user",
+        version: "1.0.0",
+      },
+      permission: {
+        role: "viewer",
+        accessType: "direct",
+        userId: ownerId,
+        grantedBy: ownerId,
+        grantedAt: 0,
+      },
+      repos: [],
+      workspaces: [],
+      roomInfo: null,
+    },
+    pinned: false,
+    recentAt: nowMs,
+  };
+}
+
 /**
  * A page of the long-used phone's History: `pageSize` rows in History's order
  * (pinned first, then by last use), the cursor naming the next row.
@@ -187,6 +223,7 @@ export async function seedPhoneDrawerHistory(input: {
   readonly accountId: string;
   readonly hostIds: readonly string[];
   readonly pageSize: number;
+  readonly assistantTaskOwnerId: string | undefined;
 }): Promise<void> {
   const nowMs = Date.now();
   const refs: TabRef[] = Array.from(
@@ -254,6 +291,9 @@ export async function seedPhoneDrawerHistory(input: {
     },
   );
   const page = phoneHistoryPage(undefined, input.pageSize);
+  if (input.assistantTaskOwnerId !== undefined) {
+    page.tasks.push(listedAssistant(input.assistantTaskOwnerId, nowMs));
+  }
   await viewReplicaStore.warm(input.accountId);
   for (const hostId of input.hostIds) {
     rememberHistoryFirstPage({

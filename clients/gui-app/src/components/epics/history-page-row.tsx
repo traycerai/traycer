@@ -239,6 +239,7 @@ export const HistoryPageRow = memo(function HistoryPageRow(
             isOpen={isOpen}
             isRenameBlocked={rename.isBlocked}
             isPinPending={props.isPinPending}
+            dropdown={false}
             onRename={rename.start}
             onSelect={toggleSelection}
             onSetPinned={props.onSetPinned}
