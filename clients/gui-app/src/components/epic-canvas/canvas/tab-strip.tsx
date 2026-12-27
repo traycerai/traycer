@@ -26,7 +26,11 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  type DraggableSyntheticListeners,
+  useDraggable,
+  useDroppable,
+} from "@dnd-kit/core";
 import {
   FileDiff,
   FilePlus,
@@ -1175,12 +1179,14 @@ function useTabItemResolvedState(args: {
   };
 }
 
-function TabItemBody(
-  props: TabItemProps & {
-    readonly terminalControl: TerminalTabControl | null;
-    readonly browserPresentation: BrowserTabPresentation | null;
-  },
-) {
+interface TabItemBodyProps extends TabItemProps {
+  readonly terminalControl: TerminalTabControl | null;
+  readonly browserPresentation: BrowserTabPresentation | null;
+}
+
+// Keep the drag context here. Crossing another drop target wakes every
+// registered tab, even when its listeners, position and appearance are unchanged.
+function TabItemBody(props: TabItemBodyProps) {
   const {
     tab,
     epicId,
@@ -1188,24 +1194,10 @@ function TabItemBody(
     groupId,
     dropIndex,
     mergedSelected,
-    index,
     showDropIndicatorBefore,
-    onSelect,
-    onClose,
-    onPromotePreview,
-    canRenameTabs,
-    taskPane,
-    menuHandlers,
-    canCloseRight,
     setTabRef,
   } = props;
-  const {
-    isActive,
-    isPreview,
-    isGloballyActive,
-    isActivePane,
-    showDropBefore,
-  } = useTabItemResolvedState({
+  const state = useTabItemResolvedState({
     tabId,
     groupId,
     instanceId: tab.instanceId,
@@ -1213,11 +1205,7 @@ function TabItemBody(
     mergedSelected,
     showDropIndicatorBefore,
   });
-  const stateMark = useChatTabMarkKind(tab);
-  const leaderModifier = useCanvasTabLeaderModifierForIndex(
-    index,
-    isActivePane,
-  );
+  const { isPreview } = state;
   const dragData = useMemo<EpicCanvasArtifactTabDragData>(
     () => ({
       kind: ARTIFACT_TAB_DND_TYPE,
@@ -1258,6 +1246,61 @@ function TabItemBody(
     // mask the adjacent tab that should drive the next insertion boundary.
     disabled: dropDisabled,
   });
+  const setRef = useMemo(
+    () => mergeRefs<HTMLElement>(setTabRef(tab.instanceId), dragRef, dropRef),
+    [setTabRef, tab.instanceId, dragRef, dropRef],
+  );
+
+  return (
+    <TabItemView
+      {...props}
+      {...state}
+      setRef={setRef}
+      listeners={listeners}
+      isDragging={isDragging}
+    />
+  );
+}
+
+interface TabItemViewProps extends TabItemBodyProps {
+  readonly setRef: (node: HTMLElement | null) => void;
+  readonly listeners: DraggableSyntheticListeners;
+  readonly isDragging: boolean;
+  readonly isActive: boolean;
+  readonly isPreview: boolean;
+  readonly isGloballyActive: boolean;
+  readonly isActivePane: boolean;
+  readonly showDropBefore: boolean;
+}
+
+const TabItemView = memo(function TabItemView(props: TabItemViewProps) {
+  const {
+    tab,
+    epicId,
+    tabId,
+    groupId,
+    index,
+    onSelect,
+    onClose,
+    onPromotePreview,
+    canRenameTabs,
+    taskPane,
+    menuHandlers,
+    canCloseRight,
+    setRef,
+    listeners,
+    isDragging,
+    isActive,
+    isPreview,
+    isGloballyActive,
+    isActivePane,
+    showDropBefore,
+  } = props;
+  const stateMark = useChatTabMarkKind(tab);
+  const leaderModifier = useCanvasTabLeaderModifierForIndex(
+    index,
+    isActivePane,
+  );
   const { onRename } = menuHandlers;
   const { displayTitle, browserPresentation, canRename, rename, onEditTitle } =
     useTabRenameControl({
@@ -1274,10 +1317,6 @@ function TabItemBody(
     tab.type === "chat" ? tab.id : null,
     epicId,
     tabHostId(tab),
-  );
-  const setRef = useMemo(
-    () => mergeRefs<HTMLElement>(setTabRef(tab.instanceId), dragRef, dropRef),
-    [setTabRef, tab.instanceId, dragRef, dropRef],
   );
 
   const { copy } = useClipboardCopy({
@@ -1461,7 +1500,7 @@ function TabItemBody(
       />
     </ContextMenu>
   );
-}
+});
 
 interface CanvasLeaderBadge {
   readonly modifier: "mod";

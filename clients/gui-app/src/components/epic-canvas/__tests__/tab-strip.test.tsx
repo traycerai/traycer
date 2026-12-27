@@ -145,22 +145,26 @@ const terminalAuthorityState = vi.hoisted((): TerminalAuthorityTestState => ({
 
 const consumeNotificationEntity = vi.hoisted(() => vi.fn());
 
-vi.mock("@dnd-kit/core", () => ({
-  useDraggable: (input: CapturedDraggableInput) => {
-    testState.draggableInputs.push(input);
-    return {
-      setNodeRef: () => undefined,
-      listeners: undefined,
-      isDragging: testState.isDragging,
-    };
-  },
-  useDroppable: (input: CapturedDroppableInput) => {
-    testState.droppableInputs.push(input);
-    return {
-      setNodeRef: () => undefined,
-    };
-  },
-}));
+vi.mock("@dnd-kit/core", () => {
+  // The drag hooks keep their node refs when the pointer crosses a target.
+  const setNodeRef = () => undefined;
+  return {
+    useDraggable: (input: CapturedDraggableInput) => {
+      testState.draggableInputs.push(input);
+      return {
+        setNodeRef,
+        listeners: undefined,
+        isDragging: testState.isDragging,
+      };
+    },
+    useDroppable: (input: CapturedDroppableInput) => {
+      testState.droppableInputs.push(input);
+      return {
+        setNodeRef,
+      };
+    },
+  };
+});
 
 /**
  * The live title the strip resolves for a tile, keyed by tile id. Entries
@@ -946,6 +950,57 @@ describe("<TabStrip />", () => {
     });
 
     expect(screen.getByTestId("tab-strip-drop-indicator")).toBeTruthy();
+  });
+
+  it("only redraws the tab gaining the drop line and still follows activation during the drag", () => {
+    renderTabStripWithSession(
+      TAB,
+      {
+        onClose: () => undefined,
+        onPromotePreview: () => undefined,
+        onOpenBlankTab: () => undefined,
+        onSplit: undefined,
+      },
+      {
+        session: null,
+        browserSessions: [],
+        additionalTabs: [ARTIFACT_TAB, CHAT_TAB],
+      },
+    );
+    const dnd = useEpicDndStore.getState();
+    act(() => {
+      dnd.canvasDragStarted(
+        {
+          kind: "artifact-tab",
+          epicId: "epic-1",
+          viewTabId: VIEW_TAB_ID,
+          sourceGroupId: "group-1",
+          tabId: TAB.instanceId,
+          isPreview: true,
+        },
+        TAB,
+      );
+    });
+    const titles = vi.mocked(useEpicTabDisplayTitle);
+    titles.mockClear();
+    act(() => {
+      dnd.dropPreviewChanged({
+        kind: "artifact-tab-strip",
+        groupId: "group-1",
+        index: 1,
+      });
+    });
+    expect(new Set(titles.mock.calls.map(([node]) => node.id))).toEqual(
+      new Set([ARTIFACT_TAB.id]),
+    );
+    const chat = screen.getByTestId(`tab-item-${CHAT_TAB.instanceId}`);
+    expect(chat.getAttribute("aria-selected")).toBe("false");
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .setActiveTileTab(VIEW_TAB_ID, "group-1", CHAT_TAB.instanceId);
+    });
+    expect(chat.getAttribute("aria-selected")).toBe("true");
   });
 
   it("retains a dimmed source tab in its strip while dragging", () => {
