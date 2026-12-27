@@ -2589,3 +2589,224 @@ it("repairs a last missing refusal on the old owner before minting a barrier", (
   expect(session.framesOfKind("queueSteerNow")).toHaveLength(1);
   expect(store.getState().steerRestartRefusals).toHaveLength(1);
 });
+
+it("keeps one turn Stop through an incompatible replacement", () => {
+  const { store, session, fake } = openForPassiveProof();
+  controlSignal(session, {
+    type: "capacityExceeded",
+    bootstrap: 1,
+    cut: 2,
+    through: 1,
+  });
+  const id = store.getState().stopTurn();
+  expect(id).toBeTruthy();
+  expect(store.getState().stopTurn()).toBe(id);
+  const failed = fake.sessions[1];
+  failed.negotiatedSchemaVersion = { major: 1, minor: 75 };
+  failed.emitStatus("open");
+  expect(failed.framesOfKind("stop")).toHaveLength(0);
+  const next = fake.sessions[2];
+  next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+  next.emitStatus("open");
+  expect(next.framesOfKind("stop")).toMatchObject([{ clientActionId: id }]);
+  expect(store.getState().stopTurn()).toBe(id);
+  expect(next.framesOfKind("stop")).toHaveLength(1);
+});
+it("withdraws the background Stop together with the disabled state", async () => {
+  const { store, session, fake } = openForPassiveProof();
+  store.setState({
+    backgroundItems: [
+      {
+        taskId: "task",
+        kind: "command",
+        title: "command",
+        blockId: "tool",
+        parentTaskId: null,
+        scheduledFor: null,
+        individualStopUnavailable: null,
+      },
+    ],
+  });
+  controlSignal(session, {
+    type: "capacityExceeded",
+    bootstrap: 1,
+    cut: 2,
+    through: 1,
+  });
+  const access = store.getState().access;
+  const id = store.getState().stopBackgroundItem("task");
+  expect(id).toBeTruthy();
+  const next = fake.sessions[1];
+  next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+  store.setState({ access: null });
+  next.emitStatus("open");
+  await Promise.resolve();
+  expect(next.framesOfKind("stopBackgroundItem")).toHaveLength(0);
+  expect(store.getState().pendingBackgroundStops).toEqual({});
+  store.setState({ access });
+  expect(store.getState().stopBackgroundItem("task")).toBeTruthy();
+});
+it("requests a silent tail once without replaying healthy in-order delivery", () => {
+  vi.useFakeTimers();
+  try {
+    const { session, fake } = openForPassiveProof();
+    const key = { bootstrap: 1, cut: 2, through: 1, watermark: 0 };
+    controlSignal(session, {
+      type: "capacityExceeded",
+      bootstrap: 1,
+      cut: 2,
+      through: 1,
+    });
+    const next = fake.sessions[1];
+    next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+    next.emitStatus("open");
+    const high = { ...key, type: "barrierConfirmed", issued: 68 };
+    controlSignal(next, high);
+    for (let s = 2; s <= 67; s++) {
+      replacement(next, key, s, {
+        kind: "blockDelta",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hasBinaryPayload: false,
+        event: {
+          type: "text.delta",
+          blockId: "live",
+          timestamp: s,
+          delta: "x",
+        },
+      });
+    }
+    const repeats = () =>
+      controlsOf(next).filter((c) => c.type === "repeatState");
+    expect(repeats()).toHaveLength(0);
+    vi.advanceTimersByTime(20000);
+    controlSignal(next, high);
+    vi.advanceTimersByTime(10001);
+    expect(repeats()).toMatchObject([{ next: 68 }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each([true, false])(
+  "requires whole-snapshot coverage with auxiliary change %s",
+  (changed) => {
+    vi.useFakeTimers();
+    try {
+      const { session, fake, store, h } = openForPassiveProof();
+      const id = submitSteer(store);
+      const key = { bootstrap: 1, cut: 2, through: 1, watermark: 1 };
+      controlSignal(session, {
+        type: "capacityExceeded",
+        bootstrap: 1,
+        cut: 2,
+        through: 1,
+      });
+      const next = fake.sessions[1];
+      next.negotiatedSchemaVersion = { major: 1, minor: 76 };
+      next.emitStatus("open");
+      controlSignal(next, { ...key, type: "barrierConfirmed", issued: 4 });
+      const good = replacementSnapshot(h);
+      replacement(next, key, 2, good);
+      replacement(next, key, 3, {
+        ...good,
+        snapshot: {
+          ...good.snapshot,
+          transcriptEpoch: 1,
+          indexRevision: 1,
+          ...(changed
+            ? {
+                publication: {
+                  kind: "owed",
+                  reason: "pending-upload",
+                  disposition: "retryable",
+                },
+              }
+            : {}),
+        },
+      });
+      replacement(next, key, 4, refusalOf(id));
+      vi.advanceTimersByTime(90001);
+      expect(store.getState().steerRestartRefusals).toHaveLength(
+        changed ? 0 : 1,
+      );
+      expect(
+        controlsOf(next)
+          .filter((c) => c.type === "applied")
+          .at(-1),
+      ).toMatchObject({ through: changed ? 2 : 4 });
+      if (changed) {
+        expect(store.getState().connectionStatus).toBe("closed");
+        expect(store.getState().pendingActions[id]).toBeTruthy();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it.each([true, false])(
+  "keeps command positions after replacement loss with confirmation %s",
+  (confirmed) => {
+    vi.useFakeTimers();
+    try {
+      const { session, store, fake } = openForPassiveProof();
+      const old = submitSteer(store);
+      controlSignal(session, {
+        type: "capacityExceeded",
+        bootstrap: 1,
+        cut: 2,
+        through: 1,
+      });
+      const key = { bootstrap: 1, cut: 2, through: 1, watermark: 1 };
+      const one = fake.sessions[1];
+      one.negotiatedSchemaVersion = { major: 1, minor: 76 };
+      one.emitStatus("open");
+      if (confirmed)
+        controlSignal(one, { type: "barrierConfirmed", ...key, issued: 1 });
+      const stop = store.getState().stopTurn();
+      if (!stop) throw Error("missing Stop");
+      expect(one.framesOfKind("stop")).toHaveLength(1);
+      one.emitStatus("closed");
+      const two = fake.sessions[2];
+      two.negotiatedSchemaVersion = { major: 1, minor: 76 };
+      two.emitStatus("open");
+      const newer = submitSteer(store);
+      expect(two.framesOfKind("stop")).toHaveLength(0);
+      vi.advanceTimersByTime(30001);
+      const repairs = controlsOf(two).filter((c) => c.type === "repairCommand");
+      expect(repairs).toMatchObject([
+        { key: null, position: 1 },
+        { key, position: 1 },
+        { key, position: 2 },
+      ]);
+      expect(repairs.map((c): unknown => JSON.parse(c.source))).toMatchObject([
+        { clientActionId: old },
+        { clientActionId: stop },
+        { clientActionId: newer },
+      ]);
+      const f = repairs[1];
+      const receipt = {
+        type: "commandReceipt",
+        position: 1,
+        key: f.key,
+        digest: f.digest,
+        status: "refused",
+      };
+      controlSignal(two, { ...receipt, key: null });
+      expect(store.getState().pendingActions[stop]).toBeTruthy();
+      controlSignal(two, receipt);
+      controlSignal(two, { ...receipt, status: "retained" });
+      controlSignal(two, receipt);
+      expect(store.getState().pendingActions[stop]).toBeUndefined();
+      expect(store.getState().pendingActions[old]).toBeTruthy();
+      expect(
+        controlsOf(two).filter((c) => c.type === "positionAck"),
+      ).toHaveLength(2);
+      controlSignal(two, { type: "barrierConfirmed", ...key, issued: 3 });
+      replacement(two, key, 2, refusalOf(old));
+      replacement(two, key, 3, refusalOf(newer));
+      expect(store.getState().steerRestartRefusals).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

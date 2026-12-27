@@ -1,3 +1,4 @@
+import { chatPartServerFrameSchema } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
 import { ChatLiveHandoff, ChatSubmissions } from "./chat-live-handoff";
 import { ChatPartDecoder, type ChatPartReader } from "./chat-part-decoder";
 import {
@@ -67,6 +68,7 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
 export interface ChatStreamCallbacks {
   readonly parts?: ChatPartReader;
   readonly handoff?: ChatLiveHandoff;
+  readonly recoveryFailed?: () => void;
   readonly processReplacement?: (
     frame: OpenChatSubscribeWindowedServerFrame,
     apply: () => void,
@@ -595,6 +597,7 @@ export class ChatStreamClient {
         through,
         watermark: this.commands,
       };
+      this.submissions.cancelOffers();
       this.outgoing = new ChatLiveHandoff(
         key,
         this.session,
@@ -651,7 +654,9 @@ export class ChatStreamClient {
           ? this.callbacks.readSkeletonResume()
           : null,
         ...focusedIndexAsk(onWireVersion, this.callbacks),
-        ...(this.callbacks.handoff?.active && onWireVersion?.minor === 76
+        ...(this.callbacks.handoff?.usable &&
+        onWireVersion?.major === 1 &&
+        onWireVersion.minor === 76
           ? { handoff: this.callbacks.handoff.key }
           : {}),
         ...this.parts.open(
@@ -676,7 +681,7 @@ export class ChatStreamClient {
       throw error;
     }
     options.callbacks.onOpenStream?.(this.session);
-    this.callbacks.handoff?.attach(this.session);
+    this.callbacks.handoff?.attach(this.callbacks.recoveryFailed);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
@@ -691,6 +696,44 @@ export class ChatStreamClient {
         this.outgoing?.duplicate(envelope);
         return;
       }
+      if (
+        this.callbacks.handoff &&
+        (!this.opened || !this.callbacks.handoff.usable)
+      )
+        return;
+      const owner = this.callbacks.handoff?.key ?? this.parts.binding;
+      if (owner && envelope?.kind === "turnData" && binaryPayload === null) {
+        const parsed = chatPartServerFrameSchema.safeParse(envelope);
+        if (
+          parsed.success &&
+          parsed.data.attempt === owner.attempt &&
+          parsed.data.generation === owner.generation
+        ) {
+          const { packet } = parsed.data;
+          if (packet.type === "commandCredit") {
+            if (this.submissions.credit(packet))
+              this.submissions.drain((id) => this.dispatchWaiting(id));
+            return;
+          }
+          if (packet.type === "commandReceipt") {
+            if (this.submissions.receipt(packet))
+              this.session.sendClientFrame(
+                {
+                  kind: "turnControl",
+                  attempt: owner.attempt,
+                  hasBinaryPayload: false,
+                  control: {
+                    ...packet,
+                    type: "positionAck",
+                    generation: owner.generation,
+                  },
+                },
+                null,
+              );
+            return;
+          }
+        }
+      }
       if (this.callbacks.handoff?.active) {
         if (binaryPayload !== null) return;
         if (
@@ -699,6 +742,11 @@ export class ChatStreamClient {
             this.epicId,
             this.chatId,
             (frame, processed) => {
+              if (
+                frame.kind === "actionAck" &&
+                !this.submissions.matches(frame.clientActionId, frame.action)
+              )
+                return false;
               checked();
               const apply = () => this.dispatchWindowedFrame(frame);
               if (this.callbacks.processReplacement)
@@ -730,7 +778,29 @@ export class ChatStreamClient {
     });
     let awaitingRecoveryOpen = requiredPoolStreamHandshake !== undefined;
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
-      if (this.closed && this.callbacks.parts) return;
+      if (this.closed) {
+        if (
+          status === "closed" ||
+          (status === "reconnecting" && continuity !== "held")
+        )
+          this.outgoing?.lost(this.session);
+        return;
+      }
+      const handoff = this.callbacks.handoff;
+      const version = this.session.getNegotiatedSchemaVersion();
+      if (handoff && !handoff.usable) return;
+      if (
+        handoff?.active &&
+        ((status === "open" &&
+          (version?.major !== 1 || version.minor !== 76)) ||
+          status === "closed")
+      ) {
+        this.closed = true;
+        handoff.lost(this.session);
+        this.session.close();
+        this.callbacks.replaceParts?.(handoff);
+        return;
+      }
       if (
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")
@@ -746,6 +816,10 @@ export class ChatStreamClient {
         this.callbacks.onPoolStreamHandshake?.(handshake);
       }
       if (status === "open") awaitingRecoveryOpen = false;
+      if (status === "open" && handoff) {
+        handoff.opened(this.session);
+        this.submissions.route(this.session, handoff.key);
+      }
       const opening = this.openingReplacement;
       this.opened = status === "open";
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
@@ -778,7 +852,13 @@ export class ChatStreamClient {
       if (this.submissions.take(id)) queueMicrotask(withdraw);
     };
     const check = () => {
-      if (this.closed || this.outgoing || this.submissions.get(id) !== waiting)
+      if (
+        this.closed ||
+        this.outgoing ||
+        this.parts.frozen ||
+        this.callbacks.handoff?.usable === false ||
+        this.submissions.get(id) !== waiting
+      )
         return false;
       if (current() && hostDispatchIsCurrent(frame)) return true;
       drop();
@@ -795,9 +875,22 @@ export class ChatStreamClient {
       drop();
       return;
     }
+    if (!this.submissions.reserve(id)) return;
     const envelope = guardHostDispatch({ ...projected }, check);
     onHostDispatch(envelope, () => {
-      if (this.submissions.take(id)) this.commands++;
+      if (
+        this.submissions.depart(
+          id,
+          this.callbacks.handoff?.key ?? null,
+          projected,
+        )
+      ) {
+        this.commands++;
+        this.submissions.route(
+          this.session,
+          this.callbacks.handoff?.key ?? this.parts.binding,
+        );
+      }
     });
     this.session.sendClientFrame(envelope, null);
   }
@@ -1120,7 +1213,10 @@ export class ChatStreamClient {
     this.closed = true;
     this.parts.reset();
     this.callbacks.handoff?.close();
-    if (!this.outgoing) this.session.close();
+    if (!this.outgoing) {
+      this.submissions.clear();
+      this.session.close();
+    }
   }
 
   /**
@@ -1183,6 +1279,7 @@ export class ChatStreamClient {
       ? this.callbacks.handoff.claims
       : this.claims;
     if (claims.has(id)) return false;
+    this.submissions.settle(id);
     claims.add(id);
     if (claims.size > 4096) {
       const oldest = claims.values().next();
@@ -1193,6 +1290,12 @@ export class ChatStreamClient {
   private dispatchWindowedFrame(
     frame: OpenChatSubscribeWindowedServerFrame,
   ): void {
+    if (
+      frame.kind === "actionAck" &&
+      (this.parts.bound || this.callbacks.handoff?.active) &&
+      !this.submissions.matches(frame.clientActionId, frame.action)
+    )
+      throw Error("Unmatched command result");
     if (
       frame.kind === "actionAck" &&
       (this.parts.bound || this.callbacks.handoff?.active) &&

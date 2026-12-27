@@ -175,8 +175,24 @@ const readFence = {
   order: id,
   transfer: id,
 };
+const positionFields = {
+  position: id,
+  key: chatHandoffSchema.nullable(),
+  digest: z.string().regex(/^[0-9a-f]{64}$/),
+};
+const receiptFields = {
+  ...positionFields,
+  status: z.enum(["retained", "refused"]),
+};
 const signal = lazySchema(() =>
   z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("commandReceipt"), ...receiptFields }),
+    z.strictObject({
+      type: z.literal("commandCredit"),
+      count,
+      bytes: count,
+      stop: count,
+    }),
     z.strictObject({ type: z.literal("probe"), bootstrap: id, through: count }),
     // Freeze further references before capturing this fence, including
     // references queued but not sent. Re-send the same fence until released.
@@ -252,6 +268,24 @@ export type ChatPartServerFrame = z.infer<typeof chatPartServerFrameSchema>;
 // Outside the bounded receipt history a data replay ends the attachment.
 const control = lazySchema(() =>
   z.discriminatedUnion("type", [
+    z.strictObject({
+      type: z.literal("snapshotRefused"),
+      generation: id,
+      key: chatHandoffSchema,
+      sequence: id,
+    }),
+    z.strictObject({
+      type: z.literal("positionAck"),
+      generation: id,
+      ...receiptFields,
+    }),
+    z.strictObject({
+      type: z.literal("repairCommand"),
+      generation: id,
+      ...positionFields,
+      source: z.string().max(4194304),
+      protectedStop: z.boolean(),
+    }),
     z.strictObject({ type: z.literal("repeatBegin") }),
     z.strictObject({
       type: z.enum(["submissionBarrier", "poolClosed"]),

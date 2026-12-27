@@ -262,6 +262,18 @@ export class ChatPartDecoder {
     }
   }
 
+  get binding() {
+    const current = this.active;
+    return current?.bootstrap
+      ? {
+          attempt: current.offer.attempt,
+          generation: current.bootstrap.generation,
+        }
+      : null;
+  }
+  get frozen() {
+    return !!this.active?.intent;
+  }
   get offered() {
     return this.active !== null;
   }

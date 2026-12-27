@@ -1,4 +1,5 @@
 import { it, expect, vi } from "vitest";
+import { beginHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { framedSize } from "../chat-part-decoder";
 import { ChatStreamClient } from "../chat-stream-client";
 import {
@@ -70,6 +71,27 @@ function withCapacity(accept: boolean, capacity: number) {
       },
     },
   });
+  const sendControl = session.sendClientFrame.bind(session);
+  session.sendClientFrame = (frame) => {
+    if (frame.kind === "turnControl") sendControl(frame);
+    else beginHostDispatch(frame);
+  };
+  const submitStop = () =>
+    chat.sendAction({
+      ...IDS,
+      kind: "stop",
+      hasBinaryPayload: false,
+      turnId: null,
+      clientActionId: "stop-1",
+    });
+  const submitDismiss = (clientActionId: string) =>
+    chat.sendAction({
+      ...IDS,
+      kind: "dismissWaitingTrigger",
+      hasBinaryPayload: false,
+      blockId: "waiting",
+      clientActionId,
+    });
   function deliver(t: ReturnFixture) {
     for (const f of t.frames)
       receive(
@@ -111,6 +133,8 @@ function withCapacity(accept: boolean, capacity: number) {
   }
   return {
     chat,
+    submitDismiss,
+    submitStop,
     close,
     committed,
     reserveDecode,
@@ -262,6 +286,7 @@ it.each(["during", "after"])(
     ]);
     c.deliver({ frames: boot.frames.slice(0, 1) });
     if (when === "after") c.deliver({ frames: boot.frames.slice(1) });
+    c.submitDismiss("action-1");
     const ack = {
       kind: "actionAck",
       hasBinaryPayload: false,
@@ -626,6 +651,7 @@ for (const rtt of [150, 1000])
       const c = client(true),
         ordinary = client(true);
       c.bootstrap();
+      c.submitStop();
       stallReads(c);
       ordinary.receive(snapshot(), null);
       const offered: number[] = [];
@@ -688,6 +714,7 @@ for (const rtt of [150, 1000])
         const c = client(true),
           ordinary = client(true);
         c.bootstrap();
+        c.submitStop();
         stallReads(c);
         ordinary.receive(snapshot(), null);
         vi.advanceTimersByTime(rtt / 2);
@@ -712,6 +739,7 @@ for (const rtt of [150, 1000])
 it("waits for a stalled ordered predecessor without waiting for a return trip", () => {
   const c = client(true);
   c.bootstrap();
+  c.submitStop();
   stallReads(c);
   const head = parts(4, { type: "state", first: 1, through: 1 }, [
     { bytes: encoder.encode(JSON.stringify(delta(0))), slot: 4, held: false },
@@ -769,6 +797,7 @@ for (const rtt of [150, 1000])
         if (legacy) c.receive(snapshot(), null);
         else {
           c.bootstrap();
+          c.submitStop();
           stallReads(c);
           c.deliver({ frames: head.frames.slice(0, -1) });
           // Arrival out of order before the last fragment, no Applied feedback.
@@ -885,6 +914,7 @@ it.each([false, true])(
       status: "rejected",
       code: "WAITING_TRIGGER_STALE",
     };
+    c.submitDismiss("refused-53");
     const through = committed ? 53 : 52;
     c.deliver({
       frames: Array.from({ length: 52 }, (_, i) => small(i + 1, delta(i + 1))),
@@ -921,6 +951,7 @@ it.each([false, true])(
 it("keeps the settlement already waiting for a missing maximum head", () => {
   const c = client(true);
   c.bootstrap();
+  c.submitStop();
   stallReads(c);
   const stop = small(2, stopFrame);
   c.deliver({ frames: [stop, stop] });

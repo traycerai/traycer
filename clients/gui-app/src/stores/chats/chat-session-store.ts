@@ -1117,6 +1117,7 @@ type SendActionInput = {
   readonly get: ChatSessionGetState;
   readonly frame: ChatOwnerActionFrame;
   readonly pending: PendingChatActionSeed;
+  readonly undoStaging?: () => void;
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
   /** Requires a grant on the submitting connection before a fresh action is queued. */
@@ -1368,6 +1369,7 @@ export interface InterviewDeliveryRetryIdentity {
 }
 
 export interface PendingChatAction {
+  readonly stopTarget?: string | null;
   readonly clientActionId: string;
   readonly action: ChatOwnerActionFrame["kind"];
   readonly resumedDraftTake?: true;
@@ -5849,34 +5851,52 @@ function buildChatSessionStore(
   ): void => {
     if (pendingActionForId(input.get().pendingActions, clientActionId) === null)
       return;
-    if (
-      input.frame.kind === "send" &&
-      input.pending.restore?.draftDeliveries !== undefined
-    )
-      settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    if (input.frame.kind === "send") {
+      input.undoStaging?.();
+      if (input.pending.resent !== true)
+        settleDesktopChatDraftSend(
+          chatDraftScope,
+          input.frame.messageId,
+          false,
+        );
+    }
     retireSweptEvidence(clientActionId);
-    input.set((state) => ({
-      pendingActions: withoutPendingAction(
-        state.pendingActions,
+    input.set((state) => {
+      const task = backgroundStopTaskIdForActionId(
+        state.pendingBackgroundStops,
         clientActionId,
-      ),
-      pendingUserMessages: state.pendingUserMessages.filter(
-        (message) => message.clientActionId !== clientActionId,
-      ),
-      queue: removeOptimisticQueuedItemByClientActionId(
-        state.queue,
-        clientActionId,
-      ),
-    }));
+      );
+      return {
+        pendingBackgroundStops:
+          task === null
+            ? state.pendingBackgroundStops
+            : withoutRecordKey(state.pendingBackgroundStops, task),
+        pendingBackgroundStopAll:
+          state.pendingBackgroundStopAll?.clientActionId === clientActionId
+            ? null
+            : state.pendingBackgroundStopAll,
+        pendingActions: withoutPendingAction(
+          state.pendingActions,
+          clientActionId,
+        ),
+        pendingUserMessages: state.pendingUserMessages.filter(
+          (message) => message.clientActionId !== clientActionId,
+        ),
+        queue: removeOptimisticQueuedItemByClientActionId(
+          state.queue,
+          clientActionId,
+        ),
+      };
+    });
     settleOwnedStateBudget();
   };
 
   const sendAction = (input: SendActionInput): string | null => {
-    if (!canSendInput(input)) return null;
     const client = streamClient;
     if (client === null) return null;
     const submissionEpoch = connectionEpoch;
     const submissionIsCurrent = (): boolean =>
+      canSendInput(input) &&
       input.transportIsCurrent?.() !== false &&
       (input.requiresConnectionGrant !== true ||
         (streamClient === client &&
@@ -5944,15 +5964,7 @@ function buildChatSessionStore(
       sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
     }
     if (!submissionIsCurrent()) {
-      input.set((state) => ({
-        pendingActions: withoutPendingAction(
-          state.pendingActions,
-          pending.clientActionId,
-        ),
-        pendingUserMessages: state.pendingUserMessages.filter(
-          (message) => message.clientActionId !== pending.clientActionId,
-        ),
-      }));
+      settleWithdrawnAction(input, pending.clientActionId);
       return null;
     }
     // The stream owns the action after submission. A later access update
@@ -5972,6 +5984,7 @@ function buildChatSessionStore(
             });
             return false;
           });
+    const departure = { withdrawn: false };
     if (!client.sendGuarded) client.sendAction(frame);
     else
       client.sendGuarded(
@@ -5988,8 +6001,12 @@ function buildChatSessionStore(
               input.frame.turnId === state.activeTurn?.turnId)
           );
         },
-        () => settleWithdrawnAction(input, pending.clientActionId),
+        () => {
+          departure.withdrawn = true;
+          settleWithdrawnAction(input, pending.clientActionId);
+        },
       );
+    if (departure.withdrawn) return null;
     if (input.frame.kind === "send") {
       sendTimings.mark(input.frame.messageId, "dispatched");
       armUnconfirmedSendDeadline(input, input.frame.clientActionId);
@@ -6183,7 +6200,10 @@ function buildChatSessionStore(
         turnId: input.turnId,
         ...(input.source === "stopButton" ? { fromStopButton: true } : {}),
       },
-      pending: basicPending(input.clientActionId, "stop"),
+      pending: {
+        ...basicPending(input.clientActionId, "stop"),
+        stopTarget: input.turnId,
+      },
       pendingUserMessage: null,
     });
 
@@ -7759,6 +7779,7 @@ function buildChatSessionStore(
     };
 
     interface MessageDispatch extends SendChatSessionMessageInput {
+      readonly undoStaging?: () => void;
       readonly clientActionId: string;
       readonly messageId: string;
       readonly accountContext: AccountContext;
@@ -7815,6 +7836,7 @@ function buildChatSessionStore(
         set,
         get,
         frame,
+        undoStaging: input.undoStaging,
         pending: {
           clientActionId,
           action: "send",
@@ -19253,6 +19275,9 @@ function buildChatSessionStore(
         ...(handoff
           ? {
               handoff,
+              recoveryFailed: guarded(() =>
+                set({ connectionStatus: "closed" }),
+              ),
               processReplacement: (frame, apply, processed) => {
                 if (!streamGuard.isCurrent(streamGeneration)) return false;
                 const before = acceptedParts;
@@ -19268,9 +19293,9 @@ function buildChatSessionStore(
               },
             }
           : {}),
-        ...(parts
+        ...(parts || handoff
           ? {
-              parts,
+              ...(parts ? { parts } : {}),
               replaceParts: guarded(
                 (next: NonNullable<ChatStreamCallbacks["handoff"]>) => {
                   replacingParts = next;
@@ -19976,9 +20001,16 @@ function buildChatSessionStore(
         // Consume before dispatch so the pending action captures precisely the
         // revision it may later restore. A synchronous action rejection cannot
         // race ahead of this transition.
-        const putBackStaging = staging.consume(clientActionId);
+        const restoreSlot = staging.consume(clientActionId);
+        let restored = false;
+        const putBackStaging = () => {
+          if (restored) return;
+          restored = true;
+          restoreSlot();
+        };
         const sent = dispatchMessage({
           ...input,
+          undoStaging: putBackStaging,
           clientActionId,
           messageId,
           accountContext: useAccountContextStore.getState().accountContext,
@@ -20417,9 +20449,17 @@ function buildChatSessionStore(
           pending !== undefined &&
           state.activeTurn?.userMessageId !== pending.messageId
         ) {
+          if (state.heldStop?.messageId === pending.messageId)
+            return state.heldStop.clientActionId;
           set({ heldStop: { messageId: pending.messageId, clientActionId } });
           return clientActionId;
         }
+        const existing = Object.values(state.pendingActions).find(
+          (p) =>
+            p.action === "stop" &&
+            p.stopTarget === (state.activeTurn?.turnId ?? null),
+        );
+        if (existing) return existing.clientActionId;
         return sendTurnStopFrame({
           source: "stopButton",
           set,
