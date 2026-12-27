@@ -148,16 +148,18 @@ async function openChatWithVerdict(): Promise<void> {
 
 describe("host access verdicts on a live tile", () => {
   it.each(["record-first", "access-first"] as const)(
-    "keeps the task panel and message box on their own frame in %s order",
+    "closes the message box on the first worker fact in %s order",
     async (order) => {
       await openChatWithVerdict();
       const handle = liveHandle();
-      handle.store
-        .getState()
-        .applyChatRecords(
-          [listedChat({ chatKind: "bot", parentKind: "none" })],
-          null,
-        );
+      act(() => {
+        handle.store
+          .getState()
+          .applyChatRecords(
+            [listedChat({ chatKind: "bot", parentKind: "none" })],
+            null,
+          );
+      });
       expect(taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id)).toBe(
         "bots",
       );
@@ -185,7 +187,7 @@ describe("host access verdicts on a live tile", () => {
         expect(
           taskPanelChatList(handle.store.getState(), CHAT_ARTIFACT.id),
         ).toBe("agents");
-        expect(sendBox()).not.toBeNull();
+        expect(sendBox()).toBeNull();
         applyAccess();
         expect(sendBox()).toBeNull();
       } else {
