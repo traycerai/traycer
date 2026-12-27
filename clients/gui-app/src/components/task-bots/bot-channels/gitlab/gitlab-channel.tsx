@@ -223,7 +223,7 @@ function OpenGitlab(props: { readonly url: string }): ReactNode {
   return (
     <ServiceRowButton
       quiet={false}
-      onClick={() => void openLink(props.url, "auth", null)}
+      onClick={() => void openLink(props.url, "service", null)}
     >
       Open GitLab
       <ArrowUpRight aria-hidden />

@@ -8,7 +8,11 @@ import type {
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
-import type { TriggerDraft } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  shownLabel,
+  type TriggerDraft,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import { placeId } from "@/hooks/bot-triggers/shared-trigger-places";
 import {
   triggerServiceForm,
   type TriggerChoice,
@@ -137,13 +141,22 @@ export function replacedWhenAsked(
   return "state" in proposal ? null : (proposal.replaced ?? null);
 }
 
+/** Older proposals can carry the service key or its bare id as the label. */
+export function hasServiceName({ key, label }: BotTriggerScopeOption): boolean {
+  const name = shownLabel(label, "");
+  const id = placeId(key);
+  return name !== "" && name !== key && name !== id && name !== `Service ${id}`;
+}
+
 /** The place a proposal names, for a row that can't read any names. */
 export function proposedPlaces(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
 ): readonly BotTriggerScopeOption[] {
-  return "state" in proposal
+  if ("state" in proposal) return [];
+  const place = { key: proposal.scopeKey, label: proposal.scopeLabel };
+  return proposal.catalogueId === "pagerduty" && !hasServiceName(place)
     ? []
-    : [{ key: proposal.scopeKey, label: proposal.scopeLabel }];
+    : [place];
 }
 
 /** The words of a proposal's row, from nothing but what it holds. */
