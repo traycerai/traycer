@@ -1,7 +1,19 @@
+import { useStore } from "zustand";
+import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { isEditableRole } from "@/lib/epic-permissions";
+import {
+  actingPermissionRole,
+  taskRefusesAccess,
+} from "@/stores/epics/open-epic/task-access";
+import { useHostDoorState } from "@/stores/host/host-door-state-store";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
+  useAccessCheckAvailable,
   useComputerReturnPossible,
   useExistingChatSessionHandle,
 } from "@/lib/registries/chat-session-registry";
@@ -52,4 +64,26 @@ export function useComputerLeaseAllowsReturn(
     // lease can hold off the actions that replace a live editor.
     (lease === null ? view === "copy" : lease.status !== "dead")
   );
+}
+
+export function useChatAccessDenial(
+  handle: ChatSessionStoreHandle,
+): QueuedMessageStages["accessDenial"] {
+  const denied = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded && state.fatalClose?.code === "EPIC_ACCESS_DENIED",
+  );
+  const canEdit = useMaybeEpicStore(
+    (task) =>
+      !taskRefusesAccess(task) && isEditableRole(actingPermissionRole(task)),
+    false,
+  );
+  const viewer = useAuthStore(signedInUserId);
+  const available = useAccessCheckAvailable(handle);
+  const door = useHostDoorState(denied ? (handle.servingHostId ?? null) : null);
+  if (!denied) return null;
+  return canEdit && viewer === handle.userId && door === null && available
+    ? "unconfirmed"
+    : "lost";
 }
