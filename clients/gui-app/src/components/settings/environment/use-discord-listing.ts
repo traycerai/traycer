@@ -203,6 +203,7 @@ function useTripServers(
   }, [failedPhase, refetch]);
   const arrived =
     choosing &&
+    !attempt.ownReturn &&
     !attempt.busy &&
     !attempt.cancelling &&
     failedPhase !== null &&
