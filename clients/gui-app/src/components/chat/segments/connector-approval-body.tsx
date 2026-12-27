@@ -50,7 +50,7 @@ export function ConnectorApprovalBody(props: {
 }): ReactNode {
   const { card, call } = props;
   const bot = useReplyQuoteBot()?.botName;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(call.expand);
   const reason = card.reason?.text ?? "";
   const question =
     call.question ??
@@ -62,9 +62,22 @@ export function ConnectorApprovalBody(props: {
           {call.service}
         </span>
       )}
+      {call.unverified ? (
+        <span className="text-ui-xs wrap-anywhere text-muted-foreground">
+          <span>Unverified</span> · <bdi>{call.unverified.server}</bdi> /{" "}
+          <bdi>{call.unverified.tool}</bdi>
+        </span>
+      ) : null}
       <RequestAsk>{question}</RequestAsk>
+      {call.action === "Reply" ? (
+        <Fields
+          values={{
+            thread: call.fields["thread_ts"] ?? call.fields["thread_id"],
+          }}
+        />
+      ) : null}
       <div className="max-h-64 min-w-0 overflow-y-auto">
-        {call.question === null ? (
+        {call.question === null || call.expand ? (
           <Fields values={call.fields} />
         ) : (
           <div className="flex flex-col gap-1 rounded-md bg-foreground/5 px-3 py-2 whitespace-pre-wrap wrap-anywhere">

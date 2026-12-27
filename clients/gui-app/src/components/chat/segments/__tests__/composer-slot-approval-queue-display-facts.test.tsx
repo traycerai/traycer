@@ -86,13 +86,14 @@ describe("approval display facts", () => {
               codex_approval_kind: "mcp_tool_call",
               tool_name: "add_issue_comment",
               tool_params: {
+                owner: "acme",
                 repo: "web",
                 issue_number: 13,
                 body: "The complete comment text stays visible in Details.",
               },
             },
           },
-          displayFacts: [{ label: "MCP server", value: "GitHub" }],
+          displayFacts: [{ label: "Connected service", value: "GitHub" }],
           reason: {
             rule: "",
             text: "The judge blocked this action and gave no reason.",
@@ -104,7 +105,9 @@ describe("approval display facts", () => {
     );
 
     const row = rowFor("approval-1");
-    expect(within(row).getByText("Post this comment on web #13?")).toBeTruthy();
+    expect(
+      within(row).getByText("Post this comment on acme/web #13?"),
+    ).toBeTruthy();
     expect(row.textContent).toContain(
       "The complete comment text stays visible in Details.",
     );
@@ -131,13 +134,52 @@ describe("approval display facts", () => {
     expect(onDecision).toHaveBeenCalledWith("approval-1", true);
   });
 
+  it("does not trust a Codex MCP server fact that says GitHub", () => {
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp:gh_d64ad8f98eae",
+          description:
+            'Allow the gh_d64ad8f98eae MCP server to run tool "add_issue_comment"?',
+          input: {
+            serverName: "gh_d64ad8f98eae",
+            message:
+              'Allow the gh_d64ad8f98eae MCP server to run tool "add_issue_comment"?',
+            _meta: {
+              codex_approval_kind: "mcp_tool_call",
+              tool_name: "add_issue_comment",
+              tool_params: {
+                owner: "acme",
+                repo: "web",
+                issue_number: 13,
+                body: "A comment that must not be presented as verified.",
+              },
+            },
+          },
+          displayFacts: [{ label: "MCP server", value: "GitHub" }],
+        }),
+      ],
+      vi.fn(),
+    );
+
+    const row = rowFor("approval-1");
+    expect(within(row).getByText("Unverified")).toBeTruthy();
+    expect(
+      within(row).queryByText("Post this comment on acme/web #13?"),
+    ).toBeNull();
+    expect(within(row).getByRole("button", { name: "Allow" })).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+    expect(row.textContent).toContain("gh_d64ad8f98eae");
+    expect(row.textContent).toContain("add_issue_comment");
+  });
+
   it.each([
     {
       name: "Slack post",
       toolName: "mcp__slack__post_message",
       description: "Allow tool mcp__slack__post_message?",
-      question: "Post this message in #general?",
-      input: { channel: "#general", text: "Deployment is complete." },
+      question: "Post this message in Slack channel C0123ABC?",
+      input: { channel: "C0123ABC", text: "Deployment is complete." },
       service: "Slack",
     },
     {
@@ -197,10 +239,132 @@ describe("approval display facts", () => {
 
     const row = rowFor("approval-1");
     expect(
-      within(row).getByText("Use Acme Tools: sync contacts?"),
+      within(row).getByText("Use custom server acme_tools: sync contacts?"),
     ).toBeTruthy();
+    expect(within(row).getByText("Unverified")).toBeTruthy();
+    expect(row.textContent).toContain("acme_tools");
+    expect(row.textContent).toContain("sync contacts");
     expect(row.textContent).toContain("Customers");
     expect(row.textContent).toContain("No");
+  });
+
+  it("marks a Slack-named MCP server unverified and preserves its exact tool", () => {
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp__slack__list_channels",
+          description: "list channels",
+          input: { limit: 20 },
+          displayFacts: [{ label: "MCP server", value: "slack" }],
+        }),
+      ],
+      vi.fn(),
+    );
+
+    const row = rowFor("approval-1");
+    expect(within(row).getByText("Unverified")).toBeTruthy();
+    expect(
+      within(row).getByText("Use custom server slack: list channels?"),
+    ).toBeTruthy();
+    expect(row.textContent).toContain("slack");
+    expect(row.textContent).toContain("list channels");
+    expect(within(row).queryByText("Connected service")).toBeNull();
+  });
+
+  it("shows Slack channel IDs and readable structured fields with Details open", () => {
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp__slack__post_message",
+          description: "post message",
+          input: {
+            channel: "C0123ABC",
+            text: "Deployment is complete.",
+            blocks: [
+              {
+                type: "section",
+                text: { type: "mrkdwn", text: "Build passed" },
+              },
+            ],
+            attachments: [{ title: "Deployment report", color: "good" }],
+          },
+          displayFacts: [{ label: "Connected service", value: "Slack" }],
+        }),
+      ],
+      vi.fn(),
+    );
+
+    const row = rowFor("approval-1");
+    expect(
+      within(row).getByText("Post this message in Slack channel C0123ABC?"),
+    ).toBeTruthy();
+    expect(
+      within(row)
+        .getByRole("button", { name: "Details" })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(row.textContent).toContain("Blocks");
+    expect(row.textContent).toContain("section");
+    expect(row.textContent).toContain("Attachments");
+    expect(row.textContent).toContain("Deployment report");
+  });
+
+  it("shows a Slack thread reply target and thread id", () => {
+    renderQueue(
+      [
+        approval({
+          toolName: "mcp__slack__reply_to_thread",
+          description: "reply to thread",
+          input: {
+            channel: "#support",
+            thread_ts: "1712345678.901234",
+            text: "I can take a look.",
+          },
+          displayFacts: [{ label: "Connected service", value: "Slack" }],
+        }),
+      ],
+      vi.fn(),
+    );
+
+    const row = rowFor("approval-1");
+    expect(
+      within(row).getByText("Reply in a thread in #support?"),
+    ).toBeTruthy();
+    expect(row.textContent).toContain("1712345678.901234");
+  });
+
+  it("keeps a named soft-rule control with placeholder approval text", () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <ComposerSlotApprovalQueue
+        approvals={[
+          approval({
+            toolName: "Bash",
+            description: "Waiting for approval…",
+            input: { command: "pnpm test" },
+            reason: {
+              rule: "Named local rule",
+              text: "The judge blocked this action and gave no reason.",
+              tier: "soft",
+            },
+          }),
+        ]}
+        canAct
+        canDraftRule
+        onDecision={vi.fn()}
+        highlightedApprovalId={null}
+        ruleDraftWorkspace={UNKNOWN_WORKSPACE}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    const row = rowFor("approval-1");
+    expect(within(row).getByText("Named local rule")).toBeTruthy();
+    const allowFromNowOn = within(row).getByTestId(
+      "approval-allow-from-now-on",
+    );
+    fireEvent.click(allowFromNowOn);
+    expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
   it("shows Reason, Path and Rule on a Bash card whose input panel shows only the command", () => {

@@ -558,13 +558,12 @@ function ToolPermissionBody(props: {
     displayFacts.length > 0 ? (
       <ApprovalDisplayFacts facts={displayFacts} />
     ) : null;
-  const judge =
-    card?.reason && hasJudgeReason(card.reason.text) ? (
-      <PermissionJudgeReason
-        reason={card.reason}
-        detailed={detailed || connector !== null}
-      />
-    ) : null;
+  const judge = card?.reason ? (
+    <PermissionJudgeReason
+      reason={card.reason}
+      detailed={detailed || connector !== null}
+    />
+  ) : null;
   if (card && connector)
     return (
       <ConnectorApprovalBody key={card.approvalId} card={card} call={connector}>
@@ -674,6 +673,7 @@ function PermissionJudgeReason(props: {
       />
     );
   }
+  if (!hasJudgeReason(props.reason.text)) return null;
   if (isJudgeUnavailableReason(props.reason.text)) {
     return (
       <JudgeUnavailableLine

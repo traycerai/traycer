@@ -1,8 +1,14 @@
 import type { ChatApprovalState } from "@traycer/protocol/host/agent/gui/subscribe";
-import { mcpCatalogueEntryForName } from "@traycer/protocol/environment/connector-catalogue";
 
 type Fields = Record<string, unknown>;
-type Action = "Post" | "Create" | "Delete" | "Close" | "Resolve" | "Allow";
+type Action =
+  | "Post"
+  | "Reply"
+  | "Create"
+  | "Delete"
+  | "Close"
+  | "Resolve"
+  | "Allow";
 
 export interface ConnectorApproval {
   service: string;
@@ -11,6 +17,8 @@ export interface ConnectorApproval {
   question: string | null;
   text: string[];
   fields: Fields;
+  unverified: { server: string; tool: string } | null;
+  expand: boolean;
 }
 
 function record(value: unknown): Fields | null {
@@ -77,17 +85,19 @@ type Preview = Pick<ConnectorApproval, "action" | "question" | "text">;
 function githubPreview(tool: string, fields: Fields): Preview | null {
   if (tool === "add_issue_comment") {
     const repo = string(fields["repo"]);
+    const owner = string(fields["owner"]);
     const number = fields["issue_number"];
     const body = string(fields["body"]);
     if (
       repo &&
+      owner &&
       typeof number === "number" &&
       Number.isSafeInteger(number) &&
       body
     )
       return {
         action: "Post",
-        question: `Post this comment on ${repo} #${number}?`,
+        question: `Post this comment on ${owner}/${repo} #${number}?`,
         text: [body],
       };
   }
@@ -98,6 +108,8 @@ function slackPreview(tool: string, fields: Fields): Preview | null {
   if (
     [
       "post_message",
+      "reply_to_thread",
+      "slack_reply_to_thread",
       "slack_post_message",
       "slack_send_message",
       "chat_postMessage",
@@ -105,12 +117,23 @@ function slackPreview(tool: string, fields: Fields): Preview | null {
   ) {
     const message = string(fields["text"]) ?? string(fields["message"]);
     const channel = string(fields["channel"]) ?? string(fields["channel_id"]);
-    if (message && channel)
+    const thread = string(fields["thread_ts"]) ?? string(fields["thread_id"]);
+    if (channel && (message || richMessage(fields))) {
+      const where = channel.startsWith("#")
+        ? channel
+        : `Slack channel ${channel}`;
+      if (thread)
+        return {
+          action: "Reply",
+          question: `Reply in a thread in ${where}?`,
+          text: message ? [message] : [],
+        };
       return {
         action: "Post",
-        question: `Post this message in ${channel.startsWith("#") ? channel : "Slack"}?`,
-        text: [message],
+        question: `Post this message in ${where}?`,
+        text: message ? [message] : [],
       };
+    }
   }
   return null;
 }
@@ -131,7 +154,7 @@ function preview(
     const title = string(fields["title"]);
     const description = string(fields["description"]);
     const team = string(fields["team"]);
-    const target = team && !/^[a-f0-9-]{36}$/i.test(team) ? team : "Linear";
+    const target = team ?? string(fields["teamId"]) ?? "Linear";
     if (title)
       return {
         action: "Create",
@@ -142,21 +165,16 @@ function preview(
   return null;
 }
 
-function serviceLabel(
-  key: string,
-  service: string | undefined,
-  server: string | undefined,
-) {
-  // A managed GitHub account is a live host fact. Its native key alone
-  // does not identify the service, nor does a custom server called GitHub.
-  const github =
-    /^gh_[0-9a-f]{12}$/.test(key) && server && !server.startsWith(key);
-  const known = github ? "GitHub" : service;
-  const label =
-    (github ? server : service) ??
-    mcpCatalogueEntryForName(key)?.name ??
-    words(key).replace(/\b[a-z]/g, (c) => c.toUpperCase());
-  return { known, label };
+function inputFields(args: unknown): Fields {
+  return (
+    record(args) ?? (args === null || args === undefined ? {} : { input: args })
+  );
+}
+
+function richMessage(fields: Fields): boolean {
+  return (
+    Object.hasOwn(fields, "blocks") || Object.hasOwn(fields, "attachments")
+  );
 }
 
 export function connectorApproval(
@@ -167,16 +185,16 @@ export function connectorApproval(
   const server = facts.find((f) => f.label === "MCP server")?.value;
   const call = callOf(card, service ?? server);
   if (!call || call.server === "traycer_a2a") return null;
-  const { known, label } = serviceLabel(call.server, service, server);
-  const fields =
-    record(call.args) ??
-    (call.args === null || call.args === undefined ? {} : { input: call.args });
-  const plain = preview(known, call.tool, fields);
+
+  const fields = inputFields(call.args);
+  const plain = preview(service, call.tool, fields);
   return {
-    service: label,
+    service: service ?? `custom server ${call.server}`,
+    unverified: service ? null : { server: call.server, tool: call.tool },
+    expand: service === "Slack" && richMessage(fields),
     tool: words(call.tool).toLowerCase(),
     fields,
-    action: plain?.action ?? fallbackAction(known, call.tool),
+    action: plain?.action ?? fallbackAction(service, call.tool),
     question: plain?.question ?? null,
     text: plain?.text ?? [],
   };

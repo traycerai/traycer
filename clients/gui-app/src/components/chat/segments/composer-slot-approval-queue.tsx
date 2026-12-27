@@ -286,7 +286,7 @@ function approvalContext(
       <ApprovalDisplayFacts facts={approval.displayFacts} />
     ) : null;
   const judge =
-    approval.reason !== null && hasJudgeReason(approval.reason.text) ? (
+    approval.reason !== null ? (
       <JudgeReason
         reason={approval.reason}
         ruleDraftAction={autoModeRuleDraftAction({
@@ -704,6 +704,7 @@ export function JudgeReason(props: {
   const unavailable = isJudgeUnavailableReason(reason.text);
   const ruleName = autoModeRuleDisplayName(reason.rule);
   const tierLine = autoJudgeTierLine(reason.tier);
+  if (!ruleName && !tierLine && !hasJudgeReason(reason.text)) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className="inline-flex w-fit max-w-full items-center rounded-full border border-border/60 bg-foreground/5 px-2 py-0.5 text-ui-xs text-foreground/85">
@@ -717,11 +718,12 @@ export function JudgeReason(props: {
           canOpenJudge={props.canOpenJudge}
           onOpenSettings={onOpenSettings}
         />
-      ) : (
+      ) : null}
+      {!unavailable && hasJudgeReason(reason.text) ? (
         <p className="m-0 whitespace-pre-wrap text-ui-xs text-muted-foreground">
           {reason.text}
         </p>
-      )}
+      ) : null}
       {tierLine !== null ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
