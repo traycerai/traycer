@@ -35,6 +35,7 @@ const FACTS: DiscordRowFacts = {
   failed: null,
   attempt: null,
   askedName: null,
+  newName: null,
 };
 
 function failedTrip(code: string): ReturnView {

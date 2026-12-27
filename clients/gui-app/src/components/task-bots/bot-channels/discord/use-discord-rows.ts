@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
+import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
 import {
   returnActions,
@@ -18,6 +19,7 @@ import {
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
+import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 import {
   botInServer,
   discordRowState,
@@ -169,6 +171,7 @@ export function useDiscordRows(args: {
 }): DiscordRows {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
+  const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const read = query.data ?? null;
   const environmentId = read?.environmentId ?? null;
   const services = useConnectorServices(environmentId);
@@ -288,6 +291,8 @@ export function useDiscordRows(args: {
         pending,
         failed: mine?.state === "failed" ? mine.kind : null,
         askedName: askedName(entry),
+        newName:
+          rename === null ? null : normalizeConnectorMentionName(rename.title),
         attempt: onTrip ? attempt : null,
       });
       const heard = hearing.find(({ id }) => id === entry.id);

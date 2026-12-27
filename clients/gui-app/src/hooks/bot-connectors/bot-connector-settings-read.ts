@@ -5,6 +5,7 @@ import type {
   UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import type {
   BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
@@ -246,15 +247,36 @@ export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
 /** A renamed bot has its new name in Discord a few seconds later. */
 const DISCORD_RENAME_READS_MS = [3_000, 6_000, 10_000, 15_000];
 
-/** Asks for the bots' names in Discord again until a rename has reached it.
- * One that is not on screen is asked for when it next is. */
-export function followDiscordRename(client: QueryClient): void {
+/**
+ * Asks the Discord lists that show a renamed bot again until its new name has
+ * reached Discord. One that is not on screen is asked when it next is. A read
+ * in flight goes on: an add or a removal may be waiting for its answer, and
+ * the next turn follows it.
+ */
+export function followDiscordRename(
+  client: QueryClient,
+  taskId: string,
+  botChatId: string,
+): void {
+  const readAgain = (): void => {
+    const lists = client.getQueriesData<DiscordServersResponse | null>({
+      predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+    });
+    for (const [queryKey, list] of lists) {
+      const shows = list?.servers.some(({ bots }) =>
+        bots.some(
+          (bot) => bot.taskId === taskId && bot.botChatId === botChatId,
+        ),
+      );
+      if (shows)
+        void client.invalidateQueries(
+          { queryKey, exact: true },
+          { cancelRefetch: false },
+        );
+    }
+  };
   for (const delay of DISCORD_RENAME_READS_MS)
-    window.setTimeout(() => {
-      void refreshBotConnectorReads(client, {
-        predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
-      });
-    }, delay);
+    window.setTimeout(readAgain, delay);
 }
 
 /** A task loss can affect every account in a catalogue, including reads

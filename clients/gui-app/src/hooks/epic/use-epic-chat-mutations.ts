@@ -1081,7 +1081,7 @@ export function useEpicRenameChat() {
         const { epicId, chatId, title } = variables;
         useBotRenameStore.getState().note(epicId, chatId, title);
         void refreshConnectorUsage(queryClient);
-        followDiscordRename(queryClient);
+        followDiscordRename(queryClient, epicId, chatId);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
         for (const hostId of new Set([

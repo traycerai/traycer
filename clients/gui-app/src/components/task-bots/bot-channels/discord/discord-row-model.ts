@@ -129,6 +129,8 @@ export interface DiscordRowFacts {
   readonly failed: "add" | "remove" | null;
   /** The name that press gives the bot in the server. Null: its own. */
   readonly askedName: string | null;
+  /** The name of a rename that Discord may still be behind on. */
+  readonly newName: string | null;
   /** The trip to Discord's page that was started for this row. */
   readonly attempt: ReturnView | null;
 }
@@ -247,6 +249,7 @@ function senderNote(name: string): string | null {
 function live(
   entry: BotInDiscord,
   state: Extract<BotInDiscord["state"], { readonly kind: "live" }>,
+  newName: string | null,
 ): DiscordRowState {
   if (state.reconnectingSince !== null)
     return {
@@ -254,6 +257,13 @@ function live(
       status: waiting(
         `Reconnecting since ${formatClockTime(state.reconnectingSince)}`,
       ),
+      menu: true,
+    };
+  if (newName !== null && newName !== entry.name)
+    return {
+      ...NOTHING,
+      status: waiting("Renaming in Discord…"),
+      button: OPEN,
       menu: true,
     };
   const server = entry.server === null ? "" : ` · ${entry.server.name}`;
@@ -266,7 +276,10 @@ function live(
   };
 }
 
-function settled(entry: BotInDiscord): DiscordRowState {
+function settled(
+  entry: BotInDiscord,
+  newName: string | null,
+): DiscordRowState {
   const { state } = entry;
   switch (state.kind) {
     case "waiting":
@@ -285,7 +298,7 @@ function settled(entry: BotInDiscord): DiscordRowState {
     case "refused":
       return refused(state.refusal);
     case "live":
-      return live(entry, state);
+      return live(entry, state, newName);
     case "lost":
       return {
         ...NOTHING,
@@ -324,24 +337,30 @@ function tripShown(
 
 /** How the bot stands with one server. */
 export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
-  const { entry, attempt } = facts;
-  if (!facts.canEdit) return readOnly(settled(entry));
+  const { entry, attempt, newName } = facts;
+  if (!facts.canEdit) return readOnly(settled(entry, newName));
   if (facts.pending === "add")
-    return settled({
-      ...entry,
-      name: facts.askedName ?? entry.name,
-      state: { kind: "adding" },
-    });
+    return settled(
+      {
+        ...entry,
+        name: facts.askedName ?? entry.name,
+        state: { kind: "adding" },
+      },
+      null,
+    );
   if (facts.pending === "page")
     return {
-      ...settled({ ...entry, state: { kind: "waiting", for: "person" } }),
+      ...settled(
+        { ...entry, state: { kind: "waiting", for: "person" } },
+        null,
+      ),
       leaves: false,
     };
   if (facts.pending === "remove")
-    return settled({ ...entry, state: { kind: "removing" } });
+    return settled({ ...entry, state: { kind: "removing" } }, null);
   const trip = tripShown(entry, attempt);
   if (trip !== null) return browserTrip(trip);
-  const state = settled(entry);
+  const state = settled(entry, newName);
   if (facts.failed === "remove")
     return {
       ...state,
