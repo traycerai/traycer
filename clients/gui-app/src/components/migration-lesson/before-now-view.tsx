@@ -3,6 +3,7 @@ import { ChevronRight, MessageSquare } from "lucide-react";
 import { EXAMPLE_BOT_LOOK } from "@/components/migration-lesson/before-now-example";
 import {
   countChats,
+  countsByKind,
   firstCounted,
   nowCounts,
   type BeforeNowChat,
@@ -54,6 +55,7 @@ export function BeforeNowView(props: {
   const list: List = {
     ...listActions(props.pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
+    showsNumbers,
   };
   const chatCount = props.pairs.reduce((n, p) => n + countChats(p.before), 0);
   return (
@@ -125,6 +127,7 @@ interface ListActions extends BeforeNowState {
 
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
+  readonly showsNumbers: boolean;
 }
 
 function listActions(
@@ -320,9 +323,6 @@ function GroupRows(props: {
   const { list } = props;
   const { top, threads, workers } = props.group;
   const open = list.open.has(top.id);
-  const workerCount = countChats(
-    workers.filter(({ chat }) => chat.kind === "worker"),
-  );
   return (
     <>
       <ChatRow
@@ -374,7 +374,11 @@ function GroupRows(props: {
             )}
           />
           <WorkerMark className="size-3.5" />
-          <span className="truncate">{countOf(workerCount, "worker")}</span>
+          <span className="truncate">
+            {list.showsNumbers
+              ? countsByKind(workers.map(({ chat }) => chat))
+              : "Workers"}
+          </span>
         </button>
       ) : null}
       {open

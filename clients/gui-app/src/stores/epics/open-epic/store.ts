@@ -866,8 +866,8 @@ export interface OpenEpicState {
    */
   readonly hasCurrentStatusSnapshot: boolean;
   /**
-   * Goes up with each new connection after the first, and with each new state
-   * of the task the host names on an open one.
+   * Goes up with each new connection after the first, as the task begins to
+   * load again, and with each new state of it the host names on an open one.
    */
   readonly statusCycle: number;
   /**

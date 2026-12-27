@@ -213,7 +213,8 @@ export interface EpicControlReplica extends Replica<
    * healthy link for hours (staging, 2026-09-04).
    *
    * `rowsAlreadyFromIt`: the rows held already belong to the state this cycle
-   * begins, so it starts no new {@link EpicControlProjection.statusCycle}.
+   * begins, so it starts no new {@link EpicControlProjection.statusCycle}. The
+   * status lane has dialled anew by then, which started one.
    */
   beginAuthorityReplacementCycle(rowsAlreadyFromIt: boolean): void;
   /** The runtime owns this fact; the control projection carries it. */
@@ -1039,6 +1040,9 @@ export function createEpicControlReplica(
         hasConnectedOnce,
       );
       hasFreshRootSnapshotForOpenCycle = false;
+      // At once, not only as the new connection opens: until then a list that
+      // was read before would still pass as whole.
+      statusCycle += 1;
       const { snapshotFetchError } = sink.read();
       publish({
         ...connectionStateSlice(),

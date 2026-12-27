@@ -1,7 +1,12 @@
+import { toast } from "sonner";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+
+const NOT_SAVED =
+  "Couldn't save that you've seen \"What changed in this task\". It will show once more.";
 
 export interface MigrationLessonClose {
   readonly epicId: string;
@@ -10,7 +15,10 @@ export interface MigrationLessonClose {
   readonly hideForOtherTasks: "on" | "off" | null;
   /** Ends a call that is still on its way. */
   readonly signal: AbortSignal | undefined;
-  /** Hears whether it was saved, also after the task has left the screen. */
+  /**
+   * Hears whether it was saved, also after the task has left the screen.
+   * Without it no window is left to say so, and a toast says what was not saved.
+   */
   readonly onSettled: ((saved: boolean) => void) | undefined;
 }
 
@@ -33,10 +41,13 @@ export function useEpicCloseMigrationLessonMutation() {
     options: {
       mutationKey: epicMutationKeys.closeMigrationLesson(),
       onSuccess: (answer, { onSettled }) => {
-        onSettled?.(answer.outcome === "saved");
+        const saved = answer.outcome === "saved";
+        if (onSettled !== undefined) onSettled(saved);
+        else if (!saved) toast.error(NOT_SAVED);
       },
-      onError: (_error, { onSettled }) => {
-        onSettled?.(false);
+      onError: (error, { onSettled }) => {
+        if (onSettled !== undefined) onSettled(false);
+        else toastFromHostError(error, NOT_SAVED);
       },
     },
   });
