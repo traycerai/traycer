@@ -2002,6 +2002,26 @@ function readerAnchorReadingAt(
   };
 }
 
+// The preview grows above an open conversation when another event arrives.
+// If both are visible, keep the first message in place. The preview remains
+// a fallback when the thread closes or leaves the window.
+function readingPointInRow(
+  item: TranscriptListRow,
+  rect: DOMRect,
+  readingY: number,
+  reading: ChatTimelineReaderAnchorReading | null,
+  firstVisible: ChatTimelineReaderAnchorRow,
+): number | null {
+  if (rect.top <= readingY && rect.bottom > readingY) return readingY;
+  const edge = reading?.row ?? firstVisible;
+  if (!edge.activity || item.kind !== "hydrated") return null;
+  const activity = item.activity;
+  if (activity?.content.kind !== "thread") return null;
+  return edge.rowId === activity.line.id + edge.activity.suffix
+    ? rect.top
+    : null;
+}
+
 // Ordinary scrolling keeps the block at the viewport edge, as the list does.
 // A jump or restore keeps the block at the line the app landed it on until
 // the reader moves the view again.
@@ -2040,7 +2060,8 @@ function captureReaderAnchor(
     if (identity === null) continue;
     const row = { ...identity, screenTop: rect.top - viewport.top };
     rows.push(row);
-    if (rect.top <= readingY && rect.bottom > readingY) {
+    const point = readingPointInRow(item, rect, readingY, reading, rows[0]);
+    if (point !== null) {
       // A landing on a named placeholder targets the row itself. Its top
       // survives loading even when the placeholder and every block in it go
       // away. A reader scrolling through the gap still gets the usual fallback.
@@ -2059,7 +2080,7 @@ function captureReaderAnchor(
               rowWidth: rect.width,
             }
           : readerAnchorReadingAt(row, element, rect, {
-              readingY,
+              readingY: point,
               viewportTop: viewport.top,
             });
     }

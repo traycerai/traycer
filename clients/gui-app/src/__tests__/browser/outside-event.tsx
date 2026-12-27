@@ -1,7 +1,10 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ExternalUserMessage } from "@traycer/protocol/persistence/epic/messages";
 import type { ListedIncident } from "@traycer/protocol/persistence/epic/outside-conversation";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
 import { SENTRY_ISSUES } from "./outside-service";
@@ -18,7 +21,7 @@ import { SteppedConversation } from "./stepped-conversation";
  * `?scene=worker` is a worker's chat, `?scene=incident` the bot's own,
  * `?scene=missed` several events in one message, `?scene=busy-day` four issues
  * answered one after another, then a question of the person's.
- * `?scene=reading` is a folded issue and one with a long answer.
+ * `?scene=reading` is an issue with a long note under its line.
  * `window.__nextMessage()` brings each message after it: an issue, its long
  * answer, one more issue, then the person's question. `?scene=asked` opens
  * the same, and only the question comes.
@@ -84,11 +87,13 @@ function answer(
   at: number,
   eventId: string | null,
   message: string,
+  reading: "skippable" | undefined,
 ): Message {
   const turn = savedTurn(turnId, BOT_NAME, [
     savedToolCall(`reply-${turnId}`, "traycer_reply", at + 10, {
       detail: "Reply",
       stamps: {
+        ...(reading ? { reading } : {}),
         agentMessageSend: {
           receiverAgentId: COURIER_PERSON_RECIPIENT,
           message,
@@ -173,18 +178,50 @@ function issueAnswer(index: number, words: string): Message {
     BUSY_DAY_AT + index * 600_000 + 60_000,
     reference,
     words,
+    "skippable",
   );
 }
 
-function longAnswer(index: number): Message {
+// The host records which issue started each turn. A note that merely names
+// an issue would stay visible without this evidence.
+function issueEvents(messages: readonly Message[]): ChatEvent[] {
+  const events: ChatEvent[] = [];
+  for (const { reference } of BUSY_DAY_ISSUES) {
+    const turnId = `turn-${reference}`;
+    const turn = messages.find((message) => message.messageId === turnId);
+    if (!turn) continue;
+    const start: ChatEvent = {
+      type: "turn.started",
+      eventId: `started-${turnId}`,
+      messageId: reference,
+      turnId,
+      timestamp: turn.timestamp,
+      clientActionId: null,
+      actor: null,
+      message: null,
+      queueItemId: null,
+      approvalId: null,
+      blockId: null,
+      severity: "info",
+      metadata: {},
+    };
+    events.push(start, {
+      ...start,
+      type: "turn.completed",
+      eventId: `completed-${turnId}`,
+      messageId: null,
+      timestamp: turn.timestamp + 12,
+    });
+  }
+  return events;
+}
+
+function longNote(index: number): string {
   const { reference } = BUSY_DAY_ISSUES[index];
-  return issueAnswer(
-    index,
-    Array.from(
-      { length: 24 },
-      (_, at) => `${reference}, paragraph ${String(at + 1)}. ${ANSWER}`,
-    ).join("\n\n"),
-  );
+  return Array.from(
+    { length: 24 },
+    (_, at) => `${reference}, paragraph ${String(at + 1)}. ${ANSWER}`,
+  ).join("\n\n");
 }
 
 function busyDay(): Message[] {
@@ -199,6 +236,7 @@ function busyDay(): Message[] {
       BUSY_DAY_AT + 3_660_000,
       null,
       "CHECKOUT-42. 96 people couldn’t pay today.",
+      undefined,
     ),
   ];
 }
@@ -307,6 +345,17 @@ function missedIncidents(open: number, resolved: number): ExternalUserMessage {
 
 function sceneMessages(scene: string | null): Message[] {
   switch (scene) {
+    case "visible-answer":
+      return [
+        issueArrival(1),
+        answer(
+          "turn-CHECKOUT-42",
+          BUSY_DAY_AT + 660_000,
+          "CHECKOUT-42",
+          longNote(1),
+          undefined,
+        ),
+      ];
     case "busy-day":
       return busyDay();
     case "missed":
@@ -317,6 +366,7 @@ function sceneMessages(scene: string | null): Message[] {
           1_010,
           EVENT_ID,
           "4 issues came in while Sentry was disconnected. 1 is fatal, so I’m starting with it.",
+          undefined,
         ),
       ];
     case "missed-incidents":
@@ -334,6 +384,7 @@ function sceneMessages(scene: string | null): Message[] {
           1_010,
           EVENT_ID,
           "PagerDuty is working again, and I read the incidents I missed.",
+          undefined,
         ),
       ];
     default:
@@ -344,6 +395,7 @@ function sceneMessages(scene: string | null): Message[] {
           1_010,
           EVENT_ID,
           `${ANSWER}\n\nI can open a pull request that handles the empty total.`,
+          undefined,
         ),
       ];
   }
@@ -351,14 +403,9 @@ function sceneMessages(scene: string | null): Message[] {
 
 /** What `?scene=reading` opens with, then each message still to come. */
 const READING: ReadonlyArray<ReadonlyArray<Message>> = [
-  [
-    issueArrival(0),
-    issueAnswer(0, BUSY_DAY_ISSUES[0].answer),
-    issueArrival(1),
-    longAnswer(1),
-  ],
+  [issueArrival(1), issueAnswer(1, longNote(1))],
   [issueArrival(2)],
-  [longAnswer(2)],
+  [issueAnswer(2, longNote(2))],
   [issueArrival(3)],
   [PERSON_QUESTION],
 ];
@@ -376,15 +423,30 @@ const search = new URLSearchParams(window.location.search);
 const scene = search.get("scene");
 const steps = STEPS.get(scene);
 const worker = scene === "worker";
+const messages = sceneMessages(scene);
+const earlier = [
+  {
+    ...PERSON_QUESTION,
+    messageId: "older-question",
+    timestamp: BUSY_DAY_AT - 1_000,
+  },
+  issueArrival(0),
+];
 mountFixturePage(() => (
   <OutsideEventBot service={SENTRY_ISSUES} bindingId={TRIGGER_ID} added>
     {steps !== undefined ? (
-      <SteppedConversation botName={BOT_NAME} steps={steps} />
+      <SteppedConversation
+        botName={BOT_NAME}
+        steps={steps}
+        earlier={earlier}
+        eventsFor={issueEvents}
+      />
     ) : (
       <SavedConversation
         botName={worker ? "Sentry triage" : BOT_NAME}
         kind={worker ? "agent" : "bot"}
-        messages={sceneMessages(scene)}
+        messages={messages}
+        events={issueEvents(messages)}
         hidden={null}
       />
     )}
