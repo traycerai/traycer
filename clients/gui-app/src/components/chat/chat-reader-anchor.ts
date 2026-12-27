@@ -21,6 +21,7 @@ import {
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import { activityPartKey } from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
@@ -380,6 +381,35 @@ function captureChatReaderFallbacks(
     .sort((left, right) => Math.abs(left.offset) - Math.abs(right.offset));
 }
 
+function activityAnchorFor(row: TranscriptListRow | null) {
+  if (row?.kind !== "hydrated") return undefined;
+  const activity = row.activity;
+  if (!activity || activity.content.kind === "thread") return undefined;
+  const source = activity.line.conversations[0].parts[0];
+  return {
+    rowId:
+      source.row.kind === "hydrated" ? source.row.model.id : source.row.key,
+    part: activityPartKey(source),
+    cards: activity.content.kind === "preview",
+  };
+}
+
+export function placeInActivityLine(
+  saved: SavedChatTabScrollState | null,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): SavedChatTabScrollState | null {
+  const anchor = saved?.activityAnchor;
+  if (!saved || !anchor || saved.mode !== "free-scrolling") return null;
+  const target = targets.get(anchor.part);
+  if (!target) return null;
+  const cards = target.line + ":cards";
+  const key = anchor.cards && keys.includes(cards) ? cards : target.line;
+  const index = keys.indexOf(key);
+  if (index < 0) return null;
+  return { ...saved, anchorMessageId: key, anchorIndex: index };
+}
+
 export function savedReaderAnchorFields(input: {
   readonly mode: ChatTabScrollMode;
   readonly row: TranscriptListRow | null;
@@ -389,7 +419,10 @@ export function savedReaderAnchorFields(input: {
   readonly key: string | null;
 }): Pick<
   SavedChatTabScrollState,
-  "anchorRowKey" | "readerAnchorFallbacks" | "readerAnchorReading"
+  | "anchorRowKey"
+  | "activityAnchor"
+  | "readerAnchorFallbacks"
+  | "readerAnchorReading"
 > {
   const { mode, row, list, node, capture, key } = input;
   const owner =
@@ -397,6 +430,7 @@ export function savedReaderAnchorFields(input: {
       ? { anchorRowKey: row.model.id }
       : {};
   if (mode !== "free-scrolling") return owner;
+  const activityAnchor = activityAnchorFor(row);
   const readerAnchorFallbacks = captureChatReaderFallbacks(
     list,
     node,
@@ -411,6 +445,7 @@ export function savedReaderAnchorFields(input: {
   );
   return {
     ...owner,
+    ...(activityAnchor && { activityAnchor }),
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };

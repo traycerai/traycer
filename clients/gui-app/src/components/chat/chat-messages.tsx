@@ -46,6 +46,7 @@ import {
   readingViewOffset,
   resolveReaderAnchorNode,
   placeChatReaderAnchor,
+  placeInActivityLine,
   placeInDrawnPart,
   placeInOtherView,
   sameReaderAnchorPlacements,
@@ -366,6 +367,7 @@ import { usePublishActivityLines } from "@/components/courier/outside-activity-t
 import { ActivityTabContext } from "@/components/courier/outside-activity-context";
 import { loadedUnreadKey } from "@/components/courier/unread-reply";
 import { useRetainActivity } from "@/components/courier/use-retain-activity";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   extendVisibleOrdinalRangeForHydratedOmittedRows,
@@ -993,6 +995,42 @@ interface NavigationRestoreRecovery {
   readonly blockingPins: readonly string[] | null;
   /** An issued request retains the coordinate until it accepts a landing or drains. */
   readonly ownedByRequest?: true;
+}
+
+function restoreProjectedPlace(
+  identity: ChatTabPersistenceIdentity,
+  rowKeys: readonly string[],
+  targets: FoldedOutsideRows["targets"],
+  window: TranscriptWindow | null,
+): SavedChatTabScrollState {
+  const saved = peekSavedChatTabState(identity);
+  return (
+    placeInActivityLine(saved, targets, rowKeys) ??
+    selectCompletedWindowRestoreNeighbor(
+      saved,
+      () => restoreChatTabStateForMount(identity, rowKeys),
+      rowKeys,
+      window,
+    ) ??
+    restoreChatTabState(identity, rowKeys)
+  );
+}
+
+function hydrationAnchor(
+  pending: string | null,
+  saved: SavedChatTabScrollState | null,
+  waiting: boolean,
+  { rows, targets }: Pick<FoldedOutsideRows, "rows" | "targets">,
+): string | null {
+  if (waiting) return null;
+  if (!pending || !saved?.activityAnchor) return pending;
+  return (
+    placeInActivityLine(
+      saved,
+      targets,
+      rows.map((row) => row.key),
+    )?.anchorMessageId ?? pending
+  );
 }
 
 function selectCompletedWindowRestoreNeighbor(
@@ -3875,6 +3913,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     isMobileViewport && holdTranscriptOrdinal !== undefined,
   );
 
+  // A partial index can already contain the old key while its boundary
+  // still belongs to the previous stream. Only the full projection can
+  // identify the line that now holds the saved message.
+  const waitingForActivity =
+    savedForView?.activityAnchor !== undefined &&
+    (heldScreen !== null ||
+      (transcriptWindow !== null &&
+        (!transcriptWindow.skeletonComplete ||
+          isTranscriptWindowRecovering(transcriptWindow))));
+
   // Restore the persisted reading position once, on mount (tries
   // the tab-key entry first, then the durable chat-key entry - RESTORE-FIRST).
   // The identity is stable for the mount, so re-reading per
@@ -3901,7 +3949,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    const raw = savedForView;
+    if (waitingForActivity) {
+      return {
+        restored: {
+          mode: "free-scrolling",
+          anchorMessageId: null,
+          anchorIndex: null,
+          offset: 0,
+        },
+        raw: savedForView,
+        settled: false,
+        savedMode: "free-scrolling",
+      };
+    }
+    const raw =
+      placeInActivityLine(savedForView, activityTargets, rowKeys) ??
+      savedForView;
     if (jumpAtMount !== null) {
       return {
         restored: jumpAtMount,
@@ -4112,6 +4175,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     savedAnchorRowKey !== rawSavedTabState?.anchorMessageId;
   const holdsSavedCoordinate =
     isSavedTurnPart ||
+    rawSavedTabState?.activityAnchor !== undefined ||
     (pendingHydrationRestoreAnchorId !== null &&
       (pendingHydrationRestoreAnchorId === restoredTabState.anchorMessageId ||
         (phoneRestore && restoredTabState.anchorMessageId === null)));
@@ -6562,13 +6626,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!wasSurfaceVisibleRef.current) return true;
 
     const rowKeys = chatRowsRef.current.map((row) => row.key);
-    const neighbor = selectCompletedWindowRestoreNeighbor(
-      peekSavedChatTabState(identity),
-      () => restoreChatTabStateForMount(identity, rowKeys),
+    const saved = restoreProjectedPlace(
+      identity,
       rowKeys,
+      activityTargetsRef.current,
       transcriptWindowRef.current,
     );
-    const saved = neighbor ?? restoreChatTabState(identity, rowKeys);
     const retryCancelledPlacement = (): void =>
       resumeRestoreAfterCancellation(recovery);
     const stillOwnsRestore = (): boolean =>
@@ -8416,10 +8479,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (showsUndisturbedList(keptInPlace, concealed)) {
       return;
     }
-    const replay = restoreChatTabState(
-      identity,
-      chatRowsRef.current.map((row) => row.key),
-    );
+    const keys = chatRowsRef.current.map((row) => row.key);
+    const replay =
+      placeInActivityLine(
+        peekSavedChatTabState(identity),
+        activityTargetsRef.current,
+        keys,
+      ) ?? restoreChatTabState(identity, keys);
     if (replayEndIfNeeded(replay.mode)) return;
     if (replay.anchorMessageId === null) return;
     rememberVisibilityReplaySource();
@@ -9328,7 +9394,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   useEffect(() => {
     if (!visible) return;
-    const anchorId = pendingHydrationRestoreAnchorIdRef.current;
+    const anchorId = hydrationAnchor(
+      pendingHydrationRestoreAnchorIdRef.current,
+      rawSavedTabState,
+      waitingForActivity,
+      { rows: chatRows, targets: activityTargets },
+    );
     if (anchorId === null) return;
     const holdParkedRow = (
       row: Extract<TranscriptListRow, { readonly kind: "placeholder" }>,
@@ -9496,6 +9567,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [
     baselineEpoch,
     chatRows,
+    activityTargets,
+    waitingForActivity,
     everyRowIsNamed,
     fullscreenPinnedRowKeys,
     identity,
