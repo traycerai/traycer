@@ -1,4 +1,10 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "./browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,12 +18,8 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import {
   CURRENT_SCREENCAST_LINE,
-  hostDirectoryEntryModule,
   liveStream,
-  runnerOpenExternalLinkModule,
   ScreencastLineStreamClient,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
 } from "./browser-peek-tile-stream-fixture";
 import { renderPeekTile } from "./browser-peek-tile-render";
 import {
