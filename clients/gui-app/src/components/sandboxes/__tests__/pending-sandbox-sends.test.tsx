@@ -88,7 +88,11 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
-import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  pinProfile,
+  removedEntry,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
 
 import {
   createMessageSessionHarness,
@@ -1414,6 +1418,173 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       expect(createChatCalls()).toMatchObject([
         { input: { settings: { harnessId: "codex" } } },
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["same account", "later choice", "disabled", "removed"] as const)(
+    "checks the named folder beside a held full list (%s)",
+    async (choice) => {
+      vi.useFakeTimers();
+      const memory = useComposerHarnessMemoryStore.getState();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const full = deferred<ProvidersListResponse>();
+        const named = deferred<ProvidersListResponse>();
+        let fullReads = 0;
+        let namedReads = 0;
+        await mountWithCodexCatalog(
+          {
+            accountFollowsDefault: true,
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              namedReads += 1;
+              return namedReads === 1
+                ? codexOnlyAccounts(false, true)
+                : named.promise;
+            }
+            fullReads += 1;
+            return fullReads === 1
+              ? codexOnlyAccounts(false, true)
+              : full.promise;
+          },
+        );
+        await advanceReadinessClock(100);
+        expect(createChatCalls()).toEqual([]);
+        await advanceReadinessClock(2_000);
+        expect(fullReads).toBe(2);
+        if (choice === "later choice")
+          act(() => memory.recordExplicitProfilePick("codex", "other"));
+        const ready = codexOnlyAccounts(false, false);
+        const other = { ...WORK_PROFILE, profileId: "other" };
+        const alternate = {
+          ...ready,
+          providers: ready.providers.map((row) => ({
+            ...row,
+            profiles: [other],
+          })),
+        };
+        if (choice === "removed") {
+          named.resolve({
+            ...alternate,
+            removedProfiles: [
+              removedEntry({
+                providerId: "codex",
+                profileId: "work",
+                aliases: [],
+              }),
+            ],
+          });
+        } else if (choice === "disabled") {
+          named.resolve({
+            ...ready,
+            providers: ready.providers.map((row) => ({
+              ...row,
+              profiles: [{ ...WORK_PROFILE, enabled: false }, other],
+            })),
+          });
+        } else {
+          named.resolve(ready);
+        }
+        await advanceReadinessClock(10);
+        if (choice === "same account") {
+          expect(createChatCalls()).toMatchObject([
+            {
+              issueGuarded: true,
+              input: {
+                settings: { profileId: "work" },
+                initialMessage: { settings: { profileId: "work" } },
+              },
+            },
+          ]);
+        } else {
+          expect(createChatCalls()).toEqual([]);
+        }
+        expect(namedReads).toBe(2);
+        full.resolve(
+          choice === "disabled" || choice === "removed"
+            ? alternate
+            : {
+                ...ready,
+                providers: ready.providers.map((row) => ({
+                  ...row,
+                  profiles: [WORK_PROFILE, other],
+                })),
+              },
+        );
+        await advanceReadinessClock(10);
+        const expected = choice === "same account" ? "work" : "other";
+        expect(createChatCalls()).toMatchObject([
+          {
+            input: {
+              settings: { profileId: expected },
+              initialMessage: { settings: { profileId: expected } },
+            },
+          },
+        ]);
+      } finally {
+        act(() => {
+          useComposerHarnessMemoryStore.setState({
+            lastExplicitProfileByHarness: memory.lastExplicitProfileByHarness,
+          });
+        });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps waiting when a newer full list supersedes an earlier ready profile", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 24 },
+      });
+      const catalog = deferred<ListGuiHarnessesResponse>();
+      const full = deferred<ProvidersListResponse>();
+      const nextFull = deferred<ProvidersListResponse>();
+      let reads = 0;
+      await mountWithCodexCatalog(
+        {
+          accountFollowsDefault: true,
+          settings: { ...PICKED_SETTINGS, profileId: "work" },
+        },
+        () => catalog.promise,
+        (params) => {
+          if ("onlyProvider" in params && params.onlyProvider === "codex")
+            return codexOnlyAccounts(false, false);
+          reads += 1;
+          return reads === 1 ? full.promise : nextFull.promise;
+        },
+      );
+      await advanceReadinessClock(100);
+      full.resolve(codexOnlyAccounts(false, true));
+      await advanceReadinessClock(100);
+      catalog.resolve({
+        harnesses: [
+          ...CODEX_READY.harnesses,
+          harnessRow("traycer", { enabled: true, available: true }),
+        ],
+      });
+      await advanceReadinessClock(100);
+      expect(createChatCalls()).toEqual([]);
+      await advanceReadinessClock(2_100);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { profileId: "work" } } },
+      ]);
+      nextFull.resolve(codexOnlyAccounts(false, false));
     } finally {
       vi.useRealTimers();
     }

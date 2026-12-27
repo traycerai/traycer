@@ -1,4 +1,9 @@
 import type { RefetchOptions } from "@tanstack/react-query";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  isProfileEnabled,
+  type ProviderProfile,
+} from "@traycer/protocol/host/provider-schemas";
 import { useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { negotiatedVersionMeetsRequirement } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -34,19 +39,61 @@ interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
   readonly client: HostClient<HostRpcRegistry> | null;
 }
 
+// Once the catalog answers, only a named account still waiting for its
+// folder needs the filtered poll. A different pick stays with the catalog.
+function arrivingProfileId(
+  input: FirstMessageAccountInput,
+  target: string | null,
+  explicit: string | null | undefined,
+): string | null {
+  const { providers, profileId } = input;
+  if (!profileId || (explicit !== undefined && explicit !== profileId))
+    return null;
+  const row = providers?.providers.find((entry) => entry.providerId === target);
+  if (!row?.enabled) return null;
+  const selected = resolvedProfileRow(
+    row.profiles,
+    removedProfilesForProvider(providers, target),
+    profileId,
+  );
+  return selected?.kind === "managed" &&
+    isProfileEnabled(selected) &&
+    selected.presence?.kind === "no-home"
+    ? selected.profileId
+    : null;
+}
+
+function confirmsArrival(
+  profile: ProviderProfile | null,
+  arriving: string | null,
+): boolean {
+  return (
+    profile?.kind === "managed" &&
+    profile.profileId === arriving &&
+    isProfileEnabled(profile) &&
+    profile.auth.status === "authenticated" &&
+    (profile.presence === undefined || profile.presence.kind === "admitted")
+  );
+}
+
 function useFirstMessageScope(input: FirstMessageAccountInput) {
   const { client, hostId, requestId, harnessId, providers } = input;
   const version = useHostMethodSchemaVersion(hostId, "providers.list");
+  const explicit = useComposerHarnessMemoryStore(
+    (state) => state.lastExplicitProfileByHarness[harnessId],
+  );
+  const target = providerCliIdForHarness(harnessId);
+  const arriving = arrivingProfileId(input, target, explicit);
   const onlyProvider =
     client !== null &&
     requestId !== null &&
     input.accountFollowsDefault &&
-    providers === undefined &&
+    (providers === undefined || arriving !== null) &&
     negotiatedVersionMeetsRequirement(
       version ?? undefined,
       ONLY_PROVIDER_REQUIREMENT,
     )
-      ? providerCliIdForHarness(harnessId)
+      ? target
       : null;
   const waitingProfileId =
     onlyProvider !== null &&
@@ -58,12 +105,13 @@ function useFirstMessageScope(input: FirstMessageAccountInput) {
     )
       ? input.profileId
       : null;
-  return { onlyProvider, waitingProfileId };
+  return { onlyProvider, waitingProfileId, arriving };
 }
 
 function useScopedProvider(input: FirstMessageAccountInput) {
   const { client, requestId } = input;
-  const { onlyProvider, waitingProfileId } = useFirstMessageScope(input);
+  const { onlyProvider, waitingProfileId, arriving } =
+    useFirstMessageScope(input);
   const hintedRequest = useRef<string | null>(null);
   const scoped = useHostQuery<HostRpcRegistry, "providers.list">({
     client: onlyProvider === null ? null : client,
@@ -98,6 +146,21 @@ function useScopedProvider(input: FirstMessageAccountInput) {
   const provider = scoped.isEnabled
     ? scoped.data?.providers.find((row) => row.providerId === onlyProvider)
     : undefined;
+  if (input.providers !== undefined && provider !== undefined) {
+    // A filtered answer can settle this one login only. Keep the full
+    // answer on ties, alias changes, removals and incomplete probes.
+    const ready = resolvedProfileRow(
+      provider.profiles,
+      removedProfilesForProvider(scoped.data, provider.providerId),
+      input.profileId,
+    );
+    if (
+      scoped.dataUpdatedAt <= input.providerUpdatedAt ||
+      !provider.enabled ||
+      !confirmsArrival(ready, arriving)
+    )
+      return { provider: undefined, scoped };
+  }
   return { provider, scoped };
 }
 
