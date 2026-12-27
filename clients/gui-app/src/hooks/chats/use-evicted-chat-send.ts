@@ -19,6 +19,7 @@ import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-co
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import { reopenRefusedChat } from "@/lib/registries/chat-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
@@ -808,9 +809,9 @@ export function useEvictedChatSend(input: {
       } else handBackParked();
       owner.release();
     };
-    window.addEventListener("pagehide", close);
+    const stop = onWindowGoing(close);
     return () => {
-      window.removeEventListener("pagehide", close);
+      stop();
       close();
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
