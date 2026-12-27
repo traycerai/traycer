@@ -8,8 +8,10 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // three waiting changes, listed oldest first: `alpha`, `bravo` and
 // `imported-notes`. A fourth skill, `runbook`, has nothing waiting: the keyboard
 // stays on its "Who gets it" while a change of it is written. In the panel that
-// opens, the rows of the search before take neither the keyboard nor a press
-// until what is typed is answered.
+// opens, the keyboard reaches the choices and the search, the rows of the
+// search before take neither the keyboard nor a press until what is typed is
+// answered. In a low window Apply stays in view, and so does the row the keyboard
+// is on.
 
 /** What the picker that the "Who gets it" button opens is called. */
 const PICKER_NAME = "Who gets it";
@@ -99,6 +101,24 @@ test("is on the review itself once it steps to the next change, and on the Needs
   ).toBeFocused();
 });
 
+/**
+ * The panel's choice of who gets the skill that stands for `value`, taken by it,
+ * so that a case holds when the choices are worded anew.
+ */
+function choiceOf(
+  panel: Locator,
+  value: "environment" | "all_users" | "only",
+): Locator {
+  return panel.locator(`[role="radio"][value="${value}"]`);
+}
+
+/** Picks in the panel by the keyboard: focus, then Space. */
+async function tick(page: Page, control: Locator): Promise<void> {
+  await control.focus();
+  await page.keyboard.press("Space");
+  await expect(control).toBeChecked();
+}
+
 /** Opens `runbook` from the Shared tab; the "Who gets it" button of its dialog. */
 async function openAppliesTo(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
@@ -111,13 +131,16 @@ async function openAppliesTo(page: Page): Promise<Locator> {
 for (const change of [
   {
     way: "wider",
-    box: "Acme and Personal",
+    ticks: (panel: Locator) => [choiceOf(panel, "all_users")],
     asks: false,
     says: "Acme and Personal",
   },
   {
     way: "narrower, through the question",
-    box: "Release bot",
+    ticks: (panel: Locator) => [
+      choiceOf(panel, "only"),
+      panel.getByRole("checkbox", { name: "Release bot" }),
+    ],
     asks: true,
     says: "Only Release bot",
   },
@@ -130,8 +153,7 @@ for (const change of [
 
     await press(page, appliesTo);
     const panel = page.getByRole("dialog", { name: PICKER_NAME });
-    await panel.getByRole("checkbox", { name: change.box }).focus();
-    await page.keyboard.press("Space");
+    for (const control of change.ticks(panel)) await tick(page, control);
     await press(page, panel.getByRole("button", { name: "Apply" }));
     if (change.asks) {
       const question = page.getByRole("dialog", { name: "Narrow runbook?" });
@@ -167,8 +189,7 @@ test('is on "Who gets it" when that is written while its panel is still closing'
 
   await press(page, appliesTo);
   const panel = page.getByRole("dialog", { name: PICKER_NAME });
-  await panel.getByRole("checkbox", { name: "Acme and Personal" }).focus();
-  await page.keyboard.press("Space");
+  await tick(page, choiceOf(panel, "all_users"));
   const apply = panel.getByRole("button", { name: "Apply" });
   await press(page, apply);
   const spinner = appliesTo.locator("xpath=following-sibling::*");
@@ -195,10 +216,11 @@ test('is on "Who gets it" when that is written while its panel is still closing'
   await expect(appliesTo).toBeFocused();
 });
 
-/** The "Who gets it" panel of `runbook`, once both bots are listed. */
+/** The "Who gets it" panel of `runbook` on its list, once both bots are listed. */
 async function openPanel(page: Page): Promise<Locator> {
   await press(page, await openAppliesTo(page));
   const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  await tick(page, choiceOf(panel, "only"));
   await expect(
     panel.getByRole("checkbox", { name: "Review bot" }),
   ).toBeVisible();
@@ -292,8 +314,124 @@ test("ticks nothing at a press on a row of the search before, in the typing paus
 
   await expect(release).not.toBeChecked();
   await expect(review).not.toBeChecked();
-  // A tick on a bot would have taken the tick off everyone.
-  await expect(
-    panel.getByRole("checkbox", { name: "All of Acme" }),
-  ).toBeChecked();
+});
+
+/**
+ * Holds the arrow down until the choice it moves to is picked: the radio group
+ * picks it only while the key is down.
+ */
+async function arrowDownTo(page: Page, choice: Locator): Promise<void> {
+  await page.keyboard.down("ArrowDown");
+  await expect(choice).toBeChecked();
+  await expect(choice).toBeFocused();
+  await page.keyboard.up("ArrowDown");
+}
+
+test("goes through the panel by keyboard: arrows between the choices, Tab to the search, Escape back to its button", async ({
+  page,
+}) => {
+  const appliesTo = await openAppliesTo(page);
+  await press(page, appliesTo);
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  await expect(choiceOf(panel, "environment")).toBeFocused();
+
+  await arrowDownTo(page, choiceOf(panel, "all_users"));
+  await arrowDownTo(page, choiceOf(panel, "only"));
+  await page.keyboard.press("Tab");
+  await expect(panel.getByRole("searchbox")).toBeFocused();
+
+  await page.keyboard.press("Escape");
+
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "runbook" })).toBeVisible();
+  await expect(appliesTo).toBeFocused();
+});
+
+/** How far what scrolls around the search has scrolled, and could. */
+function scrollAroundSearch(
+  panel: Locator,
+): Promise<{ readonly top: number; readonly past: number }> {
+  return panel.getByRole("searchbox").evaluate((search) => {
+    let node = search.parentElement;
+    while (node !== null && getComputedStyle(node).overflowY !== "auto")
+      node = node.parentElement;
+    if (node === null) throw new Error("nothing scrolls around the search");
+    return { top: node.scrollTop, past: node.scrollHeight - node.clientHeight };
+  });
+}
+
+/** Whether `control` is drawn on top at its middle, so that it can be seen. */
+function isSeen(control: Locator): Promise<boolean> {
+  return control.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(
+      document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      ),
+    );
+  });
+}
+
+/** The panel on its list, in a window too low for all of it. */
+async function openPanelInLowWindow(page: Page): Promise<Locator> {
+  await page.setViewportSize({ width: 740, height: 400 });
+  return openPanel(page);
+}
+
+test("shows Apply in a low window before any scrolling, over a list still three rows tall", async ({
+  page,
+}) => {
+  const panel = await openPanelInLowWindow(page);
+  const row = await panel.getByRole("listitem").first().boundingBox();
+  // What scrolls holds the lists, one to a task.
+  const list = await panel
+    .getByRole("list")
+    .first()
+    .locator("..")
+    .boundingBox();
+  if (row === null || list === null) throw new Error("the list is not drawn");
+  expect(list.height).toBeGreaterThanOrEqual(3 * row.height);
+
+  // The panel does not fit, and nothing has scrolled it.
+  const scroll = await scrollAroundSearch(panel);
+  expect(scroll.past).toBeGreaterThan(0);
+  expect(scroll.top).toBe(0);
+  await expect(panel.getByRole("button", { name: "Apply" })).toBeInViewport({
+    ratio: 1,
+  });
+});
+
+test("keeps the row the keyboard is on in view in a low window, and brings the last one up at the wheel", async ({
+  page,
+}) => {
+  const panel = await openPanelInLowWindow(page);
+  const release = panel.getByRole("checkbox", { name: "Release bot" });
+  const review = panel.getByRole("checkbox", { name: "Review bot" });
+  await panel.getByRole("searchbox").focus();
+  for (const [key, row] of [
+    ["Tab", release],
+    ["Tab", review],
+    ["Shift+Tab", release],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(row).toBeFocused();
+    await expect.poll(() => isSeen(row)).toBe(true);
+  }
+
+  // From the top again, with the last row out of sight, the wheel turns over
+  // the list: past the list's own end it goes on to what is around it.
+  const list = panel.getByRole("list").first().locator("..");
+  await list.evaluate((node) => {
+    node.scrollTop = 0;
+    if (node.parentElement !== null) node.parentElement.scrollTop = 0;
+  });
+  await expect.poll(() => isSeen(review)).toBe(false);
+  await release.hover();
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 100);
+      return isSeen(review);
+    })
+    .toBe(true);
 });
