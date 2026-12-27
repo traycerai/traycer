@@ -11,6 +11,8 @@ const listeners = new Set<() => void>();
 const NOTICE_WIDTH = 356;
 const NOTICE_EDGE = 24;
 const NOTICE_FILLS_UP_TO = 600;
+/** How far up from the window's bottom a few notices on top of each other reach. */
+const NOTICE_REACH = 160;
 /** Between what is kept clear and the notice over it. */
 const GAP = 8;
 
@@ -61,7 +63,8 @@ export function noticeLift(): number | null {
       : window.innerWidth - NOTICE_EDGE - NOTICE_WIDTH;
   const lifts = [...kept].flatMap((element) => {
     const { top, right, bottom } = element.getBoundingClientRect();
-    return right <= left || bottom <= top
+    const clear = right <= left || bottom <= window.innerHeight - NOTICE_REACH;
+    return clear || bottom <= top
       ? []
       : [Math.round(window.innerHeight - top + GAP)];
   });

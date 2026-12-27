@@ -8,6 +8,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import type { SkillOwner } from "@/lib/skill-store/skill-store-answers";
 import { cn } from "@/lib/utils";
@@ -109,7 +110,10 @@ export function HistoryChangeDialog(props: {
           )}
         </div>
         {deleted.length > (alone ? 0 : 1) ? (
-          <DialogFooter className="flex-row items-center justify-end">
+          <DialogFooter
+            ref={keepNoticesAbove}
+            className="flex-row items-center justify-end"
+          >
             {alone ? (
               <RestoreDeleted
                 environmentId={environmentId}

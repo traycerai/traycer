@@ -9,6 +9,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { skillName } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -205,7 +206,10 @@ export function BulkSettleConfirmDialog(props: {
             </p>
           )}
         </div>
-        <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
+        <DialogFooter
+          ref={keepNoticesAbove}
+          className="flex-row flex-wrap items-center justify-end gap-2"
+        >
           <Button
             type="button"
             variant="ghost"
