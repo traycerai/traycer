@@ -1,3 +1,4 @@
+import { SKILL_NAME_PATTERN } from "@/components/settings/panels/provider-skill-composer-model";
 import { SKILL_MAX_MEGABYTES } from "@/lib/skill-store/skill-drop";
 import {
   isNewSkill,
@@ -22,6 +23,7 @@ import {
   DECIDE_FIRST,
   formatNaturalList,
   NAME_ALREADY_HERE,
+  nameFormLine,
   needsApproval,
   ownerEnvironmentName,
   whereShown,
@@ -125,6 +127,7 @@ export function whyNameRefused(
   name: string,
   list: { readonly skills: readonly ListedSkill[] } | null,
 ): string | null {
+  if (!SKILL_NAME_PATTERN.test(name)) return nameFormLine(name);
   if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
   return list?.skills.some((skill) => skillName(skill) === name) === true
     ? NAME_ALREADY_HERE

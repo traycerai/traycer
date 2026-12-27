@@ -459,6 +459,11 @@ describe("editing a skill's text on the page", () => {
       whose: "is Traycer's",
       why: "Names that start with traycer- are Traycer's. Rename it in the file.",
     },
+    {
+      name: "My Notes",
+      whose: "no skill can have",
+      why: `The name "My Notes" can't be used. Use lowercase letters, numbers and hyphens, as in my-notes.`,
+    },
   ])(
     "cannot save a name that $whose, says so over the text and keeps it, and can once the skill has its own again",
     async ({ name, why }) => {
