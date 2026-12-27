@@ -14,6 +14,7 @@ import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorEditableBot } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
@@ -206,6 +207,7 @@ function holdFirstCount(usage: Usage) {
 /** Answers the usage read with whatever `webhooks` or `pending` holds then. */
 class Usage implements BotConnectorSettingsClient {
   webhooks: ConnectorUsageResponse["webhooks"] = webhooksOf([]);
+  editable: readonly ConnectorEditableBot[] = [];
   refused = false;
   pending: Promise<ConnectorUsageResponse["webhooks"]> | null = null;
   reads = 0;
@@ -226,6 +228,11 @@ class Usage implements BotConnectorSettingsClient {
   async send(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
+    if (request.op === "bots.list" && this.editable.length > 0)
+      return {
+        kind: "ok",
+        answer: { op: request.op, bots: [...this.editable] },
+      };
     if (request.op !== "usage.list") return { kind: "not_found" };
     if (request.part === "github")
       return emptyConnectorUsage(request.environmentId);
@@ -452,6 +459,28 @@ describe("Webhook in Connectors", () => {
     expect(
       screen.queryByRole("button", { name: "Connect Webhook" }),
     ).toBeNull();
+  });
+
+  it("offers Webhook bots in the editable list’s order, keeping current names and local-only bots", async () => {
+    openTask({ "Release bot": "host-a", "New arrival": "host-a" });
+    const page = await mountPage("editor", "/");
+    page.usage.editable = [
+      { ...usageBot("Docs bot"), taskTitle: "Manual", taskId: "other" },
+      {
+        ...usageBot("Release bot"),
+        taskTitle: "Launch plan",
+        title: "Old name",
+      },
+    ];
+    page.show();
+    await userEvent.click(await webhookTile());
+    await screen.findByText("Docs bot");
+    expect(await offered()).toEqual([
+      "New bot",
+      "Docs bot",
+      "Release bot",
+      "New arrival",
+    ]);
   });
 
   it("offers the open task's bots after New bot, and keeps the search", async () => {

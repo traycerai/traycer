@@ -1008,6 +1008,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: CATALOG_LIST_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
+  "agent.gui.listAgentSkills": { ...LATEST_SCHEDULING, poll: null },
   "agent.gui.getPlan": { ...LATEST_SCHEDULING, poll: null },
   // Creating an agent persists a new collaboration record.
   "agent.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },

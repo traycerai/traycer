@@ -6,6 +6,8 @@ import {
 import {
   getGuiAgentPlanRequestSchema,
   getGuiAgentPlanResponseSchema,
+  listAgentSkillsRequestSchema,
+  listAgentSkillsResponseSchema,
   listGuiAgentCommandsRequestSchema,
   listGuiAgentCommandsRequestSchemaV11,
   listGuiAgentCommandsRequestSchemaV12,
@@ -1544,6 +1546,18 @@ export const agentGuiListCommandsUpgradeV11ToV12 = defineUpgradePath<
   to: { major: 1, minor: 2 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * Apart from `agent.gui.listCommands`, whose answer every chat of a folder
+ * shares because a cold one can start the provider's CLI: a bot in that request
+ * would cost one start per bot. This read starts nothing.
+ */
+export const agentGuiListAgentSkillsV10 = defineRpcContract({
+  method: "agent.gui.listAgentSkills",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: listAgentSkillsRequestSchema,
+  responseSchema: listAgentSkillsResponseSchema,
 });
 
 export const agentGuiGetPlanV10 = defineRpcContract({

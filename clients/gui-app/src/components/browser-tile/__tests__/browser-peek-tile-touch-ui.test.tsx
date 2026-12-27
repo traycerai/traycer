@@ -6,6 +6,13 @@
  * the page, and the layer offers nothing while the page refuses input.
  */
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import {
@@ -21,13 +28,8 @@ import {
   CURRENT_SCREENCAST_LINE,
   PEEK_NODE,
   ScreencastLineStreamClient,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream,
   peekSessions,
-  runnerOpenExternalLinkModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamClient,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";

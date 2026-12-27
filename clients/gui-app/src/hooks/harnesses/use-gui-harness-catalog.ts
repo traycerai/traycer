@@ -833,6 +833,7 @@ const REFRESHABLE_CATALOG_METHODS = [
   "agent.gui.listHarnesses",
   "agent.gui.listModels",
   "agent.gui.listCommands",
+  "agent.gui.listAgentSkills",
 ] as const;
 
 /**
