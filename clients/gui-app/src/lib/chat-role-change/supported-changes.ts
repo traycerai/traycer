@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import {
   useQueryClient,
   type QueryClient,
@@ -13,17 +13,20 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useHostStreamClientFor } from "@/hooks/host/use-host-stream-client-for";
+import {
+  useHostStreamClientBindingFor,
+  type HostStreamClientBinding,
+} from "@/hooks/host/use-host-stream-client-for";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   ownerCannotServe,
   readSelectionFleetSnapshot,
   subscribeRecordWriteRouting,
 } from "@/lib/host/owner-gone-write-routing";
-import { attemptInFlightHasNotFailed } from "@/lib/host/query-invalidator";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { queryKeys } from "@/lib/query-keys";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 export const ASK_METHOD = "epic.previewChatRoleChange";
 export const CHANGE_METHOD = "epic.changeChatRole";
@@ -113,9 +116,81 @@ export function useSupportedChanges(
 }
 
 /**
- * Asks a computer what it can change in the task, once for each connection:
- * another program can answer after a new one, also with the same versions.
+ * The connection to a computer that is asked what it can change. All it said
+ * goes with it: another program can answer after a new one, also with the same
+ * versions.
  */
+interface Connection {
+  readonly client: HostStreamClientBinding["client"];
+  /** Aborted by the next connection, or when nobody hears of one any more. */
+  current: AbortController;
+  holders: number;
+  readonly renew: () => void;
+  readonly stop: () => void;
+}
+
+/** By computer. */
+const connections = new Map<string, Connection>();
+
+function hold(connection: Connection): () => void {
+  connection.holders += 1;
+  return () => {
+    connection.holders -= 1;
+    if (connection.holders === 0) connection.stop();
+  };
+}
+
+/** Hears of each new connection to the computer, until the result is called. */
+function watchConnection(
+  hostId: string,
+  { client, pin, unpin }: HostStreamClientBinding,
+  queryClient: QueryClient,
+): () => void {
+  const known = connections.get(hostId);
+  if (known?.client === client) return hold(known);
+  known?.renew();
+  pin();
+  const connection: Connection = {
+    client,
+    current: new AbortController(),
+    holders: 0,
+    renew: () => {
+      connection.current.abort();
+      connection.current = new AbortController();
+      void queryClient.resetQueries({
+        queryKey: hostQueryKeys.methodScope(hostId, ASK_METHOD),
+      });
+    },
+    stop: () => {
+      stopListening();
+      connection.renew();
+      if (connections.get(hostId) === connection) connections.delete(hostId);
+      unpin();
+    },
+  };
+  const stopListening = client.subscribeAvailabilityRecovered((kind) => {
+    if (kind === "reconnect") connection.renew();
+  });
+  connections.set(hostId, connection);
+  return hold(connection);
+}
+
+/**
+ * The connection the computer was asked on, as a signal that the next one
+ * aborts. It is watched until `over`, also when the window has gone. `null`
+ * for a computer that nobody asks.
+ */
+export function holdConnection(
+  hostId: string,
+  over: AbortSignal,
+): AbortSignal | null {
+  const connection = connections.get(hostId);
+  if (connection === undefined) return null;
+  over.addEventListener("abort", hold(connection), { once: true });
+  return connection.current.signal;
+}
+
+/** Asks a computer what it can change in the task, once for each connection. */
 export function useAskSupportedChanges(epicId: string, hostId: string): void {
   const queryClient = useQueryClient();
   const personId = useCloudChatViewerId();
@@ -123,6 +198,10 @@ export function useAskSupportedChanges(epicId: string, hostId: string): void {
   const namedClient = useHostClientForHostId(hostId);
   const isOff = useComputerIsOff(hostId);
   const lacksChange = useLacksRoleChange(hostId);
+  const binding = useHostStreamClientBindingFor(
+    useHostDirectoryEntry(hostId),
+    useStreamAuthRevalidator(),
+  );
   useHostQuery({
     client:
       sessionClient?.getActiveHostId() === hostId ? sessionClient : namedClient,
@@ -131,38 +210,18 @@ export function useAskSupportedChanges(epicId: string, hostId: string): void {
     cacheKeyIdentity: [personId],
     requiredHostMethodVersion: () => requiresAlso(CHANGE_METHOD),
     options: {
-      enabled: !isOff && !lacksChange,
+      enabled: binding !== null && !isOff && !lacksChange,
       staleTime: Infinity,
-      // Nobody hears of a new connection once this is not mounted.
       gcTime: 0,
     },
   });
-
-  const connection = useHostStreamClientFor(
-    useHostDirectoryEntry(hostId),
-    useStreamAuthRevalidator(),
+  useEffect(
+    () =>
+      binding === null
+        ? undefined
+        : watchConnection(hostId, binding, queryClient),
+    [binding, hostId, queryClient],
   );
-  const askAgain = useEffectEvent(() => {
-    const queryKey = supportedChangesKey(personId, epicId, hostId);
-    const query = queryClient.getQueryCache().find({ queryKey, exact: true });
-    // A question without an answer yet fails when its connection goes.
-    if (
-      query === undefined ||
-      (query.state.data === undefined && attemptInFlightHasNotFailed(query))
-    )
-      return;
-    void queryClient.resetQueries({ queryKey, exact: true });
-  });
-  useEffect(() => {
-    if (connection === null) return;
-    const stop = connection.subscribeAvailabilityRecovered((kind) => {
-      if (kind === "reconnect") askAgain();
-    });
-    return () => {
-      stop();
-      askAgain();
-    };
-  }, [connection]);
 }
 
 export function computerIsOff(hostId: string): boolean {

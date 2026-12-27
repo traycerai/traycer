@@ -132,8 +132,8 @@ function placeOf(
  * Reads the viewer's list again when a record delta shows a collaborator's
  * chat other than the cached list holds it: removed, gone private, shared and
  * not yet listed, or once for each difference in place. Only a mismatch reads
- * it again, and a read never sends a record delta, so a refetch settles it
- * rather than repeating.
+ * it again, or a place that a read on its way can be behind, and a read never
+ * sends a record delta, so a refetch settles it rather than repeating.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -171,7 +171,9 @@ export function invalidateCloudChatListOnRecordDelta(
   const rowKey = cloudChatRowKey(row.identity);
   if (stated === (statedPlaces.get(rowKey) ?? placeOf(row))) return;
   statedPlaces.set(rowKey, stated);
-  if (stated !== placeOf(row))
+  // A read on its way can still bring the place from before it went back.
+  const isBeingRead = queryClient.isFetching({ queryKey, exact: true }) > 0;
+  if (stated !== placeOf(row) || isBeingRead)
     readForPlaces(queryClient, queryKey, statedPlaces);
 }
 

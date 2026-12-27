@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -12,8 +12,10 @@ import {
   refusalWords,
 } from "@/lib/chat-role-change/refusal-words";
 import {
-  useAnyIsChanging,
+  dropDoneChange,
+  isAtPlace,
   useDoneChange,
+  useIsHeld,
   type DoneChange,
 } from "@/lib/chat-role-change/role-change-store";
 import { useSupportedChanges } from "@/lib/chat-role-change/supported-changes";
@@ -21,16 +23,31 @@ import { useRoleChangeWay } from "@/lib/chat-role-change/use-role-change-way";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/** The last change of the task that is done, and its Undo. */
+/**
+ * The last change of the task that is done, and its Undo. Both are over once
+ * the list has one of its chats somewhere else, but not why an Undo failed.
+ */
 export function RoleChangeHeading(props: {
   readonly epicId: string;
 }): ReactNode {
-  const done = useDoneChange(props.epicId);
+  const { epicId } = props;
+  const done = useDoneChange(epicId);
   const chat = useEpicStore((state) =>
     done === null ? null : chatRow(state.chats.byId, done.chatIds[0]),
   );
-  return done === null || chat === null ? null : (
-    <Done epicId={props.epicId} done={done} chat={chat} />
+  const hasMoved = useEpicStore(
+    (state) =>
+      done?.chatIds.some((id) => {
+        const row = chatRow(state.chats.byId, id);
+        return row !== null && !isAtPlace(row, done.place);
+      }) === true,
+  );
+  const isOver = hasMoved && done?.undoRefused === null;
+  useEffect(() => {
+    if (done !== null && isOver) dropDoneChange(epicId, done);
+  }, [epicId, done, isOver]);
+  return done === null || chat === null || isOver ? null : (
+    <Done epicId={epicId} done={done} chat={chat} hasMoved={hasMoved} />
   );
 }
 
@@ -38,16 +55,21 @@ function Done(props: {
   readonly epicId: string;
   readonly done: DoneChange;
   readonly chat: ChatProjection;
+  readonly hasMoved: boolean;
 }): ReactNode {
-  const { epicId, done, chat } = props;
+  const { epicId, done, chat, hasMoved } = props;
   const { hostId, undo, undoRefused } = done;
   const computer = useComputerName(hostId);
-  const isChanging = useAnyIsChanging(epicId, done.chatIds);
-  const isOver = useDeadlineReached(undo?.until ?? null);
+  const isHeld = useIsHeld(epicId, done);
+  const isLate = useDeadlineReached(undo?.until ?? null);
   const supported = useSupportedChanges(epicId, hostId);
   const wayTo = useRoleChangeWay();
   const canUndo =
-    undo !== null && !isOver && !isChanging && supported?.undo === true;
+    undo !== null &&
+    !hasMoved &&
+    !isLate &&
+    !isHeld &&
+    supported?.undo === true;
   const undoButton = (label: string): ReactNode => (
     <Button
       type="button"
@@ -70,7 +92,7 @@ function Done(props: {
   return (
     <Line>
       <Sentence done={done} chat={chat} />
-      {isChanging ? (
+      {isHeld ? (
         <AgentSpinningDots
           className={undefined}
           testId={undefined}

@@ -6,6 +6,7 @@ import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
@@ -19,7 +20,7 @@ import {
 import {
   standingOf,
   useChatChange,
-  useTakesLong,
+  type ChangeOnItsWay,
   type Refusal,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
@@ -38,6 +39,9 @@ import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/** A change that was sent takes long after this. */
+const LONG_AFTER_MS = 10_000;
 
 /**
  * Takes no room from the name until the row is pointed at, or lit. Where there
@@ -74,7 +78,7 @@ function RowEnd(props: RowEndProps): ReactNode {
       className="outline-none ml-auto flex min-w-0 items-center gap-2 pr-2 text-muted-foreground empty:hidden @max-2xl:pl-2"
     >
       {change?.kind === "on-its-way" ? (
-        <OnItsWay press={change.press} hostId={hostId} />
+        <OnItsWay sentAt={change.sentAt} hostId={hostId} />
       ) : (
         <>
           {change === null ? null : (
@@ -104,10 +108,13 @@ function RefusalNote(props: {
 }
 
 function OnItsWay(props: {
-  readonly press: symbol;
+  readonly sentAt: ChangeOnItsWay["sentAt"];
   readonly hostId: string;
 }): ReactNode {
-  const takesLong = useTakesLong(props.press);
+  const { sentAt } = props;
+  const takesLong = useDeadlineReached(
+    sentAt === null ? null : sentAt + LONG_AFTER_MS,
+  );
   const isOff = useComputerIsOff(props.hostId);
   const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
   if (takesLong)
@@ -159,8 +166,8 @@ function ChangeButton(
       ? refused
       : null;
   const place = again?.place ?? null;
-  if (place !== null)
-    return isOff || offered.some((each) => each === place.kind) ? (
+  const tryAgain =
+    place !== null && (isOff || offered.some((each) => each === place.kind)) ? (
       <TryAgain
         name={name}
         onClick={() => {
@@ -168,7 +175,7 @@ function ChangeButton(
         }}
       />
     ) : null;
-  return (
+  const list = (
     <ChangeTo
       // An open list closes when the chat moves or its computer goes off.
       key={JSON.stringify([standingOf(chat), isOff])}
@@ -184,13 +191,16 @@ function ChangeButton(
           : null
       }
     >
-      {again === null ? (
+      {again === null || place !== null ? (
         <Button
           type="button"
           variant="outline"
           size="xs"
           aria-label={`Change to… ${name}`}
-          className={cn("my-0.5", refused === null && UNSEEN_UNTIL_POINTED_AT)}
+          className={cn(
+            "my-0.5",
+            (refused === null || tryAgain !== null) && UNSEEN_UNTIL_POINTED_AT,
+          )}
         >
           Change to…
         </Button>
@@ -198,6 +208,12 @@ function ChangeButton(
         <TryAgain name={name} />
       )}
     </ChangeTo>
+  );
+  return (
+    <>
+      {tryAgain}
+      {list}
+    </>
   );
 }
 

@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog-surfaces";
 import { useEpicCloseMigrationLessonMutation } from "@/hooks/epic/use-epic-close-migration-lesson-mutation";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { forgetDoneChange } from "@/lib/chat-role-change/change-chat-role";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import { useIsWritingInTask } from "@/lib/epics/writing-in-task";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -148,6 +149,7 @@ function useOpenWhenDue(session: number, held: boolean): void {
     const rows = wholeChatList(handle.store.getState());
     if (rows === null) return;
     keepLessonRows(handle, rows);
+    forgetDoneChange(handle.epicId);
     openLesson({ place, migratedAt, hideForOthers }, session);
   }, [mayOpen, place, migratedAt, hideForOthers, session, handle]);
 }

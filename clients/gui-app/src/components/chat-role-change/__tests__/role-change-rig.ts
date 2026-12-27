@@ -78,7 +78,8 @@ import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
 vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
-  useHostStreamClientFor: () => globalThis.__roleChangeAvailability ?? null,
+  useHostStreamClientBindingFor: () =>
+    globalThis.__roleChangeAvailability?.binding ?? null,
 }));
 vi.mock("@/lib/host/stream-auth-revalidator", () => ({
   useStreamAuthRevalidator: () => null,
@@ -265,9 +266,15 @@ export async function makeRoleChangeRig(
   const waiters: Array<(answer: QueuedAnswer) => void> = [];
   const availabilityListeners = new Set<(kind: "reconnect") => void>();
   globalThis.__roleChangeAvailability = {
-    subscribeAvailabilityRecovered: (listener) => {
-      availabilityListeners.add(listener);
-      return () => availabilityListeners.delete(listener);
+    binding: {
+      client: {
+        subscribeAvailabilityRecovered: (listener) => {
+          availabilityListeners.add(listener);
+          return () => availabilityListeners.delete(listener);
+        },
+      },
+      pin: () => undefined,
+      unpin: () => undefined,
     },
     recover: (kind) => {
       for (const listener of availabilityListeners) listener(kind);
@@ -750,9 +757,15 @@ export function findSentence(text: string): Promise<HTMLElement> {
 declare global {
   var __roleChangeAvailability:
     | {
-        readonly subscribeAvailabilityRecovered: (
-          listener: (kind: "reconnect") => void,
-        ) => () => void;
+        readonly binding: {
+          readonly client: {
+            readonly subscribeAvailabilityRecovered: (
+              listener: (kind: "reconnect") => void,
+            ) => () => void;
+          };
+          readonly pin: () => void;
+          readonly unpin: () => void;
+        };
         readonly recover: (kind: "reconnect") => void;
       }
     | undefined;

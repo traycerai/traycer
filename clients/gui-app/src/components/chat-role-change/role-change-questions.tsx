@@ -1,8 +1,10 @@
 import { useEffect, type ReactNode } from "react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
+  botWindowUp,
   openBotTab,
   openBotTriggers,
+  useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { Button } from "@/components/ui/button";
@@ -61,7 +63,12 @@ function Question(props: { readonly question: RoleChangeQuestion }): ReactNode {
     >
       <DialogContent>
         {about.kind === "goes-along" ? (
-          <GoesAlong change={change} along={about.along} answer={answer} />
+          <GoesAlong
+            place={change.place}
+            botIds={about.botIds}
+            along={about.along}
+            answer={answer}
+          />
         ) : (
           <Connected
             epicId={change.epicId}
@@ -82,15 +89,12 @@ function useBotName(chatId: string): string {
 }
 
 function GoesAlong(props: {
-  readonly change: RoleChange;
+  readonly place: RoleChange["place"];
+  readonly botIds: readonly string[];
   readonly along: GoingAlong;
   readonly answer: RoleChangeQuestion["answer"];
 }): ReactNode {
-  const { change, answer } = props;
-  const { place } = change;
-  const botIds = change.chats.flatMap(({ id, kind }) =>
-    kind === "bot" ? [id] : [],
-  );
+  const { place, botIds, answer } = props;
   const name = useBotName(botIds[0]);
   const newBotName = useBotName(place.kind === "bot" ? "" : place.botChatId);
   const several = botIds.length > 1;
@@ -111,6 +115,7 @@ function GoesAlong(props: {
       </DialogHeader>
       <Buttons
         label={several ? "Make workers" : "Make worker"}
+        disabled={false}
         onCancel={() => {
           answer(false);
         }}
@@ -164,6 +169,10 @@ function Connected(props: {
   const name = useBotName(chatId);
   // Only the person's own bots can be changed.
   const botOwnerKey = useCloudChatViewerId();
+  // Another bot's settings can hold what the person has typed.
+  const settingsAreUp = useBotSettingsDialogStore(
+    (state) => botWindowUp(state.target) !== null,
+  );
   const channels = props.connections.filter(({ kind }) => kind === "channel");
   const names = services.format(
     new Set(channels.map(({ provider }) => connectorProviderLabel(provider))),
@@ -185,6 +194,7 @@ function Connected(props: {
       </DialogHeader>
       <Buttons
         label={inChannels ? "Open Channels" : "Open Triggers"}
+        disabled={settingsAreUp}
         onCancel={() => {
           answer(false);
         }}
@@ -205,6 +215,7 @@ function Connected(props: {
 
 function Buttons(props: {
   readonly label: string;
+  readonly disabled: boolean;
   readonly onCancel: () => void;
   readonly onGoOn: (button: HTMLButtonElement) => void;
 }): ReactNode {
@@ -215,6 +226,7 @@ function Buttons(props: {
       </Button>
       <Button
         type="button"
+        disabled={props.disabled}
         onClick={(event) => {
           props.onGoOn(event.currentTarget);
         }}

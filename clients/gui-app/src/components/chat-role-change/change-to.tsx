@@ -110,13 +110,18 @@ function ChangeToList(props: ChangeToProps): ReactNode {
   const bots = offered.includes("agent")
     ? ownBotsInOrder(
         taskBotRows(state).filter(
-          (bot) => bot.id !== chat.id && bot.ownedByViewer && !bot.pendingMove,
+          (bot) =>
+            bot.id !== chat.id &&
+            bot.chatKind === "bot" &&
+            bot.ownedByViewer &&
+            !bot.pendingMove,
         ),
         (bot) => bot.id,
         order,
       )
     : [];
-  const wanted = search.trim().toLowerCase();
+  const hasSearch = bots.length > BOTS_WITHOUT_SEARCH;
+  const wanted = hasSearch ? search.trim().toLowerCase() : "";
   const found = bots.filter((bot) =>
     displayTitle(bot.title, "bot").toLowerCase().includes(wanted),
   );
@@ -127,7 +132,7 @@ function ChangeToList(props: ChangeToProps): ReactNode {
       shouldFilter={false}
       label={FIND_A_BOT}
     >
-      {bots.length > BOTS_WITHOUT_SEARCH ? (
+      {hasSearch ? (
         <CommandInput
           placeholder={FIND_A_BOT}
           value={search}
