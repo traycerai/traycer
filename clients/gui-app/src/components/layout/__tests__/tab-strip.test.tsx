@@ -1,8 +1,12 @@
+import { DndContext } from "@dnd-kit/core";
 import { useEffect, type ReactNode } from "react";
 import { createStore } from "zustand";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
-import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
+import type {
+  StripTabItemInput,
+  StripTabDrag,
+} from "@/components/layout/tabs/use-strip-tab-item";
 import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
   SheetJoinBridge,
@@ -302,8 +306,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-// A passthrough over the real hook, which every top-strip tab calls once per
-// render: it records which tabs rendered.
+// A passthrough over the controls hook records which tab views rendered.
 const stripTabRenders = vi.hoisted((): string[] => []);
 /** What each tab was last handed. */
 const stripTabInputs = vi.hoisted(
@@ -318,10 +321,10 @@ vi.mock(
       >();
     return {
       ...actual,
-      useStripTabItem: (input: StripTabItemInput) => {
+      useStripTabControls: (input: StripTabItemInput, drag: StripTabDrag) => {
         stripTabRenders.push(input.tab.id);
         stripTabInputs.set(input.tab.id, input);
-        return actual.useStripTabItem(input);
+        return actual.useStripTabControls(input, drag);
       },
     };
   },
@@ -3186,6 +3189,48 @@ describe("<TabStrip />", () => {
       expect(screen.getByTestId("tab-digit-1")).toBeDefined();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("skips unchanged controls on pickup and shows a rename during the drag", async () => {
+    [1, 2, 3].forEach((index) => openEpicFixture(epicFixture(index)));
+    const router = buildRouter("/epics/e-1/e-1");
+    const onDragStart = vi.fn();
+    render(
+      <DndContext onDragStart={onDragStart}>
+        <RouterProvider router={router} />
+      </DndContext>,
+    );
+    const source = await screen.findByTestId("tab-epic-e-1");
+    expect(screen.getByTestId("tab-epic-e-3")).toBeDefined();
+    stripTabRenders.length = 0;
+    fireEvent.pointerDown(source, {
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientX: 40,
+      clientY: 16,
+    });
+    try {
+      expect(onDragStart).toHaveBeenCalledOnce();
+      expect(new Set(stripTabRenders)).toEqual(new Set(["e-1"]));
+      act(() => {
+        useEpicCanvasStore.getState().renameTab("e-2", "Revised title");
+      });
+      expect(screen.getByTestId("tab-epic-e-2").textContent).toContain(
+        "Revised title",
+      );
+    } finally {
+      // Let dnd-kit remove its post-drag click guard before the next test.
+      vi.useFakeTimers();
+      try {
+        fireEvent.pointerUp(source, { pointerId: 1 });
+        act(() => {
+          vi.runOnlyPendingTimers();
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     }
   });
 

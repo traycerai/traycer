@@ -205,7 +205,19 @@ function canEditEpicTabTitle(input: {
  * tab is painted.
  */
 export function useStripTabItem(input: StripTabItemInput): StripTabItem {
-  const { tab, index, dnd, isActive, onClose, onSetTaskPinned } = input;
+  return useStripTabControls(input, useStripTabDrag(input));
+}
+
+export interface StripTabDrag {
+  readonly dndRef: (element: HTMLElement | null) => void;
+  readonly listeners: DraggableSyntheticListeners;
+  readonly isDragging: boolean;
+  readonly publishTileCounts: (counts: TaskCounts) => void;
+  readonly dragGhost: HeaderTabDragGhostSource;
+}
+
+export function useStripTabDrag(input: StripTabItemInput): StripTabDrag {
+  const { tab, dnd } = input;
   const tabEpicId = tab.kind === "epic" ? tab.epicId : null;
   const appearance = tabAppearance(tab);
   // Read once here rather than inside `TabLeadingIcon`, so the SAME resolved
@@ -270,6 +282,17 @@ export function useStripTabItem(input: StripTabItemInput): StripTabItem {
     listeners,
     isDragging,
   } = useHeaderTabDnd(tab.kind, tab.id, dnd, dragGhost);
+  return { dndRef, listeners, isDragging, publishTileCounts, dragGhost };
+}
+
+export function useStripTabControls(
+  input: StripTabItemInput,
+  drag: StripTabDrag,
+): StripTabItem {
+  const { tab, index, isActive, onClose, onSetTaskPinned } = input;
+  const tabEpicId = tab.kind === "epic" ? tab.epicId : null;
+  const { dndRef, listeners, isDragging, publishTileCounts, dragGhost } = drag;
+  const { appearance, indicatorState } = dragGhost;
   const tabRef = useRef<HTMLDivElement | null>(null);
   // No reveal of its own: the STRIP owns it (L-146). A per-item
   // `scrollIntoView` had no drag gate, revealed one half of a split group

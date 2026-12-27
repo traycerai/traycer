@@ -14,7 +14,9 @@ import { useTopLevelStripPairPreview } from "@/components/epic-canvas/dnd/dnd-st
 import { HeaderTabVisual } from "./header-tab-visual";
 import { SplitPairPreview } from "./split-pair-preview";
 import {
-  useStripTabItem,
+  useStripTabControls,
+  useStripTabDrag,
+  type StripTabDrag,
   type HeaderTabDndConfig,
   type StripTabLeaderBadge,
 } from "./use-strip-tab-item";
@@ -68,10 +70,19 @@ interface TabItemProps {
   readonly onTaskPinMenuOpen: (epicId: string) => void;
 }
 
-/** The top strip's presentation of a tab over `useStripTabItem`. */
 export const TabItem = memo(function TabItem(props: TabItemProps) {
+  // Crossing a drop target wakes every drag listener in the strip. Only
+  // pass the values the controls use across the memo boundary.
+  const drag = useStripTabDrag(props);
+  return <TabView input={props} {...drag} />;
+});
+
+const TabView = memo(function TabView(
+  drag: StripTabDrag & { readonly input: TabItemProps },
+) {
+  const props = drag.input;
   const { tab, dnd, chrome, includeMotionFrame, isActive } = props;
-  const { rootRef, ...item } = useStripTabItem(props);
+  const { rootRef, ...item } = useStripTabControls(props, drag);
   // While the selection slides here, the traveller draws the joined box.
   const concealed = useConcealedForTravel(dnd?.stripItemId ?? null);
   const joined = isActive && chrome === "own" && !item.isDragging && !concealed;
