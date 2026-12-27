@@ -1,3 +1,4 @@
+import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   releaseScreenForJump,
   rememberDrawnScreen,
@@ -10678,6 +10679,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   className="contents"
                   inert={subagentDrillIn.openId !== null}
                 >
+                  <WebhookRequestArrival messages={messages} />
                   <RevealUnreadReplyContext value={goToUnreadLine}>
                     <ActivityTabContext
                       value={{ epicId, chatId: taskId, instanceId, hostId }}

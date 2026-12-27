@@ -42,20 +42,21 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
     <div
       data-testid="outside-fold"
       data-find-skip=""
-      className="relative isolate flex items-center gap-3"
+      className="@container/activity relative isolate flex items-center gap-2"
     >
-      <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
+      <span aria-hidden className="h-px min-w-1 flex-1 bg-border/60" />
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(line.id, !open)}
-        className="flex min-w-0 items-center gap-2 rounded-sm p-0.5 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
+        aria-label={[line.name, ...line.counts].join(" · ")}
+        className="flex h-11 min-w-0 items-center gap-1.5 rounded-sm p-0.5 @min-[42rem]/activity:h-6 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
       >
         {line.providers.slice(0, 3).map((provider) => (
           <ExternalProviderMark key={provider} provider={provider} />
         ))}
-        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
-          <span className="min-w-0 truncate font-medium text-foreground">
+        <span className="flex max-h-10 min-w-0 flex-wrap items-center justify-center gap-x-1 overflow-hidden leading-5 @min-[42rem]/activity:flex-nowrap">
+          <span className="max-w-36 min-w-0 truncate font-medium text-foreground @min-[42rem]/activity:max-w-none">
             {line.name}
           </span>
           {line.counts.map((count) => {
@@ -84,7 +85,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
       </button>
-      <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60" />
+      <span aria-hidden className="h-px min-w-1 flex-1 bg-border/60" />
     </div>
   );
 }
@@ -127,18 +128,23 @@ function avatarColor(writer: string): string {
   return colors[hash];
 }
 
-function preview(group: Conversation) {
-  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
-  const model = first.row.kind === "hydrated" ? first.row.model : null;
+function previewText(model: ChatMessage | null, first: OutsidePart) {
   const incoming = model?.externalMessage;
-  const sent = group.parts.findLast((part) => part.post?.status === "posted");
   const post = postOf(first);
-  const text =
+  return (
     incoming?.webhook?.title ??
     incoming?.event?.title ??
     post?.text ??
     post?.files.join(", ") ??
-    model?.content;
+    model?.content
+  );
+}
+
+function preview(group: Conversation) {
+  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const model = first.row.kind === "hydrated" ? first.row.model : null;
+  const sent = group.parts.findLast((part) => part.post?.status === "posted");
+  const text = previewText(model, first);
   const answer = sent && sent !== first ? postOf(sent) : null;
   return {
     writer: writerOf(model, group),
