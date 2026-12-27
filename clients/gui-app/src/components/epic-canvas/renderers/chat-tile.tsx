@@ -884,7 +884,6 @@ import {
   useChatComputerReturn,
   useComputerLeaseAllowsReturn,
   useRecoveringComputer,
-  useTransientRelayEntry,
 } from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
@@ -1284,7 +1283,6 @@ function useReturningChatOwner(
 ) {
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
-  const recovering = useRecoveringComputer(hostId);
   const returningOwner = useLiveEditorCanWait(previous);
   const listed = useHostDirectoryEntry(hostId) !== null;
   const liveOwner =
@@ -1292,16 +1290,15 @@ function useReturningChatOwner(
     returningOwner &&
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
-  const keepOwner = liveOwner && recovering && ownerPoolState !== "ready";
-  const deferRelay = useTransientRelayEntry(
+  const { keepShown, deferRelay, relayExpired } = useRecoveringComputer(
     hostId,
     liveOwner ? previous : null,
-    keepOwner,
   );
+  const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
   const route = useReturningRoute(
     liveOwner ? hostId : null,
     keepOwner,
-    ownerPoolState,
+    relayExpired ? "offline" : ownerPoolState,
   );
   return {
     keepOwner,
@@ -1310,7 +1307,7 @@ function useReturningChatOwner(
     canAcquire:
       !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
     // Acquisition happens in an effect after the directory row returns.
-    keepShown: liveOwner && recovering,
+    keepShown,
   };
 }
 

@@ -18402,95 +18402,133 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it("keeps the live editor when a local team computer is briefly listed as remote during restart", async () => {
-    const team = { kind: "team", id: "team-1", name: "Team" } as const;
-    const listComputer = (kind: "local" | "remote") => {
-      const entry =
-        kind === "local" ? MOCK_HOST_ENTRY : remoteEntry(HOST_ID, null);
-      directoryListTestState.entries = [{ ...entry, owner: team }];
-    };
-    listComputer("local");
-    const { authority, content } = await openChatOnComputer(true, "local");
-    const editor = screen.getByTestId("composer-editor");
-    const expectEditor = async () => {
-      await advanceLegendListTime(0);
-      expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
-      expect(editor.textContent).toContain("kept words");
-      expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
-      expect(
-        __getChatSessionRegistryForTests()
-          .listHandles()
-          .some((handle) => handle.servingHostId === POOL_HOST_ID),
-      ).toBe(false);
-    };
-    const publish = (kind: "local" | "remote") => {
-      listComputer(kind);
-      authority.publishFleet(
-        [{ ...fleetHost(HOST_ID, kind), teamOwned: true }],
-        kind === "local" ? HOST_ID : null,
-      );
-      publishPoolDirectoryChange();
-      expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
-        hostId: HOST_ID,
-        kind,
-        owner: team,
-      });
-    };
-    // The desktop recorded a brief expected restart, then a live session
-    // and a new loss. Discovery changed 11 ms after that loss.
-    act(() => {
-      publish("local");
-      chatHarness
-        .callbacks()
-        .onConnectionStatus("reconnecting", null, null, null);
-      authority.expectRestart(HOST_ID);
-      authority.loseSession(HOST_ID);
-    });
-    await expectEditor();
-    act(() => {
-      authority.connectComputer(HOST_ID);
-    });
-    await expectEditor();
-    act(() => {
-      authority.loseSession(HOST_ID);
-    });
-    await expectEditor();
-    act(() => {
-      authority.advance(11);
-      publish("remote");
-    });
-    await expectEditor();
-    // Three refusals in 252 ms, then 19 more in the next 447 ms.
-    for (const delay of [489, 55, 197]) {
+  it.each(["returns", "expires"] as const)(
+    "keeps the live editor when a local team computer is briefly listed as remote until it %s",
+    async (ending) => {
+      const team = { kind: "team", id: "team-1", name: "Team" } as const;
+      const listComputer = (kind: "local" | "remote") => {
+        const entry =
+          kind === "local" ? MOCK_HOST_ENTRY : remoteEntry(HOST_ID, null);
+        directoryListTestState.entries = [{ ...entry, owner: team }];
+      };
+      listComputer("local");
+      const { authority, content } = await openChatOnComputer(true, "local");
+      const editor = screen.getByTestId("composer-editor");
+      const expectEditor = async () => {
+        await advanceLegendListTime(0);
+        expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+        expect(editor.textContent).toContain("kept words");
+        expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(false);
+      };
+      const publish = (kind: "local" | "remote") => {
+        listComputer(kind);
+        authority.publishFleet(
+          [{ ...fleetHost(HOST_ID, kind), teamOwned: true }],
+          kind === "local" ? HOST_ID : null,
+        );
+        publishPoolDirectoryChange();
+        expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
+          hostId: HOST_ID,
+          kind,
+          owner: team,
+        });
+      };
+      // The desktop recorded a brief expected restart, then a live session
+      // and a new loss. Discovery changed 11 ms after that loss.
       act(() => {
-        authority.advance(delay);
-        authority.refuseDial(HOST_ID);
+        publish("local");
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        authority.expectRestart(HOST_ID);
+        authority.loseSession(HOST_ID);
       });
       await expectEditor();
-    }
-    act(() => {
-      authority.advance(447);
-      for (let i = 0; i < 19; i++) authority.refuseDial(HOST_ID);
-    });
-    expect(
-      authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
-    ).toBe("dead");
-    await expectEditor();
-    act(() => {
-      authority.advance(9624);
-      publish("local");
-    });
-    await expectEditor();
-    act(() => {
-      authority.connectComputer(HOST_ID);
-    });
-    await expectEditor();
-    await content("New session after restart", true);
-    expect(screen.getByTestId("composer-editor")).toBe(editor);
-    expect(editor.textContent).toContain("kept words");
-    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
-    expect(chatHarness.sent).toHaveLength(0);
-  });
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      await expectEditor();
+      act(() => {
+        authority.loseSession(HOST_ID);
+      });
+      await expectEditor();
+      act(() => {
+        authority.advance(11);
+        publish("remote");
+      });
+      await expectEditor();
+      // Three refusals in 252 ms, then 19 more in the next 447 ms.
+      for (const delay of [489, 55, 197]) {
+        act(() => {
+          authority.advance(delay);
+          authority.refuseDial(HOST_ID);
+        });
+        await expectEditor();
+      }
+      act(() => {
+        authority.advance(447);
+        for (let i = 0; i < 19; i++) authority.refuseDial(HOST_ID);
+      });
+      expect(
+        authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
+      ).toBe("dead");
+      await expectEditor();
+      act(() => {
+        authority.advance(9624);
+        authority.publishFleet(
+          [{ ...fleetHost(HOST_ID, "local"), teamOwned: true }],
+          HOST_ID,
+        );
+        authority.connectOtherWindowFirst(HOST_ID);
+      });
+      await expectEditor();
+      // The shared ready lease arrives before this window rediscovers its local row.
+      act(() => {
+        authority.advance(1);
+      });
+      if (ending === "expires") {
+        const remaining = 90_000 - (11 + 489 + 55 + 197 + 447 + 9624 + 1);
+        act(() => {
+          authority.advance(remaining - 1);
+        });
+        await advanceLegendListTime(89_999);
+        await expectEditor();
+        act(() => {
+          authority.advance(1);
+        });
+        await advanceLegendListTime(1);
+        expect(
+          __getChatSessionRegistryForTests()
+            .listHandles()
+            .some((handle) => handle.servingHostId === POOL_HOST_ID),
+        ).toBe(true);
+        await content("Published copy after relay timeout", false);
+        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        expect(chatDraftPlainText()).toBe("kept words");
+        expect(chatHarness.sent).toHaveLength(0);
+        return;
+      }
+      await expectEditor();
+      act(() => {
+        publish("local");
+      });
+      await expectEditor();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      await expectEditor();
+      await content("New session after restart", true);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(editor.textContent).toContain("kept words");
+      expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
 
   it("falls back after three relay absence reports even during an announced restart", async () => {
     const { authority, content } = await openChatOnComputer(true, "remote");

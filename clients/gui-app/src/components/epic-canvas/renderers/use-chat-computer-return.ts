@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
@@ -55,78 +55,26 @@ export function useChatComputerReturn(
 }
 
 /** Only a session already shown in this tile can bridge a loss. */
-export function useRecoveringComputer(hostId: string | null): boolean {
-  const door = useHostDoorState(hostId);
-  const lease = useHostLease(hostId);
-  const listed = useHostDirectoryEntry(hostId) !== null;
-  // Stay with this window's original loss until its row and lease are
-  // both back. Another window may reconnect and restart in the meantime.
-  const [held, setHeld] = useState<{ hostId: string; deadline: number } | null>(
-    null,
-  );
-  const waiting =
-    held?.hostId === hostId && !(listed && lease?.status === "ready");
-  const recovery = useSelectionAuthorityStore(
-    (state) =>
-      state.editorRecoveries.findLast(
-        (entry) =>
-          entry.hostId === hostId &&
-          (!waiting || entry.deadline === held.deadline),
-      )?.deadline ?? null,
-  );
-  const allowed = door === null || !doorStateRefusesForGood(door.kind);
-  if (!waiting && held !== null) setHeld(null);
-  if (
-    !waiting &&
-    allowed &&
-    hostId !== null &&
-    recovery !== null &&
-    !(listed && lease?.status === "ready")
-  )
-    setHeld({ hostId, deadline: recovery });
-  return allowed && recovery !== null;
-}
-
-function computerTeam(entry: HostDirectoryEntry | null): string | null {
-  return entry?.owner?.kind === "team" ? entry.owner.id : null;
-}
-
-function sameComputerOnRelay(
-  entry: HostDirectoryEntry,
-  teamId: string,
-): boolean {
-  return (
-    entry.kind === "remote" &&
-    computerTeam(entry) === teamId &&
-    !isStartedHostEntry(entry)
-  );
-}
-
-// Discovery may briefly advertise the same team computer over the relay
-// while its local process restarts. Do not acquire a different transport
-// for that row or treat it as a replacement for the editor's local session.
-export function useTransientRelayEntry(
-  hostId: string,
+export function useRecoveringComputer(
+  hostId: string | null,
   handle: ChatSessionStoreHandle | null,
-  waiting: boolean,
-): boolean {
-  const entry = useHostDirectoryEntry(hostId);
-  const [local, setLocal] = useState<{
-    handle: ChatSessionStoreHandle;
-    teamId: string;
-  } | null>(null);
-  const teamId = computerTeam(entry);
-  const same = local !== null && local.handle === handle;
-  if (entry?.kind === "local" && handle !== null && teamId !== null) {
-    if (!same || local.teamId !== teamId) setLocal({ handle, teamId });
-    return false;
-  }
-  const hold =
-    waiting &&
-    same &&
-    (entry === null || sameComputerOnRelay(entry, local.teamId));
-  if (!hold && local !== null) setLocal(null);
-  return hold && entry !== null;
+) {
+  const door = useHostDoorState(hostId);
+  const [wait, setWait] = useState<EditorWait<ChatSessionStoreHandle>>({
+    local: null,
+    held: null,
+  });
+  const result = chatEditorRecovery(wait, {
+    hostId,
+    handle,
+    entry: useHostDirectoryEntry(hostId),
+    ready: useHostLease(hostId)?.status === "ready",
+    allowed: door === null || !doorStateRefusesForGood(door.kind),
+    recoveries: useSelectionAuthorityStore((state) => state.editorRecoveries),
+  });
+  const { held, local } = result;
+  if (held !== wait.held || local !== wait.local) setWait({ held, local });
+  return result;
 }
 
 /** A resting sandbox must keep its Start action, even with a retained lease. */
@@ -136,7 +84,7 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
-  const recovering = useRecoveringComputer(hostId);
+  const { recovering } = useRecoveringComputer(hostId, null);
   if (view === "live" && recovering && !isStartedHostEntry(computer))
     return true;
   return (
