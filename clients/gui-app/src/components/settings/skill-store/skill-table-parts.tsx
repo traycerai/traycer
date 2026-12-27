@@ -34,7 +34,7 @@ export interface TableColumns {
 }
 
 const ROW_LINE =
-  "grid w-full items-center gap-x-4 gap-y-1 px-3 py-1.5 text-left text-ui-sm";
+  "grid w-full items-center gap-x-4 gap-y-1 px-3 py-1.5 text-left text-ui-sm @max-3xs/skills:gap-x-1.5 @max-3xs/skills:px-1.5";
 
 export function TableBox(props: {
   readonly label: string;
@@ -65,7 +65,7 @@ export function TableHeads(props: {
       role="row"
       aria-rowindex={1}
       className={cn(
-        "flex min-h-10 flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @xl/skills:grid",
+        "flex min-h-10 flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @max-3xs/skills:gap-x-1.5 @max-3xs/skills:px-1.5 @xl/skills:grid",
         props.columns.grid,
       )}
     >
@@ -414,7 +414,7 @@ export function RowOpener(props: {
       data-row-key={props.rowKey}
       className={cn(
         // Room for a heading in view, or the row the keyboard goes up to ends under it.
-        "min-w-0 scroll-mt-14 truncate text-left outline-none",
+        "min-w-0 scroll-mt-14 text-left wrap-anywhere outline-none @xl/skills:truncate",
         props.className,
       )}
     >

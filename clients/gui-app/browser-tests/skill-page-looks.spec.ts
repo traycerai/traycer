@@ -251,6 +251,33 @@ function drawnIn(row: Locator, name: string): Locator {
   return row.locator("[aria-hidden]").getByText(name, { exact: true });
 }
 
+test("keeps the skill name readable above its controls beside the Settings sidebar", async ({
+  page,
+}) => {
+  await openInWindow(page);
+  const row = rowOf(page.getByRole("table", { name: "Skills" }), LONG_NAME);
+  const name = row.getByRole("button", { name: LONG_NAME, exact: true });
+  const controls = [
+    row.getByRole("switch"),
+    row.getByRole("button", { name: `Delete ${LONG_NAME}` }),
+  ];
+  await row.hover();
+  const sizes = await Promise.all(controls.map(boxOf));
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await row.hover();
+    await expect(name).toBeVisible();
+    expect(await overflowOf(name)).toBeLessThanOrEqual(0);
+    expect(await overflowOf(row)).toBeLessThanOrEqual(0);
+    await expectAllBelow(name, controls);
+    for (const [index, control] of controls.entries()) {
+      const box = await boxOf(control);
+      expect(box.width).toBeGreaterThanOrEqual(sizes[index].width);
+      expect(box.height).toBeGreaterThanOrEqual(sizes[index].height);
+    }
+  }
+});
+
 test("keeps the line over each table one line in a Settings window", async ({
   page,
 }) => {

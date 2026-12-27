@@ -608,7 +608,7 @@ function WaitingTableRow(props: {
       rowIndex={props.rowIndex}
       onOpen={props.onOpen}
       ticked={ticked}
-      className="grid-cols-[1rem_minmax(0,1fr)_auto]"
+      className="grid-cols-[1rem_minmax(0,1fr)] @3xs/skills:grid-cols-[1rem_minmax(0,1fr)_auto]"
     >
       <RowControls className="flex self-start pt-1 @xl/skills:self-center @xl/skills:pt-0">
         {skill.reviewer ? (
@@ -634,7 +634,7 @@ function WaitingTableRow(props: {
           {lineOf(row)}
         </span>
       </span>
-      <span className="col-span-2 col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-ui-xs text-muted-foreground @xl/skills:contents">
+      <span className="col-span-2 row-start-2 @3xs/skills:col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-ui-xs text-muted-foreground @xl/skills:contents">
         <span
           role="cell"
           className="shrink-0 @xl/skills:col-start-3 @xl/skills:row-start-1 @xl/skills:min-w-0 @xl/skills:truncate"
@@ -665,7 +665,7 @@ function WaitingTableRow(props: {
       </span>
       <span
         role="cell"
-        className="col-start-3 row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
+        className="@max-3xs/skills:col-span-full @3xs/skills:col-start-3 @3xs/skills:row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
       >
         <RowAge at={row.latestAt} />
       </span>
