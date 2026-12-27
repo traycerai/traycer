@@ -215,7 +215,7 @@ function Content(props: {
       layout="banded"
       showCloseButton={false}
       aria-describedby={undefined}
-      className="flex h-150 flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
+      className="flex h-[min(88dvh,37.5rem)] flex-col sm:max-w-[min(42rem,calc(100%-2rem),var(--safe-area-width))]"
     >
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
       <DialogHeader className="flex-row flex-wrap items-center justify-between">

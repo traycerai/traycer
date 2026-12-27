@@ -4,8 +4,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Toaster } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -41,6 +43,11 @@ import {
 } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readSupportedChanges } from "@/lib/chat-role-change/supported-changes";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
@@ -182,16 +189,37 @@ async function reopenThroughMenu(rig: RoleChangeRig): Promise<void> {
   await screen.findByRole("dialog", { name: "Bots, threads and workers" });
 }
 
+async function mountNotices(rig: RoleChangeRig): Promise<void> {
+  render(
+    <EpicSessionContext.Provider value={null}>
+      <EpicSessionHostClientContext.Provider value={null}>
+        <Toaster />
+        <RoleChangeNotices />
+      </EpicSessionHostClientContext.Provider>
+    </EpicSessionContext.Provider>,
+    { wrapper: rig.wrapper },
+  );
+  await waitFor(() => expect(rig.host.listeners).toBeGreaterThan(0));
+}
+
+/** A menu that asks a computer by mistake shows its entry only then. */
+async function waitForRequestsToSettle(rig: RoleChangeRig): Promise<void> {
+  await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+}
+
 describe("the bots, threads and workers task window", () => {
   it("does not offer the window without an own worker, then offers it when one arrives", async () => {
     const thread = roleChangeChat("thread", {
       chatKind: "thread",
-      parentKind: "none",
-      createdAt: 1,
+      parentChatId: "parent",
+      parentKind: "chat",
+      threadOf: "parent",
+      createdAt: 2,
     });
-    const rig = await openRoleChangeWindow([thread]);
+    const rig = await openRoleChangeWindow([parent, thread]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
+    await waitForRequestsToSettle(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -206,7 +234,7 @@ describe("the bots, threads and workers task window", () => {
       parentKind: "chat",
       createdAt: 21,
     });
-    rig.host.setListChats([thread, ownBot, ownWorker]);
+    rig.host.setListChats([parent, thread, ownBot, ownWorker]);
     act(() => invalidateEpicChatRecords(rig.queryClient, ROLE_CHANGE_HOST_ID));
     await screen.findByRole("menuitem", { name: "Bots, threads and workers" });
   });
@@ -216,6 +244,7 @@ describe("the bots, threads and workers task window", () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
+    await waitForRequestsToSettle(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -223,10 +252,11 @@ describe("the bots, threads and workers task window", () => {
 
   it("does not offer the window when the computer does not support role changes", async () => {
     const rig = await makeRoleChangeRig([parent, worker]);
-    rig.serveOnly([]);
+    rig.serveOnly(["epic.previewChatRoleChange"]);
     await rig.render();
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
+    await waitForRequestsToSettle(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -385,6 +415,7 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("shows a completed change when its worker finishes after the window reopens", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const moving = roleChangeChat("moving", {
       chatKind: "agent",
       parentChatId: "parent",
@@ -392,6 +423,7 @@ describe("the bots, threads and workers task window", () => {
       createdAt: 3,
     });
     const { rig } = await openTaskChats([parent, moving]);
+    await mountNotices(rig);
     await openWorkers(1);
     await chooseFor("moving", "A bot of its own");
     await waitFor(() => expect(rig.host.asked).toHaveLength(1));
@@ -403,11 +435,61 @@ describe("the bots, threads and workers task window", () => {
     rig.host.setListChats([parent, asBot(moving)]);
     rig.host.respondNext(changedAnswer(["moving"], { statuses: undefined }));
     await findSentence("moving is a bot now");
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
     expect(
       screen
         .getByRole("button", { name: "moving" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("shows a notice for a change that ends after Done, then keeps it out of the reopened window", async () => {
+    const moving = roleChangeChat("moving", {
+      chatKind: "agent",
+      parentChatId: "parent",
+      parentKind: "chat",
+      createdAt: 3,
+    });
+    const remaining = roleChangeChat("remaining", {
+      chatKind: "agent",
+      parentChatId: "parent",
+      parentKind: "chat",
+      createdAt: 4,
+    });
+    const { rig } = await openTaskChats([parent, moving, remaining]);
+    await mountNotices(rig);
+    await openWorkers(2);
+    await chooseFor("moving", "A bot of its own");
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    rig.host.respondNext(previewChange(rig.epicId, ["moving"]));
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Bots, threads and workers" }),
+      ).toBeNull(),
+    );
+    rig.host.setListChats([parent, asBot(moving), remaining]);
+    rig.host.respondNext(changedAnswer(["moving"], { statuses: undefined }));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLElement>("[data-sonner-toast]")?.textContent,
+      ).toContain("moving is a bot now"),
+    );
+
+    await reopenThroughMenu(rig);
+    const dialog = screen.getByRole("dialog", {
+      name: "Bots, threads and workers",
+    });
+    expect(
+      within(dialog).queryByText(
+        (_, element) =>
+          element?.tagName === "P" &&
+          element.textContent === "moving is a bot now",
+      ),
+    ).toBeNull();
   });
 
   it("does not say a finished change when the menu entry opens the window", async () => {
@@ -446,6 +528,7 @@ describe("the bots, threads and workers task window", () => {
     ).length;
     unavailable.turnComputerOff();
     renderMenu(unavailable, taskTab(unavailable));
+    await waitForRequestsToSettle(unavailable);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
