@@ -183,7 +183,7 @@ function paint(): void {
 }
 
 describe("a chat's text ahead of its first snapshot", () => {
-  it("asks for and accepts early text only while this computer serves the task", () => {
+  it("rejects a known different task host but can prewarm before the host is known", () => {
     const taskHost = vi.mocked(epicSessions.getEpicSessionHostId);
 
     expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
@@ -195,7 +195,15 @@ describe("a chat's text ahead of its first snapshot", () => {
     expect(openingText()).toBeNull();
     expect(session().openingTaskChats).toBeNull();
     taskHost.mockReturnValue(null);
-    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+    const before = session();
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+    expect(openingText()).toEqual(TEXT);
+    expect(session().openingTaskChats?.rows).toEqual(TASK_CHATS);
+    expect(session().access).toBe(before.access);
+    expect(session().accessVerdict).toBe(before.accessVerdict);
+    expect(session().subscriberMayAct).toBe(before.subscriberMayAct);
+    expect(session().messages).toBe(before.messages);
   });
 
   it("leaves a half-typed answer to an open question as it is, also after the yes", () => {
