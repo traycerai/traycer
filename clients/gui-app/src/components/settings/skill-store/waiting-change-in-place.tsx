@@ -87,6 +87,7 @@ function Change(props: {
         change={change}
         compared={compared.kind === "read" ? compared.change : null}
         competes={props.competes}
+        takesBackSaid={false}
       />
       <SkillVersionComparison
         environmentId={environmentId}

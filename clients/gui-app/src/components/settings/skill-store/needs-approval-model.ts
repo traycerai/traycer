@@ -34,7 +34,7 @@ export function confirmRowsSignature(rows: readonly WaitingRow[]): string {
 export function countingAlready({
   skill,
   changes,
-}: WaitingRow): readonly WaitingChange[] {
+}: Pick<WaitingRow, "skill" | "changes">): readonly WaitingChange[] {
   return skill.mode === "self_evolving"
     ? changes.filter(
         (change) =>

@@ -433,15 +433,14 @@ function useSettling(input: {
   const askedOf = busy ? (asked?.snapshotRows ?? []) : chosen;
 
   const send = (sent: SkillBulkSettleInput): void => {
-    const those = new Set(chosen.map(({ skill }) => skill.skillId));
     settle.mutate(sent, {
-      onSuccess: (result) => {
-        if (result.settled.length > 0 || result.stale > 0) {
-          setTicked(
-            (now) => new Map([...now].filter(([id]) => !those.has(id))),
-          );
-          setConfirmState(null);
-        }
+      onSuccess: ({ settled, stale }) => {
+        if (settled.length === 0 && stale === 0) return;
+        // What failed or was left out stays ticked, to try again. One that came
+        // too late has changed, and loses its tick by that.
+        const done = new Set(settled.map(({ skill }) => skill.skillId));
+        setTicked((now) => new Map([...now].filter(([id]) => !done.has(id))));
+        setConfirmState(null);
       },
     });
   };

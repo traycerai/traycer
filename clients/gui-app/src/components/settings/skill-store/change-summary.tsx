@@ -33,10 +33,13 @@ export function ChangeSummary(props: {
   readonly compared: VersionChange | null;
   /** Another change waits beside it, so it is approved by its author's name. */
   readonly competes: boolean;
+  /** What declining takes back stands beside Decline already. */
+  readonly takesBackSaid: boolean;
 }): ReactNode {
   const isSource = sourceUpdateName(props.change) !== null;
   const personal = props.skill.owner.kind === "user";
   const inUseWhereMade =
+    !props.takesBackSaid &&
     props.skill.mode === "self_evolving" &&
     !isSource &&
     props.compared !== null &&
