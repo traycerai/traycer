@@ -544,11 +544,14 @@ describe("artifact export", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
 
-    // A leaf has nothing nested to carry. Checked while the menu is open:
-    // selecting an item closes it, after which every item is absent.
+    const nestedPdfItem = screen.getByTestId(
+      `switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`,
+    );
+    expect(nestedPdfItem.getAttribute("aria-disabled")).not.toBe("true");
     expect(
-      screen.queryByTestId(`switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`),
-    ).toBeNull();
+      nestedPdfItem.compareDocumentPosition(renameItem) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
 
     fireEvent.click(pdfItem);
 

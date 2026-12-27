@@ -981,7 +981,15 @@ describe("the Artifacts header's Export on the index lane", () => {
   });
 
   it("can press single Export from an open menu while its row pin is held", async () => {
-    stream.setSupport("epic.index.exportSelection", "unsupported");
+    stream.servePlan([
+      entryFrame({
+        id: "a-1",
+        parentId: null,
+        title: "Current Spec",
+        authorityEpoch: PLAN_EPOCH,
+      }),
+      endFrame({ entries: 1, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+    ]);
     renderPanel();
     fireEvent.pointerDown(
       await screen.findByRole("button", {
@@ -995,14 +1003,15 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(screen.getByTestId(id)).toBe(item);
     expect(isDisabled(item)).toBe(false);
     fireEvent.click(item);
-    expect(stream.bodies).toHaveLength(0);
+    expect(stream.plans).toHaveLength(0);
 
     act(() => rig.lane.setIndexConfirmed(true));
     await waitFor(() => expect(saves.blobs).toHaveLength(1));
     expect(stream.bodies.map((body) => body.artifactId)).toEqual(["a-1"]);
+    expect(saves.names).toEqual(["Current Spec.md"]);
   });
 
-  it("exports one row under its pinned title with no plan on a computer that does not serve the plan", async () => {
+  it("does not export with a pinned title when the computer cannot serve an export plan", async () => {
     stream.setSupport("epic.index.exportSelection", "unsupported");
     renderPanel();
     fireEvent.pointerDown(
@@ -1011,16 +1020,10 @@ describe("the Artifacts header's Export on the index lane", () => {
       }),
       { button: 0 },
     );
-
-    fireEvent.click(
-      await screen.findByTestId("epic-sidebar-export-markdown-a-1"),
-    );
-
-    await waitFor(() => expect(saves.blobs).toHaveLength(1));
-    expect(stream.plans).toHaveLength(0);
-    expect(stream.bodies.map((body) => body.request)).toMatchObject([
-      { epicId: EPIC_ID, artifactId: "a-1", identityGuard: null },
-    ]);
-    expect(saves.names[0]).toContain("Spec one");
+    const entry = await screen.findByTestId("epic-sidebar-export-markdown-a-1");
+    expect(isDisabled(entry)).toBe(true);
+    fireEvent.click(entry);
+    expect(stream.opened).toEqual([]);
+    expect(saves.blobs).toEqual([]);
   });
 });
