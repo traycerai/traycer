@@ -128,6 +128,15 @@ vi.mock("../../service", () => ({
   serviceLabelFor: mocks.serviceLabelForMock,
 }));
 
+vi.mock("../../service/registration-owner", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../service/registration-owner")
+  >()),
+  readServiceRegistrationOwnership: vi.fn(async () => ({
+    kind: "own-or-none",
+  })),
+}));
+
 // Reviewer C, measuring the Q7 patch: this factory used to be a bare `vi.fn()`
 // with no return value, because no row in this suite had ever reached the
 // service-register branch - every shape here either no-ops or installs. The
@@ -209,6 +218,7 @@ const {
   holdVersionOnSwapCommittedMock,
 } = mocks;
 
+import { readServiceRegistrationOwnership } from "../../service/registration-owner";
 import { provisionHost, type ProvisionHostOptions } from "../provision";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { StagedHostInstallSource } from "../../installer";
@@ -1043,6 +1053,37 @@ describe("provisionHost - beforeMutate gate", () => {
 
     expect(result.action).toBe("noop");
     expect(beforeMutateMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses another Windows user's task before staging or mutating the host", async () => {
+    createServiceControllerMock.mockReturnValue({
+      status: async () => ({
+        state: "not-installed",
+        version: null,
+        listenUrl: null,
+        pid: null,
+      }),
+    });
+    readHostInstallRecordMock.mockResolvedValue(null);
+    vi.mocked(readServiceRegistrationOwnership).mockResolvedValueOnce({
+      kind: "not-owned",
+      reason: "other-owner",
+    });
+    const beforeMutate = vi.fn(async () => {
+      throw new Error("provisioning reached mutation for another user's task");
+    });
+    const resolveInstallSource = vi.fn(makeOpts({}).resolveInstallSource);
+
+    await expect(
+      provisionHost(makeOpts({ beforeMutate, resolveInstallSource })),
+    ).rejects.toMatchObject({
+      code: "E_SERVICE_TASK_NOT_OWNED",
+      details: { reason: "other-owner" },
+    });
+    expect(beforeMutate).not.toHaveBeenCalled();
+    expect(resolveInstallSource).not.toHaveBeenCalled();
+    expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+    expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
   });
 
   it("invokes beforeMutate before the install branch's work, and before staging, when work is required", async () => {

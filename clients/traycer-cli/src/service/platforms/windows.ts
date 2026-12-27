@@ -755,7 +755,7 @@ async function prepareUnattendedHostSwap(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<(() => Promise<void>) | null> {
-  const mode = await retryWindowsRegistrationMode(label);
+  const mode = await retryWindowsRegistrationMode(label, "host-swap");
   if (mode === "absent" || mode === "logon") return null;
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
@@ -797,8 +797,11 @@ type WindowsRegistrationMode =
   | "unattended"
   | "unavailable";
 
+type RegistrationPurpose = "host-swap" | "cli-publication";
+
 async function readWindowsRegistrationMode(
   label: ServiceLabel,
+  purpose: RegistrationPurpose,
 ): Promise<WindowsRegistrationMode> {
   const taskName = windowsTaskName(label);
   const task = await readWindowsTaskOwnership(
@@ -808,19 +811,26 @@ async function readWindowsRegistrationMode(
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
-  if (task.xml === null) return "unavailable";
   if (task.kind === "not-owned" && task.reason === "other-owner") {
-    return "absent";
+    if (purpose === "host-swap") {
+      throw serviceTaskNotOwnedError(label, "create", task.reason);
+    }
+    // CLI publication still needs to rule out a hidden boot task.
+    return task.xml === null ? "unavailable" : "absent";
   }
+  if (task.xml === null) return "unavailable";
   if (taskUsesUnattendedRegistration(task.xml)) return "unattended";
   return taskUsesInteractiveLogon(task.xml) ? "logon" : "unavailable";
 }
 
 export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
+  purpose: RegistrationPurpose,
 ): Promise<WindowsRegistrationMode> {
-  const mode = await readWindowsRegistrationMode(label);
-  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
+  const mode = await readWindowsRegistrationMode(label, purpose);
+  return mode === "unavailable"
+    ? readWindowsRegistrationMode(label, purpose)
+    : mode;
 }
 
 function taskRegistrationFailed(

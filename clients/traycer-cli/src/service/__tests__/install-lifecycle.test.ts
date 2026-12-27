@@ -84,10 +84,11 @@ it("refuses the Windows update lifecycle before stop when the task file is hidde
       hooks: NO_INSTALL_PHASE_HOOKS,
     });
     await expect(lifecycle.beforeSwap()).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+      details: { reason: "other-owner" },
     });
-    expect(queryTaskXml).toHaveBeenCalledTimes(2);
-    expect(hiddenTaskFile).toHaveBeenCalledTimes(2);
+    expect(queryTaskXml).toHaveBeenCalledTimes(1);
+    expect(hiddenTaskFile).toHaveBeenCalledTimes(1);
     expect(onWillStopHost).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
     expect(state.stoppedBeforeSwap).toBe(false);

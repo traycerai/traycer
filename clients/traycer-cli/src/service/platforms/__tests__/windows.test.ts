@@ -5969,7 +5969,9 @@ describe("Scheduled Task XML comment handling", () => {
         ...ownedDefinitionDeps(label),
         queryTaskXml: async () => ({ kind: "xml", xml }),
       });
-      await expect(retryWindowsRegistrationMode(label)).resolves.toBe(expected);
+      await expect(
+        retryWindowsRegistrationMode(label, "cli-publication"),
+      ).resolves.toBe(expected);
     },
   );
 
@@ -7878,19 +7880,44 @@ describe("Windows controller — task registration mode and rollback", () => {
         label,
       ),
     ).rejects.toMatchObject({
-      code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
       exitCode: 1,
       details: {
-        reason: "Windows did not confirm how the task starts",
+        task: taskName,
+        verb: "create",
+        reason: "other-owner",
       },
     });
-    expect(hiddenProbe).toHaveBeenCalled();
+    expect(hiddenProbe).toHaveBeenCalledTimes(1);
     expect(runner).not.toHaveBeenCalled();
 
-    await expect(retryWindowsRegistrationMode(label)).resolves.toBe(
-      "unavailable",
-    );
-    expect(hiddenProbe).toHaveBeenCalled();
+    await expect(
+      retryWindowsRegistrationMode(label, "cli-publication"),
+    ).resolves.toBe("unavailable");
+    expect(hiddenProbe).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a readable other-owner task before preparing the swap", async () => {
+    setWindowsTaskUserSidReaderForTests(() => "S-1-5-21-1000-2000-3000-1002");
+    setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
+    const runner: ProcessRunner = vi.fn(async () => success(""));
+
+    await expect(
+      createWindowsController(runner, noTimingDeps).prepareUnattendedHostSwap(
+        label,
+      ),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+      details: {
+        task: windowsTaskName(label),
+        verb: "create",
+        reason: "other-owner",
+      },
+    });
+    expect(runner).not.toHaveBeenCalled();
+    await expect(
+      retryWindowsRegistrationMode(label, "cli-publication"),
+    ).resolves.toBe("absent");
   });
 
   it("keeps an unreadable task definition unavailable for host swap preparation", async () => {

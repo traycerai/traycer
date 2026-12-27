@@ -26,6 +26,10 @@ import {
   serviceRegistrationDisabledError,
   type ServiceRegistrationDisabled,
 } from "../service/registration-disabled";
+import {
+  readServiceRegistrationOwnership,
+  serviceTaskNotOwnedError,
+} from "../service/registration-owner";
 import { withServiceInstallReport } from "../service/registration-repair";
 import { isServiceTaskNotOwnedError } from "../service/platforms/windows-task-gate";
 import {
@@ -373,6 +377,18 @@ export async function provisionHost(
       registerService: opts.registerService,
     });
     return noopResult(fast);
+  }
+  // Windows reports another account's task as not installed for this user.
+  // Refuse before staging a host we cannot register. Swap preparation still
+  // checks again in case the registration changes during the download.
+  if (opts.registerService && !fast.registered) {
+    const owner = await readServiceRegistrationOwnership(
+      label,
+      process.platform,
+    );
+    if (owner.kind === "not-owned" && owner.reason === "other-owner") {
+      throw serviceTaskNotOwnedError(label, "create", owner.reason);
+    }
   }
   const contenderOptions = {
     environment: opts.runtime.environment,
