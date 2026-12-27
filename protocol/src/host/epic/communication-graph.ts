@@ -770,7 +770,7 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   and its page holds what of them can still be given. That may be fewer than
  *   asked for, down to none. A `next` that is not null means that older messages
  *   may exist: send it back as `before` to go on. Null alone means that there is
- *   nothing older.
+ *   no further page for this reader.
  * - `next` is a place to go on from, and not a message to look up. It can name
  *   one withheld from the caller, or one gone since.
  * - Paging back by `next` gives, once each, every message the feed held when
@@ -883,7 +883,8 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
       result: z.literal("page"),
       /** Oldest first within the page; at most the request's `maxRows`. */
       events: z.array(hostCommunicationGraphPairEventSchemaV10).max(200),
-      /** The next older page's `before`. Null once there is nothing older. */
+      /** The next older page's `before`. Null when there is no further page for
+       * this reader. */
       next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
       /** Where the live feed resumes: of the snapshot this page was read in.
        * Null when the feed has no events yet. */
@@ -993,7 +994,7 @@ export const environmentCommunicationGraphReadPairPageV10 = defineRpcContract({
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
  *   back with `includeCursor: false` to continue the same way. Null alone
- *   means that there is nothing further that way.
+ *   means that there is no further page in that direction for this reader.
  * - Reading on from `next` gives, once each, every row the feed held when the
  *   first page was read and the caller may still read, of the kinds this
  *   version can represent. A row uploaded later may fall in a stretch already
@@ -1191,8 +1192,8 @@ export const hostCommunicationGraphFeedPageResponseSchemaV10 = lazySchema(() =>
     taskId: z.string().min(1),
     /** Oldest first in both directions; at most the request's `maxRows`. */
     events: z.array(hostCommunicationGraphFeedPageEventSchemaV10).max(1_000),
-    /** Where the read continues in the asked direction. Null once the oldest
-     * (`before`) or the newest row (`after`) was reached. */
+    /** Where the read continues in the asked direction. Null when there is no
+     * further page in that direction for this reader. */
     next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
     /** Where the live feed resumes: of the snapshot this page was read in. */
     resumeCursor: hostCommunicationGraphArrivalCursorSchemaV10,

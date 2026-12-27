@@ -24,6 +24,7 @@ const RESPONSE_TIMEOUT_MS = 240_000;
 const REQUEST_ID = "req-graph-read";
 const A = "018f2e34-1234-7abc-8def-000000000001";
 const B = "018f2e34-1234-7abc-8def-000000000002";
+const C = "018f2e34-1234-7abc-8def-000000000003";
 
 /**
  * A `HostClient` over the real socket client, and a peer that lists every
@@ -187,6 +188,30 @@ describe.each([
     });
 
     expect(outcome.error).toSatisfy(isUnreadable);
+  });
+
+  it.each([
+    { where: "the position asked from", next: { capturedAt: 200, eventId: B } },
+    {
+      where: "the same time with a later event id",
+      next: { capturedAt: 200, eventId: C },
+    },
+    {
+      where: "a later time with an earlier event id",
+      next: { capturedAt: 300, eventId: A },
+    },
+  ])("refuses a page whose next is $where", async ({ next }) => {
+    const outcome = await read({ ...PAIR_ANSWER, next });
+
+    expect(outcome.error).toSatisfy(isUnreadable);
+  });
+
+  it("accepts a page whose next has the same time and an earlier event id", async () => {
+    const result = { ...PAIR_ANSWER, next: { capturedAt: 200, eventId: A } };
+
+    const outcome = await read(result);
+
+    expect(outcome.value).toStrictEqual(result);
   });
 
   it("gives an unavailable answer as it is", async () => {

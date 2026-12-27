@@ -113,32 +113,42 @@ interface PairReadOptionsFixture {
   readonly signal: AbortSignal | undefined;
 }
 const pairReadFixture = vi.hoisted(() => {
+  interface Client {
+    requestWithOptions: (
+      method: string,
+      params: PairReadRequestFixture,
+      options: PairReadOptionsFixture,
+    ) => Promise<PairReadPageFixture>;
+  }
+  // One client a host, the same one each time it is asked for.
+  const clients = new Map<string, Client>();
   const fixture: {
     pages: Array<PairReadPageFixture | Promise<PairReadPageFixture>>;
     requests: PairReadRequestFixture[];
     signals: Array<AbortSignal | undefined>;
+    askedHostIds: string[];
     clientAvailable: boolean;
-    client: {
-      requestWithOptions: (
-        method: string,
-        params: PairReadRequestFixture,
-        options: PairReadOptionsFixture,
-      ) => Promise<PairReadPageFixture>;
-    };
+    clientFor: (hostId: string) => Client;
   } = {
     pages: [],
     requests: [],
     signals: [],
+    askedHostIds: [],
     clientAvailable: true,
-    client: {
-      requestWithOptions: (_method, params, options) => {
-        fixture.requests.push(params);
-        fixture.signals.push(options.signal);
-        const response = fixture.pages.shift();
-        return response === undefined
-          ? Promise.reject(new Error("pair read unavailable"))
-          : Promise.resolve(response);
-      },
+    clientFor: (hostId) => {
+      const client = clients.get(hostId) ?? {
+        requestWithOptions: (_method, params, options) => {
+          fixture.requests.push(params);
+          fixture.signals.push(options.signal);
+          fixture.askedHostIds.push(hostId);
+          const response = fixture.pages.shift();
+          return response === undefined
+            ? Promise.reject(new Error("pair read unavailable"))
+            : Promise.resolve(response);
+        },
+      };
+      clients.set(hostId, client);
+      return client;
     },
   };
   return fixture;
@@ -197,8 +207,10 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => feedConfiguration.tabHostId,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () =>
-    pairReadFixture.clientAvailable ? pairReadFixture.client : null,
+  useHostClientForHostId: (hostId: string | null) =>
+    hostId !== null && pairReadFixture.clientAvailable
+      ? pairReadFixture.clientFor(hostId)
+      : null,
 }));
 
 function meta(): EarlyMetaEpic {
@@ -285,6 +297,23 @@ function lastPage(messageText: string): PairReadPageFixture {
     ],
     next: null,
     resumeCursor: null,
+  };
+}
+/** A conversation of one message: nothing older, followed live from it. */
+function firstPage(id: number, messageText: string): PairReadPageFixture {
+  return {
+    result: "page",
+    events: [
+      pairEvent({
+        id,
+        from: CHAT_A,
+        to: CHAT_B,
+        messageText,
+        originRefId: `receipt-first-${String(id)}`,
+      }),
+    ],
+    next: null,
+    resumeCursor: pairCursor(id),
   };
 }
 function askedBefore(): ReadonlyArray<PairReadPositionFixture | null> {
@@ -442,6 +471,7 @@ beforeEach(() => {
   pairReadFixture.pages = [];
   pairReadFixture.requests = [];
   pairReadFixture.signals = [];
+  pairReadFixture.askedHostIds = [];
   pairReadFixture.clientAvailable = true;
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.readerMoved = null;
@@ -613,6 +643,114 @@ describe("agent conversation history states", () => {
     await settleLegendList();
     expectBubble("Whole feed row");
     expect(askedBefore()).toEqual([null, pairPosition(100)]);
+  });
+
+  it("leaves an empty conversation to the whole feed when a page leads no further back", async () => {
+    pairReadFixture.pages = [
+      emptyPage(pairPosition(100)),
+      emptyPage(pairPosition(100)),
+      emptyPage(pairPosition(100)),
+      emptyPage(pairPosition(100)),
+    ];
+    setup(true, true);
+
+    await waitFor(() =>
+      expect(openerCalls.calls.at(-1)?.readSinceCursor()).toBeNull(),
+    );
+    const req = openerCalls.calls.at(-1);
+    if (req === undefined) throw new Error("cloud feed was not opened");
+    act(() => req.handlers.onAvailability("available"));
+    deliver(req, [feedEvent(1, CHAT_A, CHAT_B, "Whole feed row")], true);
+    await publishWindow();
+    await settleLegendList();
+    expectBubble("Whole feed row");
+    expect(askedBefore()).toEqual([null, pairPosition(100)]);
+  });
+
+  it("reads a replacement relay from its own first page", async () => {
+    pairReadFixture.pages = [
+      firstPage(100, "Row from host-a"),
+      firstPage(80, "Row from host-b"),
+    ];
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expectBubble("Row from host-a"));
+
+    configureFeed(["host-b"], ["host-b"], "host-b", false);
+    view.rerender(tile(handle));
+
+    await waitFor(() => expectBubble("Row from host-b"));
+    expect(screen.queryByText("Row from host-a")).toBeNull();
+    expect(askedBefore()).toEqual([null, null]);
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a", "host-b"]);
+    await waitFor(() =>
+      expect(openerCalls.calls.at(-1)?.hostId).toBe("host-b"),
+    );
+    expect(openerCalls.calls.at(-1)?.readSinceCursor()).toEqual(pairCursor(80));
+  });
+
+  it("aborts an older read when the relay changes and ignores its late answer", async () => {
+    const older = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      emptyPage(pairPosition(100)),
+      older.promise,
+      firstPage(80, "Row from host-b"),
+    ];
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+
+    configureFeed(["host-b"], ["host-b"], "host-b", false);
+    view.rerender(tile(handle));
+
+    expect(pairReadFixture.signals[1]?.aborted).toBe(true);
+    await act(async () => {
+      older.resolve(lastPage("Late row from host-a"));
+      await older.promise;
+    });
+    await waitFor(() => expectBubble("Row from host-b"));
+    expect(screen.queryByText("Late row from host-a")).toBeNull();
+  });
+
+  it("reads a first page again from a relay it comes back to", async () => {
+    pairReadFixture.pages = [
+      firstPage(100, "First row from host-a"),
+      firstPage(80, "Row from host-b"),
+      firstPage(120, "Second row from host-a"),
+    ];
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expectBubble("First row from host-a"));
+    configureFeed(["host-b"], ["host-b"], "host-b", false);
+    view.rerender(tile(handle));
+    await waitFor(() => expectBubble("Row from host-b"));
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
+
+    await waitFor(() => expectBubble("Second row from host-a"));
+    expect(screen.queryByText("First row from host-a")).toBeNull();
+    expect(screen.queryByText("Row from host-b")).toBeNull();
+    expect(askedBefore()).toEqual([null, null, null]);
+    expect(pairReadFixture.askedHostIds).toEqual([
+      "host-a",
+      "host-b",
+      "host-a",
+    ]);
+  });
+
+  it("keeps the messages and asks for no page while the directory is unknown", async () => {
+    pairReadFixture.pages = [firstPage(100, "Row from host-a")];
+    const { handle, view } = setup(true, true);
+    await waitFor(() => expectBubble("Row from host-a"));
+
+    configureFeed([], undefined, "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+    expectBubble("Row from host-a");
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
+    await act(async () => {});
+    expectBubble("Row from host-a");
+    expect(askedBefore()).toEqual([null]);
   });
 
   it("orders a same-time tie with an arm's message by event id", async () => {

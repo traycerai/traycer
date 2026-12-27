@@ -158,18 +158,23 @@ function PairConversationGate(props: {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
+  const relayHostId = relayHostIds.at(0) ?? null;
+  const noRelay = directory !== undefined && relayHostId === null;
   const pairPossible = cloudAuthorized && !noRelay;
   // Before the paged read first runs, a missing verdict or relay only waits
   // (a tab opened during sign-in, or before the task's hosts are known, still
   // gets the paged read). It has run once it had a relay to page through;
   // after that, losing either is a fallback like any other: the tab stays on
   // the whole-feed view for its life rather than remount the paged body later.
-  const [pairStarted, setPairStarted] = useState(false);
-  if (cloudAuthorized && relayHostIds.length > 0 && !pairStarted) {
-    setPairStarted(true);
+  const [pairRelayHostId, setPairRelayHostId] = useState<string | null>(null);
+  if (
+    cloudAuthorized &&
+    relayHostId !== null &&
+    relayHostId !== pairRelayHostId
+  ) {
+    setPairRelayHostId(relayHostId);
   }
-  const lostAfterStart = pairStarted && !pairPossible;
+  const lostAfterStart = pairRelayHostId !== null && !pairPossible;
   useEffect(() => {
     if (lostAfterStart) onFallback();
   }, [lostAfterStart, onFallback]);
@@ -185,11 +190,13 @@ function PairConversationGate(props: {
   }
   return (
     <PairConversationBody
-      // A side that changes (a thread found later) starts the read again.
-      key={sidesKey}
+      // A side that changes (a thread found later) starts the read again, and
+      // so does another relay: it can serve another feed (a team computer its
+      // environment's), so nothing read through one is carried on to the next.
+      key={`${sidesKey}${SIDE}${pairRelayHostId ?? ""}`}
       node={node}
       sides={sides}
-      relayHostId={relayHostIds[0] ?? null}
+      relayHostId={relayHostId}
       active={active}
       visible={visible}
       onFallback={onFallback}
@@ -293,7 +300,7 @@ function PairConversationBody(props: {
     }),
     [loadingOlder],
   );
-  // Empty is only a fact once the pair's first message and every arm are in.
+  // Empty is only a fact once no page is left and every arm is in.
   const history: CommGraphHistoryState =
     pair.status === "ready" &&
     (conversation.rows.length > 0 || (reachedStart && arm.historySettled))

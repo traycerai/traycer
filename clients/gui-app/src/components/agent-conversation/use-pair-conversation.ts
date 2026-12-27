@@ -57,7 +57,7 @@ export interface PairConversation {
   readonly status: PairConversationStatus;
   /** Every message read so far, each once, in display order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
-  /** The pair's first message is in. */
+  /** There is no further page for this reader. */
   readonly reachedStart: boolean;
   readonly loadingOlder: boolean;
   /** Asks for the next older page; a no-op while one is in flight or none is left. */
@@ -114,6 +114,10 @@ function cursorAfter(
  * history (`host.communicationGraph.readPairPage`) through `relayHostId`, and
  * followed live through the task's cloud feed opened where the first page
  * left it, only while `visible`.
+ *
+ * It reads through one relay for its life: `relayHostId` is that relay, or
+ * null while it cannot be asked. Another relay can serve another feed, with
+ * places of its own, so a view that changes relay mounts this anew.
  *
  * It serves the conversation's ordinary course only: pages, live rows and
  * `caughtUp`. Everything else sends the tab, for its life, to the whole-feed
