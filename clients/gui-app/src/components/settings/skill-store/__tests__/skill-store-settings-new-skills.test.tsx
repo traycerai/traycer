@@ -289,7 +289,9 @@ describe("SO6: how the skills a followed repository adds later start", () => {
     await openSources(shell, "admin");
     const user = userEvent.setup();
     // Another admin, which this page has not read yet.
-    shell.repositories = [{ ...writableRepository(), follow: { laterOn: false } }];
+    shell.repositories = [
+      { ...writableRepository(), follow: { laterOn: false } },
+    ];
 
     await pick(user, newFrom(HANDLE), PROPOSING);
 

@@ -526,7 +526,9 @@ describe("the bell's Changed without approval line", () => {
     await waitFor(() => {
       expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
       // Behind the open skill, so asked for also where it is hidden.
-      expect(screen.queryByText("Integration head edited migrations")).toBeNull();
+      expect(
+        screen.queryByText("Integration head edited migrations"),
+      ).toBeNull();
     });
     // With nothing else in the feed, the panel says the person is caught up.
     expect(
