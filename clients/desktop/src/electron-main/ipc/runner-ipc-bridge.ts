@@ -1808,6 +1808,26 @@ export class RunnerIpcBridge {
     this.fanOut(RunnerHostEvent.hostQuitState, event);
   }
 
+  /**
+   * Electron closes the windows after before-quit. Their preloads can still
+   * call sendSync (notably connectorReturnOwners on pagehide). Without a
+   * reply the renderer stalls in unload until Chromium forces the close.
+   * Retire the real handlers now, including writes to already-flushed state,
+   * and answer only with the bridge's unavailable value until will-quit.
+   */
+  disposeForQuit(): () => void {
+    const channels = new Set(this.syncListeners.map(({ channel }) => channel));
+    this.dispose();
+    const unavailable = (event: IpcMainEvent): void => {
+      event.returnValue = null;
+    };
+    for (const channel of channels) ipcMain.on(channel, unavailable);
+    return () => {
+      for (const channel of channels)
+        ipcMain.removeListener(channel, unavailable);
+    };
+  }
+
   dispose(): void {
     this.disposed = true;
     this.updateInstallRendererDrained = false;
