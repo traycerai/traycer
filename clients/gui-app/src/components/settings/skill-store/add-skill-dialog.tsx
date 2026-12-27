@@ -87,6 +87,7 @@ import {
 import {
   addedForLine,
   whyNameRefused,
+  whyNameUnusable,
   notASkillLine,
   skillModeOptions,
   tooLargeLine,
@@ -170,10 +171,10 @@ export function AddSkillDialog(props: {
   const found = repositoryToAdd(search.result, reviewer);
   const addedFor = (to: AppliesTo): AddedFor => {
     if (reviewer) return "at_once";
-    // From a commit or a tag it starts Frozen, which holds it as Supervised does.
-    if (newSkillsMode === "supervised" || found?.source.refKind === "pinned")
-      return "once_approved";
-    return to.kind === "all_users" ? "here_first" : "at_once";
+    if (newSkillsMode === "supervised") return "once_approved";
+    if (to.kind !== "all_users") return "at_once";
+    // From a commit or a tag it starts Frozen, and then it is not used here first.
+    return found?.source.refKind === "pinned" ? "once_approved" : "here_first";
   };
   return (
     <Dialog
@@ -336,6 +337,7 @@ function RepositoryForm(props: {
         found={found}
         environment={environment}
         followed={followed}
+        refusal={writes.refusal}
         onChangeSource={props.onChangeSource}
         onClose={props.onCancel}
       />
@@ -841,7 +843,9 @@ function ReadSkillForm(props: {
     ? null
     : addedForLine(props.addedFor, props.environment.name, 1);
   // Once added, the skill is itself in the list.
-  const nameRefused = pending ? null : whyNameRefused(skill.name, list);
+  const nameRefused = pending
+    ? null
+    : whyNotThisName(skill.name, list, props.refusal !== null);
   return (
     <>
       <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
@@ -909,6 +913,19 @@ function ReadSkillForm(props: {
       />
     </>
   );
+}
+
+/**
+ * Why the skill can't be added under its name. `failed`: Add was pressed and
+ * did not say that it worked. The skill in the list can be this one then, and
+ * renamed it would be added a second time.
+ */
+function whyNotThisName(
+  name: string,
+  list: SkillList | null,
+  failed: boolean,
+): string | null {
+  return failed ? whyNameUnusable(name, list) : whyNameRefused(name, list);
 }
 
 /** The skill's own `SKILL.md`, which every one that was read has. */

@@ -29,6 +29,7 @@ import type {
 import {
   checkSkillRepository,
   NewSkillsFolderRefusedError,
+  SkillStoreUnreachableError,
   stopFollowingSkillRepository,
   writeSkillSetting,
   type SkillSettingChange,
@@ -37,8 +38,10 @@ import {
 import {
   answerOrSeen,
   failedLine,
+  neverSeen,
   readList,
   readRepositories,
+  SkillWriteUnknownError,
 } from "@/lib/skill-store/skill-write";
 import {
   useSkillStoreViewer,
@@ -370,7 +373,11 @@ export function useSkillRepositoryCheck(
     },
     onError: (error) => {
       if (error instanceof SupersededAuthEraError) return;
-      toastFromAuthError(error, `Couldn't check ${name}.`);
+      const told =
+        error instanceof SkillStoreUnreachableError
+          ? new SkillWriteUnknownError("The check may have run.")
+          : error;
+      toastFromAuthError(told, failedLine(told, `Couldn't check ${name}.`));
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
@@ -392,16 +399,8 @@ export function useSkillRepositoryStop(
         const caller = { auth, environmentId, userId };
         return onWritePress(write, "skills.repository.stop", null, async () => {
           await answerOrSeen(
-            async () => {
-              await stopFollowingSkillRepository(caller, sourceId, skills);
-              return true;
-            },
-            async () =>
-              (await readRepositories(caller)).some(
-                (each) => each.sourceId === sourceId && each.follow !== null,
-              )
-                ? null
-                : true,
+            () => stopFollowingSkillRepository(caller, sourceId, skills),
+            neverSeen,
           );
         });
       },

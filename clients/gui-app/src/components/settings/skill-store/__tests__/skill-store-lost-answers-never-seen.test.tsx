@@ -18,14 +18,17 @@ import {
 import {
   MAY_BE_MADE,
   NO_REACH,
+  SOME_MAY_BE_MADE,
   loseAnswersOnly,
   loseBeforeArrival,
   saysNotKnown,
+  toldAsUnknown,
 } from "./skill-store-lost-answers-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
   SkillStoreShell,
   answered,
+  binOf,
   dropFiles,
   findListRow,
   findNotice,
@@ -35,6 +38,7 @@ import {
   needsApprovalRowButtons,
   noticeIsShown,
   openNeedsApproval,
+  selectionBar,
   unmountSkillsPage,
   type ListedSkill,
 } from "./skill-store-test-support";
@@ -66,24 +70,6 @@ function settledAt(version: string): ListedSkill {
   });
 }
 
-/**
- * The store takes the write and shows it, its answer is lost, and the page says
- * that it may have been made and nothing of `success`.
- */
-async function toldAsUnknown(
-  shell: SkillStoreShell,
-  success: string,
-  press: () => Promise<void>,
-): Promise<void> {
-  loseAnswersOnly(shell, "write");
-
-  await press();
-
-  await saysNotKnown();
-  expect(noticeIsShown(success)).toBe(false);
-  expect(shell.writes()).toHaveLength(1);
-}
-
 async function giveDeployNotes(
   shell: SkillStoreShell,
 ): Promise<{ readonly user: UserEvent; readonly dialog: HTMLElement }> {
@@ -109,7 +95,7 @@ describe("a write the list can't show, though the store made it", () => {
     };
     const { user, dialog } = await giveDeployNotes(shell);
 
-    await toldAsUnknown(shell, "Added", () =>
+    await toldAsUnknown(shell, "write", "Added", () =>
       user.click(within(dialog).getByRole("button", { name: "Add" })),
     );
   });
@@ -134,7 +120,7 @@ describe("a write the list can't show, though the store made it", () => {
     });
     await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
 
-    await toldAsUnknown(shell, "Pull request #7 opened.", () =>
+    await toldAsUnknown(shell, "write", "Pull request #7 opened.", () =>
       user.click(open),
     );
   });
@@ -163,7 +149,7 @@ describe("a write the list can't show, though the store made it", () => {
       "Date them.",
     );
 
-    await toldAsUnknown(shell, "Saved", () =>
+    await toldAsUnknown(shell, "write", "Saved", () =>
       user.click(within(dialog).getByRole("button", { name: /^Save/ })),
     );
   });
@@ -192,7 +178,64 @@ describe("a write the list can't show, though the store made it", () => {
       name: "Restore this version",
     });
 
-    await toldAsUnknown(shell, "Restored", () => user.click(restore));
+    await toldAsUnknown(shell, "write", "Restored", () => user.click(restore));
+  });
+});
+
+describe("a deletion whose answer is lost, though the store made it", () => {
+  it("says it may have been made, and not Deleted", async () => {
+    const shell = shellWith(notes({}));
+    shell.addVersion("v1", { "SKILL.md": SKILL_MD }, { name: "notes" });
+    shell.onWrite = () => {
+      shell.skills = [];
+      return answered({ outcome: "live", skillId: "notes", version: "gone-1" });
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await user.click(await findListRow("notes"));
+    const dialog = await screen.findByRole("dialog", { name: "notes" });
+    await user.click(binOf(dialog, "notes"));
+    const question = await screen.findByRole("dialog", {
+      name: "Delete notes?",
+    });
+
+    await toldAsUnknown(shell, "write", "Deleted", () =>
+      user.click(within(question).getByRole("button", { name: "Delete" })),
+    );
+  });
+
+  it("says some may have been made of several from the bar, and none as Deleted", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = ["alpha", "beta"].map((skillId) => listedSkill({ skillId }));
+    shell.onWrite = (operation) => {
+      const skillId = String(operation.skillId);
+      shell.skills = shell.skills.filter((skill) => skill.skillId !== skillId);
+      return answered({ outcome: "live", skillId, version: `${skillId}-gone` });
+    };
+    loseAnswersOnly(shell, "write");
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    for (const name of ["alpha", "beta"])
+      await user.click(
+        await screen.findByRole("checkbox", { name: `Select ${name}` }),
+      );
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Delete" }),
+    );
+    const question = await screen.findByRole("dialog");
+
+    await user.click(within(question).getByRole("button", { name: "Delete" }));
+
+    const notice = await findNotice(NO_REACH);
+    expect(within(notice).getByText(SOME_MAY_BE_MADE)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Deleted \d/);
+    expect(shell.writes()).toHaveLength(2);
+    // Both are gone, as the store made them.
+    await waitFor(() => {
+      expect(screen.queryAllByRole("checkbox", { name: /^Select / })).toEqual(
+        [],
+      );
+    });
   });
 });
 

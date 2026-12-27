@@ -7,7 +7,10 @@ import {
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import { SkillWriteUnknownError } from "@/lib/skill-store/skill-write";
+import {
+  MAY_BE_MADE,
+  SkillWriteUnknownError,
+} from "@/lib/skill-store/skill-write";
 
 /**
  * How many skills are written side by side. Each write locks its own skill,
@@ -90,7 +93,11 @@ export async function sendEachSkillWrite<Item>(
     lost: lost.length,
     firstError:
       lost.length > 0
-        ? new SkillWriteUnknownError(items.length > 1)
+        ? new SkillWriteUnknownError(
+            items.length > 1
+              ? "Some of the changes may have been made."
+              : MAY_BE_MADE,
+          )
         : firstError,
   };
 }

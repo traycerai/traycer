@@ -43,7 +43,6 @@ import {
   skillSettingFields,
   type ListedSkill,
   type SkillInUse,
-  type SkillList,
   type SkillMode,
   type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
@@ -64,8 +63,7 @@ import {
 import {
   answerOrSeen,
   failedLine,
-  readList,
-  readRepositories,
+  neverSeen,
   writeSkill,
   type SkillOperation,
   type SkillOperationOf,
@@ -81,7 +79,6 @@ import {
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { followedRepository } from "@/components/settings/skill-store/skill-repository";
 import { restWords, sendEachSkillWrite } from "./send-each-skill-write";
 import {
   changeSkillListsLocally,
@@ -1126,7 +1123,7 @@ export function useSkillRepositoryImport(
                 appliesTo: appliesToWire(input.appliesTo),
                 mode: input.mode,
               }),
-            async () => importedOf(await readList(caller), input.skillNames),
+            neverSeen,
           ),
         );
       }),
@@ -1168,23 +1165,6 @@ export function useSkillRepositoryImport(
     },
     onSettled: () => rereadSkillLists(queryClient, userId, environmentId),
   });
-}
-
-/** What an import left, by the list since. Null unless all the skills chosen are in it, of which none was before. */
-function importedOf(
-  { skills }: SkillList,
-  skillNames: readonly string[],
-): SkillRepositoryImportAnswer | null {
-  const imported = skillNames.flatMap((name) => {
-    const skill = skills.find((each) => skillName(each) === name);
-    const version = skill?.inUse?.version ?? skill?.waiting.at(0)?.version;
-    if (skill === undefined || version === undefined) return [];
-    const status = skill.inUse === null ? "waiting" : "live";
-    return [{ skillId: skill.skillId, name, version, status } as const];
-  });
-  return imported.length < skillNames.length
-    ? null
-    : { outcome: "imported", skills: imported, skipped: [], tooLarge: [] };
 }
 
 export interface SkillRepositoryFollowInput extends FollowedSkillsStart {
@@ -1232,15 +1212,7 @@ export function useSkillRepositoryFollow(
               startsOff: input.startsOff,
               laterOn: input.laterOn,
             }),
-          async () => {
-            const followed = followedRepository(
-              input.source,
-              await readRepositories(caller),
-            );
-            if (followed === null) return null;
-            const { sourceId, skills } = followed;
-            return { added: skills.length, sourceId };
-          },
+          neverSeen,
         ),
       );
     },
