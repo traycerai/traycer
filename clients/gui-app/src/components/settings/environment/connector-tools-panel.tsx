@@ -203,8 +203,6 @@ function ListedTools(
   );
   const enabled = groups.filter(toolEnabled).length;
   const editable = canEdit && groups.length > 0;
-  const press = (pressed: readonly McpToolGroup[], next: boolean): void =>
-    change((stored) => setTools(stored, pressed, next));
   return (
     <ToolsPanelFrame
       count={groups.length === 0 ? null : `${enabled} of ${groups.length}`}
@@ -214,7 +212,9 @@ function ListedTools(
           <EveryTool
             groups={groups}
             enabled={enabled}
-            onChange={(next) => press(groups, next)}
+            onChange={(next) =>
+              change((stored) => setTools(stored, groups, next), next)
+            }
           />
         ) : null
       }
@@ -247,7 +247,9 @@ function ListedTools(
                 aria-label={`${props.name} ${group.name}`}
                 checked={toolEnabled(group)}
                 disabled={!canEdit}
-                onCheckedChange={(next) => press([group], next)}
+                onCheckedChange={(next) =>
+                  change((stored) => setTools(stored, [group], next), null)
+                }
               />
             </div>
           ))}

@@ -1389,8 +1389,11 @@ browser by itself when the app gets the focus. A cancel that didn't go through
 says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`). Tool
 switches, **Enable all** and **Disable all** save at once. Presses during a save
-go together on the revision it returns, even after Settings closes. There is no
-shared Mixed switch. Reading never changes a toggle. Each provider keeps its
+go together on the revision it returns, even after Settings closes. Once a bulk
+change saves, **Undo** restores each provider's previous settings, including
+tools with no stored override. The notice goes away on another tool or server
+change, or when the account or environment changes. There is no shared Mixed
+switch. Reading never changes a toggle. Each provider keeps its
 existing cache and discovery polling.
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
