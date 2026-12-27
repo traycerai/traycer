@@ -1,3 +1,5 @@
+import { LogicalStream } from "@traycer/protocol/host-transport/remote/logical-stream";
+import { QosClass } from "@traycer/protocol/host-transport/mux";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -762,6 +764,75 @@ describe("cloud notifications store", () => {
     expect(client.sessions).toHaveLength(2);
     expect(client.sessions[0].closed).toBe(true);
     close();
+  });
+
+  it("paces new subscriptions after a snapshot handler throws and accepts the next version", () => {
+    vi.useFakeTimers();
+    const client = new ControlledWsStreamClient();
+    const streams: LogicalStream[] = [];
+    vi.spyOn(client, "subscribe").mockImplementation((method) => {
+      const stream = new LogicalStream({
+        streamId: streams.length + 1,
+        method,
+        paramsProvider: () => ({}),
+        schemaVersion: { major: 1, minor: 16 },
+        requiredSchemaVersion: null,
+        qos: QosClass.INTERACTIVE,
+        port: {
+          sendStreamFrame: () => undefined,
+          requestSessionReconnect: () => undefined,
+          streamOutboundDebtBytes: () => 0,
+          closeStream: () => undefined,
+        },
+      });
+      streams.push(stream);
+      return stream;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const onSnapshot = vi.fn(() => {
+      if (streams.length < 3) throw new Error("snapshot handler failed");
+    });
+    const close = openCloudNotificationsStream(
+      reconnectEngine,
+      client,
+      "user-a",
+      null,
+      onSnapshot,
+    );
+    const deliver = (version: number) =>
+      streams[version - 1].deliverServerFrame(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          connectionState: "connected",
+          version,
+          rows: [cloudRow("entry", version, "host-a")],
+          summary,
+        },
+        null,
+      );
+    try {
+      for (const version of [1, 2]) {
+        deliver(version);
+        expect(useCloudNotificationsStore.getState().connectionState).toBe(
+          "reconnecting",
+        );
+        vi.advanceTimersByTime(
+          version * HOST_STREAM_REOPEN_INITIAL_BACKOFF_MS - 1,
+        );
+        expect(streams).toHaveLength(version);
+        vi.advanceTimersByTime(1);
+        expect(streams).toHaveLength(version + 1);
+      }
+      deliver(3);
+      expect(onSnapshot).toHaveBeenCalledTimes(3);
+      expect(useCloudNotificationsStore.getState().connectionState).toBe(
+        "connected",
+      );
+    } finally {
+      close();
+      log.mockRestore();
+    }
   });
 
   it("does not retry an incompatible cloud-feed method", () => {

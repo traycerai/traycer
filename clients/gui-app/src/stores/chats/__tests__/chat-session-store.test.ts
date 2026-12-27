@@ -1148,6 +1148,44 @@ describe("createChatSessionStore", () => {
     expect(harness.handle.store.getState().activeTurn).toBeNull();
   });
 
+  it("keeps a loaded chat available for Retry after a handler failure", () => {
+    useAppLocalNotificationsStore.getState().activateIdentity(OWNER_ID);
+    const harness = createHarness();
+    const callbacks = harness.callbacks();
+    emitSnapshot(callbacks, "owner");
+    callbacks.onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "INTERNAL",
+          reason: "The app couldn't process an update.",
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+    const failed = harness.handle.store.getState();
+    expect(failed.snapshotLoaded).toBe(true);
+    expect(failed.fatalClose?.code).toBe("INTERNAL");
+    expect(
+      useAppLocalNotificationsStore.getState().byId[
+        "stream.transport.error:host-a:chat-1:INTERNAL"
+      ]?.readAt,
+    ).toBeNull();
+    expect(harness.callbacks()).toBe(callbacks);
+
+    failed.retryFromUser();
+    expect(harness.callbacks()).not.toBe(callbacks);
+    emitSnapshot(harness.callbacks(), "owner");
+    expect(harness.handle.store.getState().fatalClose).toBeNull();
+    expect(harness.handle.store.getState().connectionStatus).toBe("open");
+  });
+
   it("captures a fatal close (CHAT_INVALID) but not a caller close", () => {
     const harness = createHarness();
 

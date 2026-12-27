@@ -15895,6 +15895,15 @@ describe("RemoteSession subscription lifetime", () => {
       });
       // An older preload exposes browserView without the new registration method.
       const browserView: Record<string, () => null> = {};
+      const key = "account-EXAMPLE-23";
+      const handlers = {
+        [key]() {
+          const error = new Error("private frame text");
+          error.stack +=
+            "\n    at listener.js?private (https://example.test/private/client.js?secret=value:12:34)";
+          throw error;
+        },
+      };
       const closed = vi.fn();
       new BrowserSessionsStreamClient({
         wsStreamClient: streamClient,
@@ -15905,10 +15914,13 @@ describe("RemoteSession subscription lifetime", () => {
             : null,
         callbacks: {
           onConnectionStatus: (status, reason) => {
-            if (status === "closed") closed(reason);
+            if (status === "closed") {
+              closed(reason);
+              if (failure === "frame") throw new Error("private close text");
+            }
           },
           onServerFrame: () => {
-            if (failure === "frame") throw new Error("private frame text");
+            if (failure === "frame") handlers[key]();
           },
         },
       });
@@ -15930,14 +15942,33 @@ describe("RemoteSession subscription lifetime", () => {
       await relay.sendStreamFrame(broken, frame, null, QosClass.INTERACTIVE);
       await relay.sendStreamFrame(healthy, frame, null, QosClass.INTERACTIVE);
       await vi.waitFor(() => expect(received).toHaveBeenCalledOnce(), WAIT);
-      expect(closed).toHaveBeenCalledWith({ kind: "caller" });
+      expect(closed).toHaveBeenCalledExactlyOnceWith({
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "INTERNAL",
+          reason: "The app couldn't process an update.",
+          retryable: false,
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      });
+      await vi.waitFor(() => expect(relay.closesSent).toEqual([broken]), WAIT);
       expect(relay.openBearers).toHaveLength(1);
-      expect(log).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledTimes(failure === "frame" ? 2 : 1);
       const report = log.mock.calls.flat().join(" ");
       expect(report).toContain("browser.sessions");
       expect(report).toContain(`streamId=${broken}`);
-      expect(report).toContain("browser-sessions-stream-client");
+      expect(report).not.toContain(key);
+      expect(report).toMatch(/browser-sessions-stream-client\.ts:\d+:\d+/);
+      if (failure === "frame") expect(report).toContain("client.js:12:34");
+      for (const [message] of log.mock.calls) {
+        for (const frame of String(message).split("\n").slice(1)) {
+          expect(frame).toMatch(/^[\w.-]+\.[cm]?[jt]sx?:\d+:\d+$/);
+        }
+      }
       expect(report).not.toContain("private frame text");
+      expect(report).not.toContain("private close text");
       await dropAndReconnect(relay, session);
       await vi.waitFor(
         () => expect(relay.subscribeParams).toHaveLength(3),

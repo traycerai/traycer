@@ -970,6 +970,25 @@ describe("browser sessions coordinator registry", () => {
     });
   });
 
+  it("offers Retry after a handler failure without immediately opening another stream", () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: independentScope(),
+      openTransport: harness.openTransport,
+    });
+    soleSession(soleClient(harness.clients)).emitFatalWithCode(
+      "INTERNAL",
+      "The app couldn't process an update.",
+    );
+    const failed = browserSessionsCoordinatorState(key);
+    expect(failed?.lifecycle).toBe("failed");
+    expect(harness.clients).toHaveLength(1);
+
+    failed?.retry();
+    expect(harness.clients).toHaveLength(2);
+    expect(browserSessionsCoordinatorState(key)?.lifecycle).toBe("live");
+  });
+
   it("allocates a new generation when a retry replaces a stream that was held", () => {
     const harness = createTransportHarness();
     const { key } = acquire({

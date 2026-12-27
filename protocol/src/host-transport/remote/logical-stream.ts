@@ -505,24 +505,39 @@ export class LogicalStream implements IStreamSession, OutboundDebtStream {
   private handlerFailed(error: unknown): void {
     // Host-to-host tunnels retain their transport's failure handling.
     if (this.method === HOST_TUNNEL_OPEN_METHOD) throw error;
-    // A handler can include private frame contents in its error message.
-    let frames = "";
+    // Messages, computed function names and URL paths can all contain private data.
+    const frames: string[] = [];
     try {
       if (error instanceof Error) {
-        frames = (error.stack ?? "")
-          .replace(error.message, "")
-          .split("\n")
-          .filter((line) => /^\s+at |@.+:\d+:\d+$/.test(line))
-          .join("\n");
+        const stack = (error.stack ?? "").replace(error.message, "");
+        for (const line of stack.split("\n")) {
+          const frame =
+            /^\s+at (?:.* \()?(.+):(\d+):(\d+)\)?$/.exec(line) ??
+            /^[^@]*@(.+):(\d+):(\d+)$/.exec(line);
+          if (!frame) continue;
+          const [, source, lineNumber, column] = frame;
+          const [path] = source.split(/[?#]/, 1);
+          const file = /(?:^|[/\\])([\w.-]+\.[cm]?[jt]sx?)$/.exec(path);
+          if (file) frames.push([file[1], lineNumber, column].join(":"));
+        }
       }
     } catch {
       // Even a thrown object's stack accessor can throw.
     }
     console.error(
-      `[remote-session] stream handler threw method=${this.method} streamId=${this.streamId}\n${frames}`,
+      `[remote-session] stream handler threw method=${this.method} streamId=${this.streamId}\n${frames.join("\n")}`,
     );
-    // The handler may have applied only part of the frame. A caller close
-    // retires this id without replaying the same failure on every reconnect.
-    this.close();
+    // A terminal callback can itself throw. Never notify it a second time.
+    if (this.disposed) return;
+    // Retire the wire id before notifying the owner. Only the owner knows
+    // whether to schedule a fresh subscription or offer Retry.
+    this.port.closeStream(this.streamId, "handler-failed");
+    this.goFatal({
+      code: "INTERNAL",
+      reason: "The app couldn't process an update.",
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    });
   }
 }
