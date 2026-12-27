@@ -67,6 +67,7 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
+import { slackFallback, type SlackFallback } from "./bot-channels-copy";
 import type { BotMentionsForm } from "./use-bot-mentions";
 import {
   DEFAULT_SLACK_CHANNEL_SELECTION,
@@ -189,6 +190,7 @@ export interface BotChannelsForm {
   readonly setHandleText: (text: string) => void;
   /** The refusal that still applies to the displayed Slack handle. */
   readonly slackRefusal: SlackChannelRefusal | null;
+  readonly slackFallback: SlackFallback | null;
   readonly handleUnsavedNotice: string | null;
   readonly channelList: ReadStatus;
   /** A read of the bound channels is in flight, a retry's included. */
@@ -478,6 +480,7 @@ export function useBotChannelsForm(args: {
         renameRefusal: null,
       })),
     slackRefusal: handle.refusal,
+    slackFallback: slackFallback(slack),
     handleUnsavedNotice: draft.handleUnsavedNotice,
     channelList,
     channelListFetching: bindings.isFetching,

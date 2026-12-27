@@ -1,3 +1,4 @@
+import { discardChatMovesForTask } from "@/lib/chats/chat-live-move-state";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import { retireNewTaskOpening } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -2290,6 +2291,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     retireNewTaskOpening(entry.epicId);
     entries.delete(entry.epicId);
+    discardChatMovesForTask(entry.epicId);
     setMovedAwayFrom(entry, null);
     detachWriteThroughs(entry);
     detachArtifactIndex(entry);

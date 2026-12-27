@@ -2730,6 +2730,34 @@ function fixtureRenderedRowIsCurrent(
   );
 }
 
+/** A waiting question with a text field below the transcript (`?interview`). */
+function FixtureInterviewCard(): ReactElement | null {
+  if (!params.has("interview")) return null;
+  return (
+    <PendingInterviewCard
+      chatId={TASK_ID}
+      epicId={EPIC_ID}
+      blockId="interview"
+      questions={[
+        {
+          questionId: "notes",
+          question: "What else should we include?",
+          header: null,
+          options: [],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ]}
+      isActive
+      isBusy={false}
+      onSubmit={null}
+      onSkip={null}
+      onFork={null}
+      navigationHighlighted={false}
+    />
+  );
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
@@ -3384,29 +3412,7 @@ function WindowedFixtureBody(): ReactElement {
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
-        {params.has("interview") ? (
-          <PendingInterviewCard
-            chatId={TASK_ID}
-            epicId={EPIC_ID}
-            blockId="interview"
-            questions={[
-              {
-                questionId: "notes",
-                question: "What else should we include?",
-                header: null,
-                options: [],
-                multiSelect: false,
-                allowsCustomAnswer: null,
-              },
-            ]}
-            isActive
-            isBusy={false}
-            onSubmit={null}
-            onSkip={null}
-            onFork={null}
-            navigationHighlighted={false}
-          />
-        ) : null}
+        <FixtureInterviewCard />
       </div>
     </div>
   );

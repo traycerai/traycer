@@ -31,6 +31,7 @@ export interface ChatOfferSource {
    */
   readonly sourceOwnerUserId?: string;
   readonly publishedSourceListing?: CloudChatSummary | null;
+  readonly publicId?: string | null | undefined;
 }
 
 export function useChatOfferOwner(props: ChatOfferSource): CloneSourceOwner {

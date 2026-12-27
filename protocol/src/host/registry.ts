@@ -420,6 +420,7 @@ import {
 } from "@traycer/protocol/host/agent/activity";
 import {
   agentGuiGetPlanV10,
+  agentGuiListAgentSkillsV10,
   agentGuiListCommandsV10,
   agentGuiListCommandsV11,
   agentGuiListCommandsV12,
@@ -825,7 +826,7 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
-  chatContinueHereV11,
+  chatContinueHereV12,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -9292,9 +9293,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
-        1: { contract: chatContinueHereV11, upgradeFromPreviousVersion: null },
+        2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
@@ -9482,6 +9483,19 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         2: {
           contract: agentGuiListCommandsV12,
           upgradeFromPreviousVersion: agentGuiListCommandsUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "agent.gui.listAgentSkills": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: agentGuiListAgentSkillsV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

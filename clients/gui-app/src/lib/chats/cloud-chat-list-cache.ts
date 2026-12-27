@@ -1,4 +1,5 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { QueryCache, QueryClient, QueryKey } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
@@ -11,7 +12,8 @@ import {
   cloudChatRowKey,
   cloudRowKeepsChatTileLive,
 } from "@/lib/chats/unified-chat-list";
-import { queryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
+import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -19,6 +21,7 @@ import {
 
 import {
   filterDeletedCloudChats,
+  type CloudChatDeletions,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -288,5 +291,204 @@ export function readCloudKnownChatIds(
     filterDeletedCloudChats(state.data.chats, useCloudChatDeletions.getState())
       .filter((chat) => cloudRowKeepsChatTileLive(chat, hostId))
       .map((chat) => chat.identity.chatId),
+  );
+}
+
+function isCloudChatListData(
+  value: unknown,
+): value is ListCloudChatsResponseV16 {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "chats" in value &&
+    Array.isArray(value.chats)
+  );
+}
+
+export function matchesCloudChatTaskQueryKey(
+  key: readonly unknown[],
+  epicId: string,
+  viewerUserId: string,
+): boolean {
+  if (!hostQueryKeys.matchesMethodOnAnyHost(key, "epic.listCloudChats")) {
+    return false;
+  }
+  const params = key[key[1] === "epic.listCloudChats" ? 2 : 3];
+  if (
+    typeof params !== "object" ||
+    params === null ||
+    !("taskId" in params) ||
+    params.taskId !== epicId
+  ) {
+    return false;
+  }
+  return viewerUserId.length === 0 || key[key.length - 1] === viewerUserId;
+}
+
+function hasQueryClientCache(
+  client: unknown,
+): client is Pick<QueryClient, "getQueryData" | "getQueryCache"> {
+  return (
+    typeof client === "object" &&
+    client !== null &&
+    "getQueryData" in client &&
+    typeof client.getQueryData === "function" &&
+    "getQueryCache" in client &&
+    typeof client.getQueryCache === "function"
+  );
+}
+
+interface CloudChatLists {
+  readonly first: readonly CloudChatSummaryV16[] | undefined;
+  readonly byHost: ReadonlyMap<string, readonly CloudChatSummaryV16[]>;
+}
+
+const listSnapshotsByCache = new WeakMap<
+  QueryCache,
+  Map<string, CloudChatLists>
+>();
+
+function cloudChatSnapshots(cache: QueryCache): Map<string, CloudChatLists> {
+  const existing = listSnapshotsByCache.get(cache);
+  if (existing !== undefined) return existing;
+  const lists = new Map<string, CloudChatLists>();
+  cache.subscribe((event) => {
+    const key: unknown = event.query.queryKey;
+    if (
+      (event.type === "added" ||
+        event.type === "removed" ||
+        event.type === "updated") &&
+      Array.isArray(key) &&
+      hostQueryKeys.matchesMethodOnAnyHost(key, LIST_CLOUD_CHATS_METHOD)
+    ) {
+      lists.clear();
+    }
+  });
+  listSnapshotsByCache.set(cache, lists);
+  return lists;
+}
+
+function latestCloudChatLists(
+  cache: QueryCache,
+  taskId: string,
+  viewerId: string,
+): CloudChatLists {
+  const snapshots = cloudChatSnapshots(cache);
+  const key = JSON.stringify([taskId, viewerId]);
+  const previous = snapshots.get(key);
+  if (previous !== undefined) return previous;
+
+  const byHost = new Map<string, readonly CloudChatSummaryV16[]>();
+  let first: readonly CloudChatSummaryV16[] | undefined;
+  let freshest = -Infinity;
+  for (const query of cache.getAll()) {
+    if (!matchesCloudChatTaskQueryKey(query.queryKey, taskId, viewerId))
+      continue;
+    const { data, dataUpdatedAt } = query.state;
+    if (dataUpdatedAt < freshest || !isCloudChatListData(data)) continue;
+    if (dataUpdatedAt > freshest) {
+      freshest = dataUpdatedAt;
+      first = data.chats;
+      byHost.clear();
+    }
+    const host = query.queryKey[1];
+    if (
+      typeof host === "string" &&
+      host !== LIST_CLOUD_CHATS_METHOD &&
+      !byHost.has(host)
+    ) {
+      byHost.set(host, data.chats);
+    }
+  }
+  const found = { first, byHost };
+  snapshots.set(key, found);
+  return found;
+}
+
+/** The freshest list wins, with the preferred host and app host breaking ties. */
+function cloudChatListSnapshot(
+  queryClient: QueryClient,
+  taskId: string,
+  preferredHostId: string | null,
+): readonly CloudChatSummaryV16[] | undefined {
+  if (!hasQueryClientCache(queryClient)) return undefined;
+  const { first, byHost } = latestCloudChatLists(
+    queryClient.getQueryCache(),
+    taskId,
+    cloudChatViewerIdSnapshot(),
+  );
+  return (
+    byHost.get(preferredHostId ?? "") ??
+    byHost.get(readEffectiveHostIdSnapshot() ?? "") ??
+    first
+  );
+}
+
+export function readCachedCloudChatsForTask(
+  queryClient: QueryClient,
+  epicId: string,
+  preferredHostId: string | null,
+): readonly CloudChatSummaryV16[] | undefined {
+  const chats = cloudChatListSnapshot(queryClient, epicId, preferredHostId);
+  return chats === undefined
+    ? undefined
+    : filterDeletedCloudChats(chats, useCloudChatDeletions.getState());
+}
+
+export interface ListedChatAddress {
+  readonly taskId: string;
+  readonly ownerUserId: string;
+  readonly ownerHostId: string;
+  readonly chatId: string;
+}
+
+function listedChatKey(address: ListedChatAddress): string {
+  return JSON.stringify([
+    address.taskId,
+    address.ownerUserId,
+    address.ownerHostId,
+    address.chatId,
+  ]);
+}
+
+const idsByList = new WeakMap<
+  readonly CloudChatSummary[],
+  {
+    readonly deleted: CloudChatDeletions;
+    readonly ids: ReadonlyMap<string, string>;
+  }
+>();
+
+/** Index each immutable row snapshot once for its current deletion view. */
+export function statedPublicIdFromList(
+  chats: readonly CloudChatSummary[] | undefined,
+  address: ListedChatAddress,
+): string | null {
+  if (chats === undefined || chats.length === 0) return null;
+  const deletionView = useCloudChatDeletions.getState();
+  let index = idsByList.get(chats);
+  if (index?.deleted !== deletionView) {
+    const ids = new Map<string, string>();
+    for (const row of filterDeletedCloudChats(chats, deletionView)) {
+      if (!("publicId" in row) || typeof row.publicId !== "string") continue;
+      const key = listedChatKey({
+        ...row.identity,
+        ownerHostId: row.ownerHostId,
+      });
+      if (!ids.has(key)) ids.set(key, row.publicId);
+    }
+    index = { deleted: deletionView, ids };
+    idsByList.set(chats, index);
+  }
+  return index.ids.get(listedChatKey(address)) ?? null;
+}
+
+export function readCachedCloudChatPublicId(
+  queryClient: QueryClient,
+  address: ListedChatAddress,
+): string | null {
+  return statedPublicIdFromList(
+    cloudChatListSnapshot(queryClient, address.taskId, address.ownerHostId),
+    address,
   );
 }

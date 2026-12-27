@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+  runnerOpenExternalLinkModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { textFocusFrame } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import {
   act,
@@ -14,12 +21,7 @@ import {
   ScreencastLineStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";

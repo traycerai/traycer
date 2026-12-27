@@ -3,6 +3,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
+  sameChat,
   type EpicCanvasTileRef,
   type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
@@ -58,6 +59,7 @@ function replaceCopiesOf(
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId];
   if (canvas === undefined) return null;
+  const live = { ...node, ownerUserId: owner.userId };
   let kept: PublishedChatTileRef | null = null;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
@@ -65,9 +67,9 @@ function replaceCopiesOf(
       if (
         tile === undefined ||
         !isPublishedChatTileRef(tile) ||
-        tile.chatId !== node.id ||
-        tile.ownerHostId !== owner.hostId ||
-        tile.ownerUserId !== owner.userId
+        tile.ownerUserId !== owner.userId ||
+        !sameChat(tile, live) ||
+        tile.ownerHostId !== owner.hostId
       ) {
         continue;
       }

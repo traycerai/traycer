@@ -1,3 +1,4 @@
+import { useChangeHostDialogStore } from "@/stores/chats/change-host-dialog-store";
 import {
   appHost,
   chatTileSessionViewCalls,
@@ -33,12 +34,21 @@ import {
 
 import {
   act,
+  fireEvent,
   screen,
   waitFor,
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   evictChatTileLoadEpisodes,
   recordChatTileLoadEpisode,
@@ -679,6 +689,52 @@ describe("PublishedChatTile - dead-tile host banner", () => {
       // answer the lookup, and the ref knew the owner the whole time.
       sourceOwnerUserId: "user-1",
       publishedSourceListing: listing,
+    });
+  });
+
+  it("opens Change host from an offline copy with its public ID and no record", () => {
+    mountTeamPage(personalPoolSource(), {});
+    fixtureState.accountBinding = requireTeamHostBinding();
+    fixtureState.realDeadTileBanner = true;
+    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    useChangeHostDialogStore.setState(
+      useChangeHostDialogStore.getInitialState(),
+      true,
+    );
+    onTestFinished(() =>
+      useChangeHostDialogStore.setState(
+        useChangeHostDialogStore.getInitialState(),
+        true,
+      ),
+    );
+
+    const handle = openStoreForTest({
+      epicId: "epic-1",
+      userId: "user-1",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => handle.dispose());
+    render(
+      <EpicSessionContext value={handle}>
+        <PublishedChatTile
+          node={{ ...NODE, publicId: "claimed-chat-1" }}
+          viewTabId="tab-1"
+          tileId="pane-1"
+          isActive
+          epicId="epic-1"
+        />
+      </EpicSessionContext>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+    expect(
+      useChangeHostDialogStore.getState().byTabId["tab-1"]?.chat,
+    ).toMatchObject({
+      chatId: NODE.chatId,
+      sourceHostId: NODE.ownerHostId,
+      publicId: "claimed-chat-1",
     });
   });
 

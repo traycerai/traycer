@@ -6,18 +6,21 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { retainKnownCloudChatPublicIds } from "@/lib/chats/compose-task-chat-list";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   environmentChatsSubscribeServerFrameSchema,
+  environmentChatsSubscribeServerFrameV12Schema,
   environmentCommunicationGraphSubscribeServerFrameSchema,
   environmentPlainTerminalsSubscribeServerFrameSchema,
 } from "@traycer/protocol/host/environment/arm-streams";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
+import { publishHeldEnvironmentArmChatReader } from "@/lib/environment-arm/held-environment-arm-chats";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
@@ -71,6 +74,26 @@ export function publishEnvironmentArmScope(
     publishedArmState.graphPending === graphPending
   )
     return;
+  if (publishedArmState.scope !== scope) {
+    publishHeldEnvironmentArmChatReader(
+      scope !== null && scope.supported.has("environment.chats.subscribe")
+        ? {
+            viewerId: scope.viewerId,
+            environmentIds: scope.environmentIds,
+            read: (taskId, environmentId) =>
+              chatLanes.read(
+                laneKey(
+                  "environment.chats.subscribe",
+                  scope,
+                  environmentId,
+                  taskId,
+                ),
+                NO_CHATS,
+              ).chats,
+          }
+        : null,
+    );
+  }
   publishedArmState = { scope, discovery, graphPending };
   for (const listener of [...scopeListeners]) listener();
 }
@@ -202,12 +225,12 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 // ---- chats ---------------------------------------------------------------- //
 
-type ChatsFrame = readonly CloudChatSummary[];
+type ChatsFrame = readonly CloudChatSummaryV17[];
 interface ChatsState {
   readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
-  readonly chats: readonly CloudChatSummary[];
+  readonly chats: readonly CloudChatSummaryV17[];
 }
 const NO_CHATS: ChatsState = Object.freeze({
   settled: false,
@@ -226,7 +249,7 @@ const chatLanes = createEnvironmentArmLanes<ChatsState, ChatsFrame>();
  */
 export function useEnvironmentArmChats(
   taskId: string,
-): readonly CloudChatSummary[] {
+): readonly CloudChatSummaryV17[] {
   return useEnvironmentArmChatState(taskId).chats;
 }
 
@@ -266,21 +289,33 @@ export function useEnvironmentArmChatState(
                   environmentId,
                   taskId,
                 }),
-              parse: (envelope) => {
-                const parsed =
-                  environmentChatsSubscribeServerFrameSchema.safeParse(
-                    envelope,
-                  );
+              parse: (envelope, session) => {
+                const version = session.getNegotiatedSchemaVersion();
+                const schema =
+                  version?.major === 1 && version.minor >= 2
+                    ? environmentChatsSubscribeServerFrameV12Schema
+                    : environmentChatsSubscribeServerFrameSchema;
+                const parsed = schema.safeParse(envelope);
                 if (!parsed.success) return null;
                 return parsed.data.kind === "pong"
                   ? { kind: "pong" }
                   : {
                       kind: "frame",
                       generation: parsed.data.generation,
-                      frame: parsed.data.chats,
+                      frame: parsed.data.chats.map((chat) => ({
+                        ...chat,
+                        publicId:
+                          "publicId" in chat &&
+                          typeof chat.publicId === "string"
+                            ? chat.publicId
+                            : null,
+                      })),
                     };
               },
-              reduce: (_state, chats) => ({ settled: true, chats }),
+              reduce: (state, chats) => ({
+                settled: true,
+                chats: retainKnownCloudChatPublicIds(chats, state.chats),
+              }),
             }),
           ),
     [scope, taskId],

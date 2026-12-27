@@ -193,6 +193,32 @@ describe("<UserMenu />", () => {
     result.cleanupClient();
   });
 
+  it.each([
+    { app: "desktop", mobile: false, labels: 1 },
+    { app: "mobile app", mobile: true, labels: 0 },
+  ])(
+    "names the person over the focused trigger on the $app: $labels",
+    async ({ mobile, labels }) => {
+      setMobileApp(mobile);
+      const result = mountMenu(
+        buildHost(),
+        <UserMenu
+          userName="Ada Lovelace"
+          email="ada@example.com"
+          avatarUrl={null}
+          showAppSettings={false}
+          triggerTooltip={null}
+          trigger={null}
+        />,
+      );
+
+      fireEvent.focus(await screen.findByTestId("user-menu-trigger"));
+
+      expect(screen.queryAllByRole("tooltip")).toHaveLength(labels);
+      result.cleanupClient();
+    },
+  );
+
   // H10: the item is always there (no gate on showAppSettings or anything
   // else) and opens the avatar Drafts dialog through the real store.
   it("opens the Drafts dialog and closes the menu", async () => {

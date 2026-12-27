@@ -8,7 +8,7 @@ interface CloudChatDeletionIdentity {
   readonly chatId: string;
 }
 
-interface CloudChatDeletions {
+export interface CloudChatDeletions {
   readonly pending: ReadonlyMap<string, string>;
   readonly confirmed: ReadonlySet<string>;
 }

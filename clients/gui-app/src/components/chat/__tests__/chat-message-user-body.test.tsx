@@ -1000,6 +1000,10 @@ describe("<UserMessageBody /> agent messages", () => {
         expect.objectContaining({
           harnessId: "claude",
           mentionRoots: ["/workspace/project"],
+          agentSkills: {
+            epicId: "epic-1",
+            chat: { kind: "existing", chatId: "chat-1" },
+          },
           isActive: true,
         }),
       );
