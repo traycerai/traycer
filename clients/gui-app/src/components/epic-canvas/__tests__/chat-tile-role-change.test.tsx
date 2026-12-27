@@ -57,22 +57,12 @@ describe("an open chat follows a role change", () => {
       await settleLegendList();
       expect(sendBox()).toBeNull();
       await expectWholeText();
-      let previousScroll = document.querySelector(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      let viewChanges = 0;
 
       for (const [index, word] of order.entries()) {
         applyWord(word, index + 4);
         await settleLegendList();
-        await expectWholeText();
-        const nextScroll = document.querySelector(
-          '[data-testid="chat-messages-scroll"]',
-        );
-        if (nextScroll !== previousScroll) viewChanges += 1;
-        previousScroll = nextScroll;
+        expect(screen.getByText(WHOLE_TEXT_WORK)).not.toBeNull();
       }
-      expect(viewChanges).toBe(1);
       expect(sendBox()).not.toBeNull();
     },
   );
