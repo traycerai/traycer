@@ -1,3 +1,4 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import {
@@ -652,6 +653,11 @@ function SwitcherRowActionsBody(
         confirmedArtifacts ?? epicHandle.store.getState().artifacts,
         nodeId,
       );
+      const cards = beginArtifactDeletionCards(
+        tabId,
+        selfDeletedIds,
+        epicHandle,
+      );
       deleteArtifact.mutate(
         {
           epicId,
@@ -664,9 +670,11 @@ function SwitcherRowActionsBody(
         },
         {
           onSuccess: () => {
+            cards.acknowledge();
             selfDeletedIds.forEach(markArtifactSelfDeleted);
             closeOpenTile();
           },
+          onError: cards.release,
         },
       );
     }
@@ -683,6 +691,7 @@ function SwitcherRowActionsBody(
     markArtifactSelfDeleted,
     nodeId,
     mutationHostId,
+    tabId,
   ]);
 
   // Terminal "Close" terminates the PTY immediately (no confirm - desktop

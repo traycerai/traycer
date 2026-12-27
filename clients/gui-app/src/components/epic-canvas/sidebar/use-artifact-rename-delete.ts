@@ -1,3 +1,4 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import {
@@ -233,7 +234,9 @@ export function useArtifactRenameDelete(args: {
       confirmedArtifacts ?? epicHandle.store.getState().artifacts,
       nodeId,
     );
+    const cards = beginArtifactDeletionCards(tabId, selfDeletedIds, epicHandle);
     const handleDeleteSuccess = () => {
+      cards.acknowledge();
       selfDeletedIds.forEach(markArtifactSelfDeleted);
       changeConfirmDeleteOpen(false);
       const found = findOpenArtifactInTab(tabId, nodeId);
@@ -261,7 +264,7 @@ export function useArtifactRenameDelete(args: {
           artifacts: confirmedArtifacts,
         }),
       },
-      { onSuccess: handleDeleteSuccess },
+      { onSuccess: handleDeleteSuccess, onError: cards.release },
     );
   };
 

@@ -1,3 +1,4 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -8128,8 +8129,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     lane.remove([markerOf(SPEC.id)]);
     seedCanvas([SPEC], SPEC.instanceId);
     act(() => {
-      useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
-      useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id);
+      beginArtifactDeletionCards(VIEW_TAB_ID, [SPEC.id], null);
     });
     const { container } = render(laneGroupView(laneSession(lane)));
 
@@ -8147,9 +8147,9 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     lane.remove([markerOf(SPEC.id)]);
     seedCanvas([SPEC], SPEC.instanceId);
     act(() => {
-      useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
       const canvas = useEpicCanvasStore.getState();
       canvas.markArtifactSelfDeleted(SPEC.id);
+      beginArtifactDeletionCards(VIEW_TAB_ID, [SPEC.id], null);
       canvas.closeCanvasTab(VIEW_TAB_ID, "group-1", SPEC.instanceId);
       lane.upsert([entryOf(SPEC.id, {})]);
       seedCanvas([SPEC], SPEC.instanceId);

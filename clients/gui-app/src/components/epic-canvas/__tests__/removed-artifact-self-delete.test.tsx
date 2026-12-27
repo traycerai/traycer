@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useArtifactRenameDelete } from "@/components/epic-canvas/sidebar/use-artifact-rename-delete";
+import { twoTabArtifactTiles } from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -256,6 +257,63 @@ describe("self-delete subtree marking", () => {
       });
 
       expectAcknowledgement(outcome);
+    },
+  );
+
+  it.each(["restore", "eviction"] as const)(
+    "retires the deletion card mark on %s while the child remains open in the background",
+    (ending) => {
+      const task = opened;
+      if (task === null) throw new Error("expected an open task");
+      const childId = "child-1";
+      const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "other-tab");
+      tiles.open([childId]);
+      const canvas = useEpicCanvasStore.getState();
+      const child = Object.values(
+        canvas.canvasByTabId[TAB_ID]?.tilesByInstanceId ?? {},
+      ).find((tile) => tile?.id === childId);
+      if (!child) throw new Error("expected an open child tab");
+
+      const { result, unmount } = renderHook(
+        () =>
+          useArtifactRenameDelete({
+            epicId: EPIC_ID,
+            tabId: TAB_ID,
+            nodeId: "folder-1",
+            nodeName: "Folder",
+            canMutate: true,
+          }),
+        { wrapper: Wrapper },
+      );
+      act(() => result.current.confirmDelete());
+      // A draft takes the task off screen before the acknowledgement.
+      unmount();
+      expectAcknowledgement("acknowledged");
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(true);
+      act(() => {
+        task.store.setState({ artifacts: { allIds: [], byId: {} } });
+      });
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(true);
+
+      act(() => {
+        if (ending === "restore")
+          task.store.setState({ artifacts: buildFolderArtifacts() });
+        else task.dispose();
+      });
+      expect(tiles.stateOf(childId).openInActingTab).toBe(true);
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(child.instanceId),
+      ).toBe(false);
     },
   );
 

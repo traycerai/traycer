@@ -48,7 +48,6 @@ import { appLogger } from "@/lib/logger";
 import { whenIdle } from "@/lib/when-idle";
 import {
   DEFAULT_EPIC_NODE_NAMES,
-  isEpicArtifactKind,
   type EpicNodeKind,
   type EpicNodeRecord,
 } from "@/lib/artifacts/node-display";
@@ -485,7 +484,7 @@ export interface EpicCanvasStore {
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
   /** The artifact tabs awaiting this window's own close, for the card only. */
-  readonly ownArtifactDeletionTabs: ReadonlySet<string>;
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
    * slot is the canvas's own activation (`selectMobileTile`); this is the second,
@@ -2359,7 +2358,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         mostRecentTabIdByEpicId: {},
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
-        ownArtifactDeletionTabs: new Set<string>(),
+        ownArtifactDeletionTabs: new Map<string, symbol>(),
         mobileSecondaryTileByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
@@ -4552,18 +4551,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           clearScheduledTitlePending(chatTitleTimers, artifactId);
           set((s) => {
             const next = withId(s.selfDeletedArtifactIds, artifactId);
-            const canvas =
-              s.activeTabId === null
-                ? undefined
-                : s.canvasByTabId[s.activeTabId];
-            let ownArtifactDeletionTabs = s.ownArtifactDeletionTabs;
-            for (const tile of Object.values(canvas?.tilesByInstanceId ?? {})) {
-              if (tile?.id === artifactId && isEpicArtifactKind(tile.type))
-                ownArtifactDeletionTabs = withId(
-                  ownArtifactDeletionTabs,
-                  tile.instanceId,
-                );
-            }
             const nextChat = Object.hasOwn(s.pendingChatTitles, artifactId)
               ? (() => {
                   const c = { ...s.pendingChatTitles };
@@ -4573,14 +4560,12 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               : s.pendingChatTitles;
             if (
               next === s.selfDeletedArtifactIds &&
-              ownArtifactDeletionTabs === s.ownArtifactDeletionTabs &&
               nextChat === s.pendingChatTitles
             ) {
               return s;
             }
             return {
               selfDeletedArtifactIds: next,
-              ownArtifactDeletionTabs,
               pendingChatTitles: nextChat,
             };
           });
@@ -5597,8 +5582,8 @@ useEpicCanvasStore.subscribe((state) => {
     const ownArtifactDeletionTabs = state.ownArtifactDeletionTabs;
     if (removed.some((id) => ownArtifactDeletionTabs.has(id))) {
       useEpicCanvasStore.setState({
-        ownArtifactDeletionTabs: new Set(
-          [...ownArtifactDeletionTabs].filter((id) => current.has(id)),
+        ownArtifactDeletionTabs: new Map(
+          [...ownArtifactDeletionTabs].filter(([id]) => current.has(id)),
         ),
       });
     }

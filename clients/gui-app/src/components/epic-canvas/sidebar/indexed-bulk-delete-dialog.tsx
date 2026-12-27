@@ -10,6 +10,7 @@ import {
   type EpicIndexPosition,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import { useApplyCheckedArtifactDeletes } from "@/hooks/epic/use-apply-checked-artifact-deletes";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
@@ -421,6 +422,11 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
       else refresh([]);
       return;
     }
+    const cards = beginArtifactDeletionCards(
+      tabId,
+      summary.subtrees.map((subtree) => subtree.artifactId),
+      null,
+    );
     working.current = true;
     await action.results
       .then((results) => {
@@ -450,6 +456,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
         onClose();
       })
       .finally(() => {
+        cards.release();
         working.current = false;
       });
   };
