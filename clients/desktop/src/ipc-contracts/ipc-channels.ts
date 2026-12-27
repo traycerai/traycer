@@ -780,7 +780,7 @@ export const RunnerHostSync = {
   // Whether this build can read the team's soundtrack set: the toggle is drawn
   // at render, before anything asynchronous could answer.
   soundtrackSourceAvailable: "runnerHost:sync:soundtrackSourceAvailable",
-  // Whether this build can save a recording of the music: true only in dev and
+  // Whether this build can save a recording of the music: true only in
   // staging. Elsewhere the recording channels are not registered at all.
   soundtrackRecordingAvailable: "runnerHost:sync:soundtrackRecordingAvailable",
   // The desktop's only copy of a message sent before it was delivered

@@ -56,7 +56,11 @@ export function ArtifactVersionPicker<
     <DropdownMenu onOpenChange={(open) => readListAgain(version, open)}>
       <DropdownMenuTrigger asChild>
         <Button
-          variant={selectedVersion === null ? "ghost" : "warning-ghost"}
+          variant={
+            selectedVersion === null || version.undecided
+              ? "ghost"
+              : "warning-ghost"
+          }
           size={coarsePointer ? "touch" : "sm"}
           aria-label={`${kind.historyName}: ${label}`}
           disabled={versionChoice(version) === "disabled"}
@@ -117,6 +121,7 @@ type AnyVersionState = Pick<
   | "selectedVersion"
   | "selectedVersionNumber"
   | "currentVersionNumber"
+  | "undecided"
 >;
 
 /**
@@ -141,7 +146,8 @@ function versionChoice(
 function shownVersionLabel(version: AnyVersionState): string {
   const { selectedVersionNumber, currentVersionNumber } = version;
   if (version.selectedVersion === null) return "Latest";
-  if (selectedVersionNumber === null) return "Saved version";
+  if (version.undecided || selectedVersionNumber === null)
+    return "Saved version";
   return currentVersionNumber === null
     ? `v${selectedVersionNumber}`
     : `v${selectedVersionNumber} of ${currentVersionNumber}`;

@@ -1,3 +1,9 @@
+import {
+  hasReturningOwner,
+  canRetryOwnerRead,
+  computerReturnPossible,
+  markOwnerReadRetried,
+} from "@/stores/chats/chat-owner-return";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -1087,6 +1093,7 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerHandle,
     hostRefuses,
     hostCannotOpen,
     ownerRead,
@@ -1150,43 +1157,6 @@ function useRememberChatReader(
   ]);
 }
 
-// Repeated refusals, focus events and remounts cannot spend the same
-// snapshot twice. A new ready lease or replacement host can still admit it.
-const retriedBaseline = new WeakMap<ChatSessionStoreHandle, number>();
-
-function hasReturningOwner(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  if (
-    !state.snapshotLoaded ||
-    state.subscriberMayAct !== true ||
-    state.access?.ownerUserId !== handle.userId
-  )
-    return false;
-  const fatal = state.fatalClose;
-  if (
-    fatal !== null &&
-    (fatal.doorReason !== undefined ||
-      (fatal.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
-        fatal.code !== "UNAUTHORIZED" &&
-        fatal.code !== "EPIC_ACCESS_DENIED"))
-  )
-    return false;
-  return true;
-}
-
-function computerReturnPossible(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  return (
-    hasReturningOwner(handle, state) &&
-    (state.connectionStatus !== "closed" ||
-      retriedBaseline.get(handle) !== state.transcriptBaselineEpoch)
-  );
-}
-
 /** Presentation only. A loaded stream's own permission can outlive the
  * legacy owner fields. Never use a retained answer to permit a send. */
 export function useLiveEditorCanWait(
@@ -1203,10 +1173,7 @@ export function useLiveEditorCanWait(
     if (verdict.kind === "refused" || verdict.kind === "inapplicable")
       return false;
     if (state.fatalClose === null && verdict.kind === "allowed") return true;
-    return (
-      state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
-      computerReturnPossible(handle, state)
-    );
+    return computerReturnPossible(handle, state);
   });
 }
 
@@ -1215,10 +1182,7 @@ export function useComputerReturnPossible(
 ): boolean {
   return useChatSessionFact(
     handle,
-    (state) =>
-      handle !== null &&
-      state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
-      computerReturnPossible(handle, state),
+    (state) => handle !== null && computerReturnPossible(handle, state),
   );
 }
 
@@ -1231,7 +1195,7 @@ export function useAccessCheckAvailable(
       state.fatalClose?.code === "EPIC_ACCESS_DENIED" &&
       handle.servingHostId !== undefined &&
       handle.servingHostId !== POOL_HOST_ID &&
-      computerReturnPossible(handle, state),
+      canRetryOwnerRead(handle, state),
   );
 }
 
@@ -1407,7 +1371,7 @@ function reopenClosedOwnerRead(
   const eligible =
     signal === "return"
       ? hasReturningOwner(handle, state)
-      : computerReturnPossible(handle, state);
+      : canRetryOwnerRead(handle, state);
   if (code === "EPIC_ACCESS_DENIED") {
     if (
       (signal !== "check" && signal !== "return") ||
@@ -1424,7 +1388,7 @@ function reopenClosedOwnerRead(
     !canRestartOwnerRead(state, "automatic")
   )
     return;
-  retriedBaseline.set(handle, state.transcriptBaselineEpoch);
+  markOwnerReadRetried(handle, state);
   try {
     state.retryAfterComputerReturn();
   } catch (cause) {
@@ -1975,6 +1939,8 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  /** Only this session can decide access for messages waiting behind a cloud copy. */
+  readonly ownerHandle: ChatSessionStoreHandle | null;
   /**
    * The chat's host was asked and refuses it, whether the tile shows the
    * host's session or the copy in Traycer cloud.

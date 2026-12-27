@@ -10,6 +10,7 @@ import {
   scopeLabels,
   triggerServiceForm,
 } from "@/hooks/bot-triggers/trigger-form-services";
+import { traycerPlace } from "@/hooks/bot-triggers/traycer-trigger-words";
 import {
   listedFiltersOf,
   triggerLines,
@@ -73,7 +74,7 @@ function usePlaceAndFilterText(input: TriggerTextInput): TriggerText {
   const second = useStoredChoices(source, filters.at(1), scopeKey, read);
   const stored = [...first.entries, ...second.entries];
   const place = everywhere
-    ? allPlacesLabel(descriptor)
+    ? everyPlace(binding, descriptor)
     : shownLabel(
         listed?.label ?? "",
         shownLabel(
@@ -92,6 +93,15 @@ function usePlaceAndFilterText(input: TriggerTextInput): TriggerText {
     gone:
       first.gone ?? second.gone ?? placeGoneLine(binding, places.whole, place),
   };
+}
+
+function everyPlace(
+  { provider, scopeName, triggers }: ConnectorBindingDetails,
+  descriptor: ConnectorBindingSchema,
+): string {
+  return provider === "traycer"
+    ? traycerPlace(triggers.at(0)?.parameters ?? {}, scopeName)
+    : allPlacesLabel(descriptor);
 }
 
 /** What a filter's stored entries stand for, read where it has any. */

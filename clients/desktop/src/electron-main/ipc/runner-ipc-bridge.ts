@@ -29,7 +29,7 @@ import {
 } from "electron";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { canRecordSoundtrack, config } from "../../config";
+import { config, soundtrackAllowed } from "../../config";
 import { describeLogError, log } from "../app/logger";
 import { resolveIapKeyFilePath } from "../auth/iap-proxy-token";
 import type { DesktopTrayController } from "../tray/tray";
@@ -1171,9 +1171,11 @@ export class RunnerIpcBridge {
     // Power IPC (renderer-driven sleep prevention) registers a `disposeFn`
     // that releases the OS power-save blocker on teardown.
     registerPowerIpc(this);
-    // The key that crosses IAP on a staging build also reads the track set.
+    const allowSoundtrack = soundtrackAllowed(config.environment);
     registerSoundtrackIpc(this, {
-      keyFilePath: resolveIapKeyFilePath(process.resourcesPath),
+      keyFilePath: allowSoundtrack
+        ? resolveIapKeyFilePath(process.resourcesPath)
+        : null,
       audience: config.iapAudience,
       set: "team",
       manifestVersion: 2,
@@ -1183,7 +1185,7 @@ export class RunnerIpcBridge {
     });
     this.finishRecordings = registerSoundtrackRecordingIpc(
       this,
-      canRecordSoundtrack
+      allowSoundtrack
         ? new SessionRecordings({
             folder: () => join(app.getPath("userData"), "soundtrack-sessions"),
             now: () => new Date(),
