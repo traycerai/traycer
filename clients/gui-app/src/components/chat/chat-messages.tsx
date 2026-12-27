@@ -1,3 +1,4 @@
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   releaseScreenForJump,
@@ -4021,13 +4022,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     committedEndInsetRef.current = endInset;
   }, [endInset]);
   const worker = useChatTitleKind(taskId) === "agent";
+  const foldsActivity =
+    outsideActivityView(worker, projectBotRows) !== undefined;
   const {
     rows: projectedRows,
     closedOver: closedOutsideRows,
     targets: activityTargets,
     lines: activityLines,
   } = useFoldedOutsideRows({
-    enabled: projectBotRows || worker,
+    enabled: foldsActivity,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
     skeleton: transcriptWindow?.skeleton,
@@ -4039,8 +4042,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openStore: activityGroupOpenStore,
   });
   usePublishActivityLines(instanceId, activityLines);
-  const outsideIndex =
-    projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
+  const outsideIndex = foldsActivity ? transcriptWindow?.skeleton : undefined;
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
@@ -10555,6 +10557,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 onPointerDown={handleTranscriptPointerDown}
                 className={cn(
                   "relative flex-1 overflow-hidden",
+                  activityLines.size > 0 &&
+                    "max-sm:[&_[data-chat-scroll-pill]]:right-2 max-sm:[&_[data-chat-scroll-pill]]:left-auto max-sm:[&_[data-chat-scroll-pill]]:translate-x-0",
                   railDrawsTurns &&
                     CHAT_TRANSCRIPT_RAIL_ROOM_CLASS[minimapSide],
                 )}
