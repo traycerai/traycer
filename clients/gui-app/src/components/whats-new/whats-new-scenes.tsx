@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import {
+  ArrowUp,
   Bot,
   BotMessageSquare,
   Captions,
@@ -36,6 +37,7 @@ import {
   type FloorIndex,
 } from "@/components/whats-new/building/scene";
 import { MascotFace } from "@/components/whats-new/mascot-face";
+import { SANDBOX_REPLY } from "@/components/whats-new/whats-new-words";
 import type { OpenChat } from "@/components/whats-new/open-chats";
 import type { WhatsNewBot } from "@/stores/onboarding/whats-new-progress-store";
 import { cn } from "@/lib/utils";
@@ -53,6 +55,9 @@ interface SceneProps {
   readonly own: readonly OpenChat[];
   /** Plays the picture again; null where nothing moves. */
   readonly onReplay: (() => void) | null;
+  /** Whether the bot in the sandbox was sent the message that wakes it. */
+  readonly woken: boolean;
+  readonly onWake: () => void;
 }
 
 const SCENES: Readonly<Record<FloorIndex, (props: SceneProps) => ReactNode>> = {
@@ -81,6 +86,8 @@ export function WhatsNewScene(props: {
   readonly played: boolean;
   /** Plays the picture again; null where nothing moves. */
   readonly onReplay: (() => void) | null;
+  readonly woken: boolean;
+  readonly onWake: () => void;
 }): ReactNode {
   const { floor, lamp, bot, own, onLamp, onReplay } = props;
   const [played, setPlayed] = useState(props.played);
@@ -99,6 +106,8 @@ export function WhatsNewScene(props: {
           own={own}
           upgrading={onLamp !== null}
           onReplay={onReplay}
+          woken={props.woken}
+          onWake={props.onWake}
         />
       </div>
       {onLamp !== null || onReplay === null || !lamp ? null : (
@@ -361,7 +370,7 @@ function CallsScene(props: SceneProps): ReactNode {
       <header>
         <Face look={bot.look} /> Fix sign-in <small>Sample call</small>
       </header>
-      <p className="whats-new-you">A wrong password freezes the sign-in.</p>
+      <p className="whats-new-you">Sign-in freezes if I mistype my password.</p>
       <div className="whats-new-talk">
         {upgrading ? (
           <div className="whats-new-dictated">
@@ -647,9 +656,14 @@ function Work(props: { readonly bot: WhatsNewBot }): ReactNode {
   );
 }
 
+/** The bot sleeps until the person sends it the message on their phone. */
 function SandboxesScene(props: SceneProps): ReactNode {
+  const { woken, onWake } = props;
   return (
-    <div className="whats-new-panel whats-new-night">
+    <div
+      className="whats-new-panel whats-new-night"
+      data-woken={woken ? "" : undefined}
+    >
       <div className="whats-new-laptop">
         <Moon className="whats-new-moon" />
         <span className="whats-new-lid">
@@ -679,10 +693,24 @@ function SandboxesScene(props: SceneProps): ReactNode {
       <div className="whats-new-fold whats-new-fold-new whats-new-news">
         <div>
           <p className="whats-new-from-bot">
-            <Face look={props.bot.look} /> The pull request is ready.
+            <Face look={props.bot.look} /> The sign-in fix is ready.
           </p>
-          <p className="whats-new-you">
-            <Smartphone /> <small>From your phone</small> Add a test for it.
+          <button
+            type="button"
+            tabIndex={-1}
+            className="whats-new-you whats-new-send"
+            disabled={woken}
+            onClick={onWake}
+          >
+            <Smartphone />{" "}
+            <small>{woken ? "From your phone" : "Send to wake it"}</small> Test
+            a wrong password.
+            <i>
+              <ArrowUp />
+            </i>
+          </button>
+          <p className="whats-new-from-bot whats-new-reply">
+            <Face look={props.bot.look} /> {SANDBOX_REPLY} <Check />
           </p>
         </div>
       </div>

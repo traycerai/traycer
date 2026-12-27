@@ -34,6 +34,7 @@ import {
 } from "./connector-bots";
 import {
   attemptInstalledAccount,
+  awaitsBots,
   canToggleConnector,
   type ConnectorBots,
   connectorBots,
@@ -43,6 +44,7 @@ import {
   hasGithubTools,
   listedBots,
   serverWithEnabled,
+  usageForRow,
 } from "./connector-list-model";
 import {
   type ConnectorMenuItem,
@@ -252,20 +254,22 @@ function GithubSettledHead(
 ): ReactNode {
   const { page, connection } = props;
   const { disconnecting } = connection;
-  const usedBy = connectorBots(connection.row, useLastUsage(page.usage));
+  const usage = usageForRow(
+    connection.row,
+    page.githubUsage,
+    useLastUsage(page.githubUsage),
+  );
+  const usedBy = connectorBots(connection.row, usage);
   const [open, setOpen] = useRowPanel(usedBy);
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
-  const accounts = github?.accounts ?? [];
+  const standing = github ?? { accounts: [] };
   const view: GithubHeadView = props.configured
     ? { tone: "done", line: COPY.connected, signsInFor: null }
-    : githubHeadView({
-        signIn: github?.signIn,
-        accounts,
-      });
+    : githubHeadView(standing);
   const moving =
     props.connecting ||
-    accounts.some(
+    standing.accounts.some(
       ({ linkId, status }) =>
         linkId === disconnecting && status !== "awaiting_approval",
     );
@@ -290,6 +294,11 @@ function GithubSettledHead(
         }
         actions={
           <>
+            {awaitsBots(connection.row, usage) ? (
+              <span role="status" aria-label="Loading bots">
+                <MutedAgentSpinner />
+              </span>
+            ) : null}
             <ConnectorBotsButton
               usedBy={usedBy}
               expanded={open === "bots"}

@@ -435,7 +435,9 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     expect(manager.getByText("example.com")).not.toBeNull();
     fireEvent.click(remove);
     await waitFor(() => expect(manager.queryByText(message)).toBeNull());
-    expect(manager.queryByText("All website sessions removed.")).toBeNull();
+    expect(
+      manager.queryByText("Removed here and on connected computers."),
+    ).toBeNull();
     expect(manager.getByText("example.com")).not.toBeNull();
     expect(refetch).not.toHaveBeenCalled();
   });
@@ -608,7 +610,7 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       ).not.toBeNull();
     });
     expect(
-      within(manager).getByText("All website sessions removed."),
+      within(manager).getByText("Removed here and on connected computers."),
     ).not.toBeNull();
     expect(
       within(manager).queryByText("Not removed on every computer. Try again."),

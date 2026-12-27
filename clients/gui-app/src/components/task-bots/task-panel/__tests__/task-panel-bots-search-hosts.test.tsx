@@ -22,7 +22,14 @@ import {
   searchInput,
 } from "./task-panel-bots-search-fixture";
 import { BotListStatusContext } from "../task-rail-context";
-import { SearchPanel } from "./task-panel-bots-search-harness";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { TaskMessageReader, type SourceProps } from "../task-message-reader";
+import { Providers, SearchPanel } from "./task-panel-bots-search-harness";
 import {
   act,
   fireEvent,
@@ -32,7 +39,7 @@ import {
 } from "@testing-library/react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { userEvent } from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -144,6 +151,58 @@ it("keeps the open computer's answer when its owner is confirmed, and drops it w
   expect(requests).toHaveLength(1);
 });
 
+it("clears and aborts the reader when the open computer changes hands in the app cache", async () => {
+  const cache = createAppQueryClient();
+  const { service } = createAuthServiceTestFixture();
+  onTestFinished(() => {
+    cache.clear();
+    service.dispose();
+  });
+  const binding = {
+    auth: service,
+    hostClient: panel.sessionClient,
+  } as HostRuntimeBinding<HostRpcRegistry>;
+  const queryKey = authQueryKeys.hostOwnership(service, OWNER_ID, HOST_ID);
+  const ownedBy = (id: string) => {
+    cache.setQueryData(queryKey, {
+      hostId: HOST_ID,
+      owner: { kind: "user", id },
+    });
+  };
+  ownedBy(OWNER_ID);
+  panel.searchHandler = () => answer([local]);
+  const publish = vi.fn<SourceProps["publish"]>();
+  render(
+    <Providers>
+      <QueryClientProvider client={cache}>
+        <HostRuntimeContext.Provider value={binding}>
+          <TaskMessageReader
+            epicId={EPIC_ID}
+            hostId={HOST_ID}
+            viewer={OWNER_ID}
+            personal
+            team={false}
+            query="beacon"
+            publish={publish}
+          />
+        </HostRuntimeContext.Provider>
+      </QueryClientProvider>
+    </Providers>,
+  );
+  await waitFor(() =>
+    expect(publish.mock.lastCall?.[1]?.page?.matches).toHaveLength(1),
+  );
+  const peer = publish.mock.lastCall?.[1]?.peer;
+  expect(peer?.current()).toBe(true);
+  act(() => ownedBy("other-owner"));
+  expect(peer?.current()).toBe(false);
+  expect({
+    clears: publish.mock.calls.filter(([, value]) => value === null).length,
+    aborted: peer?.signal.aborted,
+  }).toEqual({ clears: 1, aborted: true });
+  expect(requests).toHaveLength(1);
+});
+
 it("drops the local result when the directory owner changes to a team with no cached ownership read", async () => {
   const queryKey = authQueryKeys.hostOwnership(null, OWNER_ID, HOST_ID);
   queryClient.removeQueries({ queryKey });
@@ -164,6 +223,18 @@ it("drops the local result when the directory owner changes to a team with no ca
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(requests).toHaveLength(1);
   expect(screen.queryByText(local.best.snippet.text)).toBeNull();
+});
+
+it("does not search a remote host without ownership evidence", async () => {
+  addRemoteBots();
+  changeRemoteOwner(null);
+  panel.searchHandler = () => answer([local]);
+
+  await search();
+
+  await screen.findByText(local.best.snippet.text);
+  expect(secondSearch).not.toHaveBeenCalled();
+  expect(screen.queryByText(far.best.snippet.text)).toBeNull();
 });
 
 it("sends nothing through the previous viewer's session when another person signs in", async () => {
