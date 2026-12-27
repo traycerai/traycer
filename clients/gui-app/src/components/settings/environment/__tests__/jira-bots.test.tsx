@@ -34,6 +34,7 @@ import {
   SLACK_OWNERSHIP_GENERATION,
   catalogueEntryById,
   disconnectRoute,
+  holdNext,
   mountEnvPage,
   press,
   rereadServices,
@@ -665,6 +666,40 @@ describe("Atlassian with no bot in Jira yet", () => {
     await reread;
     await within(picker).findByRole("button", { name: TOOLS_ALONE });
     expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it("asks while the servers are read again, then goes straight on", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const servers = holdNext(page.harness, `GET ${MCP_SERVERS_PATH}`);
+    const reread = page.harness.queryClient.invalidateQueries({
+      predicate: ({ queryKey }) =>
+        queryKey.includes("environment.configuration.mcpServers.list"),
+    });
+    await servers.asked();
+
+    await act(() => {
+      bots.resolve();
+      return bots.promise;
+    });
+
+    await within(picker).findByRole("button", { name: "New bot" });
+    expect(screen.getByRole("dialog")).toBe(picker);
+    await act(() => {
+      servers.release(null);
+      return reread;
+    });
+    await screen.findByRole("dialog", { name: "New bot: choose a task" });
   });
 
   it.each([
