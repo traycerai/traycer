@@ -12,7 +12,10 @@ import {
   selectInterviewDraft,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  HYDRATION_REQUEST_TIMEOUT_MS,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import { transcriptIndexOf } from "@/stores/chats/transcript-window";
 import { noteOpeningPainted } from "@/stores/chats/opening-transcript";
 import {
@@ -560,13 +563,15 @@ describe("rows further up, before the first snapshot", () => {
     });
   }
 
-  it("are read again at the first snapshot when the host has not answered", () => {
+  it("are read again only after the unanswered opening read times out", () => {
     look(10, 12);
     const [unanswered] = asked();
 
     stream.callbacks.onWindowedSnapshot(YES);
     stream.callbacks.onSkeletonChunk(indexOf(ADDRESS, ROWS));
 
+    expect(asked()).toEqual([unanswered]);
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
     expect(asked()).toEqual([unanswered, unanswered]);
     serve();
     expect(session().messages.map((m) => m.messageId)).toContain("message-10");
