@@ -144,6 +144,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/queued-message-surface.tsx": 2,
   "gui-app/src/components/chat/segments/pending-interview/use-interview-card.ts": 5,
   "gui-app/src/components/chat/segments/revert-on-edit-dialog.tsx": 1,
+  // Question rows match the digit printed on the badge, including a digit
+  // typed on the numeric keypad. They follow the character the layout emits.
+  "gui-app/src/components/chat/segments/use-question-digits.ts": 3,
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,

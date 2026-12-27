@@ -903,3 +903,203 @@ test.describe("answer field stays in view while the chat grows", () => {
     expectStayed(samples, "field while scrolled up");
   });
 });
+
+test.describe("numbered question rows", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await open(page, "view=detailed&question=choice");
+  });
+
+  test("a new question leaves an empty composer alone, and Other takes its own digits", async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      const composer = document.createElement("div");
+      composer.contentEditable = "true";
+      composer.setAttribute("aria-label", "Message");
+      document.body.append(composer);
+      composer.focus();
+    });
+    await ask(page, "q1");
+    const composer = page.getByLabel("Message", { exact: true });
+    await expect(composer).toBeFocused();
+    await page.keyboard.press("1");
+    await expect(composer).toHaveText("1");
+    await page.getByRole("button", { name: "Option A" }).focus();
+    await page.keyboard.press("3");
+    const other = page.getByRole("textbox", { name: "Other answer" });
+    await expect(other).toBeFocused();
+    await page.keyboard.press("2");
+    await expect(other).toHaveText("2");
+    await expect(page.locator("[data-settled]")).toHaveCount(0);
+  });
+
+  for (const focused of [false, true]) {
+    test(
+      focused
+        ? "the focused question wins over a newer one"
+        : "only the newest visible question takes a digit",
+      async ({ page }) => {
+        await ask(page, "q1");
+        await ask(page, "q2");
+        const cards = page.locator("[data-request-card]");
+        const first = cards.first().getByRole("button", { name: "Option A" });
+        await expect(first).toBeInViewport();
+        if (focused) await first.focus();
+        await page.keyboard.press("2");
+        await expect(cards.nth(focused ? 0 : 1)).toHaveAttribute(
+          "data-settled",
+          "",
+        );
+        await expect(
+          cards.nth(focused ? 1 : 0).getByRole("button", { name: "Option B" }),
+        ).toHaveAttribute("aria-pressed", "false");
+      },
+    );
+  }
+
+  test("modified, repeated and composing digits, background chats and controls never answer", async ({
+    page,
+  }) => {
+    await ask(page, "q1");
+    const pick = page.getByRole("button", { name: "Option A" });
+    await expect(pick).toBeInViewport();
+    for (const key of ["Control+1", "Shift+1", "Meta+1", "Alt+1"])
+      await page.keyboard.press(key);
+    for (const init of [{ repeat: true }, { isComposing: true }])
+      await page
+        .locator("body")
+        .dispatchEvent("keydown", { key: "1", ...init });
+    const chat = page.locator("[data-chat-keyboard-scroll-scope]");
+    await chat.evaluate((node) => node.setAttribute("data-active", "false"));
+    await page.keyboard.press("1");
+    await chat.evaluate((node) => node.setAttribute("data-active", "true"));
+    for (const tag of ["input", "textarea", "button", "select"]) {
+      await page.evaluate((name) => {
+        const field = document.createElement(name);
+        document.body.append(field);
+        field.focus();
+      }, tag);
+      await page.keyboard.press("1");
+    }
+    await expect(pick).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("a question scrolled away cannot answer even with focus", async ({
+    page,
+  }) => {
+    await ask(page, "q1");
+    const pick = page.getByRole("button", { name: "Option A" });
+    await pick.focus();
+    await page.locator(SCROLL).evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await expect(pick).not.toBeInViewport();
+    await page.keyboard.press("1");
+    await page.locator(SCROLL).evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect(pick).toBeInViewport();
+    await expect(pick).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+test.describe("when a card leaves the transcript viewport", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await open(page, "view=detailed&question=choice");
+    await ask(page, "q1");
+  });
+  test("a sliver of the newer question cannot take a digit from the visible one", async ({
+    page,
+  }) => {
+    await ask(page, "q2");
+    const cards = page.locator("[data-request-card]");
+    await page.locator(SCROLL).evaluate((node) => {
+      const last = node.querySelectorAll("[data-request-card]")[1];
+      node.scrollTop +=
+        last.getBoundingClientRect().top -
+        node.getBoundingClientRect().bottom +
+        8;
+    });
+    await expect(
+      cards.last().getByRole("button", { name: "Option B" }),
+    ).not.toBeInViewport();
+    await expect(
+      cards.first().getByRole("button", { name: "Option B" }),
+    ).toBeInViewport();
+    await page.keyboard.press("2");
+    await expect(cards.first()).toHaveAttribute("data-settled", "");
+    await expect(
+      cards.last().getByRole("button", { name: "Option B" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+  test("focus inside a background chat cannot submit, then a digit on Skip in the active chat answers", async ({
+    page,
+  }) => {
+    const chat = page.locator("[data-chat-keyboard-scroll-scope]");
+    const first = page.getByRole("button", { name: "Option A" });
+    await first.focus();
+    await chat.evaluate((node) => node.setAttribute("data-active", "false"));
+    await page.keyboard.press("1");
+    await expect(first).toHaveAttribute("aria-pressed", "false");
+    await chat.evaluate((node) => node.setAttribute("data-active", "true"));
+    await page.getByRole("button", { name: "Skip", exact: true }).focus();
+    await page.keyboard.press("2");
+    await expect(page.locator("[data-request-card]")).toHaveAttribute(
+      "data-settled",
+      "",
+    );
+  });
+  test("a click still sends if the question scrolls out during its highlight", async ({
+    page,
+  }) => {
+    const scroll = page.locator(SCROLL);
+    await page.getByRole("button", { name: "Option B" }).click();
+    await scroll.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    await nextFrames(page, 20);
+    await scroll.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect(page.locator("[data-request-card]")).toHaveAttribute(
+      "data-settled",
+      "",
+    );
+  });
+
+  test("two pixels of padding do not make the numbered choice visible", async ({
+    page,
+  }) => {
+    await ask(page, "q2");
+    const cards = page.locator("[data-request-card]");
+    const second = cards.last().getByRole("button", { name: "Option B" });
+    await second.evaluate((row) => {
+      const scroll = row.closest<HTMLElement>(
+        '[data-testid="chat-messages-scroll"]',
+      );
+      if (!scroll) throw new Error("missing chat scroll area");
+      scroll.scrollTop +=
+        row.getBoundingClientRect().top -
+        scroll.getBoundingClientRect().bottom +
+        2;
+    });
+    await expect(second).toBeInViewport();
+    await expect(
+      cards.last().getByText("Option B", { exact: true }),
+    ).not.toBeInViewport();
+    await expect(
+      cards.first().getByRole("button", { name: "Option B" }),
+    ).toBeInViewport();
+    await page.keyboard.press("2");
+    await nextFrames(page, 15);
+    await expect(page.locator("[data-request-card][data-settled]")).toHaveCount(
+      0,
+    );
+    await expect(second).toHaveAttribute("aria-pressed", "false");
+    await expect(
+      cards.first().getByRole("button", { name: "Option B" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+});
