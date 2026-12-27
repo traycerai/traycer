@@ -27,6 +27,7 @@ export interface Conversation {
   at: number;
   count: number;
   answered: number;
+  resolved: number;
   unanswered: number;
   active: number;
   failed: number;
@@ -153,6 +154,7 @@ function conversationFor(
     at: part.at,
     count: 0,
     answered: 0,
+    resolved: 0,
     unanswered: 0,
     active: 0,
     failed: 0,
@@ -246,32 +248,23 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
   }
-  let resolved = 0;
   for (const incident of incidents.values()) {
     if (incident.active) incident.group.active++;
-    if (knownResolution && incident.resolved) resolved++;
+    if (knownResolution && incident.resolved) incident.group.resolved++;
   }
-  return { groups, places, kinds, posted, postsOnly, resolved };
+  return { groups, places, kinds, posted, postsOnly };
 }
 
-export function activityLine(
-  { id, day, parts, complete }: Interval,
-  index: Delivery,
-): ActivityLine {
-  const { groups, places, kinds, posted, postsOnly, resolved } = collect(
-    parts,
-    index,
-  );
-  const providers = [
-    ...new Set([...places.values()].map((place) => place.provider)),
-  ];
-  const conversations = [...groups.values()].sort(
-    (a, b) => priority(a) - priority(b) || b.at - a.at,
-  );
+function activityCounts(
+  conversations: readonly Conversation[],
+  kinds: ReadonlySet<OutsideArrival["category"]>,
+  complete: boolean,
+) {
   const sum = (
-    field: "answered" | "unanswered" | "count" | "active" | "failed",
+    field: "resolved" | "answered" | "unanswered" | "count" | "active" | "failed",
   ) => conversations.reduce((n, group) => n + group[field], 0);
   const count = sum("count"),
+    resolved = sum("resolved"),
     answered = sum("answered"),
     unanswered = sum("unanswered"),
     active = sum("active"),
@@ -285,20 +278,50 @@ export function activityLine(
     if (active) counts.push(`${String(active)} in progress`);
     if (failed) counts.push(`${String(failed)} not sent`);
   }
+  return { counts, count, answered, unanswered, active, failed };
+}
+
+export function activityLine(
+  { id, day, parts, complete }: Interval,
+  index: Delivery,
+): ActivityLine {
+  const { groups, places, kinds, posted, postsOnly } = collect(
+    parts,
+    index,
+  );
+  const providers = [
+    ...new Set([...places.values()].map((place) => place.provider)),
+  ];
+  const conversations = [...groups.values()].sort(
+    (a, b) => priority(a) - priority(b) || b.at - a.at,
+  );
+  const totals = activityCounts(conversations, kinds, complete);
   return {
     id,
     day,
     providers,
     name: lineName(places, providers, postsOnly && complete, posted),
-    counts,
+    ...totals,
     conversations,
-    count,
-    answered,
-    unanswered,
-    active,
-    failed,
     complete,
   };
+}
+
+function byPlace(groups: readonly Conversation[]): Map<string, Conversation[]> {
+  const places = new Map<string, Conversation[]>();
+  for (const group of groups) {
+    const list = places.get(group.place);
+    if (list) list.push(group);
+    else places.set(group.place, [group]);
+  }
+  return places;
+}
+
+/** The tab gives failed sends their own section, then each place one heading. */
+export function orderedConversations(groups: readonly Conversation[]): Conversation[] {
+  const newest = groups.toSorted((a, b) => b.at - a.at);
+  const places = byPlace(newest.filter((group) => !group.failed));
+  return [...newest.filter((group) => group.failed), ...Array.from(places.values()).flat()];
 }
 
 /** A thread with an unanswered follow-up still shows its last answer. */
