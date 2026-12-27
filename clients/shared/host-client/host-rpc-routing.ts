@@ -1168,8 +1168,6 @@ export const HOST_STREAM_RPC_ROUTES = {
   "drafts.subscribeChanges": "pool-only",
   "epic.communicationGraph.subscribe": "target-host",
   "epic.create.subscribe": "target-host",
-  "epic.index.exportSelection": "addressed-peer",
-  "epic.index.subscribe": "addressed-peer",
   "epic.state.subscribe": "addressed-peer",
   "epic.status.subscribe": "addressed-peer",
   "epic.subscribe": "target-host",

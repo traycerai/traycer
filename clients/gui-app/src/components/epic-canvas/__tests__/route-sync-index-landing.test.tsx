@@ -131,6 +131,16 @@ const navigateMock = vi.hoisted(() =>
   vi.fn(() => Promise.resolve() as Promise<unknown>),
 );
 
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    TASK_STATE_SELECTION_SUPPORTED: true,
+  }),
+);
+
 vi.mock("@/components/epic-canvas/epic-shell", () => ({
   EpicShell: ({ tabId }: { readonly tabId: string }) =>
     tabId === TAB_ID ? (

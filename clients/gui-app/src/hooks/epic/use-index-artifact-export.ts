@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -21,7 +21,7 @@ import {
   type ArtifactExportFormat,
 } from "@/lib/artifacts/artifact-export";
 import {
-  INDEX_EXPORT_METHOD,
+  type IndexExportPlanSource,
   readIndexedArtifactExport,
   readSingleIndexedArtifactExport,
   supportsCurrentExportBody,
@@ -31,10 +31,7 @@ import {
   saveBlobToDiskWithAdmission,
 } from "@/lib/files/save-blob-to-disk";
 import { toastSavedFile } from "@/lib/files/saved-file-toast";
-import {
-  useStreamMethodSchemaVersionFor,
-  useStreamMethodSupportFor,
-} from "@/lib/host/stream-runtime-context";
+import { useStreamMethodSchemaVersionFor } from "@/lib/host/stream-runtime-context";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   getEpicSessionHandleHostId,
@@ -59,7 +56,9 @@ import {
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
 
 const BODY_METHOD = "artifact.subscribe";
-type ExportClient = IHostStreamClient<HostStreamRpcRegistry>;
+type ExportClient = IHostStreamClient<HostStreamRpcRegistry> & {
+  readonly indexExportPlan?: IndexExportPlanSource;
+};
 
 interface ExportOutput {
   readonly format: ArtifactExportFormat;
@@ -144,7 +143,7 @@ function captureAuthority(
 
 function planSupported(stream: ExportClient): boolean {
   return (
-    stream.getMethodSupport(INDEX_EXPORT_METHOD) === "supported" &&
+    stream.indexExportPlan?.supported() === true &&
     supportsCurrentExportBody(stream.getMethodSchemaVersion(BODY_METHOD))
   );
 }
@@ -156,12 +155,20 @@ export function useIndexArtifactExportAvailability(
   readonly body: boolean;
   readonly plan: boolean;
 } {
-  const stream = handleStreamClients.get(useOpenEpicHandle()) ?? null;
-  const support = useStreamMethodSupportFor(stream, INDEX_EXPORT_METHOD);
+  const stream: ExportClient | null =
+    handleStreamClients.get(useOpenEpicHandle()) ?? null;
+  const support = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        stream?.subscribeMethodSupport(listener) ?? (() => undefined),
+      [stream],
+    ),
+    () => stream?.indexExportPlan?.supported() === true,
+  );
   const version = useStreamMethodSchemaVersionFor(stream, BODY_METHOD);
   const confirmation = useEpicIndexConfirmation(session);
   const body = confirmation !== null && supportsCurrentExportBody(version);
-  return { body, plan: body && support === "supported" };
+  return { body, plan: body && support };
 }
 
 export function useIndexArtifactExportAvailable(

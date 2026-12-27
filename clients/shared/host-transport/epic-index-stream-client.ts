@@ -18,15 +18,14 @@
 import {
   epicIndexSubscribeServerFrameSchemaV10,
   type EpicIndexSubscribeClientFrameV10,
+  type EpicIndexSubscribeOpenRequestV10,
   type EpicIndexSubscribeServerFrameV10,
 } from "@traycer/protocol/host/epic/index-subscribe";
-import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
   IStreamSession,
   StatusChangeHandler,
   StreamFrameEnvelope,
 } from "./i-stream-session";
-import type { IStreamClient } from "./i-stream-client";
 
 export const EPIC_INDEX_SUBSCRIBE_METHOD = "epic.index.subscribe";
 
@@ -52,7 +51,12 @@ export interface EpicIndexStreamCallbacks {
 }
 
 export interface EpicIndexStreamClientOptions {
-  readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
+  readonly wsStreamClient: {
+    subscribe(
+      method: typeof EPIC_INDEX_SUBSCRIBE_METHOD,
+      request: EpicIndexSubscribeOpenRequestV10,
+    ): IStreamSession;
+  };
   readonly epicId: string;
   readonly callbacks: EpicIndexStreamCallbacks;
 }

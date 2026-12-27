@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
+import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
@@ -9,10 +10,9 @@ import {
   type EpicIndexPinGrade,
 } from "@traycer/protocol/host/epic/index-subscribe";
 
-const line = hostStreamRpcRegistry["epic.index.subscribe"][1].versions[0];
-const serverFrame = line.contract.serverFrameSchema;
-const clientFrame = line.contract.clientFrameSchema;
-const openRequest = line.contract.openRequestSchema;
+const serverFrame = epicIndexSubscribeV10.serverFrameSchema;
+const clientFrame = epicIndexSubscribeV10.clientFrameSchema;
+const openRequest = epicIndexSubscribeV10.openRequestSchema;
 
 const text = { hasBinaryPayload: false, authorityEpoch: "epoch-1" } as const;
 const clientText = { hasBinaryPayload: false } as const;
@@ -958,4 +958,8 @@ describe("epic.index.subscribe@1.0 standing", () => {
     expect(locate.success).toBe(true);
     expect(JSON.stringify(locate.data)).not.toContain("filter");
   });
+});
+
+it("is absent from the installed stream registry", () => {
+  expect(hostStreamRpcRegistry).not.toHaveProperty("epic.index.subscribe");
 });

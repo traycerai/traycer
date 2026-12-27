@@ -122,7 +122,7 @@ export interface RuntimeWorkerLike extends BridgeMessageTargetLike {
  * fourth lane added there arrives here without a second list to remember.
  */
 const EPIC_MANIFEST_METHODS: readonly (keyof HostStreamRpcRegistry & string)[] =
-  [...EPIC_LANE_METHODS, "epic.index.subscribe"];
+  EPIC_LANE_METHODS;
 
 /**
  * Where a worker's log lines and its fatal go.

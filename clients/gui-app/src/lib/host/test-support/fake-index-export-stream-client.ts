@@ -48,6 +48,7 @@ import { prepareStreamSubscribeRequest } from "@traycer/protocol/host-transport/
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import * as Y from "yjs";
 import { artifactDocumentBundle } from "@/editor-core";
+import type { IndexExportPlanSource } from "@/lib/artifacts/index-artifact-export";
 import {
   handleHostIds,
   handleStreamClients,
@@ -169,8 +170,12 @@ export interface FakeBodyRead {
   readonly closeWith: (reason: StreamCloseReason) => void;
 }
 
+type FakeExportTransport = IHostStreamClient<HostStreamRpcRegistry> & {
+  readonly indexExportPlan: IndexExportPlanSource;
+};
+
 export interface FakeIndexExportStreamClient {
-  readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly stream: FakeExportTransport;
   readonly plans: ReadonlyArray<FakePlan>;
   readonly bodies: ReadonlyArray<FakeBodyRead>;
   /** Every `subscribe` call, by method, including the ones this fake refuses. */
@@ -386,10 +391,16 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     };
   }
 
-  const stream: IHostStreamClient<HostStreamRpcRegistry> = {
+  const stream: FakeExportTransport = {
+    indexExportPlan: {
+      supported: () => support.get(EXPORT_METHOD) === "supported",
+      subscribe: (request) => {
+        opened.push(EXPORT_METHOD);
+        return openPlan(request);
+      },
+    },
     subscribe: (method, params) => {
       opened.push(method);
-      if (method === EXPORT_METHOD) return openPlan(params);
       if (method === BODY_METHOD) {
         const version = versions.get(BODY_METHOD);
         if (version?.major === 1)

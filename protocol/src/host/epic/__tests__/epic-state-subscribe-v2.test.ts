@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { epicStateSubscribeV20 } from "@traycer/protocol/host/epic/state-subscribe";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 
 const line = hostStreamRpcRegistry["epic.state.subscribe"];
 const v1 = line[1].versions[7].contract;
-const v2 = line[2].versions[0].contract;
+const v2 = epicStateSubscribeV20;
+
+it("installs only the whole-list state major", () => {
+  expect(Object.keys(line)).toEqual(["1"]);
+});
 
 const cursorV1 = { authorityEpoch: "epoch-1", position: 4 } as const;
 const cursorV2 = {

@@ -4,14 +4,12 @@
  * handle, and closes it with the handle.
  */
 import { act, cleanup, waitFor } from "@testing-library/react";
-import { vi } from "vitest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { SESSION_ARTIFACT_INDEX_LANE } from "@/lib/registries/artifact-index-seam";
 import type { ArtifactIndexLaneSource } from "@/lib/registries/artifact-index-seam";
 import {
   closeTestEpicTab,
@@ -112,22 +110,6 @@ describe("EpicSessionController: the artifact index session", () => {
     await published("t1");
 
     expect(snapshotOf("t1").artifactIndexSession).toBeNull();
-  });
-
-  it("has none over the app's own source on a transport that has not negotiated the lane, and asks it for no stream client", async () => {
-    const streamClientFor = vi.fn(SESSION_ARTIFACT_INDEX_LANE.streamClientFor);
-    installTestEpicSessionEnvironment({
-      ...defaultTestEpicSessionEnvironment(),
-      artifactIndexLane: {
-        serves: SESSION_ARTIFACT_INDEX_LANE.serves,
-        streamClientFor,
-      },
-    });
-    openSurface("t1");
-    await published("t1");
-
-    expect(snapshotOf("t1").artifactIndexSession).toBeNull();
-    expect(streamClientFor).not.toHaveBeenCalled();
   });
 
   it("opens one index session for a tab, and the lane gets one subscription for the epic", async () => {

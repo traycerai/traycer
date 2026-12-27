@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
+import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
 import { EPIC_INDEX_EXPORT_WINDOW } from "@traycer/protocol/host/epic/index-export";
 import { EPIC_INDEX_PIN_FRAME_TARGET_BYTES } from "@traycer/protocol/host/epic/index-subscribe";
 
-const line = hostStreamRpcRegistry["epic.index.exportSelection"][1].versions[0];
-const openRequest = line.contract.openRequestSchema;
-const serverFrame = line.contract.serverFrameSchema;
-const clientFrame = line.contract.clientFrameSchema;
+const openRequest = epicIndexExportSelectionV10.openRequestSchema;
+const serverFrame = epicIndexExportSelectionV10.serverFrameSchema;
+const clientFrame = epicIndexExportSelectionV10.clientFrameSchema;
 
 const text = { hasBinaryPayload: false, authorityEpoch: "epoch-1" } as const;
 const clientText = { hasBinaryPayload: false } as const;
@@ -21,10 +21,10 @@ const entryFrame = {
 } as const;
 
 describe("epic.index.exportSelection", () => {
-  it("resolves through the host stream registry at 1.0", () => {
-    expect(
-      hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
-    ).toBe(0);
+  it("is absent from the installed stream registry", () => {
+    expect(hostStreamRpcRegistry).not.toHaveProperty(
+      "epic.index.exportSelection",
+    );
   });
 
   it("opens on the whole task or on a selection of levels and picks", () => {

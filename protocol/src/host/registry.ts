@@ -1244,10 +1244,7 @@ import {
   epicStateSubscribeV17,
   epicStateSubscribeV18,
   epicStateSubscribeV19,
-  epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
-import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
-import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
@@ -17801,40 +17798,6 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         // 1.9's tombstones gain optional removal attribution and takeover pointers;
         // the host strips both for subscribers below 1.9.
         9: { contract: epicStateSubscribeV19 },
-      },
-    },
-    // `@2` drops the artifact rows and tombstones, which ride
-    // `epic.index.subscribe`, and counts its own contiguous cursor; a `@1`
-    // cursor is never accepted on it. `@1` stays installed beside it. The
-    // client advertises `@1` only until it reads the index lane
-    // (`CLIENT_SERVED_STREAM_MAJORS`).
-    2: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: epicStateSubscribeV20 },
-      },
-    },
-  },
-  // The task's artifact index by coverage: levels read by row range and
-  // pinned ids, held for the connection (`epic/index-subscribe.ts`). Shares
-  // `epic.state.subscribe`'s source and authority. A peer without it serves
-  // the index on `epic.state.subscribe@1`.
-  "epic.index.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: epicIndexSubscribeV10 },
-      },
-    },
-  },
-  // What an export of a task or a selection writes, planned by the computer
-  // serving the task's index (`epic/index-export.ts`). Served by every peer
-  // that serves `epic.index.subscribe`.
-  "epic.index.exportSelection": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: { contract: epicIndexExportSelectionV10 },
       },
     },
   },

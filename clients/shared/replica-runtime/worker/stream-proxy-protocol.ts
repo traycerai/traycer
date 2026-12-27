@@ -35,10 +35,7 @@
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  epicStateSubscribeV14,
-  epicStateSubscribeV20,
-} from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStateSubscribeV14 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicStatusSubscribeV10 } from "@traycer/protocol/host/epic/status-subscribe";
 import { artifactSubscribeV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
@@ -132,9 +129,8 @@ export const OPEN_PARAMS_PARSERS: {
 };
 
 /**
- * The worker can offer a cursor before the real socket has chosen the wire
- * major. It pushes both candidates so each subscribe can use that socket's
- * version without a worker round trip. A plain subscribe has just one candidate.
+ * The worker sends its whole-list cursor with the subscription. Refuse a
+ * cursor for any other major before it can reach the stream transport.
  */
 export function parseStateOpenParams(
   value: unknown,
@@ -142,19 +138,15 @@ export function parseStateOpenParams(
   withParamsProvider: boolean,
 ): ParamsOf<HostStreamRpcRegistry, "epic.state.subscribe"> {
   const major = version?.major;
-  if (major !== 1 && major !== 2) throw new Error("Unknown state stream major");
-  const key = major === 1 ? "state1" : "state2";
+  if (major !== 1) throw new Error("Unknown state stream major");
+  const key = "state1";
   let params = value;
   if (withParamsProvider) {
     if (typeof value !== "object" || value === null || !(key in value))
       throw new Error("State stream params are missing the negotiated major");
     params = Object.getOwnPropertyDescriptor(value, key)?.value;
   }
-  const schema =
-    major === 1
-      ? epicStateSubscribeV14.openRequestSchema
-      : epicStateSubscribeV20.openRequestSchema;
-  return schema.parse(params);
+  return epicStateSubscribeV14.openRequestSchema.parse(params);
 }
 
 /**

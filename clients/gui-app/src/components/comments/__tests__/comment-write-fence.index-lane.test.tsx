@@ -29,13 +29,11 @@ import {
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
-import { artifactIndexLaneServed } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -103,6 +101,16 @@ const laneThreads = vi.hoisted((): CommentThreadWire[] => [
     data: { createdByUserId: "user-1", quotedText: "the quoted sentence" },
   },
 ]);
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    TASK_STATE_SELECTION_SUPPORTED: true,
+  }),
+);
+
 vi.mock(
   "@/hooks/comments/use-lane-comment-threads",
   async (importOriginal) => ({
@@ -226,12 +234,6 @@ async function openThread() {
 /** The panel on a task that lists all its artifacts, current or held. */
 async function openWholeList(held: boolean) {
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
-  // The app's own rule for which tasks the lane serves: a held whole list
-  // names no record mode, so what it reads through is not known.
-  setTestArtifactIndexLane({
-    serves: artifactIndexLaneServed,
-    streamClientFor: () => rig.lane,
-  });
   render(tree(true), { wrapper: rig.Wrapper });
   await screen.findByTestId("task-open");
   const handle = getOpenEpicRegistry().peek(EPIC_ID);

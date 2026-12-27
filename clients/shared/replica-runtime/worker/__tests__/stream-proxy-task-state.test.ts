@@ -20,11 +20,6 @@ import {
 
 const STATE = "epic.state.subscribe";
 const V1_CURSOR = { authorityEpoch: "epoch-1", position: 7 };
-const V2_CURSOR = {
-  major: 2 as const,
-  authorityEpoch: "epoch-1",
-  projectedPosition: 11,
-};
 
 const STATUS = "epic.status.subscribe";
 
@@ -102,10 +97,7 @@ function openWorker(
   const session = rig.worker.client.subscribeWithParamsProviderAtVersion?.(
     STATE,
     minimum,
-    () =>
-      minimum.major === 2
-        ? { epicId, resume: V2_CURSOR }
-        : { epicId, resume: V1_CURSOR },
+    () => ({ epicId, resume: V1_CURSOR }),
   );
   if (session === undefined) throw new Error("the worker client cannot pin");
   session.onStatusChange((status, reason) => {
@@ -143,35 +135,35 @@ function closeCode(reason: StreamCloseReason | undefined): string | null {
 }
 
 describe("a task-selected state open through the stream proxy", () => {
-  it("opens two tasks on the shared client, each at its own explicit minimum and negotiated line", () => {
+  it("opens two tasks on the shared client, each at its own whole-list minor", () => {
     const recording = createRecordingStreamClient();
     const lower = openTask(recording, "task-a", { major: 1, minor: 0 });
-    const canonical = openTask(recording, "task-b", { major: 2, minor: 0 });
+    const second = openTask(recording, "task-b", { major: 1, minor: 4 });
 
     const states = recording
       .opened()
       .filter((session) => session.method === STATE);
     expect(states.map((s) => s.requiredVersion)).toEqual([
       { major: 1, minor: 0 },
-      { major: 2, minor: 0 },
+      { major: 1, minor: 4 },
     ]);
     expect(lower.recorded.initialParams).toBeNull();
 
     lower.recorded.setNegotiatedVersion({ major: 1, minor: 7 });
-    canonical.recorded.setNegotiatedVersion({ major: 2, minor: 0 });
+    second.recorded.setNegotiatedVersion({ major: 1, minor: 9 });
 
     expect(lower.recorded.declare()).toEqual({
       epicId: "task-a",
       resume: V1_CURSOR,
     });
-    expect(canonical.recorded.declare()).toEqual({
+    expect(second.recorded.declare()).toEqual({
       epicId: "task-b",
-      resume: V2_CURSOR,
+      resume: V1_CURSOR,
     });
     const declared = (toWorker: readonly { readonly kind: string }[]) =>
       toWorker.filter((event) => event.kind === "stream/state-declaration");
     expect(declared(lower.rig.toWorker)).toHaveLength(1);
-    expect(declared(canonical.rig.toWorker)).toHaveLength(1);
+    expect(declared(second.rig.toWorker)).toHaveLength(1);
   });
 
   it("refuses a declaration whose negotiated line is not the line the task selected", () => {
@@ -187,9 +179,9 @@ describe("a task-selected state open through the stream proxy", () => {
   it("licenses one declaration: a held then continued stream spends none, a fresh reconnect needs a new selection, and its sibling is unaffected", () => {
     const recording = createRecordingStreamClient();
     const first = openTask(recording, "task-a", { major: 1, minor: 0 });
-    const sibling = openTask(recording, "task-b", { major: 2, minor: 0 });
+    const sibling = openTask(recording, "task-b", { major: 1, minor: 9 });
     first.recorded.setNegotiatedVersion({ major: 1, minor: 7 });
-    sibling.recorded.setNegotiatedVersion({ major: 2, minor: 0 });
+    sibling.recorded.setNegotiatedVersion({ major: 1, minor: 9 });
 
     first.recorded.declare();
     first.recorded.emitContinuity("reconnecting", "held");
@@ -204,7 +196,7 @@ describe("a task-selected state open through the stream proxy", () => {
 
     expect(sibling.recorded.declare()).toEqual({
       epicId: "task-b",
-      resume: V2_CURSOR,
+      resume: V1_CURSOR,
     });
     expect(sibling.closes).toEqual([]);
   });

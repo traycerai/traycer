@@ -1729,7 +1729,7 @@ export function createEpicReplicaRuntime(
               statusRole !== null &&
               statusAuthority !== null &&
               control.facts.hasFreshRootSnapshotForOpenCycle(),
-            indexSupport: () => laneSelection.support("epic.index.subscribe"),
+            indexSupport: () => "unsupported",
             hasDeclarationProof: laneSelection.taskSelectedState,
           }
         : undefined,

@@ -179,10 +179,13 @@ export class EpicStateStreamClient {
         resume?.authorityEpoch !== taskSelection.authorityEpoch
       )
         return { epicId, resume: null };
-      if (resume !== null && "major" in resume) {
-        return { epicId, resume: version?.major === 2 ? resume : null };
-      }
-      return { epicId, resume: version?.major === 1 ? resume : null };
+      return {
+        epicId,
+        resume:
+          version?.major === 1 && resume !== null && !("major" in resume)
+            ? resume
+            : null,
+      };
     };
     const session =
       required === undefined

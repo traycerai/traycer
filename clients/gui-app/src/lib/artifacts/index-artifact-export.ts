@@ -23,13 +23,19 @@ import {
   type ArtifactExportSource,
 } from "./artifact-export";
 
-export const INDEX_EXPORT_METHOD = "epic.index.exportSelection";
 const BODY_METHOD = "artifact.subscribe";
 const BODY_MOVED = Symbol("bodyMoved");
 type ExportFrame = EpicIndexExportSelectionServerFrameV10;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
-type ExportStreamClient = IStreamClient<HostStreamRpcRegistry>;
+export interface IndexExportPlanSource {
+  supported(): boolean;
+  subscribe(request: EpicIndexExportSelectionOpenRequestV10): IStreamSession;
+}
+
+type ExportStreamClient = IStreamClient<HostStreamRpcRegistry> & {
+  readonly indexExportPlan?: IndexExportPlanSource;
+};
 type BodyVersions = HostStreamRpcRegistry[typeof BODY_METHOD][1]["versions"];
 const BODY_VERSIONS: Readonly<
   Partial<Record<number, BodyVersions[keyof BodyVersions]>>
@@ -78,7 +84,9 @@ function openPlan(
   abort: AbortController,
 ): OpenExportPlan {
   abort.signal.throwIfAborted();
-  const session = client.subscribe(INDEX_EXPORT_METHOD, request);
+  const plan = client.indexExportPlan;
+  if (plan === undefined) throw new Error("The export plan is unavailable.");
+  const session = plan.subscribe(request);
   let open = true;
   let credits = EPIC_INDEX_EXPORT_WINDOW;
   let receivedEntries = false;

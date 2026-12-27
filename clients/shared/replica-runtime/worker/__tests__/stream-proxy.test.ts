@@ -665,23 +665,16 @@ describe("stream proxy — opening", () => {
     });
   });
 
-  it("refuses a v2-only state cursor at main under that pin, opening no session", () => {
+  it("refuses state major 2 before opening a real stream", () => {
     const { recording, worker } = connect();
+    recording.setMethodVersion("epic.state.subscribe", { major: 2, minor: 0 });
 
-    // The sync fake bridge carries main's parse failure back to this call, so
-    // it is caught here to let the test go on; in production the bridge is
-    // async and the call never throws. What holds in both is that main opens
-    // no session.
     expect(() =>
       worker.client.subscribe("epic.state.subscribe", {
         epicId: "epic-1",
-        resume: {
-          major: 2,
-          authorityEpoch: "epoch-1",
-          projectedPosition: 7,
-        },
+        resume: { authorityEpoch: "epoch-1", position: 7 },
       }),
-    ).toThrow();
+    ).toThrow("Unknown state stream major");
 
     expect(recording.opened()).toHaveLength(0);
   });

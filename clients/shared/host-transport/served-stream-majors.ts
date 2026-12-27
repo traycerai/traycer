@@ -31,8 +31,6 @@ import {
  * covering the whole line.
  */
 export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
-  /** Whole-list tasks use `@1`. Paged tasks pair `@2` with the artifact index. */
-  "epic.state.subscribe": [1, 2],
   /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`
    * because the host keeps serving it, so without these an endpoint that

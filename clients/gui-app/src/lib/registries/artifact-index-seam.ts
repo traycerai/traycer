@@ -1,20 +1,14 @@
 /**
- * The artifact index seam: the one place that decides, per task session,
- * whether the session reads its artifacts through the index lane
- * (`epic.index.subscribe`). When it does, the session controller opens an
- * index session (`stores/epics/artifact-index/artifact-index-session.ts`)
- * beside the task session and disposes it with that session, and the tab's
- * providers hand it to the components under the task
- * (`ArtifactIndexSessionContext`).
- *
- * The worker's authorized task mode decides the source. State@2 carries
- * no artifact rows, so awaiting that mode or its index cannot prove absence.
+ * Whole-list projection guards and the lifetime of an injected artifact
+ * index reader. The host transport offers the whole-list state line.
  */
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { EpicIndexStreamClientFactory } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
-import { EpicIndexStreamClient } from "@traycer-clients/shared/host-transport/epic-index-stream-client";
+import {
+  EpicIndexStreamClient,
+  type EpicIndexStreamClientOptions,
+} from "@traycer-clients/shared/host-transport/epic-index-stream-client";
 import {
   createArtifactIndexSession,
   type ArtifactIndexSession,
@@ -87,33 +81,12 @@ export interface ArtifactIndexLaneSource {
   /** The stream client the session's index lane subscribes on. */
   readonly streamClientFor: (
     client: IHostStreamClient<HostStreamRpcRegistry>,
-  ) => IStreamClient<HostStreamRpcRegistry>;
+  ) => EpicIndexStreamClientOptions["wsStreamClient"];
 }
-
-/**
- * Index support is useful only for the worker's current indexed task selection.
- * A missing or unanswered lane is a waiting source for that selection.
- */
-export function artifactIndexLaneServed(
-  client: IHostStreamClient<HostStreamRpcRegistry>,
-  state: TaskArtifactMode | null,
-): boolean | null {
-  if (projectionHasArtifactRecords(state)) return false;
-  return state?.artifactRecordMode?.pair === "state2Index1" &&
-    client.getMethodSupport("epic.index.subscribe") === "supported"
-    ? true
-    : null;
-}
-
-/** The app's source: the lane rides the task session's own transport. */
-export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
-  serves: artifactIndexLaneServed,
-  streamClientFor: (client) => client,
-};
 
 /** Index lane subscriptions on `streamClient`. */
 export function indexLaneOn(
-  streamClient: IStreamClient<HostStreamRpcRegistry>,
+  streamClient: EpicIndexStreamClientOptions["wsStreamClient"],
 ): EpicIndexStreamClientFactory {
   return (laneEpicId, callbacks) =>
     new EpicIndexStreamClient({
@@ -130,7 +103,7 @@ export function indexLaneOn(
  */
 export function openArtifactIndexSession(
   epicId: string,
-  streamClient: IStreamClient<HostStreamRpcRegistry>,
+  streamClient: EpicIndexStreamClientOptions["wsStreamClient"],
   account: ArtifactIndexAccount | null,
 ): ArtifactIndexSession {
   const session = createArtifactIndexSession({
