@@ -818,7 +818,9 @@ function EditableCard(props: EditableProps) {
   return (
     <ProposalCard
       bot={bot}
-      installKey={askedInstallKey(proposal, chosen)}
+      // The decision may already be a live trigger, with no proposal counts
+      // or priorities to read.
+      installKey={loading ? null : askedInstallKey(proposal, chosen)}
       replaced={replacedOnCard(view, proposal, replaces)}
       blockId={props.blockId}
       renderRequest={props.renderRequest}

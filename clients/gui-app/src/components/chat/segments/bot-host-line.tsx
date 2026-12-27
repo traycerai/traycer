@@ -7,51 +7,7 @@ import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
-import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import type { TriggerProposalSession } from "./trigger-proposal-context";
-
-/**
- * The computer a bot is on by name, `null` on a sandbox, which starts for its
- * events by itself, and for one that isn't known.
- */
-function useBotComputer(hostId: string): { readonly name: string } | null {
-  const { entries } = useHostDirectoryReading(true);
-  const host = entries?.find((entry) => entry.hostId === hostId);
-  if (
-    host === undefined ||
-    (isRemoteHostDirectoryEntry(host) && host.sandbox !== null)
-  )
-    return null;
-  const name = hostNameFromLabel(host.label, hostId);
-  return { name: name === UNNAMED_HOST_LABEL ? "my computer" : name };
-}
-
-/**
- * Under a trigger that runs: the bot gets its events only while its computer
- * is on.
- */
-export function BotHostLine(props: {
-  readonly session: TriggerProposalSession;
-  /** What waits meanwhile, as the sentence's subject: "Incidents". */
-  readonly waiting: string;
-}): ReactNode {
-  const { session, waiting } = props;
-  const computer = useBotComputer(session.hostId);
-  if (computer === null) return null;
-  return (
-    <div
-      data-find-skip=""
-      data-mobile-shell-touch-scope=""
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5"
-    >
-      <p className="m-0 min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
-        I only answer while {computer.name} is on. {waiting} wait until it’s
-        back.
-      </p>
-      <ChangeHostButton session={session} />
-    </div>
-  );
-}
 
 /**
  * Opens the window that moves the bot's chat, also while its computer is off.
@@ -62,7 +18,8 @@ export function ChangeHostButton(props: {
 }): ReactNode {
   const { bot, hostId, tabId } = props.session;
   const openChangeHost = useOpenChangeHost();
-  const computer = useBotComputer(hostId);
+  const { entries } = useHostDirectoryReading(true);
+  const host = entries?.find((entry) => entry.hostId === hostId);
   const canEditTask = isEditableRole(useEpicPermissionRole());
   const { ownedByViewer, environmentOwned } = useChatOwnerCopyFacts(
     bot.botOwnerKey,
@@ -71,7 +28,8 @@ export function ChangeHostButton(props: {
   );
   const name = useReplyQuoteBot()?.botName ?? "";
   if (
-    computer === null ||
+    host === undefined ||
+    (isRemoteHostDirectoryEntry(host) && host.sandbox !== null) ||
     tabId === undefined ||
     !canEditTask ||
     !(ownedByViewer || environmentOwned)
