@@ -1573,6 +1573,9 @@ export class LandingSendStore {
       });
     const { state } = status;
     switch (request.kind) {
+      case "claim-chat-send":
+      case "read-live-chat-sends":
+        return unchanged({ kind: "unavailable", reason: "no live send" });
       case "list":
         return unchanged({ kind: "listed", view: this.viewOf(state) });
       case "ack":
