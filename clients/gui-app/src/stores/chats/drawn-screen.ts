@@ -147,6 +147,14 @@ export function screenFor(
   return screen && sameChat(screen.identity, identity) ? screen : undefined;
 }
 
+export function hasActivityPicture(scope: object | undefined): boolean {
+  const active = scope && screens.get(scope);
+  if (!active) return false;
+  for (const screen of active.values())
+    if (screen.rows.some(row => row.activity)) return true;
+  return false;
+}
+
 // Keep the tile's ownership and shown history. Only the held picture has
 // outlived the recovery that was supposed to replace it.
 export function releaseFailedActivity(scope: object | undefined): boolean {

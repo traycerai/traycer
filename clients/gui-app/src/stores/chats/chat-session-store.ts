@@ -1,4 +1,4 @@
-import { releaseFailedActivity, retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
+import { hasActivityPicture, releaseFailedActivity, retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -9648,11 +9648,31 @@ function buildChatSessionStore(
       resnapshotRequestTimer = null;
     };
 
+    let pictureTimer: number | null = null;
+    const clearPictureTimer = (): void => {
+      if (pictureTimer !== null) window.clearTimeout(pictureTimer);
+      pictureTimer = null;
+    };
+
     const releaseFailedPicture = (): void => {
-      const { transcriptWindow, connectionStatus } = get();
-      if (connectionStatus !== "open") return;
+      clearPictureTimer();
+      const { transcriptWindow } = get();
       if (releaseFailedActivity(transcriptWindow.screenScope))
         set({ transcriptWindow: { ...transcriptWindow } });
+    };
+
+    // Progress can restart the stream watchdog indefinitely. The reader's
+    // picture has one deadline even across repeated replacement snapshots.
+    const observeReplacement = (next: TranscriptWindow): void => {
+      if (next.skeletonComplete && !next.invalidated) {
+        clearPictureTimer();
+        retireMissingScreenRows(next);
+      } else if (pictureTimer === null && hasActivityPicture(next.screenScope)) {
+        pictureTimer = window.setTimeout(
+          releaseFailedPicture,
+          2 * HYDRATION_REQUEST_TIMEOUT_MS,
+        );
+      }
     };
 
     /**
@@ -13105,7 +13125,7 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
-      retireMissingScreenRows(window);
+      observeReplacement(window);
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
       const records = hydratedRecords(window);
@@ -14062,7 +14082,7 @@ function buildChatSessionStore(
       proof: SnapshotProof | null,
       aux: Partial<ChatSessionState>,
     ): void => {
-      retireMissingScreenRows(window);
+      observeReplacement(window);
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
         noteQueueEditContent(records.messages, null);
@@ -14486,6 +14506,7 @@ function buildChatSessionStore(
       resetHydration(null, new Set());
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
+      clearPictureTimer();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
       // still in the air describes a coordinate space nothing here can read.
       // The whole ledger drops with the window - ranges, recovery entries
@@ -18590,6 +18611,7 @@ function buildChatSessionStore(
         const { status, reason, poolHandshake } = event;
         expiredVisibleRead = null;
         expiredInvalidation = null;
+        if (status !== "open") releaseFailedPicture();
         trackAttemptOpen(attempt, status);
         recordPoolExpectationClose(event);
         const poolCopyRefusal =
@@ -21187,6 +21209,7 @@ function buildChatSessionStore(
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
         clearStreamCompletionWatchdog();
+        clearPictureTimer();
         legacyTranscriptAdapter.detach("disposed");
         unsubscribeOwnedState();
         memory.chatWindows.detach(holderId);

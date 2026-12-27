@@ -21,8 +21,6 @@ import { createActivityProjection } from "@/components/courier/courier-outside-f
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
-  MAX_WATCHDOG_RESTREAMS_PER_EPOCH,
-  STREAM_COMPLETION_TIMEOUT_MS,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -316,7 +314,7 @@ it("keeps six closed lines and the new seventh at every Support turn frame", () 
   }
 });
 
-it.each(["index", "body", "disconnect", "invalidated", "success"])("limits replacement waits while connected (%s)", (missing) => {
+it.each(["index", "body", "disconnect", "error", "invalidated", "success", "trickle", "rebuild"])("limits replacement waits while connected (%s)", (missing) => {
   vi.useFakeTimers();
   const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
   const handle = createChatSessionStore({
@@ -362,14 +360,23 @@ it.each(["index", "body", "disconnect", "invalidated", "success"])("limits repla
       return;
     }
     cb.onWindowedSnapshot(next.frame(2,39,null));
+    if (missing === "trickle" || missing === "rebuild") {
+      const step = HYDRATION_REQUEST_TIMEOUT_MS / 3;
+      for (let i = 0; i < 6; i++) {
+        expect(picture()).not.toBeNull();
+        if (missing === "trickle") cb.onSkeletonChunk(next.chunk(2,i,i+1));
+        else cb.onWindowedSnapshot(next.frame(2,39,null));
+        vi.advanceTimersByTime(step);
+      }
+      expect(picture()).toBeNull();
+      return;
+    }
     cb.onSkeletonChunk(next.chunk(2,0,missing === "index" ? 10 : 40));
     expect(picture()).not.toBeNull();
     if (missing === "index") {
-      for (let round = 0; round < MAX_WATCHDOG_RESTREAMS_PER_EPOCH; round++) {
-        vi.advanceTimersByTime(STREAM_COMPLETION_TIMEOUT_MS + HYDRATION_REQUEST_TIMEOUT_MS);
-        expect(picture()).not.toBeNull();
-      }
-      vi.advanceTimersByTime(STREAM_COMPLETION_TIMEOUT_MS + 1);
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS * 2 - 1);
+      expect(picture()).not.toBeNull();
+      vi.advanceTimersByTime(1);
       expect(picture()).toBeNull();
       return;
     }
@@ -395,7 +402,11 @@ it.each(["index", "body", "disconnect", "invalidated", "success"])("limits repla
       state().reportVisibleTranscriptRange({fromOrdinal:6,toOrdinal:8});
       expect(stream.ranges.at(-1)?.fromOrdinal).toBe(6);
     }
-    if (missing === "disconnect") cb.onConnectionStatus("reconnecting",null,null,null);
+    if (missing === "disconnect" || missing === "error") {
+      cb.onConnectionStatus(missing === "disconnect" ? "reconnecting" : "closed",null,null,null);
+      expect(picture()).toBeNull();
+      return;
+    }
     vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS+1);
     expect(picture() === null).toBe(missing === "body");
   } finally {
