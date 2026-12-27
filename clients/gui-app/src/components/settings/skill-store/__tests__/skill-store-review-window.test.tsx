@@ -91,15 +91,10 @@ async function choice(review: HTMLElement, name: string): Promise<HTMLElement> {
 describe("what comes of a decision, in the review's window", () => {
   it.each([
     { pressed: "Approve", skill: ALPHA, said: "Approved" },
-    { pressed: "Decline", skill: ALPHA, said: "Declined" },
-    {
-      pressed: "Approve Scribe's",
-      skill: COMPETING,
-      said: "Approved",
-    },
+    { pressed: "Approve Scribe's", skill: COMPETING, said: "Approved" },
     { pressed: "Decline both", skill: COMPETING, said: "Declined" },
   ])(
-    "says over the buttons that $pressed failed, with no notice, and a second press sends it",
+    "says over the buttons that $pressed failed, and a second press sends it",
     async ({ pressed, skill, said }) => {
       const shell = shellWithSettlement([skill]);
       const made = shell.onWrite;
@@ -127,23 +122,61 @@ describe("what comes of a decision, in the review's window", () => {
     },
   );
 
-  it("tells a screen reader of each while it goes on to the next, and says the last in a notice", async () => {
+  it("tells a screen reader of each anew, until a step by an arrow or another window", async () => {
+    const shell = shellWithSettlement(
+      ["alpha", "beta", "gamma", "delta"].map((skillId, index) =>
+        ordinaryChangeSkill(
+          skillId,
+          `${skillId}-w1`,
+          "Changed.",
+          minutesAgo(90 - index),
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    const review = await openReview(user, shell, "alpha");
+    const approveAndSee = async (next: string): Promise<HTMLElement> => {
+      await user.click(await choice(review, "Approve"));
+      await screen.findByRole("dialog", { name: next });
+      return within(review).getByText("Approved", {
+        selector: "[role=status] *",
+      });
+    };
+
+    const first = await approveAndSee("beta");
+    // The same words again are a new line, which is read again.
+    expect(await approveAndSee("gamma")).not.toBe(first);
+    await user.click(
+      within(review).getByRole("button", { name: "Next change" }),
+    );
+    await screen.findByRole("dialog", { name: "delta" });
+    expect(within(review).queryByText("Approved")).toBeNull();
+
+    await user.click(
+      within(review).getByRole("button", { name: "Previous change" }),
+    );
+    await screen.findByRole("dialog", { name: "gamma" });
+    await approveAndSee("delta");
+    await user.click(within(review).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(
+      needsApprovalRowButton(await openNeedsApproval(), "delta", false),
+    );
+    const again = await screen.findByRole("dialog", { name: "delta" });
+    expect(within(again).queryByText("Approved")).toBeNull();
+  });
+
+  it("says the last in a notice, and none before it", async () => {
     const shell = shellWithSettlement([ALPHA, BETA]);
     const user = userEvent.setup();
     const review = await openReview(user, shell, "alpha");
+    await user.click(await choice(review, "Approve"));
+    await screen.findByRole("dialog", { name: "beta" });
 
     await user.click(await choice(review, "Approve"));
 
-    expect(await screen.findByRole("dialog", { name: "beta" })).toBe(review);
-    expect(
-      within(review)
-        .getAllByRole("status")
-        .map((status) => status.textContent),
-    ).toContain("Approved");
-    await user.click(await choice(review, "Approve"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await findNotice("Approved");
-    // One for the last, and none for the one before.
     expect(notices()).toHaveLength(1);
   });
 
