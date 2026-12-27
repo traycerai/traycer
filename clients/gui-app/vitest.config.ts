@@ -145,18 +145,16 @@ const REACT_COMPILER_REGRESSION_FILES =
 // anything else touches them; the rest of the suite keeps development JSX.
 // `react-compiler-harness.test.tsx` fails if a listed component stops compiling.
 export function compiledAsShipped(files: RegExp[]) {
+  const sources = new Map<string, string>();
   return [
     {
       name: "traycer:shipped-jsx-for-compiled-files",
       enforce: "pre" as const,
       async transform(code: string, id: string) {
         const file = id.split("?")[0];
-        if (
-          !file.endsWith(".tsx") ||
-          !files.some((pattern) => pattern.test(file))
-        ) {
-          return null;
-        }
+        if (!files.some((pattern) => pattern.test(file))) return null;
+        if (file === id) sources.set(id, code);
+        if (!file.endsWith(".tsx")) return null;
         const result = await transformWithOxc(code, file, {
           jsx: { runtime: "automatic", development: false },
         });
@@ -171,7 +169,9 @@ export function compiledAsShipped(files: RegExp[]) {
       enforce: "post" as const,
       transform(code: string, id: string) {
         if (!files.some((pattern) => pattern.test(id))) return null;
-        const problems = compiledReadProblems(id, code);
+        const source = sources.get(id) ?? "";
+        sources.delete(id);
+        const problems = compiledReadProblems(id, code, source);
         if (id.endsWith("/react-compiler-harness-probe.tsx")) {
           if (
             problems.length !== 2 ||
