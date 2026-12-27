@@ -81,16 +81,13 @@ function BottomLine(props: {
   // `null` until the person changes the box. Till then it shows what is saved.
   const [changedTo, setChangedTo] = useState<boolean | null>(null);
   const hide = changedTo ?? savedTick !== "off";
-  const { save, isSavedTickInDoubt } = useSaveMigrationLessonTick();
+  const save = useSaveMigrationLessonTick();
   const openLink = useOpenLink();
   const boxId = useId();
   const done = (): void => {
-    const tick = hide ? "on" : "off";
-    if (tick === savedTick && !isSavedTickInDoubt()) {
-      onClose();
-      return;
-    }
-    save.mutate(tick, {
+    // Held as pressed: an earlier save can change what is saved meanwhile.
+    setChangedTo(hide);
+    save.mutate(hide ? "on" : "off", {
       onSuccess: (answer) => {
         if (answer.outcome === "answered") onClose();
       },
