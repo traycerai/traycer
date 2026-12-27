@@ -9,6 +9,7 @@ import {
 } from "@/lib/bots-in-tasks/older-computer-version";
 import {
   NOT_UPDATED_ROW_LINE,
+  OPEN_TASK_THERE_SENTENCE,
   ownUnlabelledNotice,
   teammateUnlabelledNotice,
 } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
@@ -21,6 +22,8 @@ export interface NotUpdatedWords {
   readonly line: string;
   /** Why, and what makes it a bot or an agent of one. */
   readonly notice: string;
+  /** Opening the task on its computer, where that is known to update it. */
+  readonly openThere: string | null;
 }
 
 /**
@@ -37,7 +40,9 @@ export interface NotUpdatedWords {
  */
 export function useNotUpdatedWords(
   epicId: string,
-  chat: CloudChatSummaryV13,
+  chat: Pick<CloudChatSummaryV13, "isOwnedByViewer" | "ownerHostId"> & {
+    readonly identity: Pick<CloudChatSummaryV13["identity"], "ownerUserId">;
+  },
   unlabelled: boolean,
 ): NotUpdatedWords | null {
   const theirs = !chat.isOwnedByViewer;
@@ -54,6 +59,7 @@ export function useNotUpdatedWords(
     return {
       line: NOT_UPDATED_ROW_LINE,
       notice: teammateUnlabelledNotice(ownerName),
+      openThere: null,
     };
   }
   const computerName = hostNameFromLabel(
@@ -64,14 +70,13 @@ export function useNotUpdatedWords(
     return {
       line: CHAT_POWERS_ROW_LINE.older,
       notice: olderComputerNotice(computerName, "chat"),
+      openThere: null,
     };
   }
+  const opensCopy = !cloudChatOpensLive(entry);
   return {
     line: NOT_UPDATED_ROW_LINE,
-    notice: ownUnlabelledNotice({
-      computerName,
-      opensCopy: !cloudChatOpensLive(entry),
-      current,
-    }),
+    notice: ownUnlabelledNotice({ computerName, opensCopy, current }),
+    openThere: opensCopy && current ? OPEN_TASK_THERE_SENTENCE : null,
   };
 }

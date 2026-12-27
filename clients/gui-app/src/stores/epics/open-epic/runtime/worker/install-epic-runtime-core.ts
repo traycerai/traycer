@@ -191,6 +191,8 @@ export function epicRuntimeCorePortSourceOf(
     applyUnlistedChatRows: (change) => runtime.applyUnlistedChatRows(change),
     markChatRecordListAuthoritative: () =>
       runtime.markChatRecordListAuthoritative(),
+    noteChatRecordListCycle: (statusCycle) =>
+      runtime.noteChatRecordListCycle(statusCycle),
     markChatRecordListNotAuthoritative: () =>
       runtime.markChatRecordListNotAuthoritative(),
     beginPendingChatCreation: (pending) =>
