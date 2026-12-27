@@ -73,12 +73,18 @@ interface OldestHeld {
   readonly ordinal: number;
 }
 
+/** What tells whether a view's first screen is held. */
+type HeldTranscript = Pick<
+  ChatSessionState,
+  "snapshotLoaded" | "transcriptWindow"
+>;
+
 /**
  * Whether `state` holds the first screen of a view as it is, with nothing left
  * to load.
  */
 export function holdsFirstScreen(
-  state: ChatSessionState,
+  state: HeldTranscript,
   index: TranscriptIndex,
   opening: ViewOpening,
 ): boolean {
@@ -318,7 +324,7 @@ function openingReadStart(
 }
 
 function firstScreenOf(
-  state: ChatSessionState,
+  state: HeldTranscript,
   { index, opening, replaces }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
@@ -347,6 +353,9 @@ function firstScreenOf(
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
+  if (lastGap >= 0 && last - ordinals[0] + 1 > ordinals.length) {
+    return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
+  }
   return {
     ...unknown,
     loaded: chatLoaded && lastGap < 0,
@@ -370,7 +379,7 @@ function firstScreenOf(
  * the chat than one screen without them.
  */
 function detailedScreenOf(
-  state: ChatSessionState,
+  state: HeldTranscript,
   opening: ViewOpening,
   { from, last }: { readonly from: number; readonly last: number },
 ): FirstScreen {

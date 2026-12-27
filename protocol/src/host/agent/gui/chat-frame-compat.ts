@@ -2853,7 +2853,7 @@ function dropSandboxSetupProposalBlocks(row: unknown): unknown {
   return blocks.length === original.length ? row : { ...row, blocks };
 }
 
-/** Applies a message-row projection to a range's and a snapshot's transcript. */
+/** Applies a message-row projection to a range's, an opening's and a snapshot's transcript. */
 function projectTranscriptRows(
   frame: ProjectedChatSubscribeServerFrame,
   projectRow: (row: unknown) => unknown,
@@ -2869,6 +2869,10 @@ function projectTranscriptRows(
   if (frame.kind === "range") {
     const range = projectContainer(frame.range);
     return range === frame.range ? frame : { ...frame, range };
+  }
+  if (frame.kind === "openingTranscript") {
+    const tail = projectContainer(frame.tail);
+    return tail === frame.tail ? frame : { ...frame, tail };
   }
   if (frame.kind !== "snapshot" || !isRecord(frame.snapshot)) return frame;
   const original = frame.snapshot;

@@ -71,8 +71,7 @@ function externalMessageOf(frame: unknown): Record<string, unknown> {
 const stampedBlock = () => toolCallBlock("post-1", STAMPS);
 
 describe("chat.subscribe@1.74: conversations outside Traycer", () => {
-  it("is the registered line, over 1.72's open request and 1.71's client frames", () => {
-    expect(line.latestMinor).toBe(75);
+  it("is a line of its own, over 1.72's open request and 1.71's client frames", () => {
     expect(line.versions[74].contract).toBe(chatSubscribeV174);
     expect(chatSubscribeV174.openRequestSchema).toBe(
       chatSubscribeV172.openRequestSchema,

@@ -104,5 +104,14 @@ export const CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR = 73;
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;
 
+/**
+ * A chat before its first snapshot. A client that has nothing of the chat on
+ * screen may open with `openingTranscript: true`; a host that has read the chat
+ * but may not attach the window yet can answer with one `openingTranscript`
+ * frame. The first `snapshot` follows and replaces it, or the stream closes, or
+ * an `openingTranscriptState` frame ends it before.
+ */
+export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
+
 /** Outside activity on both indexes and the reading mark on accepted replies. */
-export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 75;
+export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;

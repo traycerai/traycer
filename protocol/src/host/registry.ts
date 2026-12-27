@@ -8,6 +8,7 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -87,6 +88,7 @@ import {
   chatSubscribeV173,
   chatSubscribeV174,
   chatSubscribeV175,
+  chatSubscribeV176,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -19019,8 +19021,12 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV174,
         },
-        [CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR]: {
+        // @1.75: the chat before its first snapshot (`openingTranscript` on the open, and the frame that answers it).
+        [CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR]: {
           contract: chatSubscribeV175,
+        },
+        [CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR]: {
+          contract: chatSubscribeV176,
         },
       },
     },

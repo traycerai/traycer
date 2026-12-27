@@ -664,10 +664,42 @@ export interface TranscriptWindow {
   readonly clock: number;
 }
 
-export interface OrdinalRange {
+interface OrdinalRun {
   readonly fromOrdinal: number;
-  /** Exclusive. */
   readonly toOrdinal: number;
+}
+
+export interface OrdinalRange extends OrdinalRun {
+  /** Exact disjoint reads when a folded transcript skips the intervening bodies. */
+  readonly runs?: readonly OrdinalRun[];
+}
+
+export function sameOrdinalDemand(a: OrdinalRange, b: OrdinalRange): boolean {
+  if (a.fromOrdinal !== b.fromOrdinal || a.toOrdinal !== b.toOrdinal)
+    return false;
+  if (a.runs === b.runs) return true;
+  const runs = b.runs;
+  return (
+    runs !== undefined &&
+    a.runs?.length === runs.length &&
+    a.runs.every(
+      (run, i) =>
+        run.fromOrdinal === runs[i].fromOrdinal &&
+        run.toOrdinal === runs[i].toOrdinal,
+    )
+  );
+}
+
+function overlapsDemand(
+  range: OrdinalRange,
+  from: number,
+  to: number,
+): boolean {
+  if (range.fromOrdinal >= to || range.toOrdinal <= from) return false;
+  return (
+    !range.runs ||
+    range.runs.some((run) => run.fromOrdinal < to && run.toOrdinal > from)
+  );
 }
 
 /**
@@ -11025,7 +11057,7 @@ export function touchTranscriptRange(
       : { ...window, visibleOrdinals: null };
   }
   const overlaps = (span: HydratedSpan): boolean =>
-    span.fromOrdinal < range.toOrdinal && spanEnd(span) > range.fromOrdinal;
+    overlapsDemand(range, span.fromOrdinal, spanEnd(span));
   const staleDrawn = staleRowDrawnIn(window, window.staleSpans, range);
   const staleVisible = (span: HydratedSpan): boolean => {
     const rowDrawn = staleDrawn(span);
@@ -11040,8 +11072,7 @@ export function touchTranscriptRange(
   // rows no span holds yet, since that is when a carry is drawing them.
   const sameRange =
     window.visibleOrdinals !== null &&
-    window.visibleOrdinals.fromOrdinal === range.fromOrdinal &&
-    window.visibleOrdinals.toOrdinal === range.toOrdinal;
+    sameOrdinalDemand(window.visibleOrdinals, range);
   if (!touchedSpans && !touchedStale) {
     return sameRange ? window : { ...window, visibleOrdinals: range };
   }
@@ -11084,7 +11115,7 @@ export function touchTranscriptRange(
       // truth ({@link staleRowDrawnIn}).
       collect(span, (_rowId, offset) => {
         const ordinal = span.fromOrdinal + offset;
-        return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
+        return overlapsDemand(range, ordinal, ordinal + 1);
       });
     }
   }
@@ -11212,12 +11243,15 @@ function staleRowDrawnIn(
     const named = namedAt.get(rowId);
     if (named !== undefined) {
       if (ownerOf.get(rowId) !== span) return false;
-      return named >= from && named < to;
+      return (
+        named >= from && named < to && overlapsDemand(range, named, named + 1)
+      );
     }
     const oldOrdinal = span.fromOrdinal + offset;
     return (
       oldOrdinal >= from &&
       oldOrdinal < to &&
+      overlapsDemand(range, oldOrdinal, oldOrdinal + 1) &&
       window.skeleton[oldOrdinal] === undefined
     );
   };
@@ -11236,7 +11270,7 @@ export function firstGapWithoutCarry(
   // The planner normally stops at the first gap. A carried first gap
   // must not delay a later visible gap on the other side of a fresh span.
   const later =
-    visible !== null && range.toOrdinal < visible.toOrdinal
+    visible !== null && !visible.runs && range.toOrdinal < visible.toOrdinal
       ? transcriptHydrationGaps(window, {
           fromOrdinal: Math.max(range.toOrdinal, visible.fromOrdinal),
           toOrdinal: visible.toOrdinal,
@@ -11357,7 +11391,12 @@ function availableHydrationGaps(
   range: OrdinalRange,
   skips: RowSkip,
 ): readonly OrdinalRange[] {
-  const gaps = allTranscriptHydrationGaps(window, range, skips);
+  const gaps =
+    range.runs === undefined
+      ? allTranscriptHydrationGaps(window, range, skips)
+      : range.runs.flatMap((run) =>
+          allTranscriptHydrationGaps(window, run, skips),
+        );
   if (
     window.unavailableRowIds.length === 0 &&
     window.unavailableRowOrdinals.length === 0
@@ -11458,7 +11497,7 @@ export function planTranscriptHydration(
     toOrdinal: tailEnd,
   });
   if (pendingTail !== null) return pendingTail;
-  if (!isTailHydrated(window)) {
+  if (!visible?.runs && !isTailHydrated(window)) {
     const tailGaps = transcriptHydrationGaps(window, {
       fromOrdinal:
         window.focused === null
@@ -11505,6 +11544,7 @@ function firstUnresolvedSetupRange(
       ordinal < end;
       ordinal += 1
     ) {
+      if (!overlapsDemand(range, ordinal, ordinal + 1)) continue;
       const id = span.rowIds[ordinal - span.fromOrdinal];
       if (
         id.startsWith("setup-card:") &&
@@ -11746,8 +11786,7 @@ function evictTranscriptWindowWithRecordOverhead(
     }
     return (
       visible !== null &&
-      span.fromOrdinal < visible.toOrdinal &&
-      spanEnd(span) > visible.fromOrdinal
+      overlapsDemand(visible, span.fromOrdinal, spanEnd(span))
     );
   };
   // Coldest first, by the derived record-grain warmth - the eviction unit
@@ -12016,8 +12055,7 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
     }
     if (
       visible !== null &&
-      span.fromOrdinal < visible.toOrdinal &&
-      spanEnd(span) > visible.fromOrdinal
+      overlapsDemand(visible, span.fromOrdinal, spanEnd(span))
     ) {
       return "visible";
     }

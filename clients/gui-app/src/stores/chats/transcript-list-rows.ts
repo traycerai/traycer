@@ -12,6 +12,7 @@ import {
   spanEvents,
   spanMessages,
   staleSpansByFreshestServe,
+  type OrdinalRange,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -2437,6 +2438,8 @@ export function transcriptRowsForView(
   const drawsNothing = (row: TranscriptListRow): boolean =>
     row.kind === "placeholder" &&
     row.ordinal >= classicEnd &&
+    row.entry?.outside?.kind !== "arrival" &&
+    row.entry?.outside?.kind !== "work" &&
     (view.withheldRowIds.has(row.key) ||
       view.hidesUnloadedRow(row.entry, row.ordinal));
   return rows.some(drawsNothing)
@@ -2457,11 +2460,16 @@ export function visibleOrdinalRange(
   rows: readonly TranscriptListRow[],
   fromIndex: number,
   toIndex: number,
-): { readonly fromOrdinal: number; readonly toOrdinal: number } | null {
-  let lowest: number | null = null;
-  let highest: number | null = null;
+): OrdinalRange | null {
   const start = Math.max(0, fromIndex);
   const end = Math.min(rows.length, toIndex);
+  for (let i = start; i < end; i++) {
+    const row = rows[i];
+    if (row.kind === "hydrated" && row.activity)
+      return activityOrdinalRange(rows, start, end);
+  }
+  let lowest: number | null = null;
+  let highest: number | null = null;
   for (let index = start; index < end; index += 1) {
     // `number` on a placeholder, `number | null` on a hydrated row - the union
     // narrows to `number | null`, which is exactly the check below.
@@ -2472,4 +2480,41 @@ export function visibleOrdinalRange(
   }
   if (lowest === null || highest === null) return null;
   return { fromOrdinal: lowest, toOrdinal: highest + 1 };
+}
+
+/** Even one run stays exact: speculative paging must not widen it into a closed line. */
+export function sparseOrdinalRange(
+  ordinals: readonly number[],
+): OrdinalRange | null {
+  const ordered = [...new Set(ordinals)].sort((a, b) => a - b);
+  if (!ordered.length) return null;
+  const runs: { fromOrdinal: number; toOrdinal: number }[] = [];
+  for (const ordinal of ordered) {
+    const last = runs.at(-1);
+    if (last?.toOrdinal === ordinal) last.toOrdinal++;
+    else runs.push({ fromOrdinal: ordinal, toOrdinal: ordinal + 1 });
+  }
+  return {
+    fromOrdinal: runs[0].fromOrdinal,
+    toOrdinal: runs[runs.length - 1].toOrdinal,
+    runs,
+  };
+}
+
+export function activityOrdinalRange(
+  rows: readonly TranscriptListRow[],
+  start: number,
+  end: number,
+): OrdinalRange | null {
+  return sparseOrdinalRange(
+    rows.slice(Math.max(0, start), end).flatMap((item) => {
+      if (
+        item.kind === "hydrated" &&
+        item.activity &&
+        item.activity.content.kind !== "thread"
+      )
+        return item.activity.demand;
+      return item.ordinal === null ? [] : [item.ordinal];
+    }),
+  );
 }

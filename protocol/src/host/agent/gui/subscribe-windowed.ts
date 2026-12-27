@@ -72,7 +72,7 @@ import {
   rowSkeletonEntrySchema,
   rowSkeletonEntrySchemaV153,
   rowSkeletonEntrySchemaV172,
-  rowSkeletonEntrySchemaV175,
+  rowSkeletonEntrySchemaV176,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -1341,12 +1341,12 @@ export const chatSkeletonChunkSchemaV172 = lazySchema(() =>
     entries: z.array(rowSkeletonEntrySchemaV172),
   }),
 );
-export const chatSkeletonChunkSchemaV175 = lazySchema(() =>
+export const chatSkeletonChunkSchemaV176 = lazySchema(() =>
   chatSkeletonChunkSchema.extend({
-    entries: z.array(rowSkeletonEntrySchemaV175),
+    entries: z.array(rowSkeletonEntrySchemaV176),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV175>;
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV176>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1445,25 +1445,25 @@ export const chatIndexChangeSchemaV172 = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export const chatIndexChangeSchemaV175 = lazySchema(() =>
+export const chatIndexChangeSchemaV176 = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.object({
       type: z.literal("appended"),
-      entries: z.array(rowSkeletonEntrySchemaV175),
+      entries: z.array(rowSkeletonEntrySchemaV176),
     }),
     z.object({
       type: z.literal("updated"),
       entries: z.array(
         z.object({
           ordinal: z.number().int().nonnegative(),
-          entry: rowSkeletonEntrySchemaV175,
+          entry: rowSkeletonEntrySchemaV176,
         }),
       ),
     }),
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV175>;
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV176>;
 
 /**
  * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client

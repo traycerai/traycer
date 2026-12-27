@@ -358,7 +358,7 @@ const outsideArrivalSchema = lazySchema(() =>
 export type OutsideArrival = z.infer<typeof outsideArrivalSchema>;
 
 /** A mixed slice needs its body. Its inputs include only steers before it. */
-const outsideRowSchema = lazySchema(() =>
+export const outsideRowSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     outsideArrivalSchema,
     z.object({ kind: z.literal("end") }),
@@ -372,9 +372,9 @@ const outsideRowSchema = lazySchema(() =>
   ]),
 );
 export type OutsideRow = z.infer<typeof outsideRowSchema>;
-export const rowSkeletonEntrySchemaV175 = lazySchema(() =>
+export const rowSkeletonEntrySchemaV176 = lazySchema(() =>
   rowSkeletonEntrySchemaV172.extend({
     outside: outsideRowSchema.optional().catch(undefined),
   }),
 );
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV175>;
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV176>;
