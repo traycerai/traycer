@@ -1,37 +1,75 @@
-import "../../../../__tests__/test-browser-apis";
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
-import { OutsideFoldDivider } from "@/components/courier/outside-fold-divider";
-import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
-import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
+import { describe, expect, it } from "vitest";
+import {
+  previewConversations,
+  type ActivityLine,
+  type Conversation,
+} from "@/components/courier/outside-activity";
 
-const HEAD: OutsideFoldHead = {
-  events: ["message-1"],
-  label: "PagerDuty · search",
-  number: null,
-  count: 1,
-  written: false,
-  open: false,
-  sends: [],
-};
+function conversation(
+  id: string,
+  state: "failed" | "active" | "answered" | "unanswered",
+): Conversation {
+  return {
+    id,
+    place: `place-${id}`,
+    name: id,
+    provider: "slack",
+    parts: [],
+    at: Number(id),
+    count: 1,
+    answered: state === "answered" ? 1 : 0,
+    unanswered: state === "unanswered" ? 1 : 0,
+    active: state === "active" ? 1 : 0,
+    failed: state === "failed" ? 1 : 0,
+  };
+}
 
-afterEach(cleanup);
+function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
+  return {
+    id: "line-1",
+    day: 1,
+    providers: ["slack"],
+    name: "Slack",
+    counts: [],
+    conversations: [...conversations],
+    answered: conversations.reduce((total, item) => total + item.answered, 0),
+    unanswered: conversations.reduce(
+      (total, item) => total + item.unanswered,
+      0,
+    ),
+    count: conversations.reduce((total, item) => total + item.count, 0),
+    active: conversations.reduce((total, item) => total + item.active, 0),
+    failed: conversations.reduce((total, item) => total + item.failed, 0),
+    complete: true,
+  };
+}
 
-describe("OutsideFoldDivider", () => {
-  it.each([
-    { head: HEAD, line: "PagerDuty · search" },
-    { head: { ...HEAD, count: 4 }, line: "PagerDuty · search · 4" },
-    {
-      head: { ...HEAD, label: "PagerDuty", count: 4, noun: "incidents" },
-      line: "PagerDuty · 4 incidents",
-    },
-  ])("says $line", ({ head, line }) => {
-    render(
-      <ActivityGroupOpenStoreProvider store={null}>
-        <OutsideFoldDivider head={head} />
-      </ActivityGroupOpenStoreProvider>,
-    );
+describe("activity line previews", () => {
+  it("keeps failed and active posts ahead of ordinary conversation previews", () => {
+    const activity = line([
+      conversation("3", "failed"),
+      conversation("4", "active"),
+      conversation("1", "answered"),
+      conversation("2", "unanswered"),
+      conversation("5", "answered"),
+    ]);
 
-    expect(screen.getByRole("button").textContent).toBe(line);
+    expect(
+      previewConversations(activity, new Set()).map((item) => item.id),
+    ).toEqual(["3", "4", "1", "5"]);
+  });
+
+  it("retains an opened unanswered conversation in the previews", () => {
+    const activity = line([
+      conversation("1", "answered"),
+      conversation("2", "answered"),
+      conversation("3", "answered"),
+      conversation("4", "answered"),
+      conversation("5", "unanswered"),
+    ]);
+
+    expect(
+      previewConversations(activity, new Set(["5"])).map((item) => item.id),
+    ).toContain("5");
   });
 });
