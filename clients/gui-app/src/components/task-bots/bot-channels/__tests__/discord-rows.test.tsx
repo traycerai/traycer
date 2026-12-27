@@ -512,6 +512,62 @@ describe("the picture a bot takes into a server", () => {
 
 describe("a bot's row for a server", () => {
   it.each([
+    {
+      name: "Discord Helper",
+      line: "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
+    },
+    {
+      name: "clyde bot",
+      line: "Discord doesn’t allow “Clyde” in a sender name. Answers come from Traycer.",
+    },
+  ])(
+    "says why Discord answers as Traycer for $name",
+    async ({ name, line }) => {
+      const { server } = discordWith(
+        [discordServer("1", "Alpha", [botThere({ name })])],
+        [],
+      );
+      mount(server, EDITABLE);
+
+      await screen.findByText(`@${name} · Alpha`);
+      const row = discordRows()[0];
+      expect(within(row).getByText(line, { exact: true })).not.toBeNull();
+      expect(
+        within(row).getByRole("button", { name: "Open in Discord" }),
+      ).not.toBeNull();
+    },
+  );
+
+  it("shows the sender name note only in its server row for someone who may only look", async () => {
+    const { server } = discordWith(
+      [
+        discordServer("1", "Alpha", [botThere({})]),
+        discordServer("2", "Beta", [
+          botThere({ id: OTHER_ROW_ID, name: "Discord Helper" }),
+        ]),
+      ],
+      [],
+    );
+    mount(server, { ...EDITABLE, canEdit: false });
+
+    await screen.findByText("@Triage Bot · Alpha");
+    const rows = discordRows();
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).queryByText(/Discord doesn’t allow/)).toBeNull();
+    expect(
+      within(rows[1]).getByText(
+        "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
+        { exact: true },
+      ),
+    ).not.toBeNull();
+    expect(
+      rows.flatMap((row) =>
+        within(row).queryAllByText(/Discord doesn’t allow/),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each([
     { suggestion: "Triage Bot 2", offered: "Triage Bot 2" },
     { suggestion: null, offered: "Triage Bot" },
   ])(
@@ -1202,5 +1258,144 @@ describe("reading Discord", () => {
 
     await waitFor(() => expect(buttonNamed("Retry").disabled).toBe(true));
     expect(buttonNamed("Retry").childElementCount).toBeGreaterThan(0);
+  });
+});
+
+describe("Discord's service name", () => {
+  const discordName = {
+    name: "Triage Bot",
+    followsDisplayName: false,
+    version: "service-name-v1",
+    workspaceLabel: "Alpha",
+    maxLength: 100,
+    username: "triage_bot",
+  } as const;
+
+  function namedDiscord(): {
+    readonly server: Server;
+    readonly installKey: string;
+  } {
+    const discordServerState = discordServer("1", "Alpha", [botThere({})]);
+    const { server } = discordWith([discordServerState], []);
+    const installKey = discordServerState.install.installKey;
+    server.state.serviceNameByInstall[`discord:${installKey}`] = discordName;
+    return { server, installKey };
+  }
+
+  async function openNameEditor(user: UserEvent) {
+    await screen.findByText("@Triage Bot · Alpha");
+    await user.click(buttonNamed("More for Discord"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    return screen.findByRole("dialog", { name: "Name in Discord" });
+  }
+
+  it("sends a typed title as an explicit reset even when it matches the saved name", async () => {
+    const { server } = namedDiscord();
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    expect(field).toHaveProperty("value", "Triage Bot");
+    await user.clear(field);
+    await user.type(field, "Triage Bot");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: {
+            ...BOT,
+            provider: "discord",
+            installKey: installOf("1").installKey,
+            version: "service-name-v1",
+            name: "Triage Bot",
+          },
+        },
+      ]),
+    );
+  });
+
+  it("keeps a refused draft and refreshes the Discord lease before retry", async () => {
+    const { server, installKey } = namedDiscord();
+    server.state.serviceNameUpdateFailure = {
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_CONFLICT",
+    };
+    server.state.onServiceNameUpdateFailure = () => {
+      server.state.serviceNameByInstall[`discord:${installKey}`] = {
+        ...discordName,
+        version: "service-name-v2",
+      };
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    await user.clear(field);
+    await user.type(field, "Sorter");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Alpha already has @Sorter.");
+    expect(field).toHaveProperty("value", "Sorter");
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(2),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(
+        opsOf(server, "service-name.update").map(({ write }) => write),
+      ).toEqual([
+        {
+          ...BOT,
+          provider: "discord",
+          installKey,
+          version: "service-name-v1",
+          name: "Sorter",
+        },
+        {
+          ...BOT,
+          provider: "discord",
+          installKey,
+          version: "service-name-v2",
+          name: "Sorter",
+        },
+      ]),
+    );
+  });
+
+  it("keeps the refusal visible until the person edits the draft", async () => {
+    const { server } = namedDiscord();
+    server.state.serviceNameUpdateFailure = {
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    await user.clear(field);
+    await user.type(field, "Sorter");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Discord doesn't allow this name.");
+    expect(field).toHaveProperty("value", "Sorter");
+    await user.type(field, "2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(field).toHaveProperty("value", "Sorter2");
   });
 });

@@ -72,10 +72,15 @@ async function openFixture(page: Page, theme: Theme): Promise<void> {
 }
 
 async function showScene(page: Page, scene: ProposalScene): Promise<void> {
+  // Each scene remounts the card. The outgoing card can already have the
+  // expected buttons while React is still committing the next scene.
+  const previous = await cardContainer(page).elementHandle();
   await page.evaluate(
     (target) => window.__connectorProposalCard?.show(target),
     scene,
   );
+  await page.waitForFunction((card) => !card.isConnected, previous);
+  await previous.dispose();
 }
 
 function cardContainer(page: Page): Locator {

@@ -314,7 +314,7 @@ test.describe("desktop window", () => {
     await open(page, "kind=settings&section=appearance&theme=dark");
     await expect(
       frame(page).getByRole("heading", {
-        name: "Customization",
+        name: "Appearance",
         exact: true,
       }),
     ).toBeVisible();

@@ -743,7 +743,7 @@ describe("a History row's organize menus and their last row", () => {
           <button type="button">Task row</button>
         </ContextMenuTrigger>
         <ContextMenuContent>
-          <HistoryTaskOrganizationMenu item={item} canEdit />
+          <HistoryTaskOrganizationMenu item={item} canEdit dropdown={false} />
           <ContextMenuItem>Open in background</ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>,

@@ -126,8 +126,6 @@ export const RunnerHostInvoke = {
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",
-  getTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:get",
-  setTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:set",
   // The voice session routes (traycer-server `/api/voice/sessions`): the SDP
   // exchange that opens a session, the match of a person's words to a card,
   // and the session's end. Same CORS reason as above.
@@ -155,6 +153,7 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
+  remoteMcpLogin: "runnerHost:remoteMcpLogin",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",

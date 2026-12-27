@@ -7,6 +7,7 @@ import {
   asListed,
   drawRun,
   issueRow,
+  marksSince,
   outsideRow,
   ownerRow,
   posted,
@@ -114,6 +115,9 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
         count: result.count,
         from,
       });
+      expect(marksSince(drawn.rows, DAY_ONE).unreadReply?.blockId ?? null).toBe(
+        result.firstBlockId,
+      );
       expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
         unreadCount: result.count,
         unreadFrom: from,

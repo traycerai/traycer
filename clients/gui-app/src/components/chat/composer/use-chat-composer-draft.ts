@@ -45,6 +45,10 @@ import {
 } from "@/lib/composer/composer-mention-request";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
+import {
+  readDisplayedComposerDraftId,
+  recordDisplayedComposerDraftId,
+} from "./composer-displayed-draft";
 
 interface UseChatComposerDraftArgs {
   /** The chat in its task: the draft's key, so it never meets another task's. */
@@ -138,11 +142,28 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
         !draftOwnerLifetimeCurrent(ownerLifetime)
       )
         return;
+      const priorId =
+        selectComposerDraft(
+          useComposerDraftStore.getState().drafts,
+          args.address,
+        )?.draftId ?? null;
       useComposerDraftStore
         .getState()
         .setSnapshot(args.address, content, selection);
+      if (priorId === null) {
+        const incarnation =
+          readyEditor(args.editorRef)?.getEditorIncarnation() ?? null;
+        if (readDisplayedComposerDraftId(incarnation) === null) {
+          const mintedId =
+            selectComposerDraft(
+              useComposerDraftStore.getState().drafts,
+              args.address,
+            )?.draftId ?? null;
+          recordDisplayedComposerDraftId(incarnation, mintedId);
+        }
+      }
     },
-    [args.address, awaitingRestoredChat, ownerLifetime],
+    [args.address, args.editorRef, awaitingRestoredChat, ownerLifetime],
   );
 
   // A caret moved by a document change is saved with that change, which
@@ -204,6 +225,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     if (!followsStoredDraft) return true;
     const editor = readyEditor(editorRef);
     if (editor === null) return false;
+    const incarnation = editor.getEditorIncarnation();
+    if (readDisplayedComposerDraftId(incarnation) === undefined) {
+      recordDisplayedComposerDraftId(incarnation, initialDraft.draftId);
+    }
     const shown = showsStoredDraftRef.current;
     showsStoredDraftRef.current = true;
     const draft = selectComposerDraft(
@@ -224,9 +249,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     appliedOwnerRef.current = owner;
+    recordDisplayedComposerDraftId(
+      incarnation,
+      cleared || ownerChanged ? null : (draft?.draftId ?? null),
+    );
     showDraft(editor, draft, cleared || ownerChanged, shown);
     return true;
-  }, [editorRef, address, followsStoredDraft]);
+  }, [editorRef, address, followsStoredDraft, initialDraft.draftId]);
   useEffect(() => {
     applyPendingDraft();
   }, [

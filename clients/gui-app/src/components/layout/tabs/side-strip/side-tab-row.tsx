@@ -156,7 +156,7 @@ export interface SideTabRowProps {
   /**
    * Expanded: a bot in the task sent the person a message they have not read,
    * so the title is bold, whatever the section's weight; read, the title is
-   * muted at rest. `null` for a row that is not a task's (Home, Settings,
+   * muted at rest. `null` for a row that is not a task's (Settings,
    * History, an empty half), whose title keeps the row's tone.
    */
   readonly unread: boolean | null;

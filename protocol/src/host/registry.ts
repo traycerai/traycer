@@ -769,6 +769,7 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
@@ -1267,6 +1268,10 @@ import {
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import {
+  epicChangeChatRoleV10,
+  epicPreviewChatRoleChangeV10,
+} from "@traycer/protocol/host/epic/chat-role-change";
+import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
   workspaceMentionFilesV10,
@@ -1298,6 +1303,7 @@ import {
   gitStreamFileAssetV12,
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
+import { providersMcpRemoteLoginV10 } from "@traycer/protocol/host/mcp-remote-login";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
@@ -1588,10 +1594,6 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
-import {
-  chatAutoArchiveGetV10,
-  chatAutoArchiveSetV10,
-} from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -1889,6 +1891,7 @@ import {
   providersListRequestSchemaV1016,
   providersListRequestSchemaV1020,
   providersListRequestSchemaV1023,
+  providersListRequestSchemaV1024,
   providersListResponseSchema,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
@@ -1913,6 +1916,7 @@ import {
   providersListResponseSchemaV1020Preimage,
   providersListResponseSchemaV1021Preimage,
   providersListResponseSchemaV1022Preimage,
+  providersListResponseSchemaV1023Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -3830,7 +3834,7 @@ export const providersListV1023 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 23 } as const,
   requestSchema: providersListRequestSchemaV1023,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1023Preimage,
 });
 export const providersListUpgradeV1022ToV1023 = defineUpgradePath<
   typeof providersListV1022,
@@ -3838,6 +3842,23 @@ export const providersListUpgradeV1022ToV1023 = defineUpgradePath<
 >({
   from: { major: 10, minor: 22 },
   to: { major: 10, minor: 23 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// The waiting account only changes the order of work the host already owns.
+export const providersListV1024 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 24 } as const,
+  requestSchema: providersListRequestSchemaV1024,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1023ToV1024 = defineUpgradePath<
+  typeof providersListV1023,
+  typeof providersListV1024
+>({
+  from: { major: 10, minor: 23 },
+  to: { major: 10, minor: 24 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -4553,10 +4574,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4579,10 +4600,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4602,10 +4623,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4625,10 +4646,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4645,10 +4666,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4665,10 +4686,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4685,10 +4706,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4705,10 +4726,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4725,10 +4746,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1023,
+  typeof providersListV1024,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 23 },
+  from: { major: 10, minor: 24 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -7751,35 +7772,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: autoPolicySetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  // The account-wide chat auto-archive setting, proxied like `autoPolicy.*`.
-  // Optional capabilities, never floor methods - see
-  // `chat-auto-archive/contracts.ts`.
-  "chatAutoArchive.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "chatAutoArchive.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveSetV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -10835,6 +10827,36 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Optional (non-floor) capabilities: making a chat a bot, a worker or a
+  // thread (`epic/chat-role-change.ts`). Names of their own rather than a
+  // minor of `epic.reparentChat`: a host states the versions of the protocol
+  // it is built with, and an optional name only when it has code for it.
+  "epic.previewChatRoleChange": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewChatRoleChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.changeChatRole": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChangeChatRoleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capability: on-demand publication coverage for a chat
   // this host OWNS, so the fork dialog can tell a user BEFORE they fork that a
   // cross-host target could not read the transcript. Registered exactly like
@@ -12763,6 +12785,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferReadChunkV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.digest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferDigestV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -15867,7 +15902,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 23;
+  readonly latestMinor: 24;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15967,6 +16002,10 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1023;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1022ToV1023;
     };
+    readonly 24: {
+      readonly contract: typeof providersListV1024;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1023ToV1024;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -15982,7 +16021,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 23,
+  latestMinor: 24,
   versions: {
     0: {
       contract: providersListV100,
@@ -16093,6 +16132,10 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     23: {
       contract: providersListV1023,
       upgradeFromPreviousVersion: providersListUpgradeV1022ToV1023,
+    },
+    24: {
+      contract: providersListV1024,
+      upgradeFromPreviousVersion: providersListUpgradeV1023ToV1024,
     },
   },
   downgradePathsFromLatest: {
@@ -18106,6 +18149,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: hostTunnelOpenV10,
         },
       },
+    },
+  },
+  "providers.mcpRemoteLogin": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: providersMcpRemoteLoginV10 } },
     },
   },
   // The byte stream to a computer's loopback, for the phone's "Open on this

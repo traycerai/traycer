@@ -169,7 +169,7 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       const regionId = regionIdOf(regionNode);
       if (regionNode !== null) state.setPointed(regionNode);
       // A surface is selected only through its OWN space: a region inside it
-      // (the Home tab, a rail icon) and a rail divider stay what they were.
+      // (a rail icon) and a rail divider stay what they were.
       const surface =
         regionId === null && member === null
           ? surfaceNodeUnder(target, column)

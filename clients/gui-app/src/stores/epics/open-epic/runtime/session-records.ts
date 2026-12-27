@@ -2,7 +2,11 @@ import {
   MAX_ARTIFACT_SESSION_RECORDS,
   type ArtifactSeedCoverage,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
-import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ArtifactArrivalRecord,
+  BodyRecordsOpening,
+  ArtifactBodyReplaySource,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import * as Y from "yjs";
 import {
   containsDeleteRanges,
@@ -16,6 +20,7 @@ import {
  * What the server says the document it serves took in of other documents, by
  * the document the edits were made in. Only this shows that a held edit
  * arrived. An edit it does not name is placed again, whatever the text says.
+ * No snapshots for a document: the server has none of its held edits.
  */
 export interface SessionRecords extends ReadonlyMap<
   string,
@@ -23,6 +28,12 @@ export interface SessionRecords extends ReadonlyMap<
 > {
   /** Set by `outdatedRecords`: an edit not named here may have arrived. */
   readonly outdated?: true;
+  /**
+   * The version the question named, see {@link heldSince}. That a document has
+   * none of the held edits is said only of those typed on it or later.
+   */
+  readonly heldSince?: number | undefined;
+  readonly opening?: BodyRecordsOpening | undefined;
 }
 
 export const NO_SESSION_RECORDS: SessionRecords = new Map();
@@ -48,11 +59,36 @@ export const SESSION_RECORDS_ASK_AGAIN_MS = 2_000;
  * else wrote.
  */
 export function outdatedRecords(records: SessionRecords): SessionRecords {
-  return Object.assign(new Map(records), { outdated: true as const });
+  return Object.assign(positiveRecords(records), { outdated: true as const });
+}
+
+/**
+ * The saved version a question names for all held edits: the earliest of those
+ * known when each was typed. It holds none of them. Undefined when one of them
+ * has none, as after a restart: that edit may be in any version.
+ */
+export function heldSince(
+  knownSeqs: readonly (number | undefined)[],
+): number | undefined {
+  let earliest: number | undefined;
+  for (const seq of knownSeqs) {
+    if (seq === undefined) return undefined;
+    earliest = Math.min(earliest ?? seq, seq);
+  }
+  return earliest;
+}
+
+/** Keep affirmative receipts when an answer about absence can no longer be used. */
+export function withoutNothing(records: SessionRecords): SessionRecords {
+  return records.outdated ? outdatedRecords(records) : positiveRecords(records);
+}
+
+function positiveRecords(records: SessionRecords) {
+  return new Map([...records].filter(([, snapshots]) => snapshots.length > 0));
 }
 
 /** Null for anything but the exact encoding of one snapshot. */
-function decodeSnapshot(base64: string): Y.Snapshot | null {
+export function decodeSnapshot(base64: string): Y.Snapshot | null {
   try {
     const decoded = atob(base64);
     if (btoa(decoded) !== base64) return null;
@@ -75,15 +111,22 @@ function decodeSnapshot(base64: string): Y.Snapshot | null {
 
 /** A record this app cannot read is left out, and then names nothing. */
 export function readSessionRecords(
-  records: readonly ArtifactSeedCoverage[],
+  records: readonly ArtifactArrivalRecord[],
+  since: number | undefined,
+  opening: BodyRecordsOpening | undefined,
 ): SessionRecords {
   const read = new Map<string, Y.Snapshot[]>();
-  for (const { docGuid, snapshotBase64 } of records) {
-    const snapshot = decodeSnapshot(snapshotBase64);
-    if (snapshot === null) continue;
-    read.set(docGuid, [...(read.get(docGuid) ?? []), snapshot]);
+  for (const record of records) {
+    const { docGuid } = record;
+    const known = read.get(docGuid) ?? [];
+    if ("result" in record) {
+      if (since !== undefined) read.set(docGuid, known);
+    } else {
+      const snapshot = decodeSnapshot(record.snapshotBase64);
+      if (snapshot !== null) read.set(docGuid, [...known, snapshot]);
+    }
   }
-  return read;
+  return Object.assign(read, { heldSince: since, opening });
 }
 
 /**
@@ -116,6 +159,14 @@ export function heldLast(
   return ordered;
 }
 
+/** What a question to the server names of the held edits. */
+export interface HeldEdits {
+  /** The documents they were made in, or placed in since. */
+  readonly sessions: Iterable<string>;
+  /** See {@link heldSince}. */
+  readonly since: number | undefined;
+}
+
 /** The records, and the one a seed frame brought with it. */
 export function withReceipt(
   records: SessionRecords,
@@ -123,9 +174,17 @@ export function withReceipt(
 ): SessionRecords {
   if (receipt === undefined) return records;
   const read = new Map(records);
-  for (const [docGuid, snapshots] of readSessionRecords([receipt]))
+  for (const [docGuid, snapshots] of readSessionRecords(
+    [receipt],
+    undefined,
+    undefined,
+  ))
     read.set(docGuid, [...(read.get(docGuid) ?? []), ...snapshots]);
-  return read;
+  return Object.assign(read, {
+    heldSince: records.heldSince,
+    opening: records.opening,
+    ...(records.outdated ? { outdated: true as const } : {}),
+  });
 }
 
 /** The document held edits are placed in, and what it holds now. */
@@ -159,7 +218,10 @@ function broughtIn(update: Uint8Array): Map<number, ClockRange[]> {
   return content;
 }
 
-type HeldSource = Pick<ArtifactBodyReplaySource, "sourceDocGuid" | "restored"> &
+type HeldSource = Pick<
+  ArtifactBodyReplaySource,
+  "sourceDocGuid" | "restored" | "knownSeq"
+> &
   Partial<
     Pick<ArtifactBodyReplaySource, "includedLocalSequence" | "localUpdate">
   >;
@@ -183,6 +245,8 @@ function typedRanges(
 
 /** What the held edits of a document delete, where it is not known what arrived. */
 export interface UnansweredDeletes {
+  /** Source blocks whose deletion this pass left out of a changed line. */
+  readonly skippedDeletes: Set<string>;
   /**
    * All that was gone from the document once the last of them was made, whoever
    * deleted it, whichever of them is placed first.
@@ -201,11 +265,15 @@ export class ArrivedEdits {
   private readonly held = new Map<string, (() => BodyBatchProof)[]>();
   /** The last held edit of each document. */
   private readonly last = new Map<string, HeldSource>();
+  /** Placement continues across steps even when hold or settle changes the proofs. */
+  private readonly skippedDeletes = new Map<string, Set<string>>();
   private readonly unanswered = new Map<string, UnansweredDeletes>();
   /** What the held edits typed that are shown to have arrived. */
   private readonly arrived = new Map<string, BodyBatchProof[]>();
   /** The documents some held edits of which were read back from the device. */
   private readonly restored = new Set<string>();
+  /** The documents with a held edit that "nothing arrived" was not said of. */
+  private readonly uncounted = new Set<string>();
 
   constructor(
     private readonly records: SessionRecords,
@@ -221,7 +289,9 @@ export class ArrivedEdits {
   showsAll(docGuid: string): boolean {
     return (
       this.served?.docGuid === docGuid ||
-      (this.records.has(docGuid) && this.records.outdated !== true)
+      (this.records.has(docGuid) &&
+        this.records.outdated !== true &&
+        !this.uncounted.has(docGuid))
     );
   }
 
@@ -231,7 +301,7 @@ export class ArrivedEdits {
    * it was placed before the app closed.
    */
   hold(source: HeldSource, read: () => BodyBatchProof): void {
-    const { sourceDocGuid: docGuid, restored } = source;
+    const { sourceDocGuid: docGuid, restored, knownSeq } = source;
     const { includedLocalSequence = -1 } = source;
     if (
       includedLocalSequence >
@@ -239,10 +309,23 @@ export class ArrivedEdits {
     )
       this.last.set(docGuid, source);
     if (restored) this.doubt(docGuid);
+    if (!this.isCounted(docGuid, knownSeq)) this.uncounted.add(docGuid);
+    this.holdPlacing(docGuid, read);
+  }
+
+  /** What a held edit became where it was placed. The edit itself is counted. */
+  holdPlacing(docGuid: string, read: () => BodyBatchProof): void {
     const held = this.held.get(docGuid) ?? [];
     held.push(read);
     this.held.set(docGuid, held);
     this.unanswered.delete(docGuid);
+  }
+
+  /** Whether the answer on `docGuid` speaks for an edit typed on `knownSeq`. */
+  private isCounted(docGuid: string, knownSeq: number | undefined): boolean {
+    if (this.records.get(docGuid)?.length !== 0) return true;
+    const { heldSince: since } = this.records;
+    return since !== undefined && knownSeq !== undefined && knownSeq >= since;
   }
 
   /** A held edit of `docGuid` may have arrived where nothing shows it. */
@@ -284,7 +367,10 @@ export class ArrivedEdits {
       shown === undefined
         ? deleted
         : Y.mergeDeleteSets([deleted, Y.decodeUpdate(shown).ds]);
-    const deletes = { all, takenBack };
+    const skippedDeletes =
+      this.skippedDeletes.get(docGuid) ?? new Set<string>();
+    this.skippedDeletes.set(docGuid, skippedDeletes);
+    const deletes = { all, takenBack, skippedDeletes };
     this.unanswered.set(docGuid, deletes);
     return deletes;
   }
