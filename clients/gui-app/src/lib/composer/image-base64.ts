@@ -8,11 +8,13 @@ import type { ImageBytes } from "@/lib/attachments/image-bytes";
 
 const CHUNK_SIZE = 0x8000;
 
-/**
- * Encode bytes to a base64 string. Chunked so a multi-MB image's byte array
- * never overflows the call stack via a single spread into `String.fromCharCode`.
- */
-export function bytesToBase64(bytes: Uint8Array): string {
+/** Encode the view as standard padded base64. */
+export function bytesToBase64(
+  bytes: Uint8Array & { toBase64?(): string },
+): string {
+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+
+  // A single spread of a multi-megabyte image can overflow the call stack.
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
     binary += String.fromCharCode(
@@ -25,12 +27,8 @@ export function bytesToBase64(bytes: Uint8Array): string {
 /**
  * The same encoding as {@link bytesToBase64}, produced off the main thread.
  *
- * `FileReader.readAsDataURL` hands the bytes to the browser's own encoder and
- * resolves on the event loop, so a multi-megabyte image costs the caller a
- * microtask rather than the ~70 ms of `String.fromCharCode` work the
- * synchronous helper spends per 3.75 MiB. The output is byte-for-byte the
- * standard padded base64 the sync path returns; only the data-URL prefix is
- * stripped.
+ * `FileReader.readAsDataURL` returns standard padded base64 after the
+ * data-URL prefix. Strip just that prefix.
  *
  * For an upload path that is already asynchronous. A caller that must stay in
  * ONE stack frame (the landing submit's session fast path) keeps the sync

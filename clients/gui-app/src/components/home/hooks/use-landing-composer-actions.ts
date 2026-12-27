@@ -4730,14 +4730,9 @@ export async function resolveBase64ByHash(
   target: DraftImageByteTarget,
 ): Promise<Map<string, string>> {
   const base64ByHash = new Map<string, string>();
-  // Already off the synchronous fast path (see `sessionBase64ByHash`), so the
-  // encode goes to the browser's own encoder rather than costing the main
-  // thread ~70 ms per image - and at most a few at a time: each FileReader
-  // holds its multi-megabyte source and produces a larger string until it
-  // resolves, so a thirty-image fallback started on one tick would hold
-  // hundreds of megabytes live where the upload path holds three images'
-  // worth. The synchronous encode this replaced was serialized by the main
-  // thread itself; the bound keeps that property without the jank.
+  // Bound concurrent reads as on upload. Each FileReader holds its source
+  // and a larger encoded string, so starting thirty at once can keep hundreds
+  // of megabytes live.
   const encoded = await mapWithConcurrency(
     hashes,
     DRAFT_BLOB_UPLOAD_CONCURRENCY,
