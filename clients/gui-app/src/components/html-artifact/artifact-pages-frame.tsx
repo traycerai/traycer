@@ -939,7 +939,16 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             displayMode={expanded ? "fullscreen" : "inline"}
             onBridge={(bridge) => {
               bridgeRef.current = bridge;
-              if (bridge === null) setReady(false);
+              if (bridge === null) {
+                setReady(false);
+                // A replacement can open the same path with new bytes. Its
+                // read is already underway, so retire the old bridge's timer.
+                setHistory((previous) =>
+                  previous.status === "waiting"
+                    ? { ...previous, status: "retrying" }
+                    : previous,
+                );
+              }
               onBridge?.(bridge);
             }}
             onHtmlZoom={(next) => {

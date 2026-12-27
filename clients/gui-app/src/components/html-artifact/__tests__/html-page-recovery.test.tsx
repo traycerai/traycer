@@ -43,27 +43,31 @@ const entry = {
   byteLength: 10,
   status: "published",
 } as const;
-const documentFrame = (
-  <RunnerHostContext value={host}>
-    <HtmlArtifactFrame
-      title="Report"
-      source={{
-        kind: "artifact",
-        artifactId: "report",
-        treePath: "site",
-        entryPath: "index.html",
-        readSpan,
-        manifest: {
-          files: {
-            "index.html": entry,
-            "details.html": { ...entry, sha256: "sha-details" },
+function report(sha256: string) {
+  return (
+    <RunnerHostContext value={host}>
+      <HtmlArtifactFrame
+        title="Report"
+        source={{
+          kind: "artifact",
+          artifactId: "report",
+          treePath: "site",
+          entryPath: "index.html",
+          readSpan,
+          manifest: {
+            files: {
+              "index.html": { ...entry, sha256 },
+              "details.html": { ...entry, sha256: "sha-details" },
+            },
           },
-        },
-        resolveOutsideReference: () => null,
-      }}
-    />
-  </RunnerHostContext>
-);
+          resolveOutsideReference: () => null,
+        }}
+      />
+    </RunnerHostContext>
+  );
+}
+
+const documentFrame = report(entry.sha256);
 
 function tab(selected: boolean) {
   return (
@@ -179,4 +183,32 @@ it("lets Retry act immediately without a second request from the old timer", asy
   view.unmount();
   await advance(60_000);
   expect(screen.queryByTitle("Report")).toBeNull();
+});
+
+it("retires the old retry when a new version of the same page starts loading", async () => {
+  const view = render(tab(true));
+  await flush();
+  const first = onScreen("Report");
+  waiting(pageIn(first), first.src);
+  await advance(900);
+
+  view.rerender(
+    <TabBodySelectedContext value>
+      {report("sha-replacement")}
+    </TabBodySelectedContext>,
+  );
+  await flush();
+  const replacement = onScreen("Report");
+  expect(replacement).not.toBe(first);
+  await advance(101);
+  expect(onScreen("Report")).toBe(replacement);
+
+  waiting(pageIn(replacement), replacement.src);
+  await advance(999);
+  expect(onScreen("Report")).toBe(replacement);
+  await advance(1);
+  const retry = onScreen("Report");
+  expect(retry).not.toBe(replacement);
+  await pageIn(retry).serve();
+  expect(screen.queryByText("Loading…")).toBeNull();
 });
