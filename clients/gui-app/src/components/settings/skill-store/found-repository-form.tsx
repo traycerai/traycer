@@ -341,7 +341,7 @@ export function FollowedRepositoryView(props: {
           {repositoryName(found.source)}. Turn its skills on or off in Shared.
         </p>
         <SkillsList skills={followed.skills} unreadable={found.unreadable}>
-          <ul className={ROWS}>
+          <ul aria-label="Skills found" className={ROWS}>
             {followed.skills.map(({ skillId, name, on }) => (
               <li key={skillId} className={ROW}>
                 <SkillWords
@@ -652,7 +652,7 @@ function SkillsToFollow(props: {
           </Button>
         </div>
       )}
-      <ul className={ROWS}>
+      <ul aria-label="Skills found" className={ROWS}>
         {skills.map((skill) => {
           const { name, description, whyNot } = skill;
           const on = comes(skill) && !off.has(name);
@@ -709,7 +709,7 @@ function SkillsToImport(props: {
         />
         <span role="status">{pickedWords(skills, picked.size)}</span>
       </label>
-      <ul className={ROWS}>
+      <ul aria-label="Skills found" className={ROWS}>
         {skills.map((skill) => {
           const { name, description, whyNot } = skill;
           const ticked = picked.has(name);
