@@ -126,7 +126,10 @@ export function BotCountButton(props: {
 /** Offers a trigger-based service to another bot. */
 export function AddConnectorBotButton(props: {
   readonly picker?: FirstBotPicker;
-  readonly usedBy: ConnectorBots;
+  readonly usedBy:
+    | Pick<ConnectorUse, "environmentId" | "installKey" | "place" | "bots">
+    | "unread"
+    | null;
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
@@ -841,6 +844,9 @@ function newTriggerOpening(
   catalogueId: string | null,
   installKey: string | null,
 ): TriggersOpening | null {
+  if (catalogueId === "github") {
+    return { kind: "new", provider: "github", installKey };
+  }
   if (installKey === null) return null;
   const provider = connectorProviderIdSchema.safeParse(
     connectorCatalogueProvider(catalogueId ?? ""),
