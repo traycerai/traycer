@@ -707,7 +707,7 @@ describe("what is in the box", () => {
     expect(boxLines(stopped.form)).toEqual([
       {
         tone: "error",
-        text: "Not an address or a command",
+        text: "Not an address",
         busy: false,
         action: { kind: "use-as-command", label: "Use as a command" },
       },

@@ -1516,9 +1516,10 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     if (isConfigText(text)) return stopped(UNREADABLE_CONFIG, null);
     if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
       return stopped("This address is too long", null);
-    const unknownWord = isUnknownWord(text);
-    return unknownWord || mayBeCommand(text)
-      ? stopped("Not an address or a command", unknownWord ? "key" : "command")
+    if (isUnknownWord(text))
+      return stopped("Not an address or a command", "key");
+    return mayBeCommand(text)
+      ? stopped("Not an address", "command")
       : stopped("Paste an address or a command", null);
   }
   if (target.kind === "command") {
