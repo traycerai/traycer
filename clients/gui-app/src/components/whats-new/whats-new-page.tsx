@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -338,6 +339,18 @@ function useVisitKeys(
 }
 
 /**
+ * Keeps the second press of a double click from what the first one brought
+ * under the pointer with another screen.
+ */
+function useStrayPressGuard(screen: string): (event: MouseEvent) => void {
+  const firstPressOnRef = useRef(screen);
+  return (event) => {
+    if (event.detail < 2) firstPressOnRef.current = screen;
+    else if (firstPressOnRef.current !== screen) event.stopPropagation();
+  };
+}
+
+/**
  * The What's new tour: a building the person rides up, a floor per subject.
  * A floor is dark at first, with what version 1 already did for somebody who
  * used it, and its light turns that into 2.0.
@@ -362,6 +375,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   useTourOnScreen();
   useVisitKeys(rootRef, visit, liftOpen ? () => setLiftOpen(false) : null);
   const { step, floor } = visit;
+  const guardStrayPress = useStrayPressGuard([step, making, liftOpen].join());
   const settingUp =
     setup !== null && isSetupStep(step) ? { setup, step } : null;
   const scene = sceneOf(visit, setup, {
@@ -378,6 +392,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
       ref={rootRef}
       className="whats-new"
       data-step={step}
+      onClickCapture={guardStrayPress}
       aria-label={
         opening === "new" ? "A tour of Traycer" : "What's new in Traycer 2.0"
       }
