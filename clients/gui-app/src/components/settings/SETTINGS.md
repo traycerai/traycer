@@ -1470,9 +1470,9 @@ approval, History and Installed keep these in `useTableRows` and draw them with
 page holds what the person set on Shared (`skill-list-view.ts`) and on the other
 three (`use-kept-tables.ts`), so a visit to another tab keeps it, and what Add
 skill is open on. What the bell opens on a tab is never hidden by it, and a change
-that can no longer be opened shows the page's History, never another change. From elsewhere on the page,
-`showList` opens the list with given ticks and `moveToTab` shows another tab
-with the keyboard on its button. A bot's **Browse** in its settings and
+that can no longer be opened shows the page's History, never another change. From
+elsewhere on the page, `showList` opens the list with given ticks and `moveToTab`
+shows another tab with the keyboard on its button. A bot's **Browse** in its settings and
 **Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`) open
 the bot's own table in place of the list: the same table with only what reaches
 the bot, "Inherited from" for "Who gets it", and the way back to the whole list
