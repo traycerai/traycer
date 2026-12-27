@@ -21,7 +21,8 @@ export function ComposerMarkLink(props: {
   return (
     <a
       href={props.href}
-      className="underline decoration-1 underline-offset-2"
+      dir="ltr"
+      className="underline decoration-1 underline-offset-2 [unicode-bidi:isolate]"
       rel="noopener noreferrer"
       onClick={open}
       onAuxClick={onMiddleClick(open)}
