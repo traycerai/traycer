@@ -39,6 +39,26 @@ describe("trigger proposal install snapshot", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["one line", "  Label it.  ", "Label it."],
+    [
+      "several lines",
+      "Label it.\nThen say which.",
+      "Label it.\nThen say which.",
+    ],
+    ["2,000 characters", "i".repeat(2_000), "i".repeat(2_000)],
+    ["2,001 characters", "i".repeat(2_001), null],
+    ["nothing", "   ", null],
+  ])("judges an instruction of %s", (_name, instruction, kept) => {
+    const stamp = triggerProposalStampSchema.safeParse({
+      ...CARD,
+      instruction,
+      installSnapshot: CONNECTED,
+      dismissed: false,
+    });
+    expect(stamp.success ? stamp.data.instruction : null).toBe(kept);
+  });
+
   it("allows only one of the connected installations shown on the card", () => {
     const request = {
       ...BOT,

@@ -9,6 +9,7 @@ import {
   CONNECTOR_TRIGGER_ANSWERS_MAX,
   connectorBotComputerSchema,
   connectorTriggerAnswersSchema,
+  connectorTriggerInstructionSchema,
   triggerProposalRuleSchema,
   type ConnectorProviderId,
 } from "./connector-bindings";
@@ -58,6 +59,8 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       installKey: identifier,
       installSnapshot: triggerInstallSnapshotSchema,
       ...triggerProposalRuleSchema.shape,
+      /** What the card says to do with each event. */
+      instruction: connectorTriggerInstructionSchema.optional(),
       /** The agent the card's `to` names; left out when that is the bot. */
       to: z.strictObject({ chatId: identifier }).optional(),
       /**
@@ -192,6 +195,8 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
     scopeName: z.string().max(255).nullable().optional().catch(undefined),
     /** Absent from an older server. */
     answers: connectorTriggerAnswersSchema.optional().catch(undefined),
+    /** Absent when it has none, and from an older server. */
+    instruction: connectorTriggerInstructionSchema.optional().catch(undefined),
   }),
 );
 export type ConnectorBindingDetails = z.infer<
