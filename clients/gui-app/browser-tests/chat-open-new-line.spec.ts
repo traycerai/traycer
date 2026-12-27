@@ -1207,16 +1207,35 @@ test("a press before the count arrives waits for the first unread reply", async 
   await expectLandedOnNewLine(page);
 });
 
-test("an unknown host answer keeps the loaded count and its plus sign", async ({
-  page,
-}) => {
-  await open(
+for (const view of ["bots", "detailed"]) {
+  test(`one press reaches the first of 450 unseen replies in ${view} when the host cannot count them`, async ({
     page,
-    "exactUnread=1&unknownUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
-  );
-  await expect(chip(page)).toBeVisible();
-  await settle(page, 12);
-  await expectChipCountsLoaded(page, { first: 50, last: 499 });
+  }) => {
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&${COLD_UNREAD}&unknownUnread=1`,
+    );
+    await expect(chip(page)).toHaveText("New");
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    expect(await unreadDividerRowKey(page)).toBe(COLD_ROW);
+    await expect(chip(page)).toHaveCount(0);
+  });
+}
+
+test.describe("touch navigation", () => {
+  test.use({ hasTouch: true, viewport: { width: 1427, height: 1004 } });
+  test("one tap before an unknown count still finds the first reply", async ({
+    page,
+  }) => {
+    await open(page, COLD_UNREAD + "&unknownUnread=1&holdUnread=1");
+    await expect(chip(page)).toBeVisible();
+    await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+    await chip(page).tap();
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expectLandedOnNewLine(page);
+    expect(await unreadDividerRowKey(page)).toBe(COLD_ROW);
+    await expect(chip(page)).toHaveCount(0);
+  });
 });
 
 test("switching views before the answer keeps the opening receipt", async ({
