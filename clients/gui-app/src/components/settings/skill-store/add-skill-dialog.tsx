@@ -170,10 +170,10 @@ export function AddSkillDialog(props: {
   const found = repositoryToAdd(search.result, reviewer);
   const addedFor = (to: AppliesTo): AddedFor => {
     if (reviewer) return "at_once";
-    // From a commit or a tag it starts Frozen, which holds it as Supervised does.
-    if (newSkillsMode === "supervised" || found?.source.refKind === "pinned")
-      return "once_approved";
-    return to.kind === "all_users" ? "here_first" : "at_once";
+    if (newSkillsMode === "supervised") return "once_approved";
+    if (to.kind !== "all_users") return "at_once";
+    // From a commit or a tag it starts Frozen, and then it is not used here first.
+    return found?.source.refKind === "pinned" ? "once_approved" : "here_first";
   };
   return (
     <Dialog
