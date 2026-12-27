@@ -404,12 +404,13 @@ function SettledServer(
     fence: renderedFence(listing.service, page.rows),
     onIssue: page.onIssue,
   };
-  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
+  const { switching, shown, toolsServer, setServerEnabled } =
+    useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
-  const savingTools = useSavingConnectorTools(server);
+  const savingTools = useSavingConnectorTools(toolsServer);
   const rowBusy =
     switching || removing || page.disconnectingKey === listing.key;
-  const effectiveServer = serverWithEnabled(server, shown);
+  const effectiveServer = serverWithEnabled(toolsServer, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
   const [removal, setRemoval] = useState<{
@@ -461,7 +462,7 @@ function SettledServer(
       <SettledRow
         {...props}
         listing={effectiveListing}
-        toolsServer={server}
+        toolsServer={toolsServer}
         rowBusy={rowBusy}
         turnOn={
           can.turnsOn

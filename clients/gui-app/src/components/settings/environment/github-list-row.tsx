@@ -253,12 +253,11 @@ function GithubSettledHead(
   const listed = open === "bots" ? listedBots(usedBy) : null;
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
-  // An account on its way out no longer counts.
   const view: GithubHeadView = props.configured
     ? { tone: "done", line: COPY.connected, signsInFor: null }
     : githubHeadView({
         signIn: github?.signIn,
-        accounts: accounts.filter(({ linkId }) => linkId !== disconnecting),
+        accounts,
       });
   const moving =
     props.connecting ||
