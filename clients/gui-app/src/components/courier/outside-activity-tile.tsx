@@ -202,7 +202,7 @@ function ActivitySession(
         <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
           <TranscriptOnScreenContext value={store}>
             <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct ? canEdit : null}>
+              <ProposalEditContext value={hostLetsAct ? canEdit : false}>
                 <CourierSkinContext value={courier}>
                   <CourierChatScopeContext value={courier ? scope : null}>
                     <ActivityGroupOpenStoreProvider
