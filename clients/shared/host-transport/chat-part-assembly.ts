@@ -28,7 +28,8 @@ export interface AssemblyScope {
   readonly held: (definition: ChatPartDefinition) => PartValue | null;
 }
 export interface SealedChatFrame {
-  readonly frame: OpenChatSubscribeWindowedServerFrame;
+  readonly projectedBytes: number;
+  readonly decode: () => OpenChatSubscribeWindowedServerFrame;
   readonly definitions: readonly PartValue[];
 }
 
@@ -109,12 +110,12 @@ function checkProjection(
   }
 }
 
-function seal(
+function decode(
   scope: AssemblyScope,
   begin: Begin,
   plan: ChatPartManifest,
   definitions: readonly PartValue[],
-): SealedChatFrame {
+): OpenChatSubscribeWindowedServerFrame {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const chunks: string[] = [];
   for (const piece of plan.pieces) {
@@ -164,7 +165,7 @@ function seal(
       );
       break;
   }
-  return { frame, definitions };
+  return frame;
 }
 
 export class ChatPartAssembly {
@@ -229,7 +230,17 @@ export class ChatPartAssembly {
     if (!this.ended) return null;
     if (!this.manifest || this.gaps.size || this.index !== this.begin.objects)
       throw new Error("Incomplete chat transfer");
-    return seal(this.scope, this.begin, this.manifest, this.definitions);
+    // A sealed successor owns encoded bytes only. A held reference can be
+    // much larger than the frame that names it. Resolve at ordered dispatch.
+    const plan = this.manifest;
+    return {
+      projectedBytes: plan.pieces.reduce(
+        (n, piece) => n + piece.definition.bytes,
+        0,
+      ),
+      decode: () => decode(this.scope, this.begin, plan, this.definitions),
+      definitions: this.definitions,
+    };
   }
 
   private append(p: ChatPartFragment, bytes: Uint8Array): void {

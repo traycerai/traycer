@@ -14,6 +14,9 @@ import { encoder, parts, snapshot, range } from "./chat-part-fixture";
 import type { ChatPartPurpose } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
 import type { ServerFrameHandler } from "../i-stream-session";
 function client(accept: boolean) {
+  return withCapacity(accept, 32 * 1024 * 1024);
+}
+function withCapacity(accept: boolean, capacity: number) {
   const v = { major: 1, minor: 76 };
   const session = new StubStreamSession(v);
   let receive: ServerFrameHandler = () => {
@@ -33,13 +36,23 @@ function client(accept: boolean) {
     );
     return accept;
   };
+  const release = vi.fn();
+  const reserveDecode = vi.fn((_size: number): (() => void) | null => release);
   const partsReader = chatPartReader(
-    () => ({ ...IDS, capacity: 32 * 1024 * 1024, commit, close }),
+    () => ({ ...IDS, capacity, commit, close, reserveDecode }),
     restart,
   );
   const chat = new ChatStreamClient({
     ...IDS,
-    callbacks: noopCallbacks({ parts: partsReader, onActionAck }),
+    callbacks: noopCallbacks({
+      parts: partsReader,
+      onActionAck,
+      openingTranscript: {
+        wanted: () => true,
+        onFrame: vi.fn(),
+        onState: vi.fn(),
+      },
+    }),
     wsStreamClient: {
       getMethodSchemaVersion: () => v,
       subscribe: () => session,
@@ -92,6 +105,9 @@ function client(accept: boolean) {
     chat,
     close,
     committed,
+    reserveDecode,
+    release,
+    receive,
     onActionAck,
     restart,
     deliver,
@@ -276,3 +292,135 @@ it.each(["during", "after"])(
     c.chat.close();
   },
 );
+it.each([true, false])(
+  "keeps sealed successors behind a predecessor, begun %s",
+  (begun) => {
+    vi.useFakeTimers();
+    try {
+      const c = client(true);
+      c.bootstrap();
+      const state = parts(2, { type: "state", first: 1, through: 1 }, [
+        { slot: 2, bytes: encoder.encode(JSON.stringify(change)), held: false },
+      ]);
+      if (begun) c.deliver({ frames: state.frames.slice(0, 1) });
+      c.send(3, { type: "state", first: 2, through: 2 }, change);
+      vi.advanceTimersByTime(54_000);
+      if (begun) c.deliver({ frames: state.frames.slice(1, 2) });
+      else
+        expect(c.controls()).toContainEqual({
+          type: "repeatState",
+          generation: 3,
+          bootstrap: 1,
+          next: 1,
+        });
+      vi.advanceTimersByTime(36_001);
+      if (!begun) {
+        vi.advanceTimersByTime(10_000);
+        expect(c.restart).toHaveBeenCalledOnce();
+      } else {
+        expect(c.restart).not.toHaveBeenCalled();
+        c.deliver({ frames: state.frames.slice(2) });
+        expect(c.committed).toEqual([
+          "snapshot",
+          "skeletonChunk1",
+          "skeletonChunk2",
+        ]);
+      }
+      c.chat.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("repeats a lost release with no further traffic and frees space only after retirement", () => {
+  vi.useFakeTimers();
+  try {
+    const c = withCapacity(true, 1024 * 1024);
+    c.bootstrap();
+    const body = range("x".repeat(550000));
+    c.send(2, tail, body);
+    const handle = { slot: 2, incarnation: 1 };
+    const release = { type: "release", generation: 3, handle };
+    expect(c.controls()).toContainEqual(release);
+    const start = c.controls().length;
+    vi.advanceTimersByTime(30_001);
+    expect(c.controls().slice(start)).toContainEqual(release);
+    for (const slot of [1, 2])
+      c.signal({
+        type: "retired",
+        handle: { slot, incarnation: 1 },
+        pending: [],
+        lastUse: 0,
+      });
+    const end = c.controls().length;
+    vi.advanceTimersByTime(500_000);
+    expect(c.controls().length).toBe(end);
+    c.send(3, tail, body);
+    expect(c.committed).toEqual(["snapshot", "range", "range"]);
+    expect(c.restart).not.toHaveBeenCalled();
+    c.chat.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("retires an incomplete opening before looking up the same transfer number in the authorized generation", () => {
+  const c = client(true);
+  const preview = parts(1, { type: "opening", at: 0 }, [
+    { slot: 1, held: false, bytes: encoder.encode("{}") },
+  ]);
+  for (const f of preview.frames.slice(0, 2))
+    c.receive(
+      {
+        kind: "turnData",
+        attempt: 1,
+        generation: 2,
+        hasBinaryPayload: true,
+        packet: f.packet,
+      },
+      f.bytes,
+    );
+  expect(c.controls()).toContainEqual(
+    expect.objectContaining({ type: "receipt", generation: 2 }),
+  );
+  c.bootstrap();
+  expect(c.committed).toEqual(["snapshot"]);
+  expect(c.restart).not.toHaveBeenCalled();
+  c.chat.close();
+});
+it("closes all timers before requesting one new attachment on refusal", () => {
+  vi.useFakeTimers();
+  try {
+    const c = client(false);
+    c.bootstrap();
+    vi.advanceTimersByTime(150000);
+    expect(c.restart).toHaveBeenCalledOnce();
+    expect(c.close).toHaveBeenCalledOnce();
+    c.chat.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("keeps a successor encoded until ordered and reserves the expanded size even for an entirely held response", () => {
+  const c = client(true);
+  c.bootstrap();
+  const bytes = encoder.encode(JSON.stringify(change));
+  c.send(2, { type: "state", first: 1, through: 1 }, change);
+  const held = parts(3, { type: "state", first: 3, through: 3 }, [
+    { bytes, held: true, slot: 2 },
+  ]);
+  c.deliver(held);
+  expect(c.reserveDecode).toHaveBeenCalledTimes(2);
+  c.send(4, { type: "state", first: 2, through: 2 }, change);
+  expect(c.reserveDecode).toHaveBeenLastCalledWith(bytes.length);
+  expect(c.release).toHaveBeenCalledTimes(4);
+  c.reserveDecode.mockReturnValueOnce(null);
+  c.send(5, { type: "state", first: 4, through: 4 }, change);
+  expect(c.committed).toEqual([
+    "snapshot",
+    "skeletonChunk1",
+    "skeletonChunk2",
+    "skeletonChunk3",
+  ]);
+  expect(c.restart).toHaveBeenCalledOnce();
+  c.chat.close();
+});

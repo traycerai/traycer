@@ -157,7 +157,10 @@ export class ChatPartWindow {
     if (control.contiguous > held.contiguous) {
       held.contiguous = control.contiguous;
       clearTimeout(held.timer);
-      held.timer = setTimeout(this.expired, REPAIR_MS);
+      // At seal a predecessor may still be in flight. Keep this slot charged,
+      // but let the predecessor or the missing-sequence watchdog own recovery.
+      if (held.contiguous < held.bytes)
+        held.timer = setTimeout(this.expired, REPAIR_MS);
     }
     return true;
   }

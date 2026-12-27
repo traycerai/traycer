@@ -60,11 +60,16 @@ export class ChatPartHoldings {
   }
   trim(generation: number, target: number): void {
     let after = this.used;
+    let slots = this.slots.size;
     for (const { value, retiring } of this.slots.values())
-      if (retiring) after -= value.bytes.length;
+      if (retiring) {
+        after -= value.bytes.length;
+        slots--;
+      }
     for (const entry of this.slots.values()) {
-      if (after <= target) break;
+      if (after <= target && slots <= CHAT_PART_SLOTS / 2) break;
       if (entry.retiring) continue;
+      slots--;
       entry.retiring = true;
       after -= entry.value.bytes.length;
       this.send({
@@ -72,6 +77,21 @@ export class ChatPartHoldings {
         generation,
         handle: entry.value.definition.handle,
       });
+    }
+  }
+  get owesRelease(): boolean {
+    for (const entry of this.slots.values())
+      if (entry.retiring && !entry.fence) return true;
+    return false;
+  }
+  retry(generation: number): void {
+    for (const entry of this.slots.values()) {
+      if (entry.retiring && !entry.fence)
+        this.send({
+          type: "release",
+          generation,
+          handle: entry.value.definition.handle,
+        });
     }
   }
   fence(generation: number, packet: Retired): void {

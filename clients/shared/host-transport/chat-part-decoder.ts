@@ -55,6 +55,7 @@ export interface ChatPartReader {
     send: SendControl,
     terminal: (transfer: number) => boolean,
     deliver: DeliverChatFrame,
+    fail: () => void,
   ) => ChatPartReservation | null;
 }
 
@@ -125,6 +126,11 @@ export class ChatPartDecoder {
     )
       return {};
     const attempt = this.nextAttempt++;
+    const failed = () => {
+      if (this.active?.offer.attempt !== attempt) return;
+      this.disconnect();
+      this.reconnect();
+    };
     const reservation = reader.reserve(
       attempt,
       (control) => this.control(attempt, control),
@@ -136,6 +142,7 @@ export class ChatPartDecoder {
           throw new Error("Inactive chat generation");
         deliver(frame);
       },
+      failed,
     );
     if (!reservation) return {};
     const { credit, maxFrameBytes } = reservation;
@@ -149,11 +156,7 @@ export class ChatPartDecoder {
       return {};
     }
     this.active = {
-      budget: new ChatPartWindow(credit, () => {
-        if (this.active?.offer.attempt !== attempt) return;
-        this.disconnect();
-        this.reconnect();
-      }),
+      budget: new ChatPartWindow(credit, failed),
       retired: null,
       offer: result.data,
       reader: reservation,

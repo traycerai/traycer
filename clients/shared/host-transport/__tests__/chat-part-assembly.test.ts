@@ -25,7 +25,7 @@ it("publishes only one complete answer when a split code point crosses two defin
   ]);
   expect(a.accept(initial.packet, initial.bytes)).toBeNull();
   const sealed = a.accept(missing.packet, missing.bytes);
-  expect(sealed?.frame).toMatchObject({
+  expect(sealed?.decode()).toMatchObject({
     kind: "range",
     range: { messages: [{ blocks: [{ text: "💬" }] }] },
   });
@@ -49,8 +49,8 @@ it("requires an exact held value, including its incarnation and revision", () =>
     );
     return frames.map((f) => a.accept(f.packet, f.bytes)).at(-1);
   };
-  expect(() => assemble(2)).toThrow();
-  expect(assemble(1)?.frame).toMatchObject({
+  expect(() => assemble(2)?.decode()).toThrow();
+  expect(assemble(1)?.decode()).toMatchObject({
     kind: "range",
     range: { messages: [{ blocks: [{ text: "💬" }] }] },
   });
@@ -81,7 +81,10 @@ it.each([
           : p,
         fault === "corrupt" && p.end ? new Uint8Array(f.bytes.length) : f.bytes,
       );
-      if (sealed) published++;
+      if (sealed) {
+        sealed.decode();
+        published++;
+      }
     }
   }).toThrow();
   expect(published).toBe(0);
@@ -101,8 +104,8 @@ it.each([5, 20])(
       if (result) {
         seals++;
         expect(f.packet.end).toBe(true);
-        const msg =
-          result.frame.kind === "range" ? result.frame.range.messages[0] : null;
+        const decoded = result.decode();
+        const msg = decoded.kind === "range" ? decoded.range.messages[0] : null;
         const block = msg?.role === "assistant" ? msg.blocks[0] : null;
         expect(
           block?.type === "text" && "text" in block && block.text === id,
@@ -123,5 +126,7 @@ it("rejects a raw continuation instead of adding another assistant beside the jo
     { bytes, held: false, slot: 1 },
   ]);
   const a = new ChatPartAssembly(scope, begin);
-  expect(() => frames.map((f) => a.accept(f.packet, f.bytes))).toThrow();
+  expect(() =>
+    frames.map((f) => a.accept(f.packet, f.bytes)?.decode()),
+  ).toThrow();
 });

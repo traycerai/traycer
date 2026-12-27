@@ -54,7 +54,11 @@ import {
   timeOpenStream,
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
-import { bindChatPartDelivery, type ChatPartLease } from "./chat-part-delivery";
+import {
+  ChatReadRetries,
+  bindChatPartDelivery,
+  type ChatPartLease,
+} from "./chat-part-delivery";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   isPoolChatCopyFallbackClose,
@@ -6968,6 +6972,7 @@ function buildChatSessionStore(
       const batch = bufferedDeltas;
       bufferedDeltas = [];
       applyBufferedDeltaBatch(batch);
+      confirmSeatedParts();
     };
 
     const noteDroppedColdDelta = (
@@ -9167,6 +9172,21 @@ function buildChatSessionStore(
     let windowedLine = false;
     let partLease: ChatPartLease | null = null;
     let acceptedParts = 0;
+    const partRetries = new ChatReadRetries();
+    // Only the highest staged sequence needs a callback. A retry discards
+    // this obligation along with its lease, leaving the sender unconfirmed.
+    let confirmParts: (() => void) | null = null;
+    const confirmSeatedParts = () => {
+      if (
+        !confirmParts ||
+        bufferedDeltas.length ||
+        deferredWindowedSnapshot !== null
+      )
+        return;
+      const confirm = confirmParts;
+      confirmParts = null;
+      confirm();
+    };
     const readWait = () =>
       partLease === null ? HYDRATION_REQUEST_TIMEOUT_MS : 100_000;
     const completionWait = () =>
@@ -9832,9 +9852,10 @@ function buildChatSessionStore(
      * summary belief to `null`, so the answer to it is always a full skeleton
      * and a full summary re-stream.
      */
-    const chunkedDeliveryIncomplete = (): boolean => {
+    const chunkedDeliveryIncomplete = (): boolean =>
+      !get().transcriptWindow.skeletonComplete || summariesIncomplete();
+    const summariesIncomplete = (): boolean => {
       const state = get();
-      if (!state.transcriptWindow.skeletonComplete) return true;
       // A rebuild is in flight and its replacement stream has not landed. The
       // length check below cannot answer this: the retained array is the
       // previous generation's, and when the counts coincide it reads as a
@@ -9896,7 +9917,36 @@ function buildChatSessionStore(
      * shipped once. Past the cap it stops asking and leaves the partial state,
      * which is no worse than the behaviour this replaces.
      */
+    type PartChannel = "skeletonChunk" | "accumulatedChanges";
+    const partDeadlines = new Map<PartChannel, number>();
+    const partWait = (
+      channel: PartChannel | undefined,
+      restart: boolean,
+    ): number => {
+      if (!partLease) return completionWait();
+      const now = performance.now();
+      const until = now + completionWait();
+      let deadline = until;
+      for (const key of ["skeletonChunk", "accumulatedChanges"] as const) {
+        const missing =
+          key === "skeletonChunk"
+            ? !get().transcriptWindow.skeletonComplete
+            : summariesIncomplete();
+        if (!missing) {
+          partDeadlines.delete(key);
+          continue;
+        }
+        if (
+          !partDeadlines.has(key) ||
+          (restart && (!channel || channel === key))
+        )
+          partDeadlines.set(key, until);
+        deadline = Math.min(deadline, partDeadlines.get(key) ?? until);
+      }
+      return Math.max(0, deadline - now);
+    };
     const armStreamCompletionWatchdog = (input: {
+      readonly channel?: PartChannel;
       /**
        * Whether to read completeness before arming.
        *
@@ -9935,35 +9985,39 @@ function buildChatSessionStore(
       if (!input.restartDeadline && streamCompletionTimer !== null) return;
       clearStreamCompletionWatchdog();
       if (input.readCompleteness && !chunkedDeliveryIncomplete()) {
+        partDeadlines.clear();
         // Completed: the next stall starts from a clean budget.
         watchdogRestreamsForEpoch = null;
         return;
       }
       const epoch = get().transcriptWindow.epoch;
-      streamCompletionTimer = window.setTimeout(() => {
-        streamCompletionTimer = null;
-        if (disposed || !windowedLine) return;
-        // A stream belonging to a coordinate space this client has left says
-        // nothing about the one it is in now.
-        if (get().transcriptWindow.epoch !== epoch) return;
-        if (!chunkedDeliveryIncomplete()) return;
-        const spent =
-          watchdogRestreamsForEpoch?.epoch === epoch
-            ? watchdogRestreamsForEpoch.count
-            : 0;
-        if (spent >= MAX_WATCHDOG_RESTREAMS_PER_EPOCH) {
-          // Past the budget it stops asking and leaves the partial state -
-          // and the ledger says so: the epoch's open recovery entries move to
-          // the ABANDONED terminal, rendered-but-degraded via the existing
-          // surfaces rather than silently reading as still-in-flight. The
-          // planner keeps running over whatever the partial skeleton
-          // delivered; abandonment is about streams nothing will re-ask for.
-          recovery.abandonEpochRecovery(epoch);
-          return;
-        }
-        watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
-        requestResnapshotOnceForEpoch(epoch);
-      }, completionWait());
+      streamCompletionTimer = window.setTimeout(
+        () => {
+          streamCompletionTimer = null;
+          if (disposed || !windowedLine) return;
+          // A stream belonging to a coordinate space this client has left says
+          // nothing about the one it is in now.
+          if (get().transcriptWindow.epoch !== epoch) return;
+          if (!chunkedDeliveryIncomplete()) return;
+          const spent =
+            watchdogRestreamsForEpoch?.epoch === epoch
+              ? watchdogRestreamsForEpoch.count
+              : 0;
+          if (spent >= MAX_WATCHDOG_RESTREAMS_PER_EPOCH) {
+            // Past the budget it stops asking and leaves the partial state -
+            // and the ledger says so: the epoch's open recovery entries move to
+            // the ABANDONED terminal, rendered-but-degraded via the existing
+            // surfaces rather than silently reading as still-in-flight. The
+            // planner keeps running over whatever the partial skeleton
+            // delivered; abandonment is about streams nothing will re-ask for.
+            recovery.abandonEpochRecovery(epoch);
+            return;
+          }
+          watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
+          requestResnapshotOnceForEpoch(epoch);
+        },
+        partWait(input.channel, input.restartDeadline),
+      );
     };
 
     let hydrationRequestTimer: number | null = null;
@@ -11226,7 +11280,7 @@ function buildChatSessionStore(
       client: ChatStreamClientHandle,
       range: OrdinalRange,
     ): RangeDeclaration | null =>
-      heldRecordsStoppedAt === connectionEpoch
+      partLease !== null || heldRecordsStoppedAt === connectionEpoch
         ? null
         : rangeRecordCache.declare(
             client.heldRecordsLine(),
@@ -11238,7 +11292,7 @@ function buildChatSessionStore(
       request: HydrationRequest,
       declaration: RangeDeclaration | null,
     ): void => {
-      client.requestTranscriptRange({
+      const payload = {
         requestId: request.requestId,
         epoch: request.epoch,
         fromOrdinal: request.range.fromOrdinal,
@@ -11264,7 +11318,20 @@ function buildChatSessionStore(
                 ({ kind, id, tag }) => ({ kind, id, tag }),
               ),
             }),
-      });
+      };
+      const mark = hydrationRequestMarks.get(request.requestId);
+      if (partLease && mark) {
+        partRetries.watch(
+          request.requestId,
+          () =>
+            !disposed &&
+            mark.connectionEpoch === connectionEpoch &&
+            hydrationRequestMarks.get(request.requestId) === mark &&
+            mark.partDeadline === undefined,
+          () => client.requestTranscriptRange(payload),
+        );
+      }
+      client.requestTranscriptRange(payload);
     };
 
     const sendHydrationRequest = (
@@ -14094,6 +14161,7 @@ function buildChatSessionStore(
       // (or for a live unmaterialized turn whose `activeTurn` just published)
       // now fold against the published window and active turn.
       flushBlockDeltas();
+      confirmSeatedParts();
     };
 
     const evictAroundReader = (seated: TranscriptWindow): TranscriptWindow =>
@@ -16424,6 +16492,7 @@ function buildChatSessionStore(
         // `rowCount`. A stream that simply stops after a non-final chunk is
         // otherwise indistinguishable from one still in progress.
         armStreamCompletionWatchdog({
+          channel: "skeletonChunk",
           readCompleteness: true,
           restartDeadline: true,
         });
@@ -16865,6 +16934,7 @@ function buildChatSessionStore(
         // so it cannot see the stream simply stopping. Armed after the `set`
         // so the watchdog reads the assembled length this chunk produced.
         armStreamCompletionWatchdog({
+          channel: "accumulatedChanges",
           readCompleteness: true,
           restartDeadline: true,
         });
@@ -18535,20 +18605,31 @@ function buildChatSessionStore(
               restart: guarded(() => get().retryKeepingTranscript()),
               reserve: () =>
                 streamGuard.isCurrent(streamGeneration) ? reserve() : null,
-              continuation: (epoch) => {
+              afterCommit: (ack) => {
+                confirmParts = ack;
+                confirmSeatedParts();
+              },
+              continuation: (epoch, kind) => {
                 if (get().transcriptWindow.epoch === epoch)
                   armStreamCompletionWatchdog({
+                    channel: kind,
                     readCompleteness: true,
                     restartDeadline: true,
                   });
               },
               progress: (id) => {
+                partRetries.done(id);
                 const mark = hydrationRequestMarks.get(id);
                 if (mark?.connectionEpoch === connectionEpoch)
                   mark.partDeadline = performance.now() + readWait();
               },
               closed: (lease) => {
-                if (partLease === lease) partLease = null;
+                if (partLease === lease) {
+                  partLease = null;
+                  confirmParts = null;
+                  partRetries.close();
+                  partDeadlines.clear();
+                }
               },
               opened: (lease) => {
                 if (streamGuard.isCurrent(streamGeneration)) partLease = lease;

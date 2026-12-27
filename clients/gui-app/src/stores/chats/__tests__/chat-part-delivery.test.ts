@@ -9,7 +9,11 @@ import {
 } from "@traycer-clients/shared/host-transport/__tests__/chat-part-fixture";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "../test-support/chat-store-test-environment";
 import { createChatSessionStore } from "../chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "../stream-flush-coordinator";
+import {
+  BROWSER_STREAM_FLUSH_TIMERS,
+  createStreamFlushCoordinator,
+  IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+} from "../stream-flush-coordinator";
 import {
   CHAT_ID,
   EPIC_ID,
@@ -29,6 +33,9 @@ import {
 } from "./held-records-host-fixture";
 
 function open() {
+  return openWithFlush(false);
+}
+function openWithFlush(batch: boolean) {
   const fake = new FakeStreamClient(false),
     close = vi.fn();
   const v = { major: 1, minor: 76 };
@@ -43,8 +50,14 @@ function open() {
     onAuthError: null,
     onProviderAuthError: null,
     wakeTransport: null,
-    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    reserveChatParts: () => ({ capacity: 64 * 1024 * 1024, close }),
+    streamFlushCoordinator: batch
+      ? createStreamFlushCoordinator(BROWSER_STREAM_FLUSH_TIMERS)
+      : IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    reserveChatParts: () => ({
+      capacity: 64 * 1024 * 1024,
+      reserveDecode: () => vi.fn(),
+      close,
+    }),
     streamClientFactory: (epicId, chatId, callbacks) =>
       new ChatStreamClient({ wsStreamClient: fake, epicId, chatId, callbacks }),
   });
@@ -97,7 +110,7 @@ function open() {
         frame,
       ),
   };
-  return { port, session, fake, fragments, close };
+  return { port, session, fake, fragments, close, change };
 }
 it("holds the previous view until the last byte and retires just the requested read", () => {
   const { port, session, fragments, fake } = open();
@@ -237,5 +250,157 @@ it("seats one joined assistant with all six steers when an answered range is del
       .filter((m) => m.role === "assistant" && m.turnId === expected.turnId);
     expect(matching).toEqual([expected]);
     expect(fake.sessions).toHaveLength(1);
+  }
+});
+
+const runningQueue = {
+  kind: "queueChanged",
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hasBinaryPayload: false,
+  queue: { status: "running", items: [] },
+  sendWouldQueue: true,
+};
+it.each(["older", "equal", "next"] as const)(
+  "orders a late %s snapshot against the queue without rolling back a committed change",
+  (order) => {
+    const { port, session, fake, fragments } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const initial = hostSnapshot(host, 1);
+    port.deliverSnapshot(initial);
+    const replacement = fragments({ type: "resnapshot", through: 1 }, initial);
+    replacement[0]();
+    const change = order === "equal" ? 1 : 2;
+    if (order === "older")
+      for (const emit of fragments(
+        { type: "state", first: 1, through: 1 },
+        runningQueue,
+      ))
+        emit();
+    for (const emit of fragments(
+      { type: "state", first: change, through: change },
+      runningQueue,
+    ))
+      emit();
+    const status = () => port.handle.store.getState().queue.status;
+    expect(status()).toBe(order === "next" ? "idle" : "running");
+    for (const emit of replacement.slice(1)) emit();
+    expect(status()).toBe("running");
+    expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+      control: { type: "applied", through: change },
+    });
+    expect(fake.sessions).toHaveLength(1);
+  },
+);
+it("waits for a missing action before applying a later full snapshot", () => {
+  const { port, fake, session, fragments } = open();
+  const host = hostTranscript("none", OVER_ONE_FRAME);
+  const initial = hostSnapshot(host, 1);
+  port.deliverSnapshot(initial);
+  const seen: string[] = [];
+  const unsubscribe = port.handle.store.subscribe((state, previous) => {
+    if (state.queue.status !== previous.queue.status)
+      seen.push(state.queue.status);
+  });
+  for (const emit of fragments({ type: "resnapshot", through: 2 }, initial))
+    emit();
+  expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+    control: { type: "receipt" },
+  });
+  for (const emit of fragments(
+    { type: "state", first: 1, through: 1 },
+    runningQueue,
+  ))
+    emit();
+  unsubscribe();
+  expect(seen).toEqual(["running", "idle"]);
+  expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+    control: { type: "applied", through: 2 },
+  });
+  expect(fake.sessions).toHaveLength(1);
+});
+
+it.each([true, false])(
+  "confirms buffered text only once it survives a store flush (retry %s)",
+  (retry) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, change } = openWithFlush(true);
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      port.deliverSnapshot(hostSnapshot(host, 1));
+      const applied = () =>
+        session
+          .framesOfKind("turnControl")
+          .filter((f) => (f.control as { type: string }).type === "applied")
+          .at(-1);
+      change({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: {
+          type: "text.delta",
+          blockId: "live",
+          timestamp: 60,
+          delta: "more",
+        },
+      });
+      expect(applied()).toMatchObject({ control: { through: 0 } });
+      if (retry) port.handle.store.getState().retryKeepingTranscript();
+      vi.advanceTimersByTime(600);
+      expect(applied()).toMatchObject({ control: { through: retry ? 0 : 1 } });
+      if (!retry) {
+        const m = port.handle.store
+          .getState()
+          .transcriptWindow.records.messages.get("new-turn")?.record;
+        expect(m?.role === "assistant" ? m.blocks : []).toContainEqual(
+          expect.objectContaining({ blockId: "live", text: "streamingmore" }),
+        );
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("repeats a lost range request with its original id until the first fragment", () => {
+  vi.useFakeTimers();
+  try {
+    const { port } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const request = openAtSavedRow(port, host);
+    vi.advanceTimersByTime(40000);
+    expect(oldTurnRequests(port)).toEqual([request, request]);
+    port.deliverRange(hostAnswer(host, request, 1));
+    vi.advanceTimersByTime(35000);
+    expect(oldTurnRequests(port)).toEqual([request, request]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("progress of the skeleton cannot extend the summary deadline", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, session, fragments } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const initial = hostSnapshot(host, 1);
+    port.deliverSnapshot({
+      ...initial,
+      snapshot: { ...initial.snapshot, accumulatedFileChangeCount: 1 },
+    });
+    const seq = fragments(
+      {
+        type: "state",
+        first: 1,
+        through: 1,
+        continuation: { kind: "skeletonChunk", epoch: 1 },
+      },
+      hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+    );
+    vi.advanceTimersByTime(54000);
+    seq[0]();
+    vi.advanceTimersByTime(54000);
+    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
   }
 });

@@ -48,10 +48,11 @@ const purpose = lazySchema(() =>
           .optional(),
       })
       .refine((s) => s.first <= s.through),
-    z.strictObject({
-      type: z.enum(["opening", "resnapshot"]),
-      at: count,
-    }),
+    // Every subsequent snapshot, including an auxiliary refresh, is a
+    // single state effect captured after through - 1. It cannot skip an
+    // independent action or overwrite a later publication.
+    z.strictObject({ type: z.literal("resnapshot"), through: id }),
+    z.strictObject({ type: z.literal("opening"), at: count }),
     // The store must own the correct deadline before the answer is complete.
     z.strictObject({
       type: z.enum(["range", "repair"]),
@@ -189,6 +190,12 @@ export type ChatPartServerFrame = z.infer<typeof chatPartServerFrameSchema>;
 const control = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("repeatBegin") }),
+    z.strictObject({
+      type: z.literal("repeatState"),
+      generation: id,
+      bootstrap: id,
+      next: id,
+    }),
     z.strictObject({ type: z.literal("began"), generation: id, bootstrap: id }),
     z
       .strictObject({

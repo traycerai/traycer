@@ -21,6 +21,10 @@ export interface ChatPartDestination {
   readonly epicId: string;
   readonly chatId: string;
   readonly capacity: number;
+  // Separate from encoded holdings. The grant must cover temporary parse
+  // and schema copies for the full projected size, including held pieces.
+  readonly reserveDecode: (projectedBytes: number) => (() => void) | null;
+  readonly afterCommit?: (ack: () => void) => void;
   readonly progress?: (purpose: ChatPartPurpose) => void;
   // Returning true acknowledges the store transaction, not just byte receipt.
   readonly commit: (
@@ -44,7 +48,7 @@ export function chatPartReader(
 ): ChatPartReader {
   return {
     restart,
-    reserve: (attempt, send, terminal, deliver) => {
+    reserve: (attempt, send, terminal, deliver, fail) => {
       const store = reserve();
       if (!store) return null;
       return new ChatPartReceiver(
@@ -52,7 +56,7 @@ export function chatPartReader(
         store,
         send,
         terminal,
-        restart,
+        fail,
         deliver,
       );
     },
@@ -66,11 +70,14 @@ class ChatPartReceiver implements ChatPartReservation {
   private readonly holdings: ChatPartHoldings;
   private bootstrap: number | null = null;
   private generation: number | null = null;
-  private applied: number | null = null;
+  private committed: number | null = null;
+  private staged: number | null = null;
   private openingDone = false;
   private dead = false;
   private draining = false;
   private timer: TimerHandle | null = null;
+  private missing: { next: number; timer: TimerHandle } | null = null;
+  private issued = 0;
   constructor(
     private readonly attempt: number,
     private readonly destination: ChatPartDestination,
@@ -85,6 +92,7 @@ class ChatPartReceiver implements ChatPartReservation {
     if (this.dead) return;
     this.dead = true;
     if (this.timer !== null) clearTimeout(this.timer);
+    if (this.missing) clearTimeout(this.missing.timer);
     this.transfers.clear();
     this.holdings.dispose();
     this.destination.close();
@@ -111,7 +119,10 @@ class ChatPartReceiver implements ChatPartReservation {
         if (bytes) this.fragment(generation, packet, bytes);
         break;
       case "probe":
-        if (packet.bootstrap === this.bootstrap) this.acknowledge(generation);
+        if (packet.bootstrap === this.bootstrap) {
+          this.issued = Math.max(this.issued, packet.through);
+          this.acknowledge(generation);
+        }
         break;
       case "retired":
         this.holdings.fence(generation, packet);
@@ -119,21 +130,51 @@ class ChatPartReceiver implements ChatPartReservation {
       case "cancelled": {
         const pending = this.transfers.get(packet.transfer);
         const kind = pending?.assembly.begin.purpose.type;
-        if (kind === "state" || kind === "snapshot")
+        if (kind === "state" || kind === "snapshot" || kind === "resnapshot")
           throw new Error("Missing chat state");
         this.transfers.delete(packet.transfer);
         this.send({ type: "cancelAck", generation, transfer: packet.transfer });
         break;
       }
     }
-    this.holdings.advance(generation, this.applied, this.terminal);
+    if (this.dead) return;
+    this.holdings.advance(generation, this.committed, this.terminal);
+    this.checkGap();
     this.probe();
   }
+  private checkGap(): void {
+    if (this.staged === null) return;
+    const next = this.staged + 1;
+    const missing =
+      next <= this.issued &&
+      !Array.from(this.transfers.values()).some((t) => {
+        const p = t.assembly.begin.purpose;
+        return "through" in p && p.through === next;
+      });
+    if (missing && this.missing?.next === next) return;
+    if (this.missing) clearTimeout(this.missing.timer);
+    this.missing = missing
+      ? { next, timer: setTimeout(this.restart, 100_000) }
+      : null;
+  }
   private probe(): void {
-    if (this.dead || this.timer !== null || !this.transfers.size) return;
+    if (
+      this.dead ||
+      this.timer !== null ||
+      !(this.transfers.size || this.holdings.owesRelease || this.missing)
+    )
+      return;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (this.dead || this.generation === null) return;
+      this.holdings.retry(this.generation);
+      if (this.missing && this.bootstrap !== null)
+        this.send({
+          type: "repeatState",
+          generation: this.generation,
+          bootstrap: this.bootstrap,
+          next: this.missing.next,
+        });
       for (const [transfer, t] of this.transfers) {
         if (!t.sealed)
           this.send({
@@ -151,6 +192,8 @@ class ChatPartReceiver implements ChatPartReservation {
     bytes: Uint8Array,
   ): void {
     const { transfer, begin } = p;
+    // The provisional generation may have used the very same transfer id.
+    if (begin?.purpose.type === "snapshot") this.withdraw();
     let t = this.transfers.get(transfer);
     if (!t) {
       if (
@@ -162,10 +205,11 @@ class ChatPartReceiver implements ChatPartReservation {
       if (!begin || this.transfers.size >= CHAT_PART_TRANSFER_LIMIT)
         throw new Error("Missing transfer admission");
       if (begin.purpose.type === "snapshot") {
-        this.withdraw();
         this.bootstrap = transfer;
         this.generation = generation;
       }
+      const p = begin.purpose;
+      this.issued = Math.max(this.issued, "through" in p ? p.through : p.at);
       let free = this.destination.capacity - this.holdings.bytes;
       for (const active of this.transfers.values())
         free -= active.assembly.begin.bytes;
@@ -190,7 +234,7 @@ class ChatPartReceiver implements ChatPartReservation {
     if (
       t.assembly.contiguous > previous &&
       (purpose.type !== "state" ||
-        (this.applied !== null && purpose.first === this.applied + 1))
+        (this.staged !== null && purpose.first === this.staged + 1))
     )
       this.destination.progress?.(purpose);
     this.send({
@@ -205,7 +249,7 @@ class ChatPartReceiver implements ChatPartReservation {
     if (t.assembly.begin.purpose.type === "opening") {
       this.openingDone = true;
       // Provisional definitions never populate the live table.
-      if (!this.commit(t.sealed.frame, t.assembly.begin.purpose))
+      if (!this.commit(t.sealed, t.assembly.begin.purpose))
         throw new Error("Opening refused");
       this.transfers.delete(transfer);
       return;
@@ -228,43 +272,58 @@ class ChatPartReceiver implements ChatPartReservation {
     }
   }
   private ready(p: ChatPartPurpose): boolean {
-    if (p.type === "snapshot") return this.applied === null;
-    if (this.applied === null) return false;
-    return p.type === "state"
-      ? p.first <= this.applied + 1
-      : p.at <= this.applied;
+    if (p.type === "snapshot") return this.staged === null;
+    if (this.staged === null) return false;
+    if ("at" in p) return p.at <= this.staged;
+    return p.through <= this.staged + 1;
   }
   private publish(generation: number, transfer: number, t: Transfer): void {
     if (!t.sealed) throw new Error("Incomplete chat");
-    const { frame, definitions } = t.sealed;
+    const { definitions } = t.sealed;
     const p = t.assembly.begin.purpose;
     const duplicate =
-      p.type === "state" && this.applied !== null && p.through <= this.applied;
+      "through" in p && this.staged !== null && p.through <= this.staged;
     if (!duplicate) {
       // A single projected frame cannot witness intervening state changes.
       if (p.type === "state" && p.first !== p.through)
         throw new Error("Unproved interval");
       this.holdings.install(definitions);
-      if (!this.commit(frame, p)) throw new Error("Chat admission refused");
+      if (!this.commit(t.sealed, p)) throw new Error("Chat admission refused");
       if (this.dead) return;
-      if (p.type === "snapshot" || p.type === "state") this.applied = p.through;
+      if ("through" in p) this.staged = p.through;
     }
     this.transfers.delete(transfer);
     this.send({ type: "finished", generation, transfer });
-    if (p.type === "state" || p.type === "snapshot")
-      this.acknowledge(generation);
+    if ("through" in p) {
+      const through = this.staged;
+      const confirm = () => {
+        if (
+          this.dead ||
+          through === null ||
+          (this.committed !== null && through < this.committed)
+        )
+          return;
+        this.committed = through;
+        this.acknowledge(generation);
+        this.holdings.advance(generation, through, this.terminal);
+      };
+      if (duplicate) this.acknowledge(generation);
+      else if (this.destination.afterCommit)
+        this.destination.afterCommit(confirm);
+      else confirm();
+    }
     this.holdings.trim(generation, Math.floor(this.destination.capacity / 2));
   }
   // One entry to the same guarded reducer as an ordinary windowed frame.
   // Every independent action result, including a refusal with no further
   // effect, occupies its own state sequence and traverses this boundary.
-  private commit(
-    frame: OpenChatSubscribeWindowedServerFrame,
-    purpose: ChatPartPurpose,
-  ): boolean {
+  private commit(sealed: SealedChatFrame, purpose: ChatPartPurpose): boolean {
+    const release = this.destination.reserveDecode(sealed.projectedBytes);
+    if (!release) return false;
     let called = false,
       open = true;
     try {
+      const frame = sealed.decode();
       const accepted = this.destination.commit(frame, purpose, () => {
         if (!open || called || this.dead)
           throw new Error("Expired chat commit");
@@ -274,15 +333,16 @@ class ChatPartReceiver implements ChatPartReservation {
       return called && accepted;
     } finally {
       open = false;
+      release();
     }
   }
   private acknowledge(generation: number): void {
-    if (this.bootstrap !== null && this.applied !== null)
+    if (this.bootstrap !== null && this.committed !== null)
       this.send({
         type: "applied",
         generation,
         bootstrap: this.bootstrap,
-        through: this.applied,
+        through: this.committed,
       });
   }
 }
