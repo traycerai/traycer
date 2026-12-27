@@ -1174,7 +1174,7 @@ function NewSkillReviewSummary(props: {
                 name: ownerEnvironmentName(owner),
                 personal: owner.kind === "user",
               }}
-              look="field"
+              look="outline"
               labelledBy={whoId}
               appliesTo={appliesTo}
               disabled={writing}
