@@ -19,7 +19,8 @@ interface Owner {
   readonly opened: (lease: ChatPartLease) => void;
   readonly closed: (lease: ChatPartLease) => void;
   readonly cancelled: (id: string) => void;
-  readonly repairStarted: () => void;
+  readonly repairStarted: (through: number) => void;
+  readonly obsolete: (id: string) => boolean;
   readonly progress: (requestId: string) => void;
   readonly afterCommit: (ack: () => void) => void;
   readonly taking: (through: number) => void;
@@ -59,9 +60,11 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
       commit,
       afterCommit: owner.afterCommit,
       cancelled: owner.cancelled,
+      obsolete: owner.obsolete,
       progress: (p) => {
         if (!owner.current()) return;
-        if (p.type === "resnapshot" && p.rebuild) owner.repairStarted();
+        if (p.type === "resnapshot" && p.rebuild)
+          owner.repairStarted(p.through);
         if (p.type === "state" && p.continuation)
           owner.continuation(
             p.continuation.epoch,
@@ -81,36 +84,24 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
 
 // Reattach to the existing host transfer. Once a prefix arrives the decoder
 // owns repairs. Closing the lease also cancels unadmitted requests.
-export class ChatReadRetries {
-  private readonly timers = new Map<string, number>();
-  watch(
-    id: string,
-    valid: () => boolean,
-    send: () => void,
-    expire: () => void,
-  ): void {
-    let attempts = 0;
-    const retry = () => {
-      this.timers.delete(id);
-      if (!valid()) return;
-      if (++attempts === 3) {
-        expire();
-        return;
-      }
-      this.timers.set(id, window.setTimeout(retry, 30_000));
-      send();
-    };
-    this.done(id);
-    // The first wait includes ten seconds of queueing as well as one RTT.
-    this.timers.set(id, window.setTimeout(retry, 40_000));
-  }
-  done(id: string): void {
-    const timer = this.timers.get(id);
-    if (timer !== undefined) window.clearTimeout(timer);
-    this.timers.delete(id);
-  }
-  close(): void {
-    for (const timer of this.timers.values()) window.clearTimeout(timer);
-    this.timers.clear();
-  }
+export function watchChatAdmission(
+  send: () => void,
+  expire: () => void,
+): () => void {
+  let attempts = 0;
+  const retry = () => {
+    if (timer === null) return;
+    if (++attempts === 3) {
+      timer = null;
+      expire();
+      return;
+    }
+    timer = window.setTimeout(retry, 30000);
+    send();
+  };
+  let timer: number | null = window.setTimeout(retry, 40000);
+  return () => {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+  };
 }

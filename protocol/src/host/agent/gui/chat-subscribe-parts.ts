@@ -223,6 +223,8 @@ const control = lazySchema(() =>
       bootstrap: id,
       through: count,
     }),
+    // Either cancel or its repeated cancelAck retires an obsolete range.
+    // Discard pending definitions without waiting for a finished receipt.
     z.strictObject({
       type: z.enum(["cancel", "cancelAck", "repeatTransfer", "finished"]),
       generation: id,

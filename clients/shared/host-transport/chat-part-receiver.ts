@@ -25,6 +25,7 @@ export interface ChatPartDestination {
   // and schema copies for the full projected size, including held pieces.
   readonly reserveDecode: (projectedBytes: number) => (() => void) | null;
   readonly afterCommit?: (ack: () => void) => void;
+  readonly obsolete?: (requestId: string) => boolean;
   readonly cancelled?: (requestId: string) => void;
   readonly progress?: (purpose: ChatPartPurpose) => void;
   // Returning true acknowledges the store transaction, not just byte receipt.
@@ -213,6 +214,11 @@ class ChatPartReceiver implements ChatPartReservation {
         this.generation = generation;
       }
       const p = begin.purpose;
+      if ("requestId" in p && this.destination.obsolete?.(p.requestId)) {
+        this.send({ type: "cancel", generation, transfer });
+        return;
+      }
+      if ("through" in p) this.verifyOwner(p);
       if (p.type === "snapshot") this.issued = p.through;
       else if (p.type !== "opening")
         this.issued = Math.max(this.issued, "through" in p ? p.through : p.at);
@@ -263,6 +269,31 @@ class ChatPartReceiver implements ChatPartReservation {
     }
     this.drain(generation);
   }
+  private verifyOwner(p: Extract<ChatPartPurpose, { through: number }>): void {
+    for (const t of this.transfers.values()) {
+      const active = t.assembly.begin.purpose;
+      if (!("through" in active) || active.through !== p.through) continue;
+      // An admitted rebuild or continuation owns a channel until consumed.
+      // A different effect cannot make its sequence disappear.
+      if (
+        (active.type === "resnapshot" && active.rebuild) ||
+        (p.type === "resnapshot" && p.rebuild) ||
+        (active.type === "state" && active.continuation) ||
+        (p.type === "state" && p.continuation)
+      )
+        throw new Error("Conflicting chat sequence");
+    }
+  }
+
+  private retireObsolete(generation: number): void {
+    for (const [transfer, t] of this.transfers) {
+      const p = t.assembly.begin.purpose;
+      if (!("requestId" in p) || !this.destination.obsolete?.(p.requestId))
+        continue;
+      this.transfers.delete(transfer);
+      this.send({ type: "cancel", generation, transfer });
+    }
+  }
   private drain(generation: number): void {
     if (this.draining) return;
     this.draining = true;
@@ -273,6 +304,7 @@ class ChatPartReceiver implements ChatPartReservation {
         );
         if (!next || this.dead) break;
         this.publish(generation, next[0], next[1]);
+        if (!this.dead) this.retireObsolete(generation);
       }
     } finally {
       this.draining = false;

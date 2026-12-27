@@ -141,8 +141,14 @@ export class ChatPartWindow {
   // The assembler reports only contiguous, verified bytes. A finished
   // transfer releases admission independently of the reducer's Applied.
   control(control: ChatPartControl): boolean {
-    if (control.type === "cancelAck" || control.type === "finished") {
-      return this.complete(control.transfer, control.type === "cancelAck");
+    // Local cancellation relinquishes the transfer immediately. Delayed
+    // data or the peer's cancellation is answered from the replay fence.
+    if (
+      control.type === "cancel" ||
+      control.type === "cancelAck" ||
+      control.type === "finished"
+    ) {
+      return this.complete(control.transfer, control.type !== "finished");
     }
     if (control.type !== "receipt") return true;
     const held = this.pending.get(control.transfer);

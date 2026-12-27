@@ -27,8 +27,11 @@ import {
   oldTurnRequests,
   seatedOldTurn,
   openAtSavedRow,
+  reindexTo,
+  indexChanged,
   type HeldRecordsPort,
   hostSnapshot,
+  snapshot,
   hostSkeleton,
 } from "./held-records-host-fixture";
 
@@ -553,6 +556,318 @@ it("hands an admitted rebuild to its transfer until the final fragment", () => {
       control: { type: "applied", through: 1 },
     });
     expect(fake.sessions).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("releases a lost read when a new epoch takes over during a slow rebuild", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, session, fragments, fake } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const request = openAtSavedRow(port, host);
+    reindexTo(port, host, 2);
+    const initial = hostSnapshot(host, 2);
+    const rebuild = fragments(
+      { type: "resnapshot", through: 4, rebuild: true },
+      { ...initial, snapshot: { ...initial.snapshot, indexRevision: null } },
+    );
+    for (const emit of rebuild) {
+      emit();
+      vi.advanceTimersByTime(54000);
+      expect(fake.sessions).toHaveLength(1);
+      expect(
+        port
+          .requests()
+          .filter((r) => r.epoch === 1 && r.requestId === request.requestId),
+      ).toEqual([request]);
+    }
+    expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+      control: { type: "applied", through: 4 },
+    });
+    port.deliverRange(hostAnswer(host, request, 1));
+    expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
+    expect(port.handle.store.getState().transcriptWindow.epoch).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["empty", "incomplete", "short", "no records"] as const)(
+  "rejects a %s bootstrap suffix without asking for a range",
+  (problem) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake } = open();
+      const initial = hostSnapshot(hostTranscript("none", OVER_ONE_FRAME), 1);
+      const { tail, rowCount } = initial.snapshot;
+      const last = tail.rowIds?.at(-1);
+      if (!last) throw new Error("Expected a tail row");
+      port.deliverSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          tail: {
+            ...tail,
+            fromOrdinal: rowCount - (problem === "short" ? 2 : 1),
+            rowIds: problem === "empty" ? [] : [last],
+            incompleteRowIds: problem === "incomplete" ? [last] : [],
+            ...(problem === "empty" || problem === "no records"
+              ? { messages: [], events: [] }
+              : {}),
+          },
+        },
+      });
+      expect(port.requests()).toHaveLength(0);
+      for (const f of session.framesOfKind("turnControl"))
+        expect(f).not.toMatchObject({ control: { type: "applied" } });
+      expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+      vi.advanceTimersByTime(300001);
+      expect(fake.sessions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "accepts a complete initial chat without messages (event only %s)",
+  (event) => {
+    const { port, session, fake } = open();
+    const initial = snapshot({
+      rowCount: event ? 1 : 0,
+      tailFromOrdinal: 0,
+      tailMessages: [],
+    });
+    const tail = initial.snapshot.tail;
+    port.deliverSnapshot({
+      ...initial,
+      snapshot: {
+        ...initial.snapshot,
+        tail: {
+          ...tail,
+          rowIds: event ? ["setup-card:" + CHAT_ID + ":0:1"] : [],
+          events: event
+            ? [
+                {
+                  eventId: "creating",
+                  type: "setup.creating",
+                  timestamp: 1,
+                  clientActionId: null,
+                  actor: null,
+                  message: null,
+                  turnId: null,
+                  messageId: null,
+                  queueItemId: null,
+                  approvalId: null,
+                  blockId: null,
+                  severity: "info",
+                  metadata: {
+                    workspacePath: "/repo",
+                    triggeringMessageId: "message",
+                  },
+                },
+              ]
+            : [],
+        },
+      },
+    });
+    expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+      control: { type: "applied", through: 0 },
+    });
+    expect(port.requests()).toHaveLength(0);
+    expect(fake.sessions).toHaveLength(1);
+  },
+);
+
+it("refuses a change occupying the same sequence as an admitted rebuild", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, session, fake, fragments, change } = open();
+    const initial = hostSnapshot(hostTranscript("none", OVER_ONE_FRAME), 1);
+    port.deliverSnapshot(initial);
+    vi.advanceTimersByTime(100001);
+    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    const read = fragments(
+      { type: "resnapshot", through: 1, rebuild: true },
+      initial,
+    );
+    read[0]();
+    change(runningQueue);
+    for (const emit of read.slice(1)) emit();
+    expect(fake.sessions).toHaveLength(2);
+    for (const f of session.framesOfKind("turnControl"))
+      expect(f).not.toMatchObject({ control: { type: "applied", through: 1 } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["message", "id"] as const)(
+  "refuses a tail missing only its last %s before the skeleton arrives",
+  (missing) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake } = open();
+      const host = hostTranscript("none", OVER_ONE_FRAME);
+      const initial = hostSnapshot(host, 1),
+        tail = initial.snapshot.tail;
+      expect(tail.messages.some((m) => m.messageId === "new-turn")).toBe(true);
+      port.deliverSnapshot({
+        ...initial,
+        snapshot: {
+          ...initial.snapshot,
+          tail: {
+            ...tail,
+            ...(missing === "message"
+              ? {
+                  messages: tail.messages.filter(
+                    (m) => m.messageId !== "new-turn",
+                  ),
+                }
+              : { rowIds: tail.rowIds?.slice(0, -1) ?? [] }),
+          },
+        },
+      });
+      port.deliverSkeleton(
+        hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+      );
+      for (const f of session.framesOfKind("turnControl"))
+        expect(f).not.toMatchObject({ control: { type: "applied" } });
+      expect(port.requests()).toHaveLength(0);
+      expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+      vi.advanceTimersByTime(300001);
+      expect(fake.sessions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each([false, true])(
+  "a slow unsolicited rebuild takes over both deadlines until ordered publication (sealed first %s)",
+  (sealed) => {
+    vi.useFakeTimers();
+    try {
+      const { port, fake, session, fragments } = open();
+      const initial = hostSnapshot(hostTranscript("none", OVER_ONE_FRAME), 1);
+      port.deliverSnapshot(initial);
+      const before = fragments(
+        { type: "state", first: 1, through: 1 },
+        runningQueue,
+      );
+      const read = fragments(
+        { type: "resnapshot", through: 2, rebuild: true },
+        initial,
+      );
+      vi.advanceTimersByTime(54000);
+      if (sealed) for (const emit of read) emit();
+      else for (const emit of before) emit();
+      for (const emit of sealed ? before : read) {
+        emit();
+        vi.advanceTimersByTime(54000);
+        expect(session.framesOfKind("resnapshot")).toHaveLength(0);
+      }
+      expect(fake.sessions).toHaveLength(1);
+      expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+        control: { type: "applied", through: 2 },
+      });
+      vi.advanceTimersByTime(46001);
+      expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("replans after supersession and reindex at each fragment boundary under seeded loss and replay", () => {
+  vi.useFakeTimers();
+  try {
+    let seed = 9091;
+    function coin() {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed >= 2147483648;
+    }
+    const old = hostTranscript("none", OVER_ONE_FRAME);
+    const edited = hostTranscript("slice", OVER_ONE_FRAME);
+    const entries = edited.entries.flatMap((entry, ordinal) =>
+      entry.bodyDigest === old.entries[ordinal].bodyDigest
+        ? []
+        : [{ ordinal, entry }],
+    );
+    expect(entries.some((e) => e.ordinal === SAVED_ROW)).toBe(true);
+    const exercise = (kind: string, step: number): number => {
+      const { port, fake, fragments } = open();
+      const request = openAtSavedRow(port, old);
+      const seq = fragments(
+        { type: "range", requestId: request.requestId, at: 2 },
+        hostAnswer(old, request, 1),
+      );
+      for (const emit of seq.slice(0, step)) {
+        emit();
+        if (coin()) emit();
+      }
+      if (kind === "reindex") {
+        reindexTo(port, edited, 2);
+        const initial = hostSnapshot(edited, 2);
+        for (const emit of fragments(
+          { type: "resnapshot", through: 4, rebuild: true },
+          initial,
+        )) {
+          emit();
+          if (coin()) emit();
+          vi.advanceTimersByTime(54000);
+        }
+        for (const emit of fragments(
+          { type: "state", first: 5, through: 5 },
+          hostSkeleton(edited, 2, {
+            fromOrdinal: 0,
+            toOrdinal: edited.rows.length,
+          }),
+        ))
+          emit();
+      } else if (kind === "update")
+        port.deliverIndexChanged(
+          indexChanged({
+            epoch: 1,
+            rowCount: edited.rows.length,
+            indexRevision: 2,
+            changes: [{ type: "updated", entries }],
+          }),
+        );
+      else
+        port.deliverSkeleton(
+          hostSkeleton(edited, 1, {
+            fromOrdinal: 0,
+            toOrdinal: edited.rows.length,
+          }),
+        );
+      for (const emit of seq.slice(step).reverse()) if (coin()) emit();
+      vi.advanceTimersByTime(500);
+      const asked = new Set([request.requestId]);
+      for (let i = 0; i < 8; i++) {
+        const next = port.requests().find((r) => !asked.has(r.requestId));
+        if (!next) break;
+        asked.add(next.requestId);
+        port.deliverRange(hostAnswer(edited, next, next.epoch));
+        vi.advanceTimersByTime(100);
+      }
+      vi.advanceTimersByTime(101000);
+      expect(
+        port.requests().filter((r) => r.requestId === request.requestId),
+        kind + " at " + step,
+      ).toHaveLength(1);
+      expect(fake.sessions, kind + " at " + step).toHaveLength(1);
+      expect(seatedOldTurn(port, SAVED_ROW), kind + " at " + step).toEqual(
+        oldTurnOf(edited),
+      );
+      port.handle.dispose();
+      return seq.length;
+    };
+    for (const kind of ["update", "skeleton", "reindex"]) {
+      const boundaries = exercise(kind, 0);
+      for (let step = 1; step < boundaries; step++) exercise(kind, step);
+    }
   } finally {
     vi.useRealTimers();
   }

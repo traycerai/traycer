@@ -1,3 +1,4 @@
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
@@ -76,6 +77,41 @@ function readManifest(
   return parsed;
 }
 
+function proveTail(
+  frame: Extract<OpenChatSubscribeWindowedServerFrame, { kind: "snapshot" }>,
+): void {
+  const { tail, rowCount, activeTurn, chat } = frame.snapshot;
+  const { messages, events, fromOrdinal, rowIds, incompleteRowIds } = tail;
+  requireProof(!incompleteRowIds?.length);
+  if (rowCount === 0) {
+    requireProof(
+      fromOrdinal === 0 &&
+        !rowIds?.length &&
+        !messages.length &&
+        !events.length,
+    );
+    return;
+  }
+  requireProof(
+    rowIds !== undefined &&
+      rowIds.length > 0 &&
+      rowIds.length === rowCount - fromOrdinal &&
+      new Set(rowIds).size === rowIds.length,
+  );
+  // The same turn may contribute several rows, or include siblings before
+  // the requested suffix. Prove the actual suffix in projection order.
+  const rows = projectTranscriptRows({
+    chatId: chat.id,
+    messages,
+    events,
+    activeTurnId: activeTurn?.turnId ?? null,
+  });
+  const start = rows.length - rowIds.length;
+  requireProof(
+    start >= 0 && rowIds.every((id, i) => rows[start + i].rowId === id),
+  );
+}
+
 // These pages are bytes of the canonical projected frame. A physical
 // continuation never becomes another message in the application's ledger.
 function checkProjection(
@@ -145,8 +181,7 @@ function decode(
       );
       // A producer must decline before begin if the bootstrap would
       // need its own post-Applied continuation to seat the tail.
-      if (begin.purpose.type === "snapshot" && frame.snapshot.rowCount > 0)
-        requireProof(frame.snapshot.tail.fromOrdinal < frame.snapshot.rowCount);
+      if (begin.purpose.type === "snapshot") proveTail(frame);
       if (begin.purpose.type === "resnapshot" && begin.purpose.rebuild)
         requireProof(frame.snapshot.indexRevision === null);
       break;
