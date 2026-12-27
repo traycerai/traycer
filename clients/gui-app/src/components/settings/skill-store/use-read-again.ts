@@ -44,13 +44,16 @@ export function useReadAgain(
     if (now - lastReturn.current < ONE_RETURN_MS) return;
     lastReturn.current = now;
     // What is under way may have looked before what the person did elsewhere.
+    // So a return during each round has the next follow without a pause, which
+    // is meant: whoever comes back sees what they did.
     if (isReading) isOwed.current = true;
     else readAgain();
   });
   useEffect(() => {
     if (isReading || !isOwed.current) return;
     isOwed.current = false;
-    readAgain();
+    // Hidden again by now, the next return reads.
+    if (isDocumentVisible()) readAgain();
   }, [isReading]);
   useEffect(() => {
     if (!isReady) return;

@@ -300,6 +300,28 @@ describe("Installed while it stands open", () => {
     expect(asked(messenger)).toEqual({ codex: first.codex + 2 });
   });
 
+  it("reads no more after a round if the person who came back has hidden the window again", async () => {
+    let codex: Promise<Folders> = Promise.resolve({ codex: [DEPLOY] });
+    const messenger = computer("laptop", "Laptop", {
+      providers: [on("codex", [])],
+      foldersOf: () => codex,
+    });
+    const { reads } = await openInstalled();
+    await screen.findByText("deploy");
+    const first = asked(messenger);
+
+    const before = Promise.withResolvers<Folders>();
+    codex = before.promise;
+    await oneRound();
+    await waitFor(() => expect(reads()).toBe(1));
+    focusWindow();
+    showWindow(false);
+    before.resolve({ codex: [DEPLOY, `${HOME}/.codex/skills/lint`] });
+    await screen.findByText("lint");
+    await oneRound();
+    expect(asked(messenger)).toEqual({ codex: first.codex + 1 });
+  });
+
   it("rests while the computer can't be reached", async () => {
     const messenger = computer("laptop", "Laptop", {
       providers: [on("codex", [])],
