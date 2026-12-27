@@ -423,7 +423,9 @@
       + :is([data-connector-menu], [data-connector-add])
   ) {
   display: grid;
-  grid-template-columns: max-content 5.5rem 2rem;
+  --add-width: 5.5rem;
+  --add-slot: var(--add-width);
+  grid-template-columns: max-content var(--add-slot) 2rem;
 
   > [data-connector-add] {
     width: 100%;
@@ -435,7 +437,8 @@
 
   @container (width < 560px) {
     column-gap: 0.25rem;
-    grid-template-columns: max-content 5.25rem 1.75rem;
+    --add-width: 5.25rem;
+    grid-template-columns: max-content var(--add-slot) 1.75rem;
     > [data-connector-count] {
       padding-inline: 0;
     }
@@ -450,6 +453,27 @@
     > [data-connector-add] {
       width: auto;
     }
+  }
+}
+
+/* Without Add a bot, fit just the count and menu before wrapping. Give
+   spare space to the empty column first so counts still line up. */
+.connected-services:has([data-connector-add])
+  div:has(
+    > .connector-actions > [data-connector-count]:only-child,
+    > .connector-actions
+      > [data-connector-count]:first-child
+      + [data-connector-menu]
+  ) {
+  @container (210px <= width < 560px) {
+    > :first-child {
+      flex: 0 1 auto;
+    }
+    > .connector-actions {
+      flex: 1 0 min-content;
+      --add-slot: minmax(0, var(--add-width));
+    }
+    column-gap: 0.25rem;
   }
 }
 
