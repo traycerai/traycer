@@ -97,9 +97,9 @@ function paneOf(mark: HTMLElement | null): HTMLElement | null {
 
 const LOWER_SURFACES = "[data-chat-lower-surfaces-overlay]";
 
-/** The most of a card that can show while it still counts as out of view:
- *  its edge and padding, with nothing on them to read or press. */
-const CARD_EDGE_PX = 24;
+/** The most of a card that can show while it still counts as out of view: its
+ *  edge, with no line or button on it whole. */
+const CARD_EDGE_PX = 40;
 
 /** Whether a request's card shows between the pane's top and what stands over
  *  the conversation's foot. */
