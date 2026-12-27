@@ -1182,6 +1182,53 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     authority.dispose();
   });
 
+  it.each([false, true])(
+    "shares pre-open dial evidence across windows with a previous session = %s",
+    (previous) => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("H", "remote")],
+        },
+        initialIdentityKey: "acct-1",
+        clock,
+      });
+      const { engine } = authority;
+      const a = attachReporter(engine, "A");
+      const b = attachReporter(engine, "B");
+      if (previous) {
+        engine.ingestEvidence(
+          "B",
+          b,
+          sessionEvidence("H", "s1", "established", 0),
+        );
+        engine.ingestEvidence("B", b, sessionEvidence("H", "s1", "lost", 0));
+      }
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+        engine.ingestEvidence("A", a, {
+          ...dialRefusal("H", `fail-${i}`, i),
+          beforeRelayOpen: true,
+        });
+      }
+      const status = () => findLease(engine.snapshot().leases, "H")?.status;
+      if (previous) {
+        clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+        expect(status()).toBe("connecting");
+        clock.advance(1);
+      }
+      expect(status()).toBe("dead");
+      engine.ingestEvidence(
+        "A",
+        a,
+        sessionEvidence("H", "s2", "established", clock.now()),
+      );
+      expect(status()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
   it("a confirmed-refusal streak derives a dead lease whose reason is offline", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -8318,7 +8365,12 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
         kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
         kernel.sessionLost("R", "r-1", "remote-relay");
         for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
-          kernel.reportDialRefusal("R", `r-refused-${i}`, "remote-relay");
+          kernel.reportDialRefusal(
+            "R",
+            `r-refused-${i}`,
+            "remote-relay",
+            false,
+          );
         }
         await wake.flush();
         expect(wake.peers()).toBe(JSON.stringify({ kind: "pool" }));
