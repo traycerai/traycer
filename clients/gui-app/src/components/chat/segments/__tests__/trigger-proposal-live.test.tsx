@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -40,6 +42,7 @@ import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -221,6 +224,8 @@ const BOT: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "bot-chat-1",
 };
+const THREAD: ConnectorBotKey = { ...BOT, botChatId: "thread-chat" };
+const THREAD_BOT = { key: BOT, hostId: "bot-host" };
 const HOST_ID = "host-1";
 const BLOCK_ID = "proposal-block-1";
 const SIGN_IN: BotConnectorSignIn = {
@@ -251,6 +256,12 @@ const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   parameters: [{ key: "levels", type: "string-list", required: false }],
 };
 
+const SENTRY_EDITED_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
+  {
+    ...EVENT,
+    kind: "issue.regressed",
+    label: "Issue regressed",
+  };
 const GITHUB_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
   {
     kind: "issue_opened",
@@ -286,7 +297,10 @@ function descriptors(
     {
       provider,
       bindingSchema: {
-        sentry: { scopeKinds: ["project"], triggers: [EVENT] },
+        sentry: {
+          scopeKinds: ["project"],
+          triggers: [EVENT, SENTRY_EDITED_EVENT],
+        },
         github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
         gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
       }[provider],
@@ -470,6 +484,7 @@ function mountForBlock(
       <ChatViewerContext value={options.viewer ?? false}>
         <TriggerProposalProvider
           bot={bot}
+          threadBot={bot === THREAD ? THREAD_BOT : null}
           hostId={HOST_ID}
           canEdit={options.canEdit}
           canWrite={options.canEdit}
@@ -850,6 +865,188 @@ describe("TriggerProposalLive", () => {
     expect(target?.initialTab).toBe("triggers");
     expect(target?.opener).toBe(manage);
     view.unmount();
+  });
+
+  it.each([
+    { place: "bot chat", chat: BOT },
+    { place: "thread", chat: THREAD },
+  ])(
+    "keeps an edited Sentry trigger in its $place with its saved rule, Manage and Find",
+    async ({ chat }) => {
+      state.installKeys = ["sentry-install-1"];
+      const edited = {
+        ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+        scopeKey: "project:456",
+        scopeName: "Billing",
+        triggers: [
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+      };
+      state.binding = edited;
+      state.decision = {
+        state: "removed",
+        edited: { bindingId: edited.id, createdAt: edited.createdAt },
+      };
+      const view = mountForBlock(PROPOSAL, { canEdit: true }, BLOCK_ID, chat);
+
+      const manage = await pressable("Manage");
+      expect(
+        state.requests.find((request) => request.op === "bindings.list"),
+      ).toMatchObject({
+        bot: { ...BOT, proposalRef: BLOCK_ID },
+      });
+      fireEvent.click(manage);
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: BOT.taskId,
+        botChatId: BOT.botChatId,
+        initialTab: "triggers",
+      });
+      const viewer = state.viewer;
+      if (viewer === null) throw new Error("Expected the connector viewer");
+      const changed = vi.fn();
+      const find = renderHook(() => useProposalFindText(changed), {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={view.queryClient}>
+            <TriggerProposalProvider
+              bot={chat}
+              threadBot={chat === THREAD ? THREAD_BOT : null}
+              hostId={HOST_ID}
+              canEdit
+              canWrite
+              canDismissConnect
+            >
+              {children}
+            </TriggerProposalProvider>
+          </QueryClientProvider>
+        ),
+      });
+      const readFind = find.result.current;
+      const findSegment = { id: BLOCK_ID, triggerProposal: PROPOSAL };
+
+      screen.getByText("Trigger added");
+      expect(screen.getByText(/Billing/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
+
+      expect(readFind(findSegment, false)).toBe(
+        "Sentry\nBilling\nIssue regressed\nError",
+      );
+
+      state.binding = {
+        ...edited,
+        scopeKey: "project:999",
+        scopeName: null,
+        triggers: [
+          { kind: "issue.created", parameters: { levels: ["fatal"] } },
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+        updatedAt: "2026-12-19T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
+
+      await screen.findByText("1 project");
+      expect(screen.queryByText(/Billing/)).toBeNull();
+      expect(changed).toHaveBeenCalled();
+      expect(screen.getByText(/Issue created/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Fatal/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+      expect(readFind(findSegment, false)).toBe(
+        "Sentry\n1 project\nIssue created\nFatal\nIssue regressed\nError",
+      );
+
+      state.decision = {
+        state: "bound",
+        bindingId: edited.id,
+        createdAt: edited.createdAt,
+      };
+      state.binding = {
+        ...state.binding,
+        scopeKey: PROPOSAL.scopeKey,
+        scopeName: null,
+        triggers: [{ kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters }],
+        updatedAt: "2026-12-20T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
+      await screen.findByText("checkout-web");
+      expect(screen.queryByText("Error")).toBeNull();
+      expect(readFind(findSegment, false)).toBe("Sentry\ncheckout-web\nFatal");
+      view.unmount();
+      find.unmount();
+    },
+  );
+
+  it("shows a Sentry trigger paused after its edit with Manage", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const edited = {
+      ...bindingFor("sentry-install-1", true, "chat", BLOCK_ID),
+      scopeName: "Billing",
+      triggers: [
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = edited;
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: edited.id, createdAt: edited.createdAt },
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText(/Billing/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+  });
+
+  it("keeps a Sentry binding with its original event and an added event when the decision is bound", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const binding = {
+      ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+      scopeName: "Billing",
+      triggers: [
+        { kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters },
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = binding;
+    state.decision = {
+      state: "bound",
+      bindingId: binding.id,
+      createdAt: binding.createdAt,
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.getByText(/Issue created/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Fatal/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+  });
+
+  it("keeps a disconnected Sentry proposal informational when no install remains", async () => {
+    const binding = bindingFor("sentry-install-1", false, "chat", BLOCK_ID);
+    state.binding = { ...binding, scopeKey: "project:456" };
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: binding.id, createdAt: binding.createdAt },
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    expect(
+      await screen.findByText(
+        "Sentry is disconnected. Reconnect it in Connectors.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 
   it("leaves a failed Sentry verification unconfirmed even after Retry", async () => {
@@ -1452,6 +1649,11 @@ describe("TriggerProposalLive", () => {
     }> = [
       { decision: undefined, proposal: PROPOSAL, status: "Unavailable" },
       { decision: { state: "removed" }, proposal: PROPOSAL, status: "Removed" },
+      {
+        decision: { state: "removed", replaced: true },
+        proposal: PROPOSAL,
+        status: "Replaced",
+      },
       {
         decision: { state: "disconnected" },
         proposal: PROPOSAL,

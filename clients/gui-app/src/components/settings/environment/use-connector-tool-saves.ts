@@ -1,3 +1,4 @@
+import type { EnvironmentConfigurationItemWriteResponse } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useRef } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createStore, useStore, type StoreApi } from "zustand";
@@ -14,8 +15,13 @@ import {
   useMcpServerItemPut,
   type EnvironmentMcpServer,
 } from "@/hooks/environment/team/use-mcp-servers";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { toastFromHostError, toastSaveFailure } from "@/lib/host-error-toast";
+import { useHostBinding } from "@/lib/host";
+import {
+  dismissToolUndo,
+  prepareToolUndo,
+  type ToolUndo,
+} from "./connector-tool-undo";
 import { answersShown } from "@/lib/query/answers-shown";
 import { useConfigurationEnvironmentId } from "./configuration-source";
 import {
@@ -37,6 +43,7 @@ interface Feedback {
 
 interface Save {
   readonly feedback: Feedback;
+  readonly undo: ToolUndo | null;
   readonly origin: EnvironmentCloud;
   readonly saved: Item;
   readonly desired: McpToolToggles;
@@ -86,15 +93,31 @@ export function useSavingConnectorTools(server: EnvironmentMcpServer): boolean {
   );
 }
 
+function preferPending(pending: Save, item: Item): boolean {
+  return pending.writing || pending.saved.revision > item.revision;
+}
+
+function reportToolSave(
+  feedback: Feedback,
+  result: EnvironmentConfigurationItemWriteResponse,
+  revision: number | null,
+): void {
+  const issue = configurationWriteIssue(result);
+  if (feedback.pageCurrent() && (revision !== null || issue !== null))
+    feedback.onIssue(issue);
+  else if (revision === null) toastSaveFailure(result, MCP_ITEM_SAVE_FAILED);
+}
+
 export function useConnectorToolSaves(
   row: Feedback & {
+    readonly name: string;
     readonly server: EnvironmentMcpServer;
     readonly canEdit: boolean;
   },
 ) {
   const { server } = row;
   const { queries, environmentId, viewerId, key, saves } = useToolSaves(server);
-  const source = useEnvironmentCloud();
+  const auth = useHostBinding()?.auth;
   const serverBusy = useServerWritePending(environmentId, server.serverId);
   const canEdit = row.canEdit && !serverBusy;
   const origin = useRef<EnvironmentCloud | null>(null);
@@ -119,6 +142,7 @@ export function useConnectorToolSaves(
     const queryKey = configurationMcpServersKey(environmentId, viewerId);
     // A press during the reread starts immediately and owns cleanup.
     const settling = {
+      undo: null,
       origin,
       feedback,
       saved: left,
@@ -195,16 +219,8 @@ export function useConnectorToolSaves(
         revision !== null
           ? { ...saved, toolToggles: desired, revision }
           : saved;
-      if (result !== null && sent.origin.onOriginSignIn()) {
-        const issue = configurationWriteIssue(result);
-        if (
-          latest.feedback.pageCurrent() &&
-          (revision !== null || issue !== null)
-        )
-          latest.feedback.onIssue(issue);
-        else if (revision === null)
-          toastSaveFailure(result, MCP_ITEM_SAVE_FAILED);
-      }
+      if (result !== null && sent.origin.onOriginSignIn())
+        reportToolSave(latest.feedback, result, revision);
       if (
         revision !== null &&
         latest !== sent &&
@@ -214,40 +230,67 @@ export function useConnectorToolSaves(
         set(sent);
         continue;
       }
+      const restore = (before: McpToolToggles): void => {
+        // Undo is a new press against the accepted revision, even if a newer
+        // list is showing. A teammate's intervening edit must win.
+        const inverse: Save = {
+          ...sent,
+          saved: left,
+          desired: before,
+          undo: null,
+        };
+        set(inverse);
+        void send(inverse, environmentId);
+      };
+      latest.undo?.(revision === null ? null : restore);
       return settle(sent, left, environmentId);
     }
   };
 
-  const change = (edit: (toggles: McpToolToggles) => McpToolToggles): void => {
+  const change = (
+    edit: (toggles: McpToolToggles) => McpToolToggles,
+    bulk: boolean | null,
+  ): void => {
     if (
       !canEdit ||
       !server.item ||
       environmentId === null ||
-      !source ||
+      !auth ||
       !row.pageCurrent()
     )
       return;
     const previous = current(saves.getState());
     const saved =
-      previous &&
-      (previous.writing || previous.saved.revision > server.item.revision)
+      previous && preferPending(previous, server.item)
         ? previous.saved
         : server.item;
+    const pressed = previous?.origin ?? auth.environmentCloud();
+    if (!pressed.onOriginSignIn()) return;
+    const before = previous?.writing ? previous.desired : saved.toolToggles;
+    dismissToolUndo(server.serverId);
     const save: Save = {
+      undo:
+        bulk !== null
+          ? prepareToolUndo({
+              serverId: server.serverId,
+              name: row.name,
+              enabled: bulk,
+              auth,
+              origin: pressed,
+              before,
+            })
+          : null,
       feedback: { onIssue: row.onIssue, pageCurrent: row.pageCurrent },
-      origin: previous?.origin ?? source(),
+      origin: pressed,
       saved,
-      desired: edit(previous?.writing ? previous.desired : saved.toolToggles),
+      desired: edit(before),
       writing: true,
     };
-    if (!save.origin.onOriginSignIn()) return;
     set(save);
     if (!previous?.writing) void send(save, environmentId);
   };
   const shown =
-    pending &&
-    server.item &&
-    (pending.writing || pending.saved.revision > server.item.revision)
+    pending && server.item && preferPending(pending, server.item)
       ? { ...server, item: { ...pending.saved, toolToggles: pending.desired } }
       : server;
   return { shown, change, canEdit };

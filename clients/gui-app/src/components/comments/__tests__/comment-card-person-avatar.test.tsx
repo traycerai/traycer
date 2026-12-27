@@ -9,12 +9,16 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
+  CollaboratorEntry,
   CommentThreadWire,
   ListEpicCollaboratorsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
-import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
+import {
+  PersonMembersContext,
+  usePersonIdentity,
+} from "@/hooks/identity/use-person-identity";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -222,6 +226,103 @@ describe("<CommentThreadCard /> author picture", () => {
       expect(pictureSrc()).toBe("https://example.com/viewer.png");
     });
     expect(screen.getByText("Viewer")).toBeTruthy();
+  });
+});
+
+/** A team's grant; `membersRead` is false where its members could not be read. */
+function teamEntry(
+  memberIds: ReadonlyArray<string>,
+  membersRead: boolean,
+  environmentId: string | null,
+): CollaboratorEntry {
+  return {
+    role: "editor",
+    accessType: "direct",
+    environmentId,
+    grantedAt: 1,
+    grantedBy: "owner",
+    user: null,
+    team: {
+      teamId: "team-1",
+      teamName: "Compilers",
+      teamMembers: memberIds.map((userId) => ({ userId, profile: null })),
+      teamMembersAvailable: membersRead,
+    },
+  };
+}
+
+const outsideBadge = (): HTMLElement | null =>
+  screen.queryByText("Not in this task");
+
+describe("<CommentThreadCard /> author without access to the task", () => {
+  it("is marked once the loaded list does not have them, and not before", async () => {
+    await renderCard(threadBy(AUTHOR_USER_ID));
+    expect(outsideBadge()).toBeNull();
+
+    act(() => {
+      harness.publishCollaborators(collaboratorsResponse([]));
+    });
+
+    await waitFor(() => {
+      expect(outsideBadge()).not.toBeNull();
+    });
+  });
+
+  it("marks a person the member directory names whom the list does not have", async () => {
+    harness.publishCollaborators(collaboratorsResponse([]));
+
+    render(
+      <PersonMembersContext
+        value={(userId) =>
+          userId === AUTHOR_USER_ID
+            ? { displayName: "Grace Hopper", avatarUrl: AUTHOR_PICTURE }
+            : null
+        }
+      >
+        {card(threadBy(AUTHOR_USER_ID))}
+      </PersonMembersContext>,
+    );
+    await screen.findByRole("button", { name: /^Reply/ });
+
+    expect(screen.getByText("Grace Hopper")).toBeTruthy();
+    expect(outsideBadge()).not.toBeNull();
+  });
+
+  it.each([
+    { who: "a direct member", author: AUTHOR_USER_ID, list: [GRACE] },
+    {
+      who: "a team's member",
+      author: AUTHOR_USER_ID,
+      list: [teamEntry([AUTHOR_USER_ID], true, null)],
+    },
+    { who: "the viewer", author: VIEWER_USER_ID, list: [] },
+    {
+      who: "anyone while a team's members could not be read",
+      author: AUTHOR_USER_ID,
+      list: [teamEntry([], false, null)],
+    },
+    {
+      who: "anyone while the owning team's members could not be read",
+      author: AUTHOR_USER_ID,
+      list: [teamEntry([], false, "environment-1")],
+    },
+  ])("does not mark $who", async ({ author, list }) => {
+    harness.publishCollaborators(collaboratorsResponse(list));
+
+    await renderCard(threadBy(author));
+
+    expect(outsideBadge()).toBeNull();
+  });
+
+  it("does not mark anyone when the list is unavailable", async () => {
+    harness.publishCollaborators({
+      collaborators: [],
+      collaboratorsAvailable: false,
+    });
+
+    await renderCard(threadBy(AUTHOR_USER_ID));
+
+    expect(outsideBadge()).toBeNull();
   });
 });
 

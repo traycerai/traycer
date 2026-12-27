@@ -15,7 +15,7 @@ import {
   secondWebhookBindingId,
   type ConnectorWebhook,
 } from "@traycer/protocol/environment/connector-webhooks";
-import { proposalFindText } from "@/components/chat/segments/proposal-card-text";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import {
   ALERTS,
@@ -27,7 +27,6 @@ import {
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
-import { useWebhookCardWords } from "../use-webhook-card-words";
 
 /** What find reads of a card, with the bot's list read as its cards read it. */
 async function foundIn(
@@ -64,20 +63,17 @@ async function foundIn(
   const view = renderHook(
     () => ({
       list: useBotWebhooksQuery(BOT, true),
-      words: useWebhookCardWords(),
+      words: useProposalFindText(() => undefined),
     }),
     { wrapper },
   );
   await waitFor(() => expect(view.result.current.list.isSuccess).toBe(true));
-  return proposalFindText(
+  return view.result.current.words(
     {
-      connectorProposal: undefined,
-      deferredTriggerProposal: undefined,
-      triggerProposal: undefined,
+      id: "webhook-block",
       webhook: stamp({}),
     },
     true,
-    view.result.current.words,
   );
 }
 

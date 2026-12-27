@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -22,6 +23,7 @@ import type {
   TeamsAppState,
   TeamsConnection,
 } from "@traycer/protocol/environment/connector-teams-app";
+import type { ConnectorServiceName } from "@traycer/protocol/environment/connector-service-name";
 import {
   INSTALL_KEY,
   TEAMS_PAGE_CHOICES,
@@ -366,6 +368,167 @@ describe("adding a bot with full access", () => {
     expect(screen.queryByText("Adding @Reviewer")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Open in Teams" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("a connected Teams app name", () => {
+  const key = `teams:${INSTALL_KEY}`;
+  const name: ConnectorServiceName = {
+    name: "Reviewer",
+    followsDisplayName: true,
+    version: "teams-v1",
+    workspaceLabel: "Teams",
+    maxLength: 30,
+    username: null,
+  };
+  const pin = { ...name, name: "Release Reviewer", followsDisplayName: false };
+  const target = { ...BOT, provider: "teams", installKey: INSTALL_KEY };
+
+  it("opens the editor for this install and keeps the applied name after Save", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: name },
+    });
+    open(server);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", { name: "Name in Teams" });
+    const field = within(dialog).getByRole("textbox");
+    expect(within(dialog).getByDisplayValue(name.name)).toBe(field);
+    await user.clear(field);
+    await user.type(field, pin.name);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await screen.findByText("Teams still shows @Reviewer");
+    expect(opsOf(server, "service-name.get")).toEqual([
+      { op: "service-name.get", query: target },
+      { op: "service-name.get", query: target },
+    ]);
+    expect(opsOf(server, "service-name.update")).toEqual([
+      {
+        op: "service-name.update",
+        write: { ...target, version: name.version, name: pin.name },
+      },
+    ]);
+  });
+
+  it("shows a published pin normally and resets it with a null write", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(
+      { ...CONNECTED, name: pin.name },
+      { serviceNameByInstall: { [key]: pin } },
+    );
+    open(server);
+    await screen.findByText("@Release Reviewer");
+    await choose(user, "Change name");
+    await user.click(
+      await screen.findByRole("button", { name: "Use the bot’s name" }),
+    );
+    await waitFor(() => {
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: { ...target, version: pin.version, name: null },
+        },
+      ]);
+    });
+  });
+
+  it.each([
+    { applied: pin.name, wanted: pin, reads: 1 },
+    { applied: name.name, wanted: pin, reads: 2 },
+    {
+      applied: "Earlier",
+      wanted: { ...pin, refusal: "INVALID" as const },
+      reads: 1,
+    },
+  ])(
+    "makes $reads Teams reads for @$applied with choice $wanted after a minute",
+    async ({ applied, wanted, reads }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const server = teamsServer(
+        { ...CONNECTED, name: applied },
+        { serviceNameByInstall: { [key]: wanted } },
+      );
+      const view = open(server);
+      await waitForTeams(() => {
+        expect(opsOf(server, "service-name.get")).toHaveLength(1);
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_001);
+      });
+      expect(opsOf(server, "teams-app.get")).toHaveLength(reads);
+    },
+  );
+
+  it("keeps the draft in the dialog on an immediate conflict", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: name },
+      serviceNameUpdateFailure: {
+        kind: "service_name_refused",
+        code: "SERVICE_NAME_CONFLICT",
+      },
+    });
+    open(server);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", { name: "Name in Teams" });
+    const field = within(dialog).getByRole("textbox");
+    await user.clear(field);
+    await user.type(field, pin.name);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "That name is already in use in Teams.",
+    );
+    expect(within(dialog).getByDisplayValue(pin.name)).toBe(field);
+  });
+
+  it("discovers a refusal even if Teams never showed a pending change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: pin },
+    });
+    open(server);
+    await screen.findByText("Teams still shows @Reviewer");
+    server.state.serviceNameByInstall[key] = { ...pin, refusal: "INVALID" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_001);
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Teams doesn't allow this name.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_001);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(2);
+  });
+
+  it("rereads the refusal when admin review ends, keeping Copy on the applied name", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(
+      { ...CONNECTED, access: "each", change: "asked" },
+      { serviceNameByInstall: { [key]: pin } },
+    );
+    const view = open(server);
+    await screen.findByText("@Reviewer · new name waits for a Teams admin");
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    server.state.serviceNameByInstall[key] = { ...pin, refusal: "INVALID" };
+    server.state.teamsApp = { ...CONNECTED, access: "each" };
+    await act(() =>
+      view.queryClient.refetchQueries({
+        predicate: (query) => query.queryKey[1] === "teams-app",
+      }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Teams doesn't allow this name.",
+    );
+    expect(screen.getByText("Teams still shows @Reviewer")).not.toBeNull();
+    await openMenu(user);
+    expect(
+      await screen.findByRole("menuitem", { name: "Copy @Reviewer" }),
     ).not.toBeNull();
   });
 });

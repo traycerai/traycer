@@ -134,7 +134,7 @@ describe("environment-scoped service-only connector rows", () => {
 
     choose(row, "Tools");
     expect(
-      await within(row).findByRole("switch", { name: "Notion search" }),
+      await within(row).findByRole("switch", { name: "Notion Search" }),
     ).toBeTruthy();
     expect(within(row).queryByText(/Enabled ·/u)).toBeNull();
     expect(legacyStartRequests(harness)).toEqual([]);
