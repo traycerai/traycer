@@ -21,6 +21,7 @@ import {
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
+  ENVIRONMENT_ID,
   bySource,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
@@ -404,21 +405,38 @@ const ATTACHED_PROMPT =
   "Go through these skill changes with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.";
 
 function toReview(
-  skillId: string,
-  name: string,
-  what: string,
+  skill: Pick<Attached, "skillId" | "name" | "what" | "kind">,
   changes: number,
-): SkillReview["skills"][number] {
-  return { skillId, name, what, changes, included: true };
+): Attached {
+  return { ...skill, changes, included: true };
 }
 
-const DEPLOY = toReview("deploy", "deploy", "new skill", 1);
-const TRIAGE = toReview("triage", "triage", "change", 1);
-const REVIEW_RULES = toReview("copy-review", "review-rules", "2 changes", 2);
+type Attached = SkillReview["skills"][number];
+
+const DEPLOY = toReview(
+  { skillId: "deploy", name: "deploy", what: "new skill", kind: "New skill" },
+  1,
+);
+const TRIAGE = toReview(
+  { skillId: "triage", name: "triage", what: "change", kind: "Change" },
+  1,
+);
+const REVIEW_RULES = toReview(
+  {
+    skillId: "copy-review",
+    name: "review-rules",
+    what: "2 changes",
+    kind: "2 changes",
+  },
+  2,
+);
 const IMPORTED_NOTES = toReview(
-  "copy-changed",
-  "imported-notes",
-  "update from acme/skills",
+  {
+    skillId: "copy-changed",
+    name: "imported-notes",
+    what: "update from acme/skills",
+    kind: "Update",
+  },
   1,
 );
 
@@ -426,7 +444,11 @@ const IMPORTED_NOTES = toReview(
 function attachment(text: string, skills: SkillReview["skills"]): JsonContent {
   return {
     type: "skillReview",
-    attrs: { environmentName: "Acme", skills },
+    attrs: {
+      environmentId: ENVIRONMENT_ID,
+      environmentName: "Acme",
+      skills,
+    },
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
   };
 }
@@ -784,8 +806,24 @@ describe("Review with an agent and Merge with an agent", () => {
         "Skills to review in Acme: review-rules (2 changes), old-notes (restore), house-style (who gets it).",
         [
           REVIEW_RULES,
-          toReview("old-notes", "old-notes", "restore", 1),
-          toReview("house-style", "house-style", "who gets it", 1),
+          toReview(
+            {
+              skillId: "old-notes",
+              name: "old-notes",
+              what: "restore",
+              kind: "Restore",
+            },
+            1,
+          ),
+          toReview(
+            {
+              skillId: "house-style",
+              name: "house-style",
+              what: "who gets it",
+              kind: "Who gets it",
+            },
+            1,
+          ),
         ],
       ),
     );

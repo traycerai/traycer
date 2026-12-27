@@ -397,6 +397,22 @@ describe("what an admin and a member may do with a followed skill", () => {
     );
   });
 
+  it("says of one that is Frozen too that its repository restores it, not that another mode would", async () => {
+    mountSkillsPage(
+      shellFollowing(followedSkill({ mode: "frozen" }), MAY_PROPOSE),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    const dialog = await openDeploy(user);
+
+    await chooseOlderVersion(user, dialog);
+
+    expect(await restoreReason(dialog)).toBe(
+      `Its text comes from ${REPOSITORY}. Restore it there.`,
+    );
+  });
+
   it("shows a member the setting and Who gets it off, saying only admins change them, the switch too, and the bin where to delete it, with Restore this version greyed, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),

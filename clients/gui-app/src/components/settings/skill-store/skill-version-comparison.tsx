@@ -10,6 +10,7 @@ import {
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
+import { cn } from "@/lib/utils";
 import type {
   SkillOwner,
   SkillPlace,
@@ -56,6 +57,8 @@ export function SkillVersionComparison(props: {
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  /** It stands among other things, not in a window of its own, so a skill shown whole gets a frame. */
+  readonly framed: boolean;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -91,6 +94,7 @@ export function SkillVersionComparison(props: {
       change={compared.change}
       headings={props.headings}
       movedAs={props.movedAs}
+      framed={props.framed}
       readFailed={props.readFailed}
       action={props.action}
       entryFileWhole={props.entryFileWhole}
@@ -105,6 +109,7 @@ function ReadComparison(props: {
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  readonly framed: boolean;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
@@ -155,6 +160,7 @@ function ReadComparison(props: {
           environmentId={props.environmentId}
           skillId={props.skill.skillId}
           version={moved.version}
+          framed={props.framed}
           onSettled={props.onSettled}
         />
       )}
@@ -190,6 +196,7 @@ function MovedSkill(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly version: string;
+  readonly framed: boolean;
   readonly onSettled: OnSettled;
 }): ReactNode {
   const { environmentId, skillId } = props;
@@ -201,8 +208,15 @@ function MovedSkill(props: {
   const settled = shown ? "drawn" : "failed";
   useReportSettled(props.onSettled, loading ? null : settled);
   return (
-    // To the window's edges, as a new skill's files stand in its review.
-    <div className="-mx-5 -mb-4 flex min-h-0 flex-1 flex-col border-t border-border/60">
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col border-border/60",
+        // To the window's edges, as a new skill's files stand in its review.
+        props.framed
+          ? "overflow-hidden rounded-md border"
+          : "-mx-5 -mb-4 border-t",
+      )}
+    >
       <SkillFilesTab
         environmentId={environmentId}
         skillId={skillId}

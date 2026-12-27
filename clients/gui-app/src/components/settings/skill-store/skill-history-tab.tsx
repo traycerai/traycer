@@ -102,9 +102,10 @@ function restoreUnavailable(
 ): string | null {
   if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
   if (locked !== null) return locked;
-  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
+  // Before Frozen: another mode would not let a followed one be restored here.
   if (skill.source !== null && skillIsFollowed(skill))
     return restoreInRepository(skill.source);
+  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
@@ -399,6 +400,7 @@ function EntryComparison(props: {
         compared={compared}
         headings={HISTORY_DIFF_HEADINGS}
         movedAs={null}
+        framed={false}
         readFailed={READ_SKILL_FAILED}
         // A server from before History marked removals draws one as a version,
         // and a removal is never one to go back to.

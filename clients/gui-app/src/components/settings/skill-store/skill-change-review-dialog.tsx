@@ -33,7 +33,6 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   isNewSkill,
-  skillIsCustomized,
   skillName,
   skillSourceOf,
   type ListedSkill,
@@ -51,7 +50,6 @@ import {
 import {
   WHO_GETS_IT,
   NO_OWN_HOST_FOR_AGENT_REVIEW,
-  authorName,
   authorNameInLine,
   ownerEnvironmentName,
   possessive,
@@ -61,7 +59,10 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import { NewSkillAppliesTo } from "./applies-to-panel";
 import { authorValue } from "./author-value";
-import { changeReviewCompareContext } from "./change-review-context";
+import {
+  changeReviewCompareContext,
+  competingHeadings,
+} from "./change-review-context";
 import { ChangeSummary, DecisionNotes } from "./change-summary";
 import {
   LOCK_TOOLTIP_MEMBER,
@@ -645,11 +646,9 @@ function CompetingDiffReview(props: {
           environmentId={props.environmentId}
           skill={props.skill}
           compared={versions}
-          headings={{
-            before: skillIsCustomized(props.skill) ? "Yours" : "Now",
-            after: authorName(props.change.by),
-          }}
+          headings={competingHeadings(props.skill, props.change)}
           movedAs="sentence"
+          framed={false}
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
@@ -780,7 +779,7 @@ function CompetingFooter(props: {
       <AgentReviewAction
         label="Merge with an agent"
         request={mergePrompt}
-        attached={skillsToReview(props.environmentName, [
+        attached={skillsToReview(environmentOf(props), [
           { skill: props.skill, changes: props.changes },
         ])}
         variant="outline"
@@ -872,6 +871,7 @@ function ChangeReview(props: {
           compared={versions}
           headings={headings}
           movedAs="sentence"
+          framed={false}
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
@@ -1191,6 +1191,18 @@ function DecisionFooter(props: {
   );
 }
 
+/** The environment the skill belongs to, whose list has it. */
+function environmentOf(review: {
+  readonly environmentId: string;
+  readonly environmentName: string;
+  readonly skill: ListedSkill;
+}): { readonly environmentId: string; readonly name: string } {
+  return {
+    environmentId: review.skill.owner.environmentId ?? review.environmentId,
+    name: review.environmentName,
+  };
+}
+
 function MemberFooter(props: { readonly environmentName: string }): ReactNode {
   return (
     <DialogFooter
@@ -1237,7 +1249,7 @@ function ReviewerFooter(props: {
     props.environmentName,
     asked,
   );
-  const attached = skillsToReview(props.environmentName, asked);
+  const attached = skillsToReview(environmentOf(props), asked);
 
   return (
     <DecisionFooter failure={failure}>
