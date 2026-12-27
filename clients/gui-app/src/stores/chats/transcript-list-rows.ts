@@ -158,14 +158,6 @@ export interface BotSend {
   readonly rowKey: string;
 }
 
-/** Where in its open fold's box an item stands. */
-export interface OutsideFoldBox {
-  readonly first: boolean;
-  readonly last: boolean;
-  /** The divider does not name the box's requests, so each says its own title. */
-  readonly titled: boolean;
-}
-
 /** The space and day line above a row whose predecessor is off the saved screen. */
 export interface HeldRowStart {
   readonly opensDay: boolean;

@@ -29,7 +29,6 @@ import {
 import { activityId, conversationId } from "./outside-fold-open";
 import {
   activityLine,
-  conversationDemand,
   deliveries,
   previewConversations,
   recordDelivery,
@@ -498,8 +497,6 @@ function materialize(
       line,
       open,
       content: { kind: "head", sends },
-      first: true,
-      last: !open,
       demand: [],
     }),
   );
@@ -512,67 +509,45 @@ function drawPreview(
   expanded: ReadonlySet<string>,
   rows: TranscriptListRow[],
 ): void {
-  const open = true;
-  const at = line.conversations[0].at;
-  const preview = previewConversations(line, expanded);
-  const all = line.conversations.some(
-    (group) =>
-      !preview.includes(group) &&
-      (!group.unanswered || group.answered || group.active || group.failed),
-  );
-  const more = all || line.unanswered > 0;
-  const headings =
-    line.conversations.length > 4 ||
-    line.conversations.some((c) => c.place !== line.conversations[0].place);
-  let place: string | null = null;
-  for (const [i, group] of preview.entries()) {
-    const key = conversationId(line.id, group.id);
-    const showing = expanded.has(group.id);
-    const demand = conversationDemand(group, showing);
-    const last = i === preview.length - 1 && !more;
-    const loaded = showing
-      ? group.parts.flatMap(({ row }) => (row.kind === "hydrated" ? [row] : []))
-      : [];
-    rows.push(
-      marker(key, at, {
-        line,
-        open,
-        content: {
-          kind: "preview",
-          group,
-          heading: headings && !group.failed && group.place !== place,
-          expanded: showing,
-        },
-        first: i === 0,
-        last: last && !loaded.length,
-        demand,
-      }),
-    );
-    if (!group.failed) place = group.place;
-    for (const [j, row] of loaded.entries())
-      rows.push({
-        ...row,
-        activity: {
-          line,
-          open,
-          content: { kind: "thread", group },
-          first: false,
-          last: last && j === loaded.length - 1,
-          demand: [],
-        },
-      });
+  const cards = previewConversations(line);
+  const previews = cards.flatMap((card) => card.rows);
+  const more = previews.length < line.conversations.length;
+  const demand = new Set<number>();
+  const hold = (part: OutsidePart | null) => {
+    if (part && part.row.ordinal !== null) demand.add(part.row.ordinal);
+  };
+  for (const preview of previews) {
+    hold(preview.latest);
+    hold(preview.failure);
+    hold(preview.recipient);
   }
-  if (more)
-    rows.push(
-      marker(line.id + ":more", at, {
-        line,
-        open,
-        content: { kind: "more", all },
-        first: !preview.length,
-        last: true,
-        demand: [],
-      }),
-    );
+  // Open threads are independent of the preview limit, including jump targets.
+  const threads: Loaded[] = [];
+  for (const group of line.conversations) {
+    if (!expanded.has(group.id)) continue;
+    for (const part of group.parts) {
+      hold(part);
+      if (part.row.kind === "hydrated")
+        threads.push({
+          ...part.row,
+          activity: {
+            line,
+            open: true,
+            content: { kind: "thread", group },
+            demand: [],
+          },
+        });
+    }
+  }
+  rows.push(
+    marker(line.id + ":cards", line.conversations[0].at, {
+      line,
+      open: true,
+      content: { kind: "preview", cards, expanded, more },
+      demand: [...demand],
+    }),
+    ...threads,
+  );
 }
 
 function classify(input: Inputs): Walk {

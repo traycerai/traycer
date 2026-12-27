@@ -325,7 +325,16 @@ describe("outside activity in a long indexed transcript", () => {
       (row) =>
         row.kind === "hydrated" && row.activity?.content.kind === "preview",
     );
-    expect(activityRows.length).toBe(EVENT_COUNT);
+    expect(activityRows.length).toBe(lines.length);
+    const firstActivity = activityRows[0];
+    if (firstActivity?.kind !== "hydrated")
+      throw new Error("Expected the opened activity card row");
+    const content = firstActivity.activity?.content;
+    if (content?.kind !== "preview")
+      throw new Error("Expected activity card content");
+    expect(content.cards).toHaveLength(4);
+    expect(content.more).toBe(true);
+    expect(content.expanded.size).toBe(EVENT_COUNT);
     const beforeScroll = visibleOrdinalRange(activityRows, 0, 1);
     const afterScroll = visibleOrdinalRange(
       activityRows,
