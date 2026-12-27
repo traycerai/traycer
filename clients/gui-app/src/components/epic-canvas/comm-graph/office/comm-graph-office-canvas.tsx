@@ -112,7 +112,11 @@ import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { sameTaskChatHost } from "@/components/task-bots/task-chat-mark";
 import { useTaskBotAppearances } from "@/components/task-bots/use-task-chat-mark";
-import { chatMascot } from "@/lib/task-bots/mascot-mark";
+import {
+  readBotAppearance,
+  readThemeInk,
+} from "@/lib/task-bots/bot-appearance";
+import { chatMascot, inkedMascot } from "@/lib/task-bots/mascot-mark";
 import {
   drawOfficeSprite,
   officePalette,
@@ -2277,6 +2281,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // character). Threads and workers are omitted and keep humanoid sprites.
   const botAppearances = useTaskBotAppearances();
 
+  const ink = useMemo(() => {
+    // The ink comes in through the CSS cascade, which the revision follows.
+    themeRevision;
+    return readThemeInk();
+  }, [themeRevision]);
+
   const officeAgents = useMemo<ReadonlyArray<OfficeAgentInput>>(
     () =>
       agents.map((agent) => {
@@ -2284,7 +2294,16 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         const bot = botAppearances.get(agent.id);
         const appearance =
           bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
-            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+            ? {
+                ...base,
+                botMascot: inkedMascot(
+                  chatMascot(
+                    agent.id,
+                    readBotAppearance(epicId, bot.appearance),
+                  ),
+                  ink,
+                ),
+              }
             : base;
         return {
           id: agent.id,
@@ -2301,7 +2320,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           appearance,
         };
       }),
-    [agents, botAppearances],
+    [agents, botAppearances, epicId, ink],
   );
 
   // The "!" bubble's source. Read for every agent in one store subscription

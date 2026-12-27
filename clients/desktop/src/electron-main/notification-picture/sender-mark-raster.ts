@@ -1,6 +1,7 @@
 import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import {
   chatMascot,
+  inkedMascot,
   MASCOT_AT_REST,
   mascotFills,
 } from "@/lib/task-bots/mascot-mark";
@@ -43,13 +44,19 @@ const SUPERSAMPLE = 4;
 /** The longest step an arc is cut into, in radians. */
 const ARC_STEP = Math.PI / 24;
 
-/** The picture a system notification about a chat with `mark` shows. */
-export function senderMarkRaster(mark: NotificationSenderMark): RgbaRaster {
+/**
+ * The picture a system notification about a chat with `mark` shows, `ink` the
+ * `#rrggbb` a mascot drawn in ink takes.
+ */
+export function senderMarkRaster(
+  mark: NotificationSenderMark,
+  ink: string,
+): RgbaRaster {
   switch (mark.kind) {
     case "bot":
       return mascotRaster(
         mascotFills(
-          chatMascot(mark.botChatId, mark.appearance),
+          inkedMascot(chatMascot(mark.botChatId, mark.appearance), ink),
           MASCOT_AT_REST,
         ),
       );

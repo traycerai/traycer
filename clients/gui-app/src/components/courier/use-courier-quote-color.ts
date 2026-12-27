@@ -1,6 +1,7 @@
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { chatMascotColor } from "@/lib/task-bots/mascot-mark";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
+import { chatMascotColor, MASCOT_INK } from "@/lib/task-bots/mascot-mark";
 
 /**
  * OKLab lightness ceilings/floors that keep any sRGB hue at least 4.5:1
@@ -139,10 +140,10 @@ export function courierQuoteColorPair(hex: string): CourierQuoteColorPair {
 /**
  * The CSS colour value for `--qc` (the quote author's name): `light-dark(...)`
  * over the contrast-clamped pair for a mascot colour, or `var(--foreground)`
- * when there is no colour.
+ * for ink and when there is no colour.
  */
 export function courierQuoteColor(hex: string | null): string {
-  if (hex === null) return "var(--foreground)";
+  if (hex === null || hex === MASCOT_INK) return "var(--foreground)";
   const { light, dark } = courierQuoteColorPair(hex);
   return `light-dark(${light}, ${dark})`;
 }
@@ -165,7 +166,8 @@ export function useCourierQuoteColor(chatId: string | null): string {
     const chat = s.chats.byId[chatId];
     const botId = chat.threadOf ?? chatId;
     const bot = Object.hasOwn(s.chats.byId, botId) ? s.chats.byId[botId] : chat;
-    return chatMascotColor(bot.id, bot.appearance ?? null);
+    const appearance = readBotAppearance(s.epicId, bot.appearance ?? null);
+    return chatMascotColor(bot.id, appearance);
   }, null);
   return courierQuoteColor(color);
 }

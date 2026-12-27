@@ -696,9 +696,12 @@ interface MascotRamp {
   readonly hue: number;
   /** Darkest first: outline, shade, base, light, highlight. */
   readonly tones: readonly [string, string, string, string, string];
-  readonly eye: string;
+  /** `null` leaves the eyes open to what is behind the mascot. */
+  readonly eye: string | null;
   /** The white of a wide eye, and a glint on a dark lens. */
   readonly white: string;
+  /** A dark lens, or `null` for one left open. */
+  readonly lens: string | null;
 }
 
 function hsl(hue: number, saturation: number, lightness: number): string {
@@ -724,10 +727,29 @@ function rampAround(hue: number, saturation: number, base: number): MascotRamp {
     ],
     eye: hsl(hue, 45, 9),
     white: hsl(hue, 30, 97),
+    lens: LENS_COLOUR,
   };
 }
 
-/** A dark lens, whatever the body's colour. */
+/**
+ * The colour of a mascot drawn in ink: the text colour of where it sits, with
+ * no shading and its eyes left open.
+ */
+export const MASCOT_INK = "currentColor";
+
+function inkRamp(ink: string): MascotRamp {
+  return {
+    hue: 0,
+    tones: [ink, ink, ink, ink, ink],
+    eye: null,
+    white: ink,
+    lens: null,
+  };
+}
+
+const INK_RAMP = inkRamp(MASCOT_INK);
+
+/** A dark lens on a body of any colour. */
 const LENS_COLOUR = hsl(220, 12, 7);
 const LEAF_COLOUR = hsl(128, 62, 56);
 const STEM_COLOUR = hsl(134, 55, 36);
@@ -769,14 +791,15 @@ function accessoryColour(look: MascotLook): string {
   );
 }
 
-function fillOf(tone: MascotTone, look: MascotLook): string {
+/** A tone's colour, or `null` for one left open. */
+function fillOf(tone: MascotTone, look: MascotLook): string | null {
   switch (tone) {
     case "eye":
       return look.ramp.eye;
     case "white":
       return look.ramp.white;
     case "lens":
-      return LENS_COLOUR;
+      return look.ramp.lens;
     case "leaf":
       return LEAF_COLOUR;
     case "stem":
@@ -828,6 +851,7 @@ const MAX_RAMPS = 256;
  * whether or not a bot's settings still offer it.
  */
 function mascotRampOf(hex: string): MascotRamp {
+  if (hex === MASCOT_INK) return INK_RAMP;
   const known = RAMPS.get(hex);
   if (known !== undefined) return known;
   const [hue, saturation, lightness] = hexToHsl(hex);
@@ -972,9 +996,30 @@ export function chatMascotColor(
   appearance: ChatAppearance | null,
 ): string {
   const color = appearance?.color ?? null;
-  if (isMascotColorHex(color)) return color;
+  if (color === MASCOT_INK || isMascotColorHex(color)) return color;
   const createdColor = appearance?.createdColor ?? null;
   return isMascotColorHex(createdColor) ? createdColor : ownMascotColor(chatId);
+}
+
+/**
+ * `appearance` with each part it did not save plain: the first body, wearing
+ * and carrying nothing, in ink.
+ */
+export function plainChatAppearance(
+  appearance: ChatAppearance | null,
+): ChatAppearance {
+  return {
+    ...appearance,
+    mark: appearance?.mark ?? { kind: "mascot", shape: MASCOT_SHAPES[0] },
+    color: appearance?.color ?? MASCOT_INK,
+    eyewear: appearance?.eyewear ?? "none",
+    accessory: appearance?.accessory ?? "none",
+  };
+}
+
+/** `look` for a drawing made off the page, which has no text colour to take. */
+export function inkedMascot(look: MascotLook, ink: string): MascotLook {
+  return look.ramp === INK_RAMP ? { ...look, ramp: inkRamp(ink) } : look;
 }
 
 /**
@@ -1144,6 +1189,7 @@ export function drawMascotMark(
     for (const [x, tone] of row.entries()) {
       if (tone === null) continue;
       const fill = fillOf(tone, look);
+      if (fill === null) continue;
       const squares = paths.get(fill) ?? [];
       squares.push(
         `M${String(offset + x * cell)} ${String(offset + y * cell)}h${String(cell)}v${String(cell)}h-${String(cell)}z`,

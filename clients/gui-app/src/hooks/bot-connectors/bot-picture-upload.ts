@@ -12,20 +12,26 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import {
   chatMascot,
   drawsSameMascot,
-  type MascotLook,
+  inkedMascot,
 } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
 /** How long a Save or a Connect waits for its picture before it goes on. */
 const PICTURE_LIMIT_MS = 10_000;
 
-/** A look as the host saved it, and as it is drawn. */
+/**
+ * The ink of a picture a chat service shows on light and dark pages alike: a
+ * grey that reads on both, and none of the colours a bot can be given.
+ */
+const PICTURE_INK = "#9a9a9a";
+
+/** A look as the host saved it. */
 export interface SavedBotLook {
   readonly appearance: ChatAppearance | null;
-  readonly look: MascotLook;
 }
 
 interface BotPictureSend {
@@ -95,13 +101,15 @@ async function nameSavedLook(
   const { viewer, bot } = args;
   const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null || !args.wanted()) return false;
+  const drawn = readBotAppearance(bot.taskId, args.saved.appearance);
+  const look = inkedMascot(chatMascot(bot.botChatId, drawn), PICTURE_INK);
   const { pending } = await sendBotConnectorCall(
     viewer.client,
     {
       op: "picture.stage",
       upload: {
         ...bot,
-        pngBase64: encodeBase64(mascotPng(args.saved.look)),
+        pngBase64: encodeBase64(mascotPng(look)),
         expectedUpdatedAt: read.updatedAt,
         source,
       },
@@ -179,13 +187,6 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   clearTimeout(timer);
 }
 
-function savedLookOf(
-  bot: ConnectorBotKey,
-  appearance: ChatAppearance | null,
-): SavedBotLook {
-  return { appearance, look: chatMascot(bot.botChatId, appearance) };
-}
-
 /**
  * A Connect's picture, of the look the bot's record shows, like
  * {@link sendBotPicture}. Sends none where its look is not known: the bot's
@@ -199,7 +200,7 @@ export async function sendRecordedPicture(
   const recorded = recordedLook(args.bot);
   const appearance = recorded === undefined ? args.listedLook : recorded;
   if (appearance === undefined) return;
-  await sendBotPicture({ ...args, saved: savedLookOf(args.bot, appearance) });
+  await sendBotPicture({ ...args, saved: { appearance } });
 }
 
 /**
@@ -238,7 +239,7 @@ export async function sendMissingPicture(
     return await nameSavedLook(
       {
         ...args,
-        saved: savedLookOf(bot, appearance),
+        saved: { appearance },
         wanted: () => isLatest() && args.wanted(),
       },
       source,

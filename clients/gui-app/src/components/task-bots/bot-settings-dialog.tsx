@@ -195,8 +195,12 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
+  readBotAppearance,
+  useBotAppearance,
+} from "@/lib/task-bots/bot-appearance";
+import {
   MASCOT_DEFAULT_COLORS,
-  chatMascot,
+  MASCOT_INK,
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
@@ -1015,7 +1019,6 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
-  const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
   // Edits left from before can no longer be saved or corrected, and one of
@@ -1046,10 +1049,7 @@ function BotSettingsFormWithConnectors(
     bot,
     botName: props.chat.title,
     botDescription: props.chat.description ?? null,
-    saved: {
-      appearance,
-      look: chatMascot(props.chat.id, appearance),
-    },
+    saved: { appearance: props.chat.appearance ?? null },
     canEdit,
     removalsOnly: sandboxRemoved,
   });
@@ -1363,13 +1363,15 @@ function withFields(
  * landed Save only a moment later.
  */
 function useProfileDraft(
+  epicId: string,
   chat: ChatProjection,
   isPrivate: boolean | null,
 ): ProfileDraft {
+  const drawn = useBotAppearance(epicId, chat.appearance ?? null);
   const record: ProfileValues = {
     name: chat.title,
     description: chat.description ?? "",
-    mascot: savedChatAppearance(chat.id, chat.appearance ?? null),
+    mascot: savedChatAppearance(chat.id, drawn),
     isPrivate,
   };
   const [held, setHeld] = useState<ProfileState>(() => ({
@@ -1736,6 +1738,11 @@ function useProfileSave(input: {
   const maySave = useLiveFlag(canEditTask);
   const maySaveOwn = useLiveFlag(canWriteOwn);
   const stored = chat.appearance ?? null;
+  // Ink stands for no saved colour, and is saved as none.
+  const mascot: ChatAppearance =
+    sent.mascot.color === MASCOT_INK
+      ? { ...sent.mascot, color: null }
+      : sent.mascot;
   // A bot with no saved look has its generated one saved along the way. That
   // waits on the bot's computer, which a removed sandbox no longer has.
   const writesLook =
@@ -1755,11 +1762,9 @@ function useProfileSave(input: {
     mutationFn: async (writes) => {
       if (!maySave() || (canWriteOwn && !maySaveOwn()))
         return writes.map((item) => item.field);
-      const savedLook = writesLook ? sent.mascot : stored;
       const failed = await unsavedFields(writes, async () =>
         connectors?.channels.sendPicture({
-          appearance: savedLook,
-          look: chatMascot(chat.id, savedLook),
+          appearance: writesLook ? mascot : stored,
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
@@ -1794,7 +1799,7 @@ function useProfileSave(input: {
         field: MASCOT_FIELD,
         write: () =>
           setAppearance
-            .mutateAsync({ ...target, appearance: sent.mascot })
+            .mutateAsync({ ...target, appearance: mascot })
             .then((answer) => answer.updated),
       });
     }
@@ -1888,7 +1893,9 @@ function ProfileFields(props: {
         chatId={chat.id}
         mascot={values.mascot}
         disabled={ownLocked || !props.looks}
-        onChange={(mascot) => edit({ mascot })}
+        onChange={(mascot) =>
+          edit({ mascot: readBotAppearance(epicId, mascot) })
+        }
       />
       {values.isPrivate === null ? null : (
         <BotPrivacyField
@@ -1963,7 +1970,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     botId: chat.id,
     mayManage: chat.ownedByViewer && canEditTask,
   });
-  const profile = useProfileDraft(chat, visibility.isPrivate);
+  const profile = useProfileDraft(epicId, chat, visibility.isPrivate);
   const { dirty } = profile;
   const { tab, setTab } = useWindowTab(props.initialTab, () =>
     connectors === null || !canWriteOwn || dirty

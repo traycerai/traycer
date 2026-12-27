@@ -1,3 +1,9 @@
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import {
+  PLAIN_LOOK,
+  signInFor,
+} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ReactNode } from "react";
 import {
   afterEach,
@@ -145,7 +151,8 @@ vi.mock("@/hooks/epic/use-task-hosts-view", async (importOriginal) => {
   };
 });
 
-const TASK_ID = "bot-settings-task";
+/** The assistant task of someone only the tests of it sign in. */
+const TASK_ID = assistantTaskIdFor("assistant-viewer");
 const BOT_ID = "bot-settings-bot";
 const OWNER_ID = "bot-settings-owner";
 const SIBLING_ID = "bot-settings-sibling";
@@ -245,6 +252,7 @@ interface Mounted {
   /** Every request the host received, by method, in order. */
   readonly requested: string[];
   readonly renames: string[];
+  readonly appearances: Array<ChatAppearance | null>;
   /** The description of each `epic.setChatDescription` the host received, in order. */
   readonly descriptions: Array<string | null>;
   /** The chat of each `epic.deleteChat` the host received, in order. */
@@ -313,6 +321,7 @@ function holdIn(holds: Map<string, Promise<void>>, chatId: string): () => void {
 
 function mountScenario(scenario: Scenario): Mounted {
   const { mascotWriteLands, chats } = scenario;
+  const appearances: Array<ChatAppearance | null> = [];
   const hostId = HOST_ID;
   const requested: string[] = [];
   const renames: string[] = [];
@@ -351,9 +360,11 @@ function mountScenario(scenario: Scenario): Mounted {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
       },
-      "epic.setChatAppearance": record("epic.setChatAppearance", {
-        updated: mascotWriteLands,
-      }),
+      "epic.setChatAppearance": (request) => {
+        requested.push("epic.setChatAppearance");
+        appearances.push(request.appearance);
+        return { updated: mascotWriteLands };
+      },
       "epic.setChatDescription": (request) => {
         requested.push("epic.setChatDescription");
         descriptions.push(request.description);
@@ -475,6 +486,7 @@ function mountScenario(scenario: Scenario): Mounted {
     connectorRequests,
     requested,
     renames,
+    appearances,
     descriptions,
     deletes,
     archives,
@@ -645,6 +657,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
+  });
+});
+
+describe("the assistant task's bot with no saved look", () => {
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+
+  it.each([
+    ["no colour after a rename", [], null],
+    ["a picked colour", ["Mascot: Blue"], "#6aa7f5"],
+  ])("saves the plain parts with %s", async (_name, picks, color) => {
+    signInFor("assistant-viewer");
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const swatches = screen.getAllByRole("button", { name: /^Mascot: / });
+    for (const swatch of swatches) {
+      expect(swatch.getAttribute("aria-pressed")).toBe("false");
+    }
+    picks.forEach(press);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    press("Save");
+
+    await expectLanded(mounted);
+    expect(mounted.appearances).toMatchObject([{ ...PLAIN_LOOK, color }]);
+  });
+
+  it("has nothing to save after Reset in Customize", async () => {
+    signInFor("assistant-viewer");
+    mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    ["Mascot: Blue", "Customize", "Reset"].forEach(press);
+
+    const save = screen.getByRole("button", { name: "Save", hidden: true });
+    expect(save.hasAttribute("disabled")).toBe(true);
   });
 });
 

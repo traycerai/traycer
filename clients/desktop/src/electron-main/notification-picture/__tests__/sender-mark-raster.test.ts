@@ -39,7 +39,7 @@ const BOT_MARK = { kind: "bot", botChatId: BOT_ID, appearance: null } as const;
 describe("senderMarkRaster for a bot", () => {
   it("paints each mascot cell as a 12 pixel square in its colour, centred, with nothing behind", () => {
     const fills = mascotFills(chatMascot(BOT_ID, null), MASCOT_AT_REST);
-    const raster = senderMarkRaster(BOT_MARK);
+    const raster = senderMarkRaster(BOT_MARK, "#000000");
     expect([raster.width, raster.height]).toEqual([SIZE, SIZE]);
     const cell = 12;
     const offset = 4;
@@ -80,23 +80,17 @@ describe("senderMarkRaster for a bot", () => {
   });
 
   it("changes the pixels when the chat chose a shape and colour", () => {
-    const own = senderMarkRaster(BOT_MARK);
-    const chosen = senderMarkRaster({
-      kind: "bot",
-      botChatId: BOT_ID,
-      appearance: {
-        mark: { kind: "mascot", shape: "sun" },
-        color: "#ff0000",
-      },
-    });
-    expect(Buffer.from(chosen.data).equals(Buffer.from(own.data))).toBe(false);
-    const chosenFills = mascotFills(
-      chatMascot(BOT_ID, {
-        mark: { kind: "mascot", shape: "sun" },
-        color: "#ff0000",
-      }),
-      MASCOT_AT_REST,
+    const own = senderMarkRaster(BOT_MARK, "#000000");
+    const sun = {
+      mark: { kind: "mascot", shape: "sun" },
+      color: "#ff0000",
+    } as const;
+    const chosen = senderMarkRaster(
+      { ...BOT_MARK, appearance: sun },
+      "#000000",
     );
+    expect(Buffer.from(chosen.data).equals(Buffer.from(own.data))).toBe(false);
+    const chosenFills = mascotFills(chatMascot(BOT_ID, sun), MASCOT_AT_REST);
     const row = chosenFills.findIndex((line) => line.some((f) => f !== null));
     const column = chosenFills[row].findIndex((f) => f !== null);
     const want = hslRgb(chosenFills[row][column] ?? "");
@@ -107,9 +101,33 @@ describe("senderMarkRaster for a bot", () => {
   });
 });
 
+it("paints a mascot in ink in the ink given, eyes left transparent", () => {
+  const appearance = {
+    mark: null,
+    color: "currentColor",
+    eyewear: "none",
+    accessory: "none",
+  };
+  const raster = senderMarkRaster({ ...BOT_MARK, appearance }, "#123456");
+  const fillsOf = (color: string) =>
+    mascotFills(
+      chatMascot(BOT_ID, { ...appearance, color }),
+      MASCOT_AT_REST,
+    ).flat();
+  const inked = fillsOf("currentColor");
+
+  for (const [at, fill] of inked.entries()) {
+    const x = 4 + (at % 10) * 12;
+    const got = pixel(raster, x, 4 + Math.floor(at / 10) * 12);
+    expect(got).toEqual(fill === null ? [0, 0, 0, 0] : [0x12, 0x34, 0x56, 255]);
+  }
+  const open = (fills: (string | null)[]) => fills.filter((f) => f === null);
+  expect(open(inked).length).toBeGreaterThan(open(fillsOf("#ff0000")).length);
+});
+
 describe("senderMarkRaster for the thread and worker marks", () => {
-  const thread = senderMarkRaster({ kind: "thread" });
-  const agent = senderMarkRaster({ kind: "agent" });
+  const thread = senderMarkRaster({ kind: "thread" }, "#000000");
+  const agent = senderMarkRaster({ kind: "agent" }, "#000000");
 
   it.each([
     ["thread", thread],
