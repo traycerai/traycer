@@ -78,6 +78,25 @@ async function sayDueWithLoss(task: OpenedTask, migratedAt: number) {
   await task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1);
 }
 
+/** On a date whose distance to 1970 a browser cannot hold in a delay. */
+function fakeTimersOfABrowser(): void {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 11, 27));
+  runShortTimersForReal();
+}
+
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+async function listFails(task: OpenedTask): Promise<void> {
+  await vi.waitFor(() =>
+    expect(task.rig.handle.store.getState().chatRecordListFailed).toBe(true),
+  );
+}
+
 async function failTask(task: OpenedTask) {
   await task.sendFrame(
     parsed({
@@ -231,20 +250,24 @@ describe("migration wait focus", () => {
   });
 
   it("shows lost items at once when the wait ends on a list that cannot be read", async () => {
+    fakeTimersOfABrowser();
     const { task, window } = await waitTask();
+    // The list read before the migration is old by the time it ends.
+    await pass(15_000);
     task.setListAnswer(() => Promise.reject(new Error("The list is broken")));
 
     await sayDueWithLoss(task, 76);
     expect(task.windowNode()).toBe(window);
-    await task.refreshList();
+    await listFails(task);
 
-    expect(task.windowNode()).toBeNull();
-    await waitFor(() =>
+    await vi.waitFor(() =>
       expect(screen.getByRole("heading", { name: LOSS_TITLE })).not.toBeNull(),
     );
+    expect(task.windowNode()).toBeNull();
   });
 
   it("holds lost items for 30 seconds when the list fails and there was no wait", async () => {
+    fakeTimersOfABrowser();
     act(() => useWhatsNewStore.setState({ phase: "launch" }));
     const task = await openTask({
       ...defaultTask(),
@@ -257,21 +280,13 @@ describe("migration wait focus", () => {
     });
     expect(task.windowNode()?.getAttribute("data-layout")).toBeNull();
 
-    vi.useFakeTimers();
-    runShortTimersForReal();
     await sayDueWithLoss(task, 77);
-    await vi.waitFor(() =>
-      expect(task.rig.handle.store.getState().chatRecordListFailed).toBe(true),
-    );
+    await listFails(task);
     expect(task.windowNode()).toBeNull();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(29_000);
-    });
+    await pass(29_000);
     expect(screen.queryByRole("heading", { name: LOSS_TITLE })).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(2_000);
-    });
+    await pass(2_000);
     expect(screen.getByRole("heading", { name: LOSS_TITLE })).not.toBeNull();
   });
 

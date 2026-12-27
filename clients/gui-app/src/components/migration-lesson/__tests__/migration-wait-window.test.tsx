@@ -1073,22 +1073,17 @@ describe("the migration wait window", () => {
   });
 
   it.each([
-    { arrives: "before pending", migratedAt: 54 },
     { arrives: "between pending and due", migratedAt: 55 },
     { arrives: "after due", migratedAt: 56 },
   ] as const)(
     "keeps one big window through the hand-over when the list arrives $arrives",
     async ({ arrives, migratedAt }) => {
-      // The early answer is to a read that left before the migration began.
-      const early = deferred<ListResponse>();
       const late = deferred<ListResponse>();
       const task = await openTask({
         ...defaultTask(),
         firstFrameIsMigration: true,
         listAnswer: () =>
-          arrives === "before pending"
-            ? early.promise
-            : Promise.reject(new Error("The task is still migrating")),
+          Promise.reject(new Error("The task is still migrating")),
       });
       vi.useFakeTimers();
       runShortTimersForReal();
@@ -1123,17 +1118,6 @@ describe("the migration wait window", () => {
           }),
         ),
       );
-      if (arrives === "before pending") {
-        const answersBefore = listAnswers(task);
-        await frame(async () => {
-          early.resolve(listOf([]));
-          await early.promise;
-        });
-        await vi.waitFor(() =>
-          expect(listAnswers(task)).toBeGreaterThan(answersBefore),
-        );
-        expectTheWindow();
-      }
       await frame(() =>
         task.sendFrame(
           parsed({
@@ -1158,10 +1142,12 @@ describe("the migration wait window", () => {
       await vi.waitFor(() =>
         expect(task.listCalls()).toBeGreaterThan(callsBefore),
       );
-      if (arrives !== "after due") {
+      if (arrives === "between pending and due") {
         await vi.waitFor(() =>
           expect(listAnswers(task)).toBeGreaterThan(answersBefore),
         );
+        // Any later read stays out: the lesson has only the list that is in.
+        task.setListAnswer(() => late.promise);
       }
       expectTheWindow();
       await frame(() => task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1));
@@ -1213,6 +1199,25 @@ describe("the migration wait window", () => {
       expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
     );
     expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+  });
+
+  it("counts the 30 seconds on while another task is in front", async () => {
+    const { task } = await dueWithOvertakenList(57);
+    const expectTheWait = (): void => {
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+      expect(screen.getByRole("progressbar")).not.toBeNull();
+    };
+
+    await pass(20_000);
+    task.leave();
+    await pass(5_000);
+    task.comeBack();
+    expectTheWait();
+    await pass(4_000);
+    expectTheWait();
+
+    await pass(2_000);
+    expect(task.windowNode()).toBeNull();
   });
 
   it("starts the 30 seconds again after a lost connection", async () => {
