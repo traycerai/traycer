@@ -124,7 +124,7 @@ const reconnectProbe = {
       text: extractPlainTextFromComposerJSONContent(frame.content),
       pictures: collectImageAtoms(frame.content).length,
     })),
-  accept: (index: number) => {
+  accept: (index: number, via: "snapshot" | "event") => {
     const frame = sends[index];
     if (frame.sender.type !== "user") throw new Error("Expected a user send");
     const message = {
@@ -140,6 +140,7 @@ const reconnectProbe = {
       sessionAnchor: null,
     };
     accepted.push(message);
+    if (via === "snapshot") return sendSnapshot(liveStream(), false);
     liveStream().onMessageAccepted({
       kind: "messageAccepted",
       hasBinaryPayload: false,

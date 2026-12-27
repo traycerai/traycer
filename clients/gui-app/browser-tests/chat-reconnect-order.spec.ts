@@ -9,32 +9,43 @@ declare global {
       lose(): void;
       reconnect(): void;
       sent(): { id: string; text: string; pictures: number }[];
-      accept(index: number): void;
+      accept(index: number, via: "snapshot" | "event"): void;
       ack(index: number): void;
     };
     __finishOrder: () => number[][];
   }
 }
 
-for (const scenario of ["two", "three", "picture", "another reconnect"]) {
+for (const scenario of [
+  "two",
+  "three",
+  "picture",
+  "another reconnect",
+  "ack before echo",
+  "live then one",
+  "live then two",
+]) {
   test(
     "keeps the order of waiting messages through reconnect — " + scenario,
     async ({ page }, info) => {
       await page.goto(fixture("chat-migration-composer"));
       await expect(page.getByText("An earlier message")).toBeVisible();
-      await page.evaluate(() => {
+      const live = scenario.startsWith("live");
+      const delayed = scenario === "ack before echo";
+      await page.evaluate((online) => {
         window.__migrationComposer?.endReason();
-        window.__reconnectOrder.lose();
-      });
+        if (!online) window.__reconnectOrder.lose();
+      }, live);
       const texts = ["Paper boat", "Amber lamp", "Glass bird"].slice(
         0,
-        scenario === "two" ? 2 : 3,
+        scenario === "two" || scenario === "live then one" ? 2 : 3,
       );
       const editor = page
         .getByTestId("chat-tile")
         .locator('[contenteditable="true"]');
       const sent = () => page.evaluate(() => window.__reconnectOrder.sent());
-      for (const [index, text] of texts.entries()) {
+      const press = async (index: number) => {
+        const text = texts[index];
         await editor.click();
         await page.keyboard.type(text);
         if (index === 0 && scenario === "picture") {
@@ -51,46 +62,89 @@ for (const scenario of ["two", "three", "picture", "another reconnect"]) {
         await expect(
           page.locator("[data-user-message-display]").filter({ hasText: text }),
         ).toBeVisible();
+      };
+      const initial = delayed ? 2 : texts.length;
+      await press(0);
+      if (live) {
+        await expect.poll(sent).toHaveLength(1);
+        await page.evaluate(() => window.__reconnectOrder.lose());
       }
+      for (let i = 1; i < initial; i++) await press(i);
       await expect(
         page.getByText("Sends when reconnected", { exact: true }),
-      ).toHaveCount(texts.length);
-      expect(await sent()).toHaveLength(0);
+      ).toHaveCount(initial - Number(live));
+      expect(await sent()).toHaveLength(Number(live));
       await installFrameReader(page);
-      await page.evaluate((labels) => {
-        const frames = new Map<number, number[]>();
-        const stop = window.__inEveryFrame((frame) => {
-          const rows = Array.from(
-            document.querySelectorAll("[data-user-message-display]"),
-          );
-          frames.set(
-            frame,
-            labels.map((label) => {
-              const matches = rows.filter((node) =>
-                node.textContent.includes(label),
-              );
-              return matches.length === 1
-                ? matches[0].getBoundingClientRect().top
-                : -1;
-            }),
-          );
-        });
-        window.__finishOrder = () => {
-          stop();
-          return Array.from(frames.values());
-        };
-      }, texts);
+      await page.evaluate(
+        ({ labels, initialCount }) => {
+          let count = initialCount;
+          const frames = new Map<number, number[]>();
+          const stop = window.__inEveryFrame((frame) => {
+            const rows = Array.from(
+              document.querySelectorAll("[data-user-message-display]"),
+            );
+            if (
+              count < labels.length &&
+              rows.some((node) => node.textContent.includes(labels[count]))
+            )
+              count++;
+            frames.set(
+              frame,
+              labels.slice(0, count).map((label) => {
+                const matches = rows.filter((node) =>
+                  node.textContent.includes(label),
+                );
+                return matches.length === 1
+                  ? matches[0].getBoundingClientRect().top
+                  : -1;
+              }),
+            );
+          });
+          window.__finishOrder = () => {
+            stop();
+            return Array.from(frames.values());
+          };
+        },
+        { labels: texts, initialCount: initial },
+      );
       await nextFrames(page, 2);
-      await page.evaluate(() => window.__reconnectOrder.reconnect());
-      for (const index of texts.keys()) {
+      if (live) {
+        // The first send was on the wire at disconnect. It returns in the
+        // snapshot with a time later than every parked press.
+        await page.evaluate(() =>
+          window.__reconnectOrder.accept(0, "snapshot"),
+        );
+        await nextFrames(page, 4);
+      } else {
+        await page.evaluate(() => window.__reconnectOrder.reconnect());
+        await expect.poll(sent).toHaveLength(1);
+        await expect(
+          page.getByText("Sends after the message above.", { exact: true }),
+        ).toHaveCount(initial - 1);
+      }
+      for (let index = Number(live); index < texts.length; index++) {
         await expect.poll(sent).toHaveLength(index + 1);
-        if (index === 0)
+        if (delayed && index === 1) {
+          // B is acknowledged but still drawn locally when C is pressed.
+          await page.evaluate(() => window.__reconnectOrder.ack(1));
+          await nextFrames(page, 3);
+          await page.evaluate(() => window.__reconnectOrder.lose());
+          await press(2);
           await expect(
-            page.getByText("Sends after the message above.", { exact: true }),
-          ).toHaveCount(texts.length - 1);
-        // The host stamps this row after all the local presses. Paint the
-        // accepted row alongside its waiting successors before acknowledging.
-        await page.evaluate((i) => window.__reconnectOrder.accept(i), index);
+            page.getByText("Sends when reconnected", { exact: true }),
+          ).toHaveCount(1);
+          await nextFrames(page, 4);
+          expect(await sent()).toHaveLength(2);
+          await page.evaluate(() =>
+            window.__reconnectOrder.accept(1, "snapshot"),
+          );
+          await nextFrames(page, 4);
+          continue;
+        }
+        await page.evaluate(
+          (i) => window.__reconnectOrder.accept(i, "event"),
+          index,
+        );
         await nextFrames(page, 4);
         await page.evaluate((i) => window.__reconnectOrder.ack(i), index);
         if (index === 0 && scenario === "another reconnect") {
@@ -116,6 +170,7 @@ for (const scenario of ["two", "three", "picture", "another reconnect"]) {
       expect(new Set(outgoing.map((frame) => frame.id)).size).toBe(
         texts.length,
       );
+      expect(positions.at(-1)).toHaveLength(texts.length);
       expect(positions.length).toBeGreaterThan(4);
       expect(
         positions.find((ys) =>
