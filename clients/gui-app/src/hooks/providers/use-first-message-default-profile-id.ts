@@ -4,7 +4,7 @@ import {
   isProfileEnabled,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { negotiatedVersionMeetsRequirement } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -40,7 +40,8 @@ interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
 }
 
 // Once the catalog answers, only a named account still waiting for its
-// folder needs the filtered poll. A different pick stays with the catalog.
+// folder or first sign-in check needs the filtered poll.
+// A different pick stays with the catalog.
 function arrivingProfileId(
   input: FirstMessageAccountInput,
   target: string | null,
@@ -58,7 +59,10 @@ function arrivingProfileId(
   );
   return selected?.kind === "managed" &&
     isProfileEnabled(selected) &&
-    selected.presence?.kind === "no-home"
+    (selected.presence?.kind === "no-home" ||
+      (selected.presence?.kind === "admitted" &&
+        row.authPending &&
+        selected.auth.status === "unknown"))
     ? selected.profileId
     : null;
 }
@@ -108,7 +112,7 @@ function useFirstMessageScope(input: FirstMessageAccountInput) {
   return { onlyProvider, waitingProfileId, arriving };
 }
 
-function useScopedProvider(input: FirstMessageAccountInput) {
+function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
   const { client, requestId } = input;
   const { onlyProvider, waitingProfileId, arriving } =
     useFirstMessageScope(input);
@@ -135,7 +139,7 @@ function useScopedProvider(input: FirstMessageAccountInput) {
         ? ONLY_PROVIDER_REQUIREMENT
         : WAITING_PROFILE_REQUIREMENT,
     options: {
-      enabled: onlyProvider !== null,
+      enabled: onlyProvider !== null && !expired,
       subscribed: onlyProvider !== null,
       gcTime: 0,
       // The caller's wait poll also covers account folders still arriving.
@@ -143,9 +147,12 @@ function useScopedProvider(input: FirstMessageAccountInput) {
     },
   });
   // A missing row in a partial answer says nothing about the carried account.
-  const provider = scoped.isEnabled
-    ? scoped.data?.providers.find((row) => row.providerId === onlyProvider)
-    : undefined;
+  // Keep the last answer visible to the disabled-login guard even after
+  // the timer has stopped this query from refetching.
+  const provider =
+    scoped.isEnabled || (expired && onlyProvider !== null)
+      ? scoped.data?.providers.find((row) => row.providerId === onlyProvider)
+      : undefined;
   if (input.providers !== undefined && provider !== undefined) {
     // A filtered answer can settle this one login only. Keep the full
     // answer on ties, alias changes, removals and incomplete probes.
@@ -176,13 +183,22 @@ export function useFirstMessageDefaultProfileId(
     | ((options: RefetchOptions) => Promise<unknown>)
     | null;
 } {
-  const { provider, scoped } = useScopedProvider(input);
-  const account = useDeferredDefaultProfileId({
-    ...input,
-    providers: provider === undefined ? input.providers : scoped.data,
-    providerUpdatedAt:
-      provider === undefined ? input.providerUpdatedAt : scoped.dataUpdatedAt,
-  });
+  // A failed handoff can stay mounted after the account deadline. Stop
+  // refetching on provider invalidations once this message has timed out.
+  const expiration = useState<string | null>(null);
+  const { provider, scoped } = useScopedProvider(
+    input,
+    input.requestId !== null && input.requestId === expiration[0],
+  );
+  const account = useDeferredDefaultProfileId(
+    {
+      ...input,
+      providers: provider === undefined ? input.providers : scoped.data,
+      providerUpdatedAt:
+        provider === undefined ? input.providerUpdatedAt : scoped.dataUpdatedAt,
+    },
+    expiration,
+  );
   // The composer's eligibility gate observes the full list. Until it arrives,
   // a scoped answer must not release a disabled login, even after the timeout.
   const disabled =

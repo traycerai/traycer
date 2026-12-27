@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ProviderAuth } from "@traycer/protocol/host/provider-schemas";
@@ -363,18 +364,21 @@ describe("the one wait a message has", () => {
     };
     const hook = renderHook(
       (requestId: string) =>
-        useDeferredDefaultProfileId({
-          requestId,
-          active: true,
-          hostId: SANDBOX_HOST,
-          harnessId: "codex",
-          profileId: null,
-          accountFollowsDefault: true,
-          providers,
-          providerUpdatedAt: 0,
-          harnesses: nothingUsable.harnesses,
-          catalogUpdatedAt: 0,
-        }),
+        useDeferredDefaultProfileId(
+          {
+            requestId,
+            active: true,
+            hostId: SANDBOX_HOST,
+            harnessId: "codex",
+            profileId: null,
+            accountFollowsDefault: true,
+            providers,
+            providerUpdatedAt: 0,
+            harnesses: nothingUsable.harnesses,
+            catalogUpdatedAt: 0,
+          },
+          useState<string | null>(null),
+        ),
       { initialProps: "first" },
     );
     await advance(DEFAULT_ACCOUNT_SETTLE_WAIT_MS);
