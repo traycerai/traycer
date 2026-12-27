@@ -1,3 +1,4 @@
+import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { useStoreWhen } from "@/hooks/use-store-when";
 import { shallow } from "zustand/shallow";
 import {
@@ -61,7 +62,7 @@ export interface CourierUnreadLine {
   readonly rowKey: string;
   readonly count: number | null;
   readonly more: boolean;
-  /** The next unloaded row to check on a press when the host cannot count. */
+  /** Unloaded rows to check on a press, oldest first. */
   readonly probeRows?: readonly UnreadProbeRow[];
   readonly pending: boolean;
   readonly hasDayHeading: boolean;
@@ -267,13 +268,14 @@ function ThreadMarks(props: ThreadProps) {
   );
 }
 
-// A turn can start before the receipt and send a reply after it. Include
-// that boundary turn and let the ordinary bubble marks identify the send.
 export interface UnreadProbeRow {
   readonly key: string;
   readonly ordinal: number;
 }
 
+// A turn can start before the receipt and send a reply after it. Include
+// that boundary turn and let the ordinary bubble marks identify the send.
+// With overlapping turns, an earlier turn can still contain an unread reply.
 function missingReplyRows(
   rows: readonly TranscriptListRow[],
   line: string,
@@ -286,7 +288,10 @@ function missingReplyRows(
     const row = rows[i];
     if (row.kind === "fold") break;
     const entry = row.kind === "hydrated" ? row.model : row.entry;
-    if (entry?.role !== "assistant" || row.key.startsWith("chat-event:"))
+    if (
+      entry?.role !== "assistant" ||
+      row.key.startsWith(chatTranscriptEventRowId(""))
+    )
       continue;
     if (boundary !== null && entry.createdAt < boundary) break;
     if (entry.createdAt <= after) boundary = entry.createdAt;
@@ -317,12 +322,23 @@ function useReportUnreadLine(
   const unreadFrom = marks?.unreadFrom ?? null;
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
-  const probeRows = useMemo(
+  const candidates = useMemo(
     () =>
       result === "unknown" && unreadMore && showing && unreadFrom !== null
         ? missingReplyRows(rows, unreadFrom, showing.after)
         : undefined,
     [result, unreadMore, showing, unreadFrom, rows],
+  );
+  const probeRows = useStableValue(
+    candidates,
+    (held, next) =>
+      held !== undefined &&
+      next !== undefined &&
+      held.length === next.length &&
+      held.every(
+        (row, index) =>
+          row.key === next[index].key && row.ordinal === next[index].ordinal,
+      ),
   );
   const loadedReply = useStableValue(marks?.unreadReply ?? null, shallow);
   useLayoutEffect(() => {
