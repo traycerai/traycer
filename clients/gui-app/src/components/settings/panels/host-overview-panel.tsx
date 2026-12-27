@@ -2116,14 +2116,12 @@ export function HostOverviewPanel(props: {
               message: updates.summary.attemptFailureDescription,
               onRetry:
                 updates.degrade !== null ||
-                updates.summary.updatableVersion === null ||
-                updates.summary.remedy !== null ||
                 localForegroundUpdateLine !== null ||
                 inFlightKind !== null ||
                 !policyWritable ||
                 anyPending
                   ? null
-                  : updates.summary.onUpdateLatest,
+                  : updates.summary.onRetryAttempt,
             }
       }
       // ONE WAIT ON SCREEN. The account's wait shows only while the host has
@@ -2169,6 +2167,7 @@ export function HostOverviewPanel(props: {
     sandbox: host.sandbox,
     status: statusQuery.data,
     statusFailed: statusQuery.isError,
+    statusLive,
   });
   let versionFallback: HostVersionFallback = null;
   if (versionConnecting) {
@@ -3102,7 +3101,10 @@ function LocalHostDownActions(props: {
   readonly canEdit: boolean;
   readonly canEditNow: () => boolean;
   readonly copyDiagnostics: ReactNode;
-  /** Withheld once Traycer is removed: there is nothing left to remove. */
+  /**
+   * Also once Traycer is removed: the removal may have left its background
+   * service registered, and only the notice of the visit that ran it knows.
+   */
   readonly removeItem: ReactNode;
   readonly onCopyHostId: () => void;
   readonly onOpenDoctor: () => void;
@@ -3178,7 +3180,7 @@ function LocalHostDownActions(props: {
       }
       maintenance={null}
       copyDiagnostics={props.copyDiagnostics}
-      removeItem={removed ? null : props.removeItem}
+      removeItem={props.removeItem}
       onCopyHostId={props.onCopyHostId}
     />
   );

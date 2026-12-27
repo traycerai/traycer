@@ -1323,7 +1323,12 @@ function buildSandboxesSegmentItems(input: {
     if (input.offlineShown > 0) {
       virtualItems.push({
         kind: "fold-group",
-        key: "fold-offline-sandboxes",
+        // With none left to show, it stands where Show will: one key, so the
+        // row pressed keeps the focus.
+        key:
+          input.offlineSandboxes.length > input.offlineShown
+            ? "fold-offline-sandboxes"
+            : "more-offline-sandboxes",
         group: "offline-sandboxes",
         label: "Hide",
       });

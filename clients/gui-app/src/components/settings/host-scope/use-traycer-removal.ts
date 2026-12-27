@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type {
   TraycerRemoved,
@@ -11,7 +11,10 @@ import { HOST_FOREGROUND_REMOVE_TRAYCER_REASON } from "@/lib/host/host-lifecycle
 
 export interface TraycerRemoval {
   readonly uninstall: UseMutationResult<TraycerUninstallResult, Error, void>;
-  /** What a removal that RAN left; a `declined` one removed nothing. */
+  /**
+   * What the last removal that RAN left; a `declined` one removed nothing. A
+   * retry keeps it while it runs, and when it fails or is declined.
+   */
   readonly removed: TraycerRemoved | null;
   /**
    * THIS machine's host was started in a terminal: removing Traycer would stop
@@ -32,12 +35,18 @@ export function useTraycerRemoval(canEdit: boolean): TraycerRemoval {
   const blockedReason = useLocalHostForegroundRun()
     ? HOST_FOREGROUND_REMOVE_TRAYCER_REASON
     : null;
+  const [removed, setRemoved] = useState<TraycerRemoved | null>(null);
+  // Adjusted during render: the mutation forgets its answer when a retry starts.
+  if (
+    uninstall.isSuccess &&
+    uninstall.data.kind === "removed" &&
+    uninstall.data !== removed
+  ) {
+    setRemoved(uninstall.data);
+  }
   return {
     uninstall,
-    removed:
-      uninstall.isSuccess && uninstall.data.kind === "removed"
-        ? uninstall.data
-        : null,
+    removed,
     blockedReason,
     reasonId: useId(),
     canEdit,

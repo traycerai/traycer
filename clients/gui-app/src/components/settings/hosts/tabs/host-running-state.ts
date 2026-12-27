@@ -30,11 +30,14 @@ export function hostRunningState(input: {
     | { readonly sessions?: HostStatusSessions | null | undefined }
     | undefined;
   readonly statusFailed: boolean;
+  /** Whether that answer is current (`canonicalReadIsLive`). */
+  readonly statusLive: boolean;
 }): HostRunningState {
   if (!input.usable) {
     const { sandbox } = input;
     const title = sandboxRestingTitle(sandbox?.state ?? null);
-    if (sandbox !== null && title !== null) {
+    // A cached list's rest may have ended since.
+    if (sandbox !== null && title !== null && sandbox.cachedListOnly !== true) {
       return {
         kind: "resting",
         title,
@@ -45,6 +48,7 @@ export function hostRunningState(input: {
   }
   if (input.statusFailed) return { kind: "unreadable" };
   if (input.status === undefined) return { kind: "connecting" };
+  if (!input.statusLive) return { kind: "unreadable" };
   const sessions = input.status.sessions ?? null;
   return sessions === null
     ? { kind: "unsupported" }

@@ -112,6 +112,7 @@ function summary(remedy: CliFloorRemedy): HostOverviewUpdatesSummary {
     writable: true,
     onCheck: vi.fn(),
     onUpdateLatest: vi.fn(),
+    onRetryAttempt: null,
   };
 }
 

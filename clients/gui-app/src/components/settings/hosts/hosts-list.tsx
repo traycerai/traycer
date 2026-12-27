@@ -259,6 +259,13 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
   );
 }
 
+function focusShowOfflineSandboxes(from: HTMLElement): void {
+  from
+    .closest("[data-testid=hosts-virtual-scroll]")
+    ?.querySelector<HTMLElement>("[data-testid=hosts-more-offline-sandboxes]")
+    ?.focus();
+}
+
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
   readonly selectedHostId: string | null;
@@ -360,7 +367,13 @@ function HostsVirtualRowView(props: {
         <button
           type="button"
           data-testid={`hosts-fold-${item.group}`}
-          onClick={() => props.onFoldGroup(item.group)}
+          onClick={(event) => {
+            // Folded, this row is gone; the others keep theirs under one key.
+            if (item.group === "offline-sandboxes") {
+              focusShowOfflineSandboxes(event.currentTarget);
+            }
+            props.onFoldGroup(item.group);
+          }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
         >
           <ChevronUp className="size-3.5 shrink-0" aria-hidden />

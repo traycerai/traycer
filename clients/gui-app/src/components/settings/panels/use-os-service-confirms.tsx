@@ -39,15 +39,19 @@ export function useOsServiceConfirms(
     setConfirmRegister(false);
     setConfirmDeregister(false);
   }
-  // The same stale question from the other side: registering became
-  // withheld under an open confirm (a host started in a terminal began), and
-  // its Confirm would dispatch what the button no longer offers.
+  // The same stale question from the other side: what the button offers became
+  // withheld under an open confirm (a host started in a terminal began, or the
+  // host reconnected without the service calls), and its Confirm would still
+  // dispatch it.
   if (
     confirmRegister &&
     props !== null &&
-    props.registerBlockedReason !== null
+    (props.registerBlockedReason !== null || props.degrade !== null)
   ) {
     setConfirmRegister(false);
+  }
+  if (confirmDeregister && props !== null && props.degrade !== null) {
+    setConfirmDeregister(false);
   }
 
   const askRegister = (): void => setConfirmRegister(true);

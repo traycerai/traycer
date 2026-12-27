@@ -410,6 +410,8 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
     expect(reinstallButton.disabled).toBe(true);
     fireEvent.click(reinstallButton);
     const menu = await openHostHeaderMenu();
+    // The way back to a removal that left its service registered.
+    expect(within(menu).getByTestId("settings-remove-traycer")).not.toBeNull();
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Run doctor" }));
     await waitFor(() => {
       expect(management.runDoctor).toHaveBeenCalledWith({

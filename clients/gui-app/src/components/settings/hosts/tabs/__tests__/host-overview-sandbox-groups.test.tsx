@@ -270,6 +270,7 @@ function overview(
         sandbox,
         status: sessions === null ? undefined : { sessions },
         statusFailed: false,
+        statusLive: true,
       })}
       onOpenRunning={onOpenRunning}
       overrides={null}
@@ -712,6 +713,7 @@ function runningTab(sessions: HostStatusSessions | null): ReactNode {
         sandbox: null,
         status: sessions === null ? undefined : { sessions },
         statusFailed: false,
+        statusLive: true,
       })}
     />
   );
@@ -798,6 +800,37 @@ describe("Cost", () => {
     expect(screen.getByTestId("sandbox-card-cost")).toBeDefined();
     fireEvent.click(cost.getByRole("button", { expanded: true }));
     expect(screen.queryByTestId("sandbox-card-cost")).toBeNull();
+  });
+
+  it.each(["user", "team"] as const)(
+    "says a %s sandbox's cost isn't known yet while its ledger must say it",
+    (ownerKind) => {
+      const sandbox = sandboxOwnedBy(ownerKind, { state: "resuming" });
+      renderWithProviders(overview(sandbox, null, vi.fn()));
+      expect(screen.getByTestId("host-overview-cost").textContent).toBe(
+        "CostNot known yet",
+      );
+    },
+  );
+
+  it("has no row for a team's sandbox with no price", () => {
+    renderWithProviders(
+      overview(sandboxOwnedBy("team", { priceMcPerHour: null }), null, vi.fn()),
+    );
+    expect(screen.queryByTestId("host-overview-cost")).toBeNull();
+    cleanup();
+    renderWithProviders(overview(sandboxOwnedBy("team", {}), null, vi.fn()));
+    expect(screen.getByTestId("host-overview-cost")).toBeDefined();
+  });
+});
+
+describe("Stays on", () => {
+  it("has no row while an agent's sandbox is known only from a cached list", () => {
+    const sandbox = sandboxOf({ burst: true });
+    const show = renderWithProviders(overview(sandbox, null, vi.fn()));
+    expect(screen.getByTestId("host-overview-stays-on")).toBeDefined();
+    show(overview({ ...sandbox, cachedListOnly: true }, null, vi.fn()));
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
   });
 });
 

@@ -400,4 +400,47 @@ describe("Remove Traycer's declined-uninstall notice", () => {
       await screen.findByTestId("settings-quit-after-uninstall"),
     ).toBeTruthy();
   });
+
+  it("keeps an incomplete removal's notice while its retry runs, and after the retry is declined", async () => {
+    let decline: () => void = () => undefined;
+    const uninstallTraycer = vi
+      .fn<() => Promise<TraycerUninstallResult>>()
+      .mockResolvedValueOnce({
+        kind: "removed",
+        removedHost: true,
+        deregisteredService: false,
+        serviceRegistrationRetained: true,
+        serviceWarning: null,
+        removedLoginItem: true,
+      })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          decline = () => resolve({ kind: "declined", message: "Busy." });
+        }),
+      );
+    renderDangerZone({
+      admittedAs: null,
+      management: buildManagement(uninstallTraycer),
+    });
+
+    fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
+    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await screen.findByTestId("settings-retry-uninstall"));
+
+    await screen.findByTestId("settings-retry-uninstall-spinner");
+    expect(screen.getByTestId("settings-retry-uninstall")).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    decline();
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-retry-uninstall")).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+    expect(screen.getByText("Traycer removal incomplete")).not.toBeNull();
+    expect(uninstallTraycer).toHaveBeenCalledTimes(2);
+  });
 });

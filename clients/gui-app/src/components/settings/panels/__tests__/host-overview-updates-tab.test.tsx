@@ -693,6 +693,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
   });
 
   it("a transient refused install shows once, in the strip above the tabs", async () => {
+    const installed: string[] = [];
     let releaseInstall: () => void = () => {
       throw new Error("install gate was not initialized");
     };
@@ -712,6 +713,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
             manifest: multiVersionManifest(["1.7.0", "1.6.0", "1.6.1"]),
           }),
         "host.update.install": async (req) => {
+          installed.push(req.version);
           await gate;
           return {
             outcome: "cli-failed" as const,
@@ -768,8 +770,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     await gate;
 
     // The refusal reads once, in the strip above the tabs. This host is
-    // current (1.7.0 is the latest), so the answer stays quiet and the strip
-    // has nothing of its own to try again.
+    // current (1.7.0 is the latest), so the answer stays quiet.
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-update-failure").textContent,
@@ -779,7 +780,6 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     expect(
       screen.queryByTestId("host-overview-version-install-refused"),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 
     // The rows unfreeze; nothing switched tabs.
     await waitFor(() => {
@@ -794,6 +794,10 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
         .getByTestId("host-overview-tab-panel-updates")
         .getAttribute("data-state"),
     ).toBe("active");
+
+    // Try again is about 1.6.0, though there is nothing newer to update to.
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(installed).toEqual(["1.6.0", "1.6.0"]));
   });
 
   it("a refused install under an available answer shows in the strip with Try again, on every tab", async () => {

@@ -1863,7 +1863,9 @@ describe("Automations row", () => {
 
     expect(screen.queryAllByText("Free", { exact: true })).toHaveLength(0);
     expect(screen.queryByText("Free today", { exact: true })).toBeNull();
-    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe("");
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Not known yet",
+    );
     expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
     expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
   });

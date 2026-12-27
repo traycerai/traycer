@@ -6,6 +6,7 @@ import {
 } from "@/components/settings/host-scope/use-traycer-removal";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { SettingsRow } from "@/components/settings/settings-row";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { requestAppQuit } from "@/lib/desktop-app-lifecycle";
@@ -80,13 +81,20 @@ export function RemovedTraycerStatus(props: {
             type="button"
             variant="destructive"
             size="sm"
-            disabled={!canEdit || blockedReason !== null}
+            disabled={!canEdit || uninstall.isPending || blockedReason !== null}
             aria-describedby={blockedReason === null ? undefined : reasonId}
             data-testid="settings-retry-uninstall"
             onClick={() => {
               if (canEditNow()) uninstall.mutate();
             }}
           >
+            {uninstall.isPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId="settings-retry-uninstall-spinner"
+                variant={undefined}
+              />
+            ) : null}
             Try again
           </Button>
         }

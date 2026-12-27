@@ -448,7 +448,7 @@ describe("team cost view", () => {
     it.each(HOST_SANDBOX_STATES)("shows the rate fragment for %s", (state) => {
       const sandbox = sandboxOf(state, false, { priceMcPerHour: PRICE });
       const rate = HEADER_RATE[state];
-      expect(headerRate(sandbox)).toBe(rate ?? "");
+      expect(headerRate(sandbox)).toBe(rate ?? "Not known yet");
     });
 
     it("reads the summary's state when the host list has none yet", () => {

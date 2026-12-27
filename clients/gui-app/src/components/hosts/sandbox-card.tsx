@@ -58,6 +58,7 @@ import {
   sandboxSettingsProgress,
   sandboxStaysOnLine,
   sandboxCardIdleKind,
+  sandboxIdleRuleKnown,
   sandboxPodRoomLine,
   sandboxSecretsReadiness,
   sandboxHeaderCreditsLine,
@@ -210,6 +211,8 @@ export function SandboxSecretsPanel(props: {
   );
 }
 
+const COST_NOT_KNOWN = "Not known yet";
+
 /** The Cost row's words: a team's sandbox has a rate and no personal ledger. */
 export function SandboxCostSummary(props: {
   readonly sandbox: HostScopeSandbox;
@@ -218,14 +221,14 @@ export function SandboxCostSummary(props: {
   if (summary === null) return null;
   return teamOwned ||
     (summary.kind === "automation" && ownerKind !== "user") ? (
-    formatHeaderRate({
+    (formatHeaderRate({
       summary,
       state,
       frozen,
       cost: null,
       teamOwned,
       ownerKind,
-    })
+    }) ?? COST_NOT_KNOWN)
   ) : (
     <SandboxPersonalCostSummary
       summary={summary}
@@ -320,7 +323,9 @@ function SandboxPersonalCostSummary(props: {
     cost === null || sandboxIsFreePersonalPod(props.summary, false, "user")
       ? null
       : `${formatSandboxCost(sandboxCostTodayMc(cost, now))} today`;
-  return [rate, today].filter((part) => part !== null).join(" · ");
+  const known = [rate, today].filter((part) => part !== null);
+  if (known.length > 0) return known.join(" · ");
+  return costs.isError ? "Couldn't be read" : COST_NOT_KNOWN;
 }
 
 function headerOwnership(
@@ -515,7 +520,7 @@ export function SandboxStaysOn(props: {
   readonly sandbox: HostScopeSandbox;
 }): ReactNode {
   const { summary } = props.sandbox;
-  return summary === null ? null : (
+  return summary === null || !sandboxIdleRuleKnown(props.sandbox) ? null : (
     <SandboxStaysOnValue
       key={summary.id}
       summary={summary}
@@ -535,12 +540,6 @@ function SandboxStaysOnValue(props: {
   // Closed once Change is gone, as the header's dialogs are with their actions.
   if (changing && !offered) setChanging(false);
   const cached = sandbox.cachedListOnly === true;
-  // An agent's sandbox has its rule only from a list that answered.
-  const known =
-    !summary.burst ||
-    summary.setupBuild === true ||
-    (state !== null && !cached);
-  if (!known) return null;
   // After a failed refresh the cached day may belong to an earlier rest.
   const destroyedOn =
     sandbox.lifecycleFromRegistry === true || cached

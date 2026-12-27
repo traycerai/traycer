@@ -22,6 +22,7 @@ import {
   sandboxWakeRefusalMessage,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { formatMemory } from "@/lib/sandboxes/sandbox-pricing";
 import {
@@ -229,6 +230,26 @@ export function sandboxPodRoomLine(
  */
 export function sandboxCardShowsCostView(teamOwned: boolean): boolean {
   return !teamOwned;
+}
+
+/** Whether there is a cost to show: a team's unpriced sandbox has none. */
+export function sandboxHasCost(sandbox: HostScopeSandbox): boolean {
+  const { summary, teamOwned } = sandbox;
+  return (
+    summary !== null &&
+    (sandboxCardShowsCostView(teamOwned) || summary.priceMcPerHour !== null)
+  );
+}
+
+/** An agent's sandbox has its idle rule only from a list that answered. */
+export function sandboxIdleRuleKnown(sandbox: HostScopeSandbox): boolean {
+  const { summary, state } = sandbox;
+  if (summary === null) return false;
+  return (
+    !summary.burst ||
+    summary.setupBuild === true ||
+    (state !== null && sandbox.cachedListOnly !== true)
+  );
 }
 
 /** The control plane's code for a host that refused a newer `chat.db`. */

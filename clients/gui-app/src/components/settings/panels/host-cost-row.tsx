@@ -8,6 +8,7 @@ import {
   SandboxCostsPanel,
   SandboxCostSummary,
 } from "@/components/hosts/sandbox-card";
+import { sandboxHasCost } from "@/components/hosts/sandbox-card-model";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,7 @@ export function HostCostRow(props: {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const compact = useSettingsDensity() === "compact";
+  if (!sandboxHasCost(props.sandbox)) return null;
   return (
     <div data-testid="host-overview-cost">
       <button

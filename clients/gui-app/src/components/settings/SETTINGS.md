@@ -6399,7 +6399,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
       `installFailure` and clearing on the next try) is a message in the strip
       under the header (`updateFailure`, test id
       `host-overview-update-failure`), so it is there on every tab, with **Try
-      again** when pressing it could change something. Updates does not repeat
+      again** while this host can install the version that failed. It installs
+      that version again, never a newer one. Updates does not repeat
       it: the answer card and the version list say what the catalog still says.
       It is not held to the in-flight rule: a refused Force update… is answered
       during the very park that counts as in flight, and its dialog closes on
@@ -7197,9 +7198,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
     - **The first card**: Running (`hostRunningLine`; opens the tab),
       Environment, **Stays on** (`host-stays-on-row.tsx`: a sandbox's idle rule,
       or on this computer what quitting Traycer does, each with Change; another
-      computer does not report it, so it has no row) and, on a sandbox,
-      **Cost** (`host-cost-row.tsx`: rate and today, and the ledger folds open
-      under it). An unknown is said as unknown: "Not known while offline", "Not
+      computer does not report it, so it has no row, and nor has an agent's
+      sandbox known only from a cached list) and, on a sandbox, **Cost**
+      (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
+      a team's sandbox with no price has no row). An unknown is said as unknown: "Not known while offline", "Not known
+      yet" for a cost only the ledger can say, "Not
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".
     - **Settings for <host>**: links to its Providers and Variables & shells,
@@ -7277,6 +7280,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     reachability), or **Remove from account** (an account write, remote +
     registered only), or **Destroy** (the sandbox lifecycle action, with its
     typed-name confirmation). There is no item when no removal is available.
+    Remove Traycer stays after a removal: one that left the background service
+    registered says so under the header with **Try again**, but only until the
+    page is left.
     The account removal action is NEVER called "deregister" in copy - this app
     already uses that word for OS-SERVICE deregistration on the same page,
     and two destructive controls sharing a verb is how someone reaches for the

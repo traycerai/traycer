@@ -16,6 +16,7 @@ function stateOf(overrides: Partial<Input>): HostRunningState {
     sandbox: null,
     status: { sessions: { agents: [], terminals: [] } },
     statusFailed: false,
+    statusLive: true,
     ...overrides,
   });
 }
@@ -41,6 +42,8 @@ describe("what a host's page says is running", () => {
     expect(line({})).toBe("Nothing right now");
     expect(line({ usable: false })).toBe("Not known while offline");
     expect(line({ statusFailed: true })).toBe("Couldn't be read");
+    expect(line({ statusLive: false })).toBe("Couldn't be read");
+    expect(line({ status: undefined, statusLive: false })).toBeNull();
     expect(line({ status: { sessions: null } })).toBe("Not reported");
     expect(line({ usable: false, connecting: true })).toBeNull();
     expect(line({ status: undefined })).toBeNull();
@@ -65,6 +68,15 @@ describe("what a host's page says is running", () => {
       expect(hostRunningLine(running)).toBe("None");
     },
   );
+
+  it("does not call a sandbox at rest from a cached list alone", () => {
+    expect(
+      stateOf({
+        usable: false,
+        sandbox: { ...sandbox("suspended", false), cachedListOnly: true },
+      }).kind,
+    ).toBe("offline");
+  });
 
   it("promises no wake to a sandbox out of credits", () => {
     expect(

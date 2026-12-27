@@ -5,6 +5,7 @@
 import type { ReactNode } from "react";
 import { Moon } from "lucide-react";
 import { SandboxStaysOn } from "@/components/hosts/sandbox-card";
+import { sandboxIdleRuleKnown } from "@/components/hosts/sandbox-card-model";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
@@ -23,7 +24,7 @@ export function HostStaysOnRow(props: {
   readonly sandbox: HostScopeSandbox | null;
 }): ReactNode {
   if (props.sandbox !== null) {
-    return props.sandbox.summary === null ? null : (
+    return !sandboxIdleRuleKnown(props.sandbox) ? null : (
       <StaysOnRow>
         <SandboxStaysOn sandbox={props.sandbox} />
       </StaysOnRow>
