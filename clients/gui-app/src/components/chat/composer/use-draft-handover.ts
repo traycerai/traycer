@@ -49,10 +49,11 @@ function canRetry(
   if (live.blocked || live.hostId !== hostId) return false;
   return (
     automatic === null ||
-    !submitAccountChangedOnHost(automatic, {
-      ...live.toolbarStore.getState().selection,
-      hostId: live.hostId,
-    })
+    (automatic.hostId === live.hostId &&
+      !submitAccountChangedOnHost(automatic, {
+        ...live.toolbarStore.getState().selection,
+        hostId: live.hostId,
+      }))
   );
 }
 
@@ -103,17 +104,12 @@ export function useDraftHandover(
   const attempt = useCallback(
     (
       message: ChatComposerSubmitInput,
+      automatic: ComposerSubmitAccount | null,
     ): boolean | "refusal-reported" | Promise<boolean> => {
       if (!enabled) return submit?.(message) ?? false;
       if (cancel.current !== null) return false;
       clear();
       const press = takePress();
-      const toolbar = toolbarStore.getState();
-      const automatic =
-        toolbar.catalog.defaultsSignedOutAccount === true &&
-        !toolbar.accountChosen
-          ? { ...message.settings, hostId }
-          : null;
       const before = readComposerDraftSnapshot(address);
       // A suspended renderer can pause the monotonic clock on some systems.
       const deadline = performance.now() + 2000;
@@ -199,17 +195,7 @@ export function useDraftHandover(
         timer = window.setTimeout(retry, 250);
       });
     },
-    [
-      address,
-      clear,
-      enabled,
-      hostId,
-      onTabBlocked,
-      refuse,
-      submit,
-      takePress,
-      toolbarStore,
-    ],
+    [address, clear, enabled, hostId, onTabBlocked, refuse, submit, takePress],
   );
   return { busy, notice, clear, refuse, attempt, onTabBlocked };
 }

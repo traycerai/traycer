@@ -11436,12 +11436,16 @@ describe("<ChatTile />", () => {
     expect((await sendDraft()).profileId).toBeNull();
   });
 
-  function refuseFirstDesktopTake() {
+  function refuseFirstDesktopTrack() {
     vi.spyOn(landingSends, "desktopLandingSends").mockReturnValue(true);
-    const track = vi
+    return vi
       .spyOn(landingSends, "trackDesktopChatDraftSend")
       .mockReturnValueOnce(false)
       .mockReturnValue(true);
+  }
+
+  function refuseFirstDesktopTake() {
+    const track = refuseFirstDesktopTrack();
     const send = screen.getByRole<HTMLButtonElement>("button", {
       name: "Send",
     });
@@ -11552,14 +11556,13 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
+  async function startHeldImageSend() {
     installSignedOutCodexAccounts();
     const imageCapableCodexModel = {
       ...modelCatalogRow("codex", "queued-model"),
       metadata: { supportsImages: true },
     };
     replaceCodexModels([imageCapableCodexModel]);
-    viewport.mobile = true;
     const read = Promise.withResolvers<ImageBytes | null>();
     draftImageResolverTestState.hash = MOBILE_SEND_IMAGE_HASH;
     draftImageResolverTestState.pending = read.promise;
@@ -11596,6 +11599,43 @@ describe("<ChatTile />", () => {
       [],
     );
 
+    async function release() {
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      draftImageResolverTestState.pending = null;
+      draftImageResolverTestState.bytes = bytes;
+      await act(async () => {
+        read.resolve(bytes);
+        await read.promise;
+      });
+    }
+    return { release, imageCapableCodexModel, editor };
+  }
+
+  it("keeps an automatic desktop press from retrying after Local is picked during image preparation", async () => {
+    const { release } = await startHeldImageSend();
+    await pickSignedOutLocalCodexAccount();
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBeNull();
+    const track = refuseFirstDesktopTrack();
+    await release();
+    await waitFor(() => expect(track).toHaveBeenCalledTimes(1));
+    expect(track.mock.calls[0][3].settings).toMatchObject({
+      profileId: "profile-work",
+    });
+    await advanceLegendListTime(250);
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(0);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(MOBILE_SEND_IMAGE_DRAFT);
+  });
+
+  it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
+    viewport.mobile = true;
+    const { release, imageCapableCodexModel, editor } =
+      await startHeldImageSend();
     const revisionBeforeEdit =
       useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
         ?.revision ?? 0;
@@ -11640,14 +11680,7 @@ describe("<ChatTile />", () => {
       await screen.findByRole("button", { name: /queued-model/ }),
     ).not.toBeNull();
 
-    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    draftImageResolverTestState.pending = null;
-    draftImageResolverTestState.bytes = bytes;
-    await act(async () => {
-      read.resolve(bytes);
-      await read.promise;
-    });
-
+    await release();
     const currentSend = () =>
       screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
     await waitFor(() => expect(currentSend().disabled).toBe(false));
