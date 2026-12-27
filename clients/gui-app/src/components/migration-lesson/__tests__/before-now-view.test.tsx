@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
 import {
@@ -98,6 +99,33 @@ describe("<BeforeNowView />", () => {
     expect(screen.getByText("1 bot, 1 thread, 3 workers")).toBeTruthy();
     const nowGroup = screen.getByRole("group", { name: "Now" });
     expect(within(nowGroup).getAllByTestId(/^bot-mascot-/)).toHaveLength(1);
+    const botDescription = within(nowGroup)
+      .getByRole("button", { name: "bot" })
+      .getAttribute("aria-describedby");
+    const threadDescription = within(nowGroup)
+      .getByRole("button", { name: "thread" })
+      .getAttribute("aria-describedby");
+    expect(document.getElementById(botDescription ?? "")?.textContent).toBe(
+      "a bot",
+    );
+    expect(document.getElementById(threadDescription ?? "")?.textContent).toBe(
+      "a thread of bot",
+    );
+  });
+
+  it("folds two actual workers when a thread stands between a worker and its worker", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("worker", "worker", "bot"),
+      {
+        ...chat("thread", "thread", "worker"),
+        threadOf: "bot",
+      },
+      chat("nested-worker", "worker", "thread"),
+    ]);
+    render(<View pairs={pairs} nowSlot={null} />);
+    expect(screen.getByText("1 bot, 1 thread, 2 workers")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "2 workers" })).toBeTruthy();
   });
 
   it("shows one moved line for a pair with no chats left on Now", () => {
@@ -111,18 +139,26 @@ describe("<BeforeNowView />", () => {
 
   it("pressing a worker under Before opens its bot under Now and lights both rows", () => {
     render(<View pairs={EXAMPLE_PAIRS} nowSlot="An example task" />);
-    const handlerBefore = within(
+    const testsBefore = within(
       screen.getAllByRole("group", { name: "Before" })[0],
-    ).getByRole("button", { name: "Webhook handler" });
+    ).getByRole("button", { name: "Webhook tests" });
     const otherBot = within(
       screen.getAllByRole("group", { name: "Now" })[1],
     ).getByRole("button", { name: "Checkout page redesign" });
-    fireEvent.click(handlerBefore);
+    fireEvent.click(testsBefore);
     const handlerNow = within(
       screen.getAllByRole("group", { name: "Now" })[0],
-    ).getByRole("button", { name: "Webhook handler" });
-    expect(handlerBefore.getAttribute("aria-pressed")).toBe("true");
+    ).getByRole("button", { name: "Webhook tests" });
+    const descriptionId = handlerNow.getAttribute("aria-describedby");
+    expect(descriptionId).not.toBeNull();
+    expect(document.getElementById(descriptionId ?? "")?.textContent).toBe(
+      "a worker for Plan the Stripe move",
+    );
+    expect(testsBefore.getAttribute("aria-pressed")).toBe("true");
     expect(handlerNow.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("status").textContent).toBe(
+      "Webhook tests is now a worker for Plan the Stripe move.",
+    );
     expect(
       screen
         .getByRole("button", { name: "3 workers" })
@@ -134,6 +170,8 @@ describe("<BeforeNowView />", () => {
         .getByRole("button", { name: "Review the payment form" })
         .getAttribute("aria-pressed"),
     ).toBe("false");
+    fireEvent.click(testsBefore);
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("scrolls the opposite row into sight, never the pressed row, and toggles the light off on a second press", () => {
@@ -152,6 +190,7 @@ describe("<BeforeNowView />", () => {
     fireEvent.click(handlerBefore);
     expect(handlerBefore.getAttribute("aria-pressed")).toBe("false");
     expect(handlerNow.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("keeps same-named chats independent and lights only the pressed id", () => {
@@ -170,39 +209,71 @@ describe("<BeforeNowView />", () => {
     ]);
   });
 
-  it("keeps every chat row and worker fold keyboard reachable and retains fold focus", () => {
+  it("tabs through every row and fold, and real keys open folds and light both rows", async () => {
+    const user = userEvent.setup();
     render(<View pairs={EXAMPLE_PAIRS} nowSlot="An example task" />);
-    const workers = screen.getByRole("button", { name: "3 workers" });
-    const folds = screen
-      .getAllByRole("button")
-      .filter((button) => button.hasAttribute("aria-expanded"));
-    expect(folds).toHaveLength(2);
-    for (const fold of folds) {
-      expect(fold.getAttribute("disabled")).toBeNull();
-      expect(fold.getAttribute("tabindex")).not.toBe("-1");
+    const tabOrder = [
+      "Plan the Stripe move",
+      "Webhook handler",
+      "Webhook tests",
+      "Cart totals service",
+      "BTW - what is an idempotency key",
+      "Plan the Stripe move",
+      "3 workers",
+      "Webhook handler",
+      "Webhook tests",
+      "Cart totals service",
+      "BTW - what is an idempotency key",
+      "Checkout page redesign",
+      "Review the payment form",
+      "Checkout page redesign",
+      "1 worker",
+      "Review the payment form",
+      "Load test",
+      "Load test",
+      "Refund edge cases",
+      "Refund edge cases",
+    ];
+    expect(tabOrder).toHaveLength(20);
+    const occurrences = new Map<string, number>();
+    let tabs = 0;
+    for (const label of tabOrder) {
+      await user.tab();
+      tabs += 1;
+      const matches = screen.getAllByRole("button", { name: label });
+      const occurrence = occurrences.get(label) ?? 0;
+      expect(document.activeElement).toBe(matches[occurrence]);
+      occurrences.set(label, occurrence + 1);
+      if (label === "3 workers") {
+        const fold = screen.getByRole("button", { name: "3 workers" });
+        await user.keyboard("{Enter}");
+        expect(fold.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(fold);
+        await user.keyboard("{Enter}");
+        expect(fold.getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(fold);
+        await user.keyboard("{Enter}");
+        expect(fold.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(fold);
+      }
+      if (label === "1 worker") {
+        const fold = screen.getByRole("button", { name: "1 worker" });
+        await user.keyboard("{Enter}");
+        expect(fold.getAttribute("aria-expanded")).toBe("true");
+        expect(document.activeElement).toBe(fold);
+      }
     }
-    for (const fold of folds) fireEvent.click(fold);
-    const rows = screen.getAllByRole("group").flatMap((group) =>
-      within(group)
-        .getAllByRole("button")
-        .filter((button) => button.hasAttribute("aria-pressed")),
-    );
-    expect(rows).toHaveLength(18);
-    for (const row of rows) {
-      expect(row.getAttribute("disabled")).toBeNull();
-      expect(row.getAttribute("tabindex")).not.toBe("-1");
-    }
-    const nowGroup = screen.getAllByRole("group", { name: "Now" })[0];
-    workers.focus();
-    fireEvent.click(workers);
+    expect(tabs).toBe(20);
+    await user.keyboard(" ");
     expect(
-      within(nowGroup).queryByRole("button", { name: "Webhook tests" }),
-    ).toBeNull();
-    expect(document.activeElement).toBe(workers);
-    fireEvent.click(workers);
+      within(screen.getAllByRole("group", { name: "Before" })[3])
+        .getByRole("button", { name: "Refund edge cases" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
     expect(
-      within(nowGroup).getByRole("button", { name: "Webhook tests" }),
-    ).toBeTruthy();
-    expect(document.activeElement).toBe(workers);
+      within(screen.getAllByRole("group", { name: "Now" })[3])
+        .getByRole("button", { name: "Refund edge cases" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

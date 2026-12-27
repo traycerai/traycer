@@ -408,6 +408,27 @@ describe("beforeNowPairs", () => {
     expect(nowCounts(pairs)).toBe("1 bot, 2 threads, 3 workers");
   });
 
+  it("keeps a thread under a worker in Now's worker rows and count", () => {
+    const pairs = beforeNowPairs([
+      chat("bot", "bot", null),
+      chat("worker", "worker", "bot"),
+      thread("thread", "worker", "worker", "bot"),
+      chat("nested-worker", "worker", "thread"),
+    ]);
+    expect(pairs[0]?.now).toMatchObject([
+      {
+        top: { id: "bot" },
+        threads: [],
+        workers: [
+          { chat: { id: "worker" }, depth: 0 },
+          { chat: { id: "thread" }, depth: 1 },
+          { chat: { id: "nested-worker" }, depth: 2 },
+        ],
+      },
+    ]);
+    expect(nowCounts(pairs)).toBe("1 bot, 1 thread, 2 workers");
+  });
+
   it("puts a worker under the bot it names even when that bot came from another old group", () => {
     expect(
       shape([

@@ -1,6 +1,9 @@
 import { useGettingStartedGuideIsComplete } from "@/components/onboarding/getting-started-checklist";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
-import type { MigrationLessonSettingsResponse } from "@traycer/protocol/host/epic/migration-lesson";
+import type {
+  MigrationLessonSettingsRequest,
+  MigrationLessonSettingsResponse,
+} from "@traycer/protocol/host/epic/migration-lesson";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -21,6 +24,7 @@ import {
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -30,6 +34,7 @@ import {
   mountAccountWidePeers,
   resetAccountWidePeerFixture,
   type AccountWidePeers,
+  type AccountWidePeerOptions,
 } from "./account-wide-peer-fixture";
 
 const METHOD = "epic.migrationLessonSettings";
@@ -183,6 +188,10 @@ function migrated(hasMigratedTask: boolean): MigrationLessonSettingsResponse {
 }
 
 function renderPanel(peers: AccountWidePeers) {
+  peers.queryClient.setDefaultOptions({
+    queries: { retry: false, staleTime: 60_000 },
+    mutations: { retry: false },
+  });
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
@@ -240,6 +249,23 @@ function mount(
   return mountScenario(answer, METHODS, true);
 }
 
+function mountLessonHost(
+  host: LessonHost,
+  additionalComputers:
+    | AccountWidePeerOptions["additionalComputers"]
+    | undefined,
+) {
+  harness.requestHostId = COMPUTER_HOST_ID;
+  const peers = mountAccountWidePeers({
+    computerServes: true,
+    computerManifest: manifestOf(METHODS, {}),
+    poolManifest: manifestOf(METHODS, {}),
+    additionalComputers,
+    handlers: { [METHOD]: (request) => host.handler(request) },
+  });
+  return { peers, ...renderPanel(peers) };
+}
+
 function exactMethods(
   peers: AccountWidePeers,
   methods: readonly string[],
@@ -260,6 +286,75 @@ function hasCachedAnswer(
         state.status === "success" &&
         JSON.stringify(state.data) === JSON.stringify(answer),
     );
+}
+
+type HostAnswer =
+  | MigrationLessonSettingsResponse
+  | Promise<MigrationLessonSettingsResponse>;
+
+interface LessonHost {
+  handler(request: MigrationLessonSettingsRequest): HostAnswer;
+  queueRead(answer: HostAnswer): void;
+  queueSet(answer: HostAnswer): void;
+}
+
+function createLessonHost(
+  initial: MigrationLessonSettingsResponse,
+): LessonHost {
+  let saved = initial;
+  const reads: HostAnswer[] = [];
+  const sets: HostAnswer[] = [];
+  return {
+    handler(request: MigrationLessonSettingsRequest): HostAnswer {
+      if (request.action === "read") return reads.shift() ?? saved;
+      const nextSet = sets.shift();
+      if (nextSet !== undefined) return nextSet;
+      if (saved.outcome === "answered") {
+        saved = answered(saved.hasMigratedTask, request.hideForOtherTasks);
+      }
+      return saved;
+    },
+    queueRead(answer: HostAnswer): void {
+      reads.push(answer);
+    },
+    queueSet(answer: HostAnswer): void {
+      sets.push(answer);
+    },
+  };
+}
+
+function deferredAnswer() {
+  let resolve!: (answer: MigrationLessonSettingsResponse) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<MigrationLessonSettingsResponse>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function readKey(
+  peers: AccountWidePeers,
+  viewerId: string,
+  hostId: string | undefined,
+) {
+  const entry = peers.queryClient
+    .getQueryCache()
+    .getAll()
+    .find(({ queryKey }) => {
+      const methodIndex = queryKey.indexOf(METHOD);
+      return (
+        methodIndex >= 0 &&
+        JSON.stringify(queryKey[methodIndex + 1]) ===
+          JSON.stringify({ action: "read" }) &&
+        queryKey.at(-1) === viewerId &&
+        (hostId === undefined || queryKey[1] === hostId)
+      );
+    });
+  if (entry === undefined) {
+    throw new Error(`No migration settings read entry for ${viewerId}`);
+  }
+  return entry.queryKey;
 }
 
 beforeEach(() => {
@@ -376,8 +471,10 @@ describe("Getting started migration lesson card", () => {
     const { peers } = mount(pending);
     await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD]));
     expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
+    expect(screen.getByTestId("guide-complete").textContent).toBe("true");
     resolve(migrated(true));
     await screen.findByTestId("getting-started-card-lesson");
+    expect(screen.getByTestId("guide-complete").textContent).toBe("false");
     exactMethods(peers, [METHOD]);
   });
 
@@ -416,22 +513,91 @@ describe("Getting started migration lesson card", () => {
     expect(peers.sentTo(METHOD)).toEqual([COMPUTER_HOST_ID]);
   });
 
+  it.each([
+    { end: "fails", outcome: "error" },
+    { end: "runs out of time", outcome: "timeout" },
+    { end: "answers no", outcome: "no" },
+  ] as const)(
+    "keeps the yes while the refreshed question is pending, then hides the example when it $end",
+    async ({ outcome }) => {
+      harness.stepsDone = true;
+      const host = createLessonHost(answered(true, "on"));
+      const refreshAnswer = deferredAnswer();
+      const { peers } = mountLessonHost(host, undefined);
+      await screen.findByTestId("getting-started-card-lesson");
+      fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      host.queueRead(refreshAnswer.promise);
+      const key = readKey(peers, "user-a", COMPUTER_HOST_ID);
+      const refresh = peers.queryClient.invalidateQueries({ queryKey: key });
+      await waitFor(() =>
+        expect(peers.sentMethods()).toEqual([METHOD, METHOD]),
+      );
+      expect(screen.getByTestId("getting-started-card-lesson")).toBeTruthy();
+      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
+      expect(screen.getByRole("dialog")).toBeTruthy();
+
+      if (outcome === "error") {
+        refreshAnswer.reject(new Error("question failed"));
+      } else if (outcome === "timeout") {
+        refreshAnswer.reject(
+          new RetryableTransportError({
+            code: "RPC_ERROR",
+            message: "Request timed out after transport retries",
+            requestId: "migration-lesson-timeout",
+            method: METHOD,
+            fatalDetails: null,
+            replaySafetyFromKey: false,
+          }),
+        );
+      } else {
+        refreshAnswer.resolve(answered(false, "on"));
+      }
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull(),
+      );
+      expect(screen.getByTestId("guide-complete").textContent).toBe("true");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await refresh;
+      expect(peers.sentMethods()).toEqual([METHOD, METHOD]);
+
+      host.queueRead(answered(true, "on"));
+      await peers.queryClient.invalidateQueries({ queryKey: key });
+      await screen.findByTestId("getting-started-card-lesson");
+      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      exactMethods(peers, [METHOD, METHOD, METHOD]);
+    },
+  );
+
   it("starts the tick from saved unset, sends on, and closes after the host answers", async () => {
-    const { peers } = mount(answered(true, "unset"));
+    const host = createLessonHost(answered(true, "unset"));
+    const refresh = deferredAnswer();
+    const { peers } = mountLessonHost(host, undefined);
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+    host.queueRead(refresh.promise);
     const box = await screen.findByRole("checkbox", {
       name: "Don't show for migrated tasks",
     });
     expect(box.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD, METHOD]));
+    await waitFor(() =>
+      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
+    );
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
       { action: "set", hideForOtherTasks: "on" },
+      { action: "read" },
     ]);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Done" }).getAttribute("disabled"),
+    ).not.toBeNull();
+    refresh.resolve(answered(true, "on"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    exactMethods(peers, [METHOD, METHOD]);
+    exactMethods(peers, [METHOD, METHOD, METHOD]);
   });
 
   it("leaves saved on untouched and closes without a write", async () => {
@@ -467,20 +633,10 @@ describe("Getting started migration lesson card", () => {
   });
 
   it("saves off, closes, and reads the empty tick when opened again", async () => {
-    const reads = [answered(true, "on"), answered(true, "off")];
-    const peers = mountAccountWidePeers({
-      computerServes: true,
-      computerManifest: manifestOf(METHODS, {}),
-      poolManifest: manifestOf(METHODS, {}),
-      handlers: {
-        [METHOD]: (request) =>
-          request.action === "read"
-            ? (reads.shift() ?? answered(true, "off"))
-            : answered(true, "off"),
-      },
-    });
-    harness.requestHostId = COMPUTER_HOST_ID;
-    renderPanel(peers);
+    const { peers } = mountLessonHost(
+      createLessonHost(answered(true, "on")),
+      undefined,
+    );
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
@@ -501,21 +657,15 @@ describe("Getting started migration lesson card", () => {
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
       { action: "set", hideForOtherTasks: "off" },
+      { action: "read" },
     ]);
-    exactMethods(peers, [METHOD, METHOD]);
+    exactMethods(peers, [METHOD, METHOD, METHOD]);
   });
 
   it("shows the host's saved answer after reopening instead of the sent tick", async () => {
-    const peers = mountAccountWidePeers({
-      computerServes: true,
-      computerManifest: manifestOf(METHODS, {}),
-      poolManifest: manifestOf(METHODS, {}),
-      handlers: {
-        [METHOD]: () => answered(true, "on"),
-      },
-    });
-    harness.requestHostId = COMPUTER_HOST_ID;
-    renderPanel(peers);
+    const host = createLessonHost(answered(true, "on"));
+    host.queueSet(answered(true, "on"));
+    const { peers } = mountLessonHost(host, undefined);
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
@@ -536,8 +686,107 @@ describe("Getting started migration lesson card", () => {
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
       { action: "set", hideForOtherTasks: "off" },
+      { action: "read" },
     ]);
+    exactMethods(peers, [METHOD, METHOD, METHOD]);
+  });
+
+  it("updates an untouched box from a refreshed answer and Done closes without a write", async () => {
+    const host = createLessonHost(answered(true, "on"));
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+    const box = await screen.findByRole("checkbox", {
+      name: "Don't show for migrated tasks",
+    });
+    expect(box.getAttribute("aria-checked")).toBe("true");
+
+    host.queueRead(answered(true, "off"));
+    const key = readKey(peers, "user-a", COMPUTER_HOST_ID);
+    await peers.queryClient.invalidateQueries({
+      queryKey: key,
+    });
+    await waitFor(() =>
+      expect(peers.queryClient.getQueryData(key)).toEqual(
+        answered(true, "off"),
+      ),
+    );
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     exactMethods(peers, [METHOD, METHOD]);
+  });
+
+  it("keeps a changed box through a re-read and disables it during a save", async () => {
+    const host = createLessonHost(answered(true, "unset"));
+    const saveAnswer = deferredAnswer();
+    host.queueSet(saveAnswer.promise);
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+    const box = await screen.findByRole("checkbox", {
+      name: "Don't show for migrated tasks",
+    });
+    fireEvent.click(box);
+    host.queueRead(answered(true, "on"));
+    await peers.queryClient.invalidateQueries({
+      queryKey: readKey(peers, "user-a", COMPUTER_HOST_ID),
+    });
+    expect(box.getAttribute("aria-checked")).toBe("false");
+
+    host.queueRead(answered(true, "off"));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
+    );
+    expect(box.getAttribute("disabled")).not.toBeNull();
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    saveAnswer.resolve(answered(true, "off"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+      { action: "read" },
+      { action: "read" },
+      { action: "set", hideForOtherTasks: "off" },
+      { action: "read" },
+    ]);
+  });
+
+  it("keeps a thrown save error open with its draft and permits retry", async () => {
+    const host = createLessonHost(answered(true, "on"));
+    const failedSave = deferredAnswer();
+    host.queueSet(failedSave.promise);
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+    const box = await screen.findByRole("checkbox", {
+      name: "Don't show for migrated tasks",
+    });
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD, METHOD]));
+    failedSave.reject(
+      new RetryableTransportError({
+        code: "RPC_ERROR",
+        message: "Request timed out after transport retries",
+        requestId: "migration-lesson-save-timeout",
+        method: METHOD,
+        fatalDetails: null,
+        replaySafetyFromKey: false,
+      }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't save. Try again.",
+    );
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+      { action: "read" },
+      { action: "set", hideForOtherTasks: "off" },
+      { action: "set", hideForOtherTasks: "off" },
+      { action: "read" },
+    ]);
   });
 
   it("keeps the changed box open on refusal and closes after a successful retry", async () => {
@@ -576,8 +825,9 @@ describe("Getting started migration lesson card", () => {
       { action: "read" },
       { action: "set", hideForOtherTasks: "off" },
       { action: "set", hideForOtherTasks: "off" },
+      { action: "read" },
     ]);
-    exactMethods(peers, [METHOD, METHOD, METHOD]);
+    exactMethods(peers, [METHOD, METHOD, METHOD, METHOD]);
   });
 
   it("throws away a changed tick on Escape", async () => {
@@ -603,166 +853,102 @@ describe("Getting started migration lesson card", () => {
     exactMethods(peers, [METHOD]);
   });
 
-  it("closes on a person change while saving and drops the late answer from the new person", async () => {
-    harness.stepsDone = true;
-    let resolveNewPersonRead!: (value: MigrationLessonSettingsResponse) => void;
-    let resolveOldPersonSave!: (value: MigrationLessonSettingsResponse) => void;
-    let readCount = 0;
-    const newPersonRead = new Promise<MigrationLessonSettingsResponse>(
-      (done) => {
-        resolveNewPersonRead = done;
-      },
-    );
-    const oldPersonSave = new Promise<MigrationLessonSettingsResponse>(
-      (done) => {
-        resolveOldPersonSave = done;
-      },
-    );
-    harness.requestHostId = COMPUTER_HOST_ID;
-    const peers = mountAccountWidePeers({
-      computerServes: true,
-      computerManifest: manifestOf(METHODS, {}),
-      poolManifest: manifestOf(METHODS, {}),
-      handlers: {
-        [METHOD]: (request) => {
-          if (request.action === "set") return oldPersonSave;
-          readCount += 1;
-          return readCount === 1 || readCount === 3
-            ? migrated(true)
-            : newPersonRead;
-        },
-      },
-    });
-    const view = renderPanel(peers);
-    await screen.findByTestId("getting-started-card-lesson");
-    fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
-    fireEvent.click(
-      await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD, METHOD]));
-    expect(screen.getByRole("dialog")).toBeTruthy();
-
-    harness.viewerUserId = "user-b";
-    view.rerenderApp();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() =>
-      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
-    );
-    expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-
-    resolveNewPersonRead(migrated(false));
-    await waitFor(() =>
-      expect(screen.getByTestId("guide-complete").textContent).toBe("true"),
-    );
-    const latePersonAnswer = answered(true, "off");
-    resolveOldPersonSave(latePersonAnswer);
-    await waitFor(() =>
-      expect(hasCachedAnswer(peers, latePersonAnswer)).toBe(true),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(hasCachedAnswer(peers, migrated(false))).toBe(true);
-
-    harness.viewerUserId = "user-a";
-    view.rerenderApp();
-    await screen.findByTestId("getting-started-card-lesson");
-    await waitFor(() =>
-      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD, METHOD]),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
-      { action: "read" },
-      { action: "set", hideForOtherTasks: "off" },
-      { action: "read" },
-      { action: "read" },
-    ]);
-    exactMethods(peers, [METHOD, METHOD, METHOD, METHOD]);
-  });
-
-  it("closes when this window changes host during a save and keeps the late answer with the old host", async () => {
-    harness.stepsDone = true;
-    let resolveNewHostRead!: (value: MigrationLessonSettingsResponse) => void;
-    let resolveOldHostSave!: (value: MigrationLessonSettingsResponse) => void;
-    let readCount = 0;
-    const newHostRead = new Promise<MigrationLessonSettingsResponse>((done) => {
-      resolveNewHostRead = done;
-    });
-    const oldHostSave = new Promise<MigrationLessonSettingsResponse>((done) => {
-      resolveOldHostSave = done;
-    });
-    harness.requestHostId = COMPUTER_HOST_ID;
-    const peers = mountAccountWidePeers({
-      computerServes: true,
-      computerManifest: manifestOf(METHODS, {}),
-      poolManifest: manifestOf(METHODS, {}),
-      additionalComputers: [
+  it.each(["person", "computer"] as const)(
+    "keeps a newer A answer after an older held save arrives when switching by %s",
+    async (switchOn) => {
+      harness.stepsDone = true;
+      const oldSave = deferredAnswer();
+      const host = createLessonHost(answered(true, "on"));
+      host.queueSet(oldSave.promise);
+      const { peers, rerenderApp } = mountLessonHost(host, [
         {
           hostId: OTHER_COMPUTER_HOST_ID,
           manifest: manifestOf(METHODS, {}),
         },
-      ],
-      handlers: {
-        [METHOD]: (request) => {
-          if (request.action === "set") return oldHostSave;
-          readCount += 1;
-          if (readCount === 1 || readCount === 3) return migrated(true);
-          return newHostRead;
-        },
-      },
-    });
-    const view = renderPanel(peers);
-    await screen.findByTestId("getting-started-card-lesson");
-    fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
-    fireEvent.click(
-      await screen.findByRole("checkbox", {
+      ]);
+      await screen.findByTestId("getting-started-card-lesson");
+      const keyA = readKey(peers, "user-a", COMPUTER_HOST_ID);
+      fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+      const firstBox = await screen.findByRole("checkbox", {
         name: "Don't show for migrated tasks",
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD, METHOD]));
+      });
+      fireEvent.click(firstBox);
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(peers.queryClient.isMutating()).toBe(1));
 
-    harness.requestHostId = OTHER_COMPUTER_HOST_ID;
-    view.rerenderApp();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() =>
-      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
-    );
-    expect(peers.sentTo(METHOD)).toEqual([
-      COMPUTER_HOST_ID,
-      COMPUTER_HOST_ID,
-      OTHER_COMPUTER_HOST_ID,
-    ]);
-    expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
+      if (switchOn === "person") harness.viewerUserId = "user-b";
+      else harness.requestHostId = OTHER_COMPUTER_HOST_ID;
+      rerenderApp();
+      const viewerB = switchOn === "person" ? "user-b" : "user-a";
+      const hostB =
+        switchOn === "person" ? COMPUTER_HOST_ID : OTHER_COMPUTER_HOST_ID;
+      await waitFor(() =>
+        expect(
+          peers.queryClient
+            .getQueryCache()
+            .getAll()
+            .some(
+              ({ queryKey }) =>
+                queryKey[1] === hostB && queryKey.at(-1) === viewerB,
+            ),
+        ).toBe(true),
+      );
+      const keyB = readKey(peers, viewerB, hostB);
+      await waitFor(() =>
+        expect(peers.queryClient.getQueryData(keyB)).toEqual(
+          answered(true, "on"),
+        ),
+      );
+      const bAnswer = peers.queryClient.getQueryData(keyB);
+      expect(screen.queryByRole("dialog")).toBeNull();
 
-    resolveNewHostRead(migrated(false));
-    await waitFor(() =>
-      expect(screen.getByTestId("guide-complete").textContent).toBe("true"),
-    );
-    const lateHostAnswer = answered(true, "off");
-    resolveOldHostSave(lateHostAnswer);
-    await waitFor(() =>
-      expect(hasCachedAnswer(peers, lateHostAnswer)).toBe(true),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.queryByTestId("getting-started-card-lesson")).toBeNull();
-    expect(hasCachedAnswer(peers, migrated(false))).toBe(true);
+      if (switchOn === "person") harness.viewerUserId = "user-a";
+      else harness.requestHostId = COMPUTER_HOST_ID;
+      rerenderApp();
+      host.queueRead(answered(true, "off"));
+      await peers.queryClient.invalidateQueries({ queryKey: keyA });
+      expect(screen.getByTestId("guide-complete").textContent).toBe("false");
+      fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+      const secondBox = await screen.findByRole("checkbox", {
+        name: "Don't show for migrated tasks",
+      });
+      expect(secondBox.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(secondBox);
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() =>
+        expect(peers.queryClient.getQueryData(keyA)).toEqual(
+          answered(true, "on"),
+        ),
+      );
+      expect(peers.queryClient.getQueryData(keyB)).toBe(bAnswer);
 
-    harness.requestHostId = COMPUTER_HOST_ID;
-    view.rerenderApp();
-    await screen.findByTestId("getting-started-card-lesson");
-    await waitFor(() =>
-      expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD, METHOD]),
-    );
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
-      { action: "read" },
-      { action: "set", hideForOtherTasks: "off" },
-      { action: "read" },
-      { action: "read" },
-    ]);
-    exactMethods(peers, [METHOD, METHOD, METHOD, METHOD]);
-  });
+      oldSave.resolve(answered(true, "off"));
+      await waitFor(() => expect(peers.queryClient.isMutating()).toBe(0));
+      await waitFor(() =>
+        expect(peers.queryClient.getQueryData(keyA)).toEqual(
+          answered(true, "on"),
+        ),
+      );
+      expect(peers.queryClient.getQueryData(keyB)).toBe(bAnswer);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
+      expect(
+        (
+          await screen.findByRole("checkbox", {
+            name: "Don't show for migrated tasks",
+          })
+        ).getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+        { action: "read" },
+        { action: "set", hideForOtherTasks: "off" },
+        { action: "read" },
+        { action: "read" },
+        { action: "set", hideForOtherTasks: "on" },
+        { action: "read" },
+        { action: "read" },
+      ]);
+    },
+  );
 });

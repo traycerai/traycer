@@ -1,0 +1,108 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+
+async function hitAtCentre(control: Locator): Promise<boolean> {
+  const point = await centreOf(control);
+  return control.evaluate(
+    (element, centre) =>
+      element.contains(document.elementFromPoint(centre.x, centre.y)),
+    point,
+  );
+}
+
+async function expectFooterHitTargets(page: Page): Promise<void> {
+  const controls = [
+    page.getByRole("checkbox", { name: "Don't show for migrated tasks" }),
+    page.getByRole("link", { name: "Learn more" }),
+    page.getByRole("button", { name: "Done" }),
+  ];
+  for (const control of controls) {
+    await expect(control).toBeVisible();
+    expect(await hitAtCentre(control)).toBe(true);
+  }
+}
+
+async function checkShortScreen(
+  page: Page,
+  viewport: { width: number; height: number },
+): Promise<void> {
+  await page.goto(fixture("migration-lesson-short-screen"));
+  const dialog = page.getByRole("dialog", {
+    name: "What changed in old tasks",
+  });
+  await expect(dialog).toBeVisible();
+  await page.setViewportSize(viewport);
+  await nextFrames(page, 3);
+  const view = dialog
+    .getByRole("heading", { name: "Before" })
+    .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
+  const beforeTests = page
+    .getByRole("group", { name: "Before" })
+    .first()
+    .getByRole("button", { name: "Webhook tests" });
+  const nowTests = page
+    .getByRole("group", { name: "Now" })
+    .first()
+    .getByRole("button", { name: "Webhook tests" });
+  await beforeTests.click();
+  await expect(beforeTests).toHaveAttribute("aria-pressed", "true");
+  await expect(nowTests).toHaveAttribute("aria-pressed", "true");
+  await expectFooterHitTargets(page);
+
+  const scrollArea = await centreOf(view);
+  await page.mouse.move(scrollArea.x, scrollArea.y);
+  await page.mouse.wheel(0, 2000);
+  await expect
+    .poll(() => view.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      view.evaluate((element) => element.scrollTop + element.clientHeight),
+    )
+    .toBeGreaterThanOrEqual(
+      await view.evaluate((element) => element.scrollHeight),
+    );
+  await nextFrames(page, 2);
+  await expectFooterHitTargets(page);
+
+  const innerList = view.locator("div.relative.min-h-0.flex-1.overflow-y-auto");
+  const listPoint = await centreOf(innerList);
+  await page.mouse.move(listPoint.x, listPoint.y);
+  await page.mouse.wheel(0, 2000);
+  const refund = page
+    .getByRole("group", { name: "Now" })
+    .getByRole("button", { name: "Refund edge cases" });
+  await expect(refund).toBeInViewport();
+  const point = await centreOf(refund);
+  await page.mouse.click(point.x, point.y);
+  await expect(refund).toHaveAttribute("aria-pressed", "true");
+}
+
+test("844×390 keeps lesson controls hit-testable while its view scrolls", async ({
+  page,
+}) => {
+  await checkShortScreen(page, { width: 844, height: 390 });
+});
+
+test("320×568 keeps lesson controls hit-testable while its view scrolls", async ({
+  page,
+}) => {
+  await checkShortScreen(page, { width: 320, height: 568 });
+});
+
+test("the lesson view does not scroll on a tall screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(fixture("migration-lesson-short-screen"));
+  await expect(
+    page.getByRole("dialog", { name: "What changed in old tasks" }),
+  ).toBeVisible();
+  const view = page
+    .getByRole("heading", { name: "Before" })
+    .locator("xpath=ancestor::div[contains(@class, 'overflow-y-auto')][1]");
+  await nextFrames(page, 3);
+  const dimensions = await view.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+  }));
+  expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.clientHeight);
+});
