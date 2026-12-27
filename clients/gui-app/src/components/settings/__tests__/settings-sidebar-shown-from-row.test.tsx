@@ -290,6 +290,15 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     },
     directory: null,
     auth: {
+      currentAuthEra: () => ({
+        identity: "test-user",
+        credentialGeneration: 1,
+      }),
+      getRequestContextProvider: () => ({
+        onChange: () => () => undefined,
+        onBearerRotated: () => () => undefined,
+        onSessionVerified: () => () => undefined,
+      }),
       chosenSignIn: () => ({
         identityGeneration: 1,
         accountGeneration: 1,

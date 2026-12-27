@@ -56,12 +56,7 @@ class PageConnectorClient implements BotConnectorSettingsClient {
 
   readonly #descriptors: ConnectorTriggerDescriptors;
 
-  constructor(
-    service: OutsideService,
-    bindingId: string,
-    paused: boolean,
-    added: boolean,
-  ) {
+  constructor(service: OutsideService, bindingId: string, added: boolean) {
     this.#descriptors = service.descriptors;
     this.#added = added;
     this.#binding = {
@@ -74,7 +69,7 @@ class PageConnectorClient implements BotConnectorSettingsClient {
       createdByUserId: SAVED_CONVERSATION_VIEWER_ID,
       createdAt: STAMP,
       updatedAt: STAMP,
-      paused,
+      paused: false,
       origin: "manual",
     };
   }
@@ -166,25 +161,15 @@ class PageConnectorClient implements BotConnectorSettingsClient {
   }
 }
 
-/**
- * The bot's one trigger, which the viewer may pause and resume, or which a card
- * in the chat still offers when it isn't `added`.
- */
+/** The bot's one trigger, already added or still offered in the chat. */
 export function OutsideEventBot(props: {
   readonly service: OutsideService;
   readonly bindingId: string;
-  readonly paused: boolean;
   readonly added: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const [client] = useState(
-    () =>
-      new PageConnectorClient(
-        props.service,
-        props.bindingId,
-        props.paused,
-        props.added,
-      ),
+    () => new PageConnectorClient(props.service, props.bindingId, props.added),
   );
   const [session] = useState(() => ({
     bot: BOT,

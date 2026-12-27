@@ -314,6 +314,29 @@ describe("the menu of the row", () => {
     expect(opsOf(server, "mention-name.update")).toEqual([]);
   });
 
+  it("does not use the legacy editor when a cached unsupported read later fails", async () => {
+    const server = githubServer([ACME], {});
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying(ADDRESS);
+
+    await choose(user, "Change name");
+    const legacy = await screen.findByRole("dialog", {
+      name: "Name on GitHub",
+    });
+    await user.click(within(legacy).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    server.state.serviceNameReadFailure = { kind: "unavailable" };
+    await choose(user, "Change name");
+
+    const retry = await screen.findByRole("dialog", { name: "Name in GitHub" });
+    expect(
+      await within(retry).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Name on GitHub" })).toBeNull();
+  });
+
   it("saves a new name in both accounts that share it, once for two quick presses", async () => {
     const gate = Promise.withResolvers<void>();
     world.state.accounts = [ACME, LABS];

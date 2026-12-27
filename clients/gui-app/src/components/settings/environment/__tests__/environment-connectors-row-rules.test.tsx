@@ -439,8 +439,13 @@ describe("connector rows over every service and state", () => {
         await settled(harness);
         const reading = readRows(stateOf);
         expect(reading.services, server.name).toEqual(namesDrawn(step));
+        const { accounts } = step.github;
+        const folded =
+          accounts.length === 1 &&
+          accounts[0].status === "connected" &&
+          githubAccountView(accounts[0], step.github, null).tone === "done";
         expect(reading.accountLines, stateOf(GITHUB_NAME)).toBe(
-          step.github.accounts.length,
+          folded ? 0 : accounts.length,
         );
         disconnects += reading.disconnects;
         broken.push(...reading.broken);

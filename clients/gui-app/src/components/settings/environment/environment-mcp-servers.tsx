@@ -135,10 +135,9 @@ import {
   catalogueEntry,
   catalogueLabel,
   connectorDisplayName,
-  connectorListings,
+  connectorPageListings,
   endsOwnLinear,
   matchesSearch,
-  githubServerRows,
   listedConnectorModel,
   offeredServices,
   renderedAbsenceFence,
@@ -363,8 +362,14 @@ const NO_GATE_TARGET = {
   serverId: null,
 };
 
-/** Whether the server list is being read. Only a read's end draws: its start draws nothing. */
-function useServerListReading(environmentId: string | null): boolean {
+/**
+ * Whether the server list is being read. A read's end draws; its start draws
+ * only with `drawsStart`, for whoever must not act on the list during one.
+ */
+function useServerListReading(
+  environmentId: string | null,
+  drawsStart: boolean,
+): boolean {
   const queries = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const entryHash = queries.defaultQueryOptions({
@@ -378,14 +383,19 @@ function useServerListReading(environmentId: string | null): boolean {
     (onChange: () => void) => {
       // The notice comes a turn after its event, when a read may have started.
       const notify = notifyManager.batchCalls(() => {
-        if (!readingNow()) onChange();
+        if (drawsStart || !readingNow()) onChange();
       });
       return queries.getQueryCache().subscribe(({ query }) => {
         if (query.queryHash === entryHash) notify();
       });
     },
-    [queries, entryHash, readingNow],
+    [queries, entryHash, readingNow, drawsStart],
   );
+  // A read can start and end before the notice of its start: then only what it
+  // left behind tells that there was one.
+  const entryNow = () =>
+    drawsStart ? queries.getQueryCache().get(entryHash)?.state : undefined;
+  useSyncExternalStore(subscribe, entryNow, entryNow);
   return useSyncExternalStore(subscribe, readingNow, readingNow);
 }
 
@@ -1107,6 +1117,7 @@ function EnvironmentMcpServers({
   const disconnectSlot = useServerWriteSlot("disconnect");
   const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<
     (ConfigurationWriteIssue & { readonly toolsServerId?: string }) | null
@@ -1155,7 +1166,10 @@ function EnvironmentMcpServers({
     gateTarget.catalogueId,
     gateTarget.serverId,
   );
-  const serverListReading = useServerListReading(environmentId);
+  const serverListReading = useServerListReading(
+    environmentId,
+    jiraAsked !== null,
+  );
   const { settledSequence, refusal } = connectorGateRead({
     services,
     serverListSuccess: query.isSuccess,
@@ -1216,11 +1230,12 @@ function EnvironmentMcpServers({
     "settings",
     setJustConnected,
   );
-  const rows = connectorServiceRows(services);
-  const { listed, genericServers, githubServers } = githubServerRows(
+  const {
     rows,
-    query,
-  );
+    genericServers,
+    githubServers,
+    listings: allListings,
+  } = connectorPageListings(environmentId, services, query);
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -1250,17 +1265,7 @@ function EnvironmentMcpServers({
     services,
     name,
   );
-  const listings = ownAppsListings(
-    connectorListings({
-      servers: genericServers,
-      listed,
-      rows,
-      readAt: services.readAt,
-      environmentId,
-      combinedUnavailable,
-    }),
-    teamsRead.connection,
-  );
+  const listings = ownAppsListings(allListings, teamsRead.connection);
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
     canEdit,
@@ -1281,6 +1286,7 @@ function EnvironmentMcpServers({
     accessRefused: services.accessRefused,
     environmentId,
     listings,
+    listingsSettled: settledSequence !== undefined,
     onClose: () => setJiraAsked(null),
   };
   if (
@@ -1926,6 +1932,7 @@ function EnvironmentMcpServers({
       <McpPage
         headerControls={
           <ConnectorListControls
+            searchRef={searchRef}
             search={search}
             onSearch={setSearch}
             onAddCustom={onAddCustom}
@@ -1954,6 +1961,10 @@ function EnvironmentMcpServers({
             providers={providers}
           />
           <EnvironmentConnectorList
+            onSuggest={(suggestion) => {
+              setSearch(suggestion);
+              searchRef.current?.focus();
+            }}
             page={settings}
             services={services}
             listings={listings}
@@ -2037,12 +2048,6 @@ function EmptyConnectorHostLine(props: {
       />
     </TeamViewingHostBinding>
   );
-}
-
-function connectorServiceRows(
-  services: ConnectorServicesResult,
-): readonly EnvironmentConnectorSummary[] {
-  return services.data?.connectors ?? [];
 }
 
 function connectorServicesReadState(

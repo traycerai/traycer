@@ -82,6 +82,7 @@ function ArtifactShareBody(props: ArtifactShareTarget): ReactNode {
         <div hidden={current === undefined} className="flex flex-col gap-4">
           <PersonalArtifactShareControls
             epicId={props.epicId}
+            artifactId={props.artifactId}
             share={answered}
             locked={current === undefined || changing}
             pending={pending}

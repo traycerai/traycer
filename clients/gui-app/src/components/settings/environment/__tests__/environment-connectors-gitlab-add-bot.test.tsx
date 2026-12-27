@@ -87,6 +87,13 @@ function botsClient(bots: number | null): GitlabBotsClient {
   const client = new GitlabBotsClient(bots);
   client.list = () => Promise.resolve(LISTED);
   client.add = () => Promise.resolve(ADDED);
+  if (bots !== null && bots > 0)
+    client.details = {
+      taskId: REVIEWER.taskId,
+      botOwnerKey: REVIEWER.botOwnerKey,
+      botChatId: REVIEWER.botChatId,
+      title: REVIEWER.title,
+    };
   return client;
 }
 
@@ -209,23 +216,26 @@ describe("GitLab's Add a bot button", () => {
       bots: 1,
       role: "editor" as const,
       shape: CONNECTED,
+      shown: true,
     },
     {
       title: "for a viewer",
       bots: 0,
       role: "viewer" as const,
       shape: CONNECTED,
+      shown: false,
     },
     {
       title: "while GitLab needs a reconnect",
       bots: 0,
       role: "editor" as const,
       shape: { ...CONNECTED, ended: true },
+      shown: false,
     },
-  ])("is not there $title", async ({ bots, role, shape }) => {
+  ])("is $title", async ({ bots, role, shape, shown }) => {
     await openRow(botsClient(bots), role, shape);
 
-    expect(addButton()).toBeNull();
+    expect(addButton() !== null).toBe(shown);
   });
 
   it("waits for the bots to be read", async () => {
@@ -451,17 +461,21 @@ describe("the link to GitLab's connector", () => {
     expect(await screen.findByRole("menu", { name: PICKER })).toBeTruthy();
   });
 
-  it("opens only the page with a bot, also once that bot is gone", async () => {
+  it("opens the picker for a linked GitLab with a bot, and keeps it open if that bot is removed", async () => {
     const client = botsClient(1);
     arrive(null);
     const { harness } = await openRow(client, "editor", CONNECTED);
-    expect(picker()).toBeNull();
+    const opened = await screen.findByRole("menu", { name: PICKER });
+    expect(
+      within(opened).queryByRole("menuitem", { name: /Reviewer/u }),
+    ).toBeNull();
     client.bots = 0;
 
     readBotsAgain(harness);
 
-    await waitFor(() => expect(addButton()).not.toBeNull());
-    expect(picker()).toBeNull();
+    await settled(harness);
+    expect(picker()).toBe(opened);
+    expect(await offeredBot()).toBeTruthy();
   });
 
   it("waits for the bots to be read", async () => {
@@ -530,7 +544,7 @@ describe("the link to GitLab's connector", () => {
       was: CONNECTED,
       botsThen: 0,
       botsNow: 1,
-      opens: false,
+      opens: true,
     },
   ])(
     "judges by what is true now where the page was open before $title",
@@ -543,6 +557,17 @@ describe("the link to GitLab's connector", () => {
       await settled(harness);
       answerServices(harness, CONNECTED);
       client.bots = botsNow;
+      if (botsNow > 0)
+        client.details = {
+          taskId: REVIEWER.taskId,
+          botOwnerKey: REVIEWER.botOwnerKey,
+          botChatId: REVIEWER.botChatId,
+          title: REVIEWER.title,
+        };
+      if (botsNow !== botsThen) {
+        readBotsAgain(harness);
+        await settled(harness);
+      }
 
       send();
 
@@ -551,6 +576,11 @@ describe("the link to GitLab's connector", () => {
       );
       await settled(harness);
       expect(picker() !== null).toBe(opens);
+      if (botsNow > 0) {
+        expect(
+          screen.queryByRole("menuitem", { name: /Reviewer/u }),
+        ).toBeNull();
+      }
     },
   );
 
@@ -617,12 +647,13 @@ describe("the link to GitLab's connector", () => {
 });
 
 describe("the open picker while the bots are read again", () => {
-  it("stays open, and closes for good once GitLab has a first bot", async () => {
+  it("stays open across usage rereads and excludes a bot once GitLab has it", async () => {
     const client = botsClient(0);
     const { harness } = await openRow(client, "editor", CONNECTED);
     openPicker();
     await offeredBot();
     const opened = picker();
+    if (opened === null) throw new Error("The GitLab picker did not open.");
 
     const release = client.holdUsage();
     const asked = client.sent.length;
@@ -636,13 +667,23 @@ describe("the open picker while the bots are read again", () => {
     expect(picker()).toBe(opened);
 
     client.bots = 1;
+    client.details = {
+      taskId: REVIEWER.taskId,
+      botOwnerKey: REVIEWER.botOwnerKey,
+      botChatId: REVIEWER.botChatId,
+      title: REVIEWER.title,
+    };
     readBotsAgain(harness);
-    await waitFor(() => expect(picker()).toBeNull());
     await settled(harness);
+    expect(picker()).toBe(opened);
+    expect(
+      within(opened).queryByRole("menuitem", { name: /Reviewer/u }),
+    ).toBeNull();
+
     client.bots = 0;
     readBotsAgain(harness);
-
-    await waitFor(() => expect(addButton()).not.toBeNull());
-    expect(picker()).toBeNull();
+    await settled(harness);
+    expect(picker()).toBe(opened);
+    expect(await offeredBot()).toBeTruthy();
   });
 });

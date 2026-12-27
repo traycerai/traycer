@@ -227,13 +227,15 @@ export function chatOldHistoryKey(
   oldHistory: ChatOldHistory | undefined,
 ): string {
   if (oldHistory === undefined) return "";
-  if (oldHistory.state === "folded") {
-    return `folded:${oldHistory.messageId}:${String(oldHistory.at)}`;
-  }
   if (oldHistory.state === "unavailable") {
     return `unavailable:${oldHistory.reason}`;
   }
-  return oldHistory.state;
+  const { parentBefore, madeNew } = oldHistory;
+  // An object, not a list: JSON leaves an absent key out and writes `null`.
+  const placeBefore = JSON.stringify({ parentBefore, madeNew });
+  return oldHistory.state === "folded"
+    ? `folded:${oldHistory.messageId}:${String(oldHistory.at)}:${placeBefore}`
+    : `${oldHistory.state}:${placeBefore}`;
 }
 
 function chatAppearanceKey(appearance: ChatAppearance | undefined): string {

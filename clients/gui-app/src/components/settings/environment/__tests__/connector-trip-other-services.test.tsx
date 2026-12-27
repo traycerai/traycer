@@ -111,7 +111,7 @@ async function connectSentryWhileGithubWaits() {
   const bot = await openBot(DISABLED_SLACK);
   await toTab(bot.user, /^Channels/);
   await bot.user.click(await addPress());
-  await rowSaying("Waiting for GitHub");
+  await rowSaying("Finish connecting in your browser");
   await toSentry(bot.user);
   await bot.user.click(await connectButton());
   await waitForSentryPage();
@@ -150,7 +150,7 @@ describe("a GitHub trip while the window is aside for Sentry", () => {
 
     await sentryEnds(bot);
 
-    const row = await rowSaying("Waiting for GitHub");
+    const row = await rowSaying("Finish connecting in your browser");
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
     // GitHub's page and Sentry's, each opened once.
     expect(bot.runtime.opened).toHaveLength(2);
@@ -173,7 +173,7 @@ describe("a GitHub trip while the window is aside for Sentry", () => {
     await sentryEnds(bot);
 
     await screen.findByRole("button", { name: "GitHub settings" });
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(opsOf(bot.server, "mentions.update")).toHaveLength(1);
   });
 
@@ -190,7 +190,7 @@ describe("a GitHub trip while the window is aside for Sentry", () => {
     await sentryEnds(bot);
 
     await rowSaying("Cancelled on GitHub");
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(bot.runtime.opened).toHaveLength(2);
   });
 });

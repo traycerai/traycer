@@ -626,6 +626,8 @@ function createDirtyEpicHandle(
     outboundSyncBlocked: false,
     refusedChanges: [],
     conversionLoss: null,
+    lesson: null,
+    hasCurrentStatusSnapshot: false,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,

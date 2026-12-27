@@ -25,7 +25,8 @@ import { useDiscordDisconnect } from "@/hooks/bot-connectors/use-discord-disconn
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import type { ConnectorServicesResult } from "@/hooks/environment/use-connector-services";
-import { openNewEpic } from "@/lib/commands/actions/new-epic";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { newBotMessage } from "@/lib/new-bot-message";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { returnActions, type ReturnView } from "./connector-return-broker";
 import type { ConnectorListPage } from "./connector-settled-row";
@@ -152,7 +153,10 @@ function useBotPicker(args: {
       onPick: (bot) => onPick(bot, target),
       onNewBot: () => {
         closeSystemOverlay();
-        openNewEpic();
+        startNewTask({
+          replace: false,
+          text: newBotMessage("discord", target?.name ?? null),
+        });
       },
     },
     close: () => {

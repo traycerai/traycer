@@ -311,6 +311,41 @@ function renderActions(list: readonly ServiceRowAction[]): void {
 }
 
 describe("ServiceRowActions in a window", () => {
+  it("keeps a problem visible and puts Resume in its menu for a paused service", async () => {
+    const user = userEvent.setup();
+    const resume = vi.fn();
+    render(
+      <ServiceRow
+        provider="discord"
+        status={{ text: "Discord needs attention", tone: "attention" }}
+        menu={menuOf({})}
+        pause={{ paused: true, pending: false, failed: false, toggle: resume }}
+      >
+        <ServiceRowActions
+          provider="discord"
+          handle="Triage Bot"
+          actions={[]}
+          setButton={() => undefined}
+        />
+      </ServiceRow>,
+    );
+
+    expect(screen.getByRole("status").textContent).toContain(
+      "Discord needs attention",
+    );
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More for Discord" }));
+    expect(
+      within(screen.getByRole("menu"))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Resume in Discord"]);
+    await user.click(
+      screen.getByRole("menuitem", { name: "Resume in Discord" }),
+    );
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it("lists the actions in order, with a separator before the destructive one", async () => {
     const user = userEvent.setup();
     renderActions(actions().list);

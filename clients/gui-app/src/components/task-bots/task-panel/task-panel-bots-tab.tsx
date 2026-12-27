@@ -193,7 +193,6 @@ import {
 } from "@/components/task-bots/chat-authority";
 import {
   BotListStatusContext,
-  type BotListStatus,
   BotsAheadContext,
   useBotListPresentation,
   TaskBotsSearchDraftContext,
@@ -341,7 +340,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       CHAT_ARCHIVE_VISIBILITY.Unarchived &&
     use(AttentionContext).filter.length === 0;
   const archived = useArchivedTaskBots(showArchived && !searching);
-  const { count, pending, notice } = useBotListPresentation({
+  const { count, pending, failed } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,
     first: bots.at(0)?.chat.id,
@@ -383,25 +382,8 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
       {pending ? <PanelLoadingRows /> : rows}
-      <BotListNotice notice={notice} searching={searching} />
+      {failed ? <PanelListFailure list="bots" /> : null}
     </>
-  );
-}
-
-/** Says below the rows that some may be missing, and why. */
-function BotListNotice(props: {
-  readonly notice: BotListStatus | null;
-  readonly searching: boolean;
-}): ReactNode {
-  const ahead = use(BotsAheadContext) !== null;
-  // A search asks the task itself, so it still waits for its list.
-  const notice = props.searching && ahead ? "pending" : props.notice;
-  if (notice === null) return null;
-  if (notice === "failed") return <PanelListFailure list="bots" />;
-  return (
-    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
-      Loading bots…
-    </p>
   );
 }
 

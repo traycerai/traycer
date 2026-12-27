@@ -160,20 +160,15 @@ function questionText(): string[] {
 }
 
 /** What a partly connected server offers: on its row, then in its "⋯". */
-const OFFERED = [
-  "Reconnect",
-  "Edit",
-  "Tools",
-  "Turn off",
-  "Disconnect for Acme",
-];
+const OFFERED = ["Reconnect", "Edit", "Tools", "Turn off"];
+const DISCONNECT = "Disconnect for Acme";
 
 const CASES = [
   {
     state: "a browser sign-in and the bot off",
     signIn: "browser",
     bot: "disconnected",
-    buttons: [...OFFERED, "Remove"],
+    buttons: [...OFFERED, "Remove", DISCONNECT],
     question: [TITLE, REACH],
     removes: false,
   },
@@ -181,7 +176,7 @@ const CASES = [
     state: "a pasted token and the bot off",
     signIn: "pasted_token",
     bot: "disconnected",
-    buttons: OFFERED,
+    buttons: [...OFFERED, DISCONNECT],
     question: [TITLE, REACH, SECRET_LINE],
     removes: true,
   },
@@ -189,7 +184,7 @@ const CASES = [
     state: "a pasted token and the bot waiting for approval",
     signIn: "pasted_token",
     bot: "awaiting_approval",
-    buttons: [...OFFERED, "Remove"],
+    buttons: [...OFFERED, "Remove", DISCONNECT],
     question: [TITLE, REACH, SECRET_LINE],
     removes: false,
   },
@@ -264,7 +259,7 @@ describe("Disconnect on a partly connected server named by hand", () => {
         text: JSON.stringify({ status: "disconnected" }),
       };
     });
-    const buttons = [...OFFERED, "Remove"];
+    const buttons = [...OFFERED, "Remove", DISCONNECT];
     const menu = (): HTMLElement =>
       within(connectorNamed(NAME)).getByRole("button", {
         name: `More for ${NAME}`,
