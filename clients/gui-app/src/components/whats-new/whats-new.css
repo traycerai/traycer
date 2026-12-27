@@ -2426,7 +2426,9 @@
   opacity: 0;
 }
 
-.whats-new-window[data-lamp="on"] .whats-new-working {
+.whats-new-window[data-lamp="on"]
+  .whats-new-night:not([data-woken])
+  .whats-new-working {
   animation: whats-new-while 2.8s linear;
 }
 

@@ -241,9 +241,9 @@ function SetupInTheBuilding(props: {
       streamBinding !== null && streamBinding.hostId === scope.hostId,
   };
   const usable = onboardingHostIsUsable(picker);
-  const leftOut = useRef<ReadonlySet<GuiHarnessId>>(new Set());
   const { data } = useProvidersList({ enabled: true, subscribed: true });
   const providers = usable && data !== undefined ? data.providers : [];
+  useLeaveOutAgentsThatAreOff(providers, scan);
   // Left out when there is nothing to bring along, but never taken from under
   // somebody who is on it.
   const hasWork =
@@ -256,26 +256,6 @@ function SetupInTheBuilding(props: {
     useWhatsNewStore.getState().close();
   };
 
-  /**
-   * The sessions of an agent that is off start unticked. Only an agent switched
-   * since the last time counts: what the person ticked themselves stays.
-   */
-  const leaveOutAgentsThatAreOff = (): void => {
-    const off = new Set(
-      providers
-        .filter(({ enabled }) => !enabled)
-        .map(({ providerId }) => providerIdToGuiHarnessId(providerId)),
-    );
-    const { scannedProviders, disabledHarnesses } = scan.state;
-    for (const harness of scannedProviders) {
-      const isOff = off.has(harness);
-      if (isOff === leftOut.current.has(harness)) continue;
-      if (isOff === disabledHarnesses.has(harness)) continue;
-      scan.dispatch({ kind: "providerScopeToggled", harness });
-    }
-    leftOut.current = off;
-  };
-
   const showStep = (next: SetupStep): void => {
     Analytics.getInstance().track(AnalyticsEvent.OnboardingNavigated, {
       direction: step === "work" ? "back" : "continue",
@@ -284,7 +264,6 @@ function SetupInTheBuilding(props: {
     setStep(next);
     if (next !== "work") return;
     setSawWork(true);
-    leaveOutAgentsThatAreOff();
     // This is where importing is announced. Whoever skips the setup before it
     // still gets the notice in the app.
     useFeatureAnnouncementsStore.getState().consume("session-import");
@@ -327,6 +306,33 @@ function SetupInTheBuilding(props: {
       />
     </>
   );
+}
+
+/**
+ * The sessions of an agent that is off start unticked, whichever of the two is
+ * known first. Only a change to the agent counts: what the person ticked
+ * themselves stays.
+ */
+function useLeaveOutAgentsThatAreOff(
+  providers: readonly ProviderCliState[],
+  { state, dispatch }: SessionImportScanHandle,
+): void {
+  const { scannedProviders, disabledHarnesses } = state;
+  /** The agents whose sessions were left out here. */
+  const leftOut = useRef<ReadonlySet<GuiHarnessId>>(new Set());
+  useEffect(() => {
+    const next = new Set(leftOut.current);
+    for (const { providerId, enabled } of providers) {
+      const harness = providerIdToGuiHarnessId(providerId);
+      if (!scannedProviders.includes(harness)) continue;
+      if (enabled !== next.has(harness)) continue;
+      if (enabled) next.delete(harness);
+      else next.add(harness);
+      if (enabled === disabledHarnesses.has(harness))
+        dispatch({ kind: "providerScopeToggled", harness });
+    }
+    leftOut.current = next;
+  }, [providers, scannedProviders, disabledHarnesses, dispatch]);
 }
 
 function AgentsPanel(props: {

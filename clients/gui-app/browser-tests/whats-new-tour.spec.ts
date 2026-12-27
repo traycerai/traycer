@@ -345,6 +345,11 @@ test("the message on the Sandboxes floor wakes its bot", async ({
   await page.getByRole("button", { name: "All floors" }).click();
   await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
   const reply = page.locator(".whats-new-reply");
+  // Woken at once, the sandbox has one state at a time.
+  await page.getByRole("button", { name: "Wake the bot" }).click();
+  await expect(page.locator(".whats-new-awake")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".whats-new-working")).toHaveCSS("opacity", "0");
+  await page.getByRole("button", { name: "Play again" }).click();
   await expect(page.locator(".whats-new-window")).toHaveAttribute(
     "data-lamp",
     "on",

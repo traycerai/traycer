@@ -168,18 +168,24 @@ function useVisit(
   );
   const [round, setRound] = useState(0);
   const [again, setAgain] = useState(false);
-  const [woken, setWoken] = useState(false);
+  /** Done for whoever comes back from past that floor, as its light is. */
+  const [woken, setWoken] = useState(() => lit.has(FLOOR.sandboxes));
   const lamp = floor !== null && lit.has(floor);
   const inVersion1 = floor !== null && opening === "from-v1" && !lamp;
   const wakesNext = floor === FLOOR.sandboxes && !inVersion1 && !woken;
 
   const setLamp = (on: boolean): void => {
     if (floor === null) return;
-    setWoken(false);
+    if (floor === FLOOR.sandboxes) setWoken(false);
     const next = new Set(lit);
     if (on) next.add(floor);
     else next.delete(floor);
     setLit(next);
+  };
+  /** The message can be sent before the floor's light has come on by itself. */
+  const wake = (): void => {
+    if (!lamp) setLamp(true);
+    setWoken(true);
   };
   const close = (): void => {
     // Whoever only set up a computer has been on the tour before.
@@ -190,8 +196,6 @@ function useVisit(
   const goTo = (next: TourStep): void => {
     if (next === step) return;
     setAgain(false);
-    // A floor seen before is as its picture left it.
-    setWoken(typeof next === "number" && lit.has(next));
     if (next === "end" && at >= 0 && floor !== null && !calm) {
       setStep("lighting");
       return;
@@ -210,7 +214,7 @@ function useVisit(
       return;
     }
     if (wakesNext) {
-      setWoken(true);
+      wake();
       return;
     }
     if (at < stops.length - 1) {
@@ -246,7 +250,7 @@ function useVisit(
     round,
     again,
     woken,
-    wake: () => setWoken(true),
+    wake,
     wakesNext,
     playAgain: () => {
       setLamp(true);

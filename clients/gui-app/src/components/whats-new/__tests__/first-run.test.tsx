@@ -11,7 +11,11 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { SessionImportGroup } from "@traycer/protocol/host/session-import/candidate";
-import type { SessionImportWizardState } from "@/components/session-import/session-import-model";
+import {
+  sessionImportSelectionKey,
+  type SessionImportWizardAction,
+  type SessionImportWizardState,
+} from "@/components/session-import/session-import-model";
 import type { SessionImportScanHandle } from "@/components/session-import/use-session-import-scan";
 import {
   hostScopeFixture,
@@ -58,8 +62,11 @@ const setup = vi.hoisted(() => ({
   hostIds: ["host-a"],
   canImport: true,
   scan: {} as Partial<SessionImportWizardState>,
-  cursorIsOn: false,
+  /** Null until the computer has said which agents are on. */
+  cursorIsOn: false as boolean | null,
   scanned: false,
+  /** The scan as the last render had it. */
+  handle: null as SessionImportScanHandle | null,
   streamMismatchFor: null as string | null,
   unsupportedImportFor: null as string | null,
   /** An imported task is about to open. */
@@ -86,14 +93,17 @@ const agent = vi.hoisted(
 );
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({
-    data: {
-      providers: [
-        agent("codex", true, true),
-        agent("cursor", setup.cursorIsOn, true),
-        agent("opencode", true, false),
-        agent("traycer", true, false),
-      ],
-    },
+    data:
+      setup.cursorIsOn === null
+        ? undefined
+        : {
+            providers: [
+              agent("codex", true, true),
+              agent("cursor", setup.cursorIsOn, true),
+              agent("opencode", true, false),
+              agent("traycer", true, false),
+            ],
+          },
   }),
 }));
 
@@ -181,7 +191,8 @@ vi.mock("@/components/session-import/use-session-import-scan", async () => {
         ...SESSION_IMPORT_INITIAL_STATE,
         ...setup.scan,
       });
-      return { state, dispatch };
+      setup.handle = { state, dispatch };
+      return setup.handle;
     },
   };
 });
@@ -313,6 +324,7 @@ beforeEach(() => {
     },
     cursorIsOn: false,
     scanned: false,
+    handle: null,
     streamMismatchFor: null,
     unsupportedImportFor: null,
   });
@@ -471,6 +483,36 @@ describe("FirstRun on a computer", () => {
     press("Your agents");
     press("Next");
     expect(brought()).toEqual(["cursor"]);
+  });
+
+  it("leaves them out also when the scan or the agents are known late", () => {
+    const scan = (): SessionImportScanHandle => {
+      if (setup.handle === null) throw new Error("no scan");
+      return setup.handle;
+    };
+    const send = (action: SessionImportWizardAction): void =>
+      act(() => scan().dispatch(action));
+    Object.assign(setup, {
+      scan: { phase: "scanning", groups: [], scannedProviders: [] },
+      cursorIsOn: null,
+    });
+    openFirstRun("launch");
+    press("Come in");
+    press("Next");
+    send({ kind: "scanStarted", providers: ["codex", "cursor"] });
+    send({ kind: "scanGroupArrived", group: folderOf("cursor", ["c"]) });
+    setup.cursorIsOn = false;
+    send({ kind: "scanGroupArrived", group: folderOf("codex", ["a"]) });
+    send({
+      kind: "scanGroupArrived",
+      group: {
+        ...folderOf("cursor", ["d"]),
+        location: { kind: "folder", path: "/work/late", workspaceId: null },
+      },
+    });
+    expect([...scan().state.selected]).toEqual([
+      sessionImportSelectionKey("codex", "a"),
+    ]);
   });
 
   it("makes way for a task opened from the import", async () => {

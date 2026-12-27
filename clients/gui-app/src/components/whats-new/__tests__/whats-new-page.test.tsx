@@ -291,6 +291,10 @@ describe("WhatsNewPage", () => {
     press("Floor 6, Sandboxes");
     wait(60_000);
     expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
+    // Somebody who only looked at other floors has not sent it.
+    press("Floor 1, Bots");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: false });
     fireEvent.click(screen.getByText(/Test a wrong password/));
     expect(scenes.at(-1)).toMatchObject({ woken: true });
     press("Play again");
@@ -305,10 +309,19 @@ describe("WhatsNewPage", () => {
     expect(
       screen.getByRole("button", { name: "Light it all up" }),
     ).toBeTruthy();
-    // Somebody who comes back finds it as they would have left it.
+    // Somebody who comes back finds it as they left it.
     press("Floor 1, Bots");
     press("Floor 6, Sandboxes");
     expect(scenes.at(-1)).toMatchObject({ step: 5, woken: true });
+  });
+
+  it("lights the Sandboxes floor when its bot is woken in the dark", () => {
+    openTour("new");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: false });
+    press("Wake the bot");
+    expect(scenes.at(-1)).toMatchObject({ step: 5, lamp: true, woken: true });
   });
 
   it("closes the building before it leaves the tour", () => {
