@@ -649,6 +649,45 @@ describe("the role change sender", () => {
     ).not.toBe("on-its-way");
   });
 
+  it("sign-out aborts a held list read after a not-known answer", async () => {
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await openWorkers(1);
+    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    await chooseFor("worker", OWN);
+    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
+    const readsBeforeAnswer = rig.host.listRequests;
+    rig.host.holdNextList();
+    rig.host.respondNext(
+      changedAnswer(["worker"], { statuses: ["not-known"] }),
+    );
+    await waitFor(() =>
+      expect(rig.host.listRequests).toBeGreaterThan(readsBeforeAnswer),
+    );
+    const timersBeforeSignOut = vi.getTimerCount();
+    act(() =>
+      useAuthStore.setState({
+        ...useAuthStore.getInitialState(),
+        status: "signed-out",
+        signedOutCause: "retired",
+        contextMetadata: null,
+      }),
+    );
+    expect(vi.getTimerCount()).toBe(timersBeforeSignOut + 1);
+    cleanup();
+    act(() => rig.queryClient.clear());
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    expect(rig.host.changeRequests).toHaveLength(1);
+    expect(
+      useRoleChangeStore
+        .getState()
+        .changes.get(roleChangeKey(ROLE_CHANGE_VIEWER, rig.epicId, "worker"))
+        ?.kind,
+    ).not.toBe("on-its-way");
+  });
+
   it("lets the row go without a heading when another computer already put it elsewhere", async () => {
     const destination = roleChangeChat("destination", {
       createdAt: 4,
