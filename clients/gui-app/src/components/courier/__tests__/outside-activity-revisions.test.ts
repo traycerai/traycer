@@ -1,14 +1,17 @@
+import { rowSkeletonOf } from "@/stores/chats/__tests__/paged-chat-frames";
 import { describe, expect, it } from "vitest";
 import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import {
   asListed,
   DAY_ONE,
+  DAY_TWO,
   drawRun,
   outsideRow,
   ownerRow,
   post,
   posted,
   priya,
+  reply,
   turn,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
 import {
@@ -168,4 +171,36 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
       : { ...entry, outside: { kind: "mixed" as const, outsideOnly: false } },
   );
   expect(activityTabMixedOrdinals(line, folded.rows, skeleton)).toEqual([1, 3]);
+});
+
+it("shows the next day's counts without loading a mixed turn before the previous line", () => {
+  const messages = [
+    turn("old", DAY_ONE - 3, [
+      posted("post", DAY_ONE - 2, null),
+      reply("send", DAY_ONE - 1, null),
+    ]),
+    outsideRow(priya("earlier", DAY_ONE)),
+    outsideRow(priya("later", DAY_TWO)),
+  ];
+  const input = inputFor(messages);
+  const skeleton = rowSkeletonOf("chat", messages);
+  const project = createActivityProjection();
+  const cold = compare(project, {
+    ...input,
+    skeleton,
+    rows: skeleton.map((entry, ordinal) => ({
+      kind: "placeholder",
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: "index",
+    })),
+  });
+  const [earlier, later] = cold.lines.values();
+  expect(earlier.complete).toBe(false);
+  expect(activityTabMixedOrdinals(earlier, cold.rows, skeleton)).toEqual([0]);
+  expect(activityTabMixedOrdinals(later, cold.rows, skeleton)).toEqual([]);
+  expect(later.counts).toEqual(["1 message"]);
+  const loaded = compare(project, input);
+  expect(loaded.lines.get(later.id)?.counts).toEqual(later.counts);
 });

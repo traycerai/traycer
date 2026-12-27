@@ -230,6 +230,8 @@ function addPart(walk: Walk, part: OutsidePart): void {
       parts: [],
       complete: !walk.uncertain,
     };
+    // The gap can extend this interval, but cannot cross the next day boundary.
+    walk.uncertain = false;
     walk.day = day;
     walk.order.push(walk.current);
   }
