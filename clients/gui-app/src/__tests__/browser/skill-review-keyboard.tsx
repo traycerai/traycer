@@ -31,8 +31,8 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * Three changes wait, listed newest first: `alpha` and `bravo`, ordinary ones, and
  * `imported-notes`, a repository's update to a skill the team has edited, which
- * is accepted only through "Replace & approve". The store settles whatever it is
- * asked to.
+ * is accepted only through "Replace & approve". `bravo`'s would give it to
+ * everyone. The store settles whatever it is asked to.
  *
  * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets
  * it", with two bots to narrow it to. After the window event `hold-writes`, a
@@ -72,12 +72,23 @@ interface Waiting {
   readonly minutesAgo: number;
   /** The repository the change comes from; null for a bot's own. */
   readonly source: string | null;
+  readonly places: readonly object[];
 }
 
 const WAITING: readonly Waiting[] = [
-  { name: "alpha", minutesAgo: 10, source: null },
-  { name: "bravo", minutesAgo: 20, source: null },
-  { name: "imported-notes", minutesAgo: 30, source: "acme/kit" },
+  { name: "alpha", minutesAgo: 10, source: null, places: PLACES },
+  {
+    name: "bravo",
+    minutesAgo: 20,
+    source: null,
+    places: [{ kind: "all_users" }],
+  },
+  {
+    name: "imported-notes",
+    minutesAgo: 30,
+    source: "acme/kit",
+    places: PLACES,
+  },
 ];
 
 const settled = new Set<string>();
@@ -108,6 +119,7 @@ function listedSkill(waiting: Waiting) {
             environment: OWNER,
             gone: false,
             name,
+            places: waiting.places,
             by:
               source === null
                 ? { person: null, bot: { name: "Scribe" } }
