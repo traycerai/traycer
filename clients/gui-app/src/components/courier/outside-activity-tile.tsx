@@ -27,6 +27,7 @@ import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   chatProposalRights,
+  liveBotProposalOwner,
   sessionLetsAct,
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { useChatTileAttachmentScope } from "@/hooks/chats/use-chat-tile-attachment-scope";
@@ -40,7 +41,8 @@ import {
   useChatTileSessionBinding,
   type AcquiredChatSessionBinding,
 } from "@/lib/registries/chat-session-registry";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerTurnStatus,
   resolvedTurnStatus,
@@ -141,6 +143,24 @@ function selectTranscript(
   };
 }
 
+function useConfirmedActivityOwner(
+  handle: AcquiredChatSessionBinding["handle"],
+  node: OutsideActivityTileRef,
+  hostId: string,
+): boolean {
+  const viewerId = useAuthStore(signedInUserId);
+  const move = useTaskMoveFreeze(node.epicId);
+  return useStore(handle.store, (state) =>
+    move === null &&
+    handle.userId === viewerId &&
+    handle.epicId === node.epicId &&
+    handle.chatId === node.chatId &&
+    handle.servingHostId === hostId &&
+    node.ownerUserId !== undefined &&
+    liveBotProposalOwner(handle, state) === node.ownerUserId,
+  );
+}
+
 function ActivitySession(
   props: TileProps & {
     readonly binding: AcquiredChatSessionBinding;
@@ -177,6 +197,7 @@ function ActivitySession(
   const chat = useChatById(chatId);
   const { canEdit } = chatProposalRights({
     chat,
+    confirmedOwner: useConfirmedActivityOwner(handle, node, hostId),
     hostLetsAct,
     canEditTask: isEditableRole(useEpicPermissionRole()),
     readOnlyNotice: null,
