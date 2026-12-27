@@ -126,6 +126,63 @@ describe("a start's wait reads only its own row", () => {
     expect(run.auth.listReads).toBe(0);
   });
 
+  it("sees activation before the ordinary poll but still needs the ready report", async () => {
+    const run = start({});
+    const single = answerRows(run, [
+      { state: "creating", phase: "proxy-reachable" },
+      { state: "awake", guestConfigured: true, phase: "proxy-reachable" },
+      READY,
+    ]);
+    const settings = vi.spyOn(run.deps, "readSettings");
+
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+    expect(single).toHaveBeenCalledTimes(3);
+    expect(settings).toHaveBeenCalledOnce();
+    expect(run.clock.now - START).toBeLessThan(2_000);
+  });
+
+  it("keeps the ordinary poll deadline and pace if activation stalls", async () => {
+    const run = start({});
+    const reads: number[] = [];
+    vi.spyOn(run.auth, "getSandbox").mockImplementation(() => {
+      const elapsed = run.clock.now - START;
+      reads.push(elapsed);
+      run.clock.now += 200;
+      return Promise.resolve<SandboxFetchResult>({
+        kind: "ok",
+        sandbox: row(
+          elapsed < 4_400
+            ? { state: "creating", phase: "proxy-reachable" }
+            : READY,
+        ),
+      });
+    });
+
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+    expect(reads).toEqual([0, 700, 1_400, 2_200, 4_400]);
+  });
+
+  it("does not accelerate a rate-limited create even after the proxy answers", async () => {
+    const run = start({});
+    answerRows(run, [
+      {
+        state: "creating",
+        phase: "proxy-reachable",
+        rateLimit: { limited: true, retryAfterAt: null },
+      },
+      READY,
+    ]);
+
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+    expect(run.clock.now - START).toBe(2_000);
+  });
+
   it("gives two starts in one window each their own row", async () => {
     const ids = ["sbx_a", "sbx_b"];
     let creates = 0;

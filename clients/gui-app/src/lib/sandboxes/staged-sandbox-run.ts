@@ -148,6 +148,8 @@ const STAGED_CREATE_FALLBACK_MS = {
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
+const ACTIVATION_POLL_MS = 500;
+const ACTIVATION_POLLS = 2;
 /**
  * An awake sandbox usually reports its setup within a few seconds, so the wait
  * looks again sooner at first. Each round can read the list and ask the host,
@@ -1723,14 +1725,46 @@ function wokeWithin(
 
 type PollReason = "host" | "waiting" | "settings";
 
-/** The pause after each of one wait's rounds: short at first once awake. */
+/** Shorten the pause near activation and while a newly awake guest settles. */
 function roundPause(
   surfaceKey: string,
   deps: StagedSandboxRunDeps,
-): (round: PollReason) => Promise<void> {
+): (
+  round: PollReason,
+  row: SandboxSummary | null | undefined,
+) => Promise<void> {
   let awakeRounds = 0;
-  return (round) => {
+  let activationDeadline: number | null = null;
+  let activationPolls = 0;
+  // The writer records proxy reachability before activation. Fit two
+  // probes inside the first ordinary pause. Keep its deadline even when
+  // a probe sees an awake guest still waiting to report ready.
+  function activationPause(
+    now: number,
+    row: SandboxSummary | null | undefined,
+  ): number | null {
+    if (
+      activationPolls === 0 &&
+      row?.state === "creating" &&
+      row.phase === "proxy-reachable"
+    )
+      activationDeadline = now + POLL_INTERVAL_MS;
+    if (activationDeadline === null) return null;
+    const remaining = activationDeadline - now;
+    if (activationPolls < ACTIVATION_POLLS && remaining > ACTIVATION_POLL_MS) {
+      activationPolls += 1;
+      awakeRounds += 1;
+      return ACTIVATION_POLL_MS;
+    }
+    activationDeadline = null;
+    return Math.max(0, remaining);
+  }
+  return (round, row) => {
     const now = deps.now();
+    if (round === "host" && row?.rateLimit === undefined) {
+      const delay = activationPause(now, row);
+      if (delay !== null) return deps.sleep(delay);
+    } else activationDeadline = null;
     if (
       awakeRounds < AWAKE_POLL_ROUNDS &&
       wokeWithin(surfaceKey, now, AWAKE_POLL_WINDOW_MS)
@@ -1837,7 +1871,7 @@ async function settle(
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
     if (returned(settled)) continue;
-    await waitForProgress(input, pause(settled));
+    await waitForProgress(input, pause(settled, row));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
