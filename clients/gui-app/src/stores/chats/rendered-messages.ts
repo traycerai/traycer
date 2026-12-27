@@ -1538,17 +1538,13 @@ function openApprovalBlocks(
 // next snapshot. Supply the missing block for display only.
 function withJoiningApprovals(
   live: LiveAssistantMessage | null,
-  last: OpenMessage | undefined,
+  messages: readonly OpenMessage[],
   approvals: readonly ChatApprovalState[],
   requests: readonly ChatRequest[] | undefined,
 ): LiveAssistantMessage | null {
-  if (
-    !live ||
-    last?.role !== "user" ||
-    last.message.kind !== "external" ||
-    (!approvals.length && !requests?.length)
-  )
-    return live;
+  if (!live || (!approvals.length && !requests?.length)) return live;
+  const last = messages.at(-1);
+  if (last?.role !== "user" || last.message.kind !== "external") return live;
   const missing = openApprovalBlocks(approvals, requests);
   for (const block of live.blocks) missing.delete(block.blockId);
   const joined = [...missing.values()].filter(
@@ -1749,18 +1745,17 @@ export function useRenderedMessages(
   // turns). The store routes streamed deltas to EITHER `messages` or
   // `liveAssistantMessage`, never both, so in the common streaming case the
   // live row stands alone and the persisted render is independent of it.
-  const lastMessage = input.messages.at(-1);
   const liveAssistant = useMemo(
     () =>
       withJoiningApprovals(
         input.liveAssistantMessage,
-        lastMessage,
+        input.messages,
         pendingApprovals,
         input.pendingRequests,
       ),
     [
       input.liveAssistantMessage,
-      lastMessage,
+      input.messages,
       pendingApprovals,
       input.pendingRequests,
     ],
