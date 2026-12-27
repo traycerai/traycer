@@ -39,6 +39,7 @@ import { useStore } from "zustand";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import type {
   ChatRequestInput,
+  ChatRequestSecret,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
@@ -57,6 +58,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
+  ChatRequest,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -849,9 +851,14 @@ class WindowedHostDouble {
   }
 
   private readonly questions: InputRequest[] = [];
+  private readonly secrets: Extract<ChatRequest, { kind: "secret" }>[] = [];
 
   /** The last reply's agent asks a question: an open card at its end. */
   askQuestion(requestId: string): void {
+    if (QUESTION === "secret") {
+      this.askSecret(requestId);
+      return;
+    }
     const last = this.records.at(-1);
     if (last?.role !== "assistant") throw new Error("no reply to ask from");
     const input = questionFor(requestId);
@@ -875,6 +882,83 @@ class WindowedHostDouble {
       }),
     };
     this.questions.push(request);
+    this.broadcastAppend();
+  }
+
+  private askSecret(requestId: string): void {
+    const last = this.records.at(-1);
+    if (last?.role !== "assistant") throw new Error("no reply to ask from");
+    const secret: ChatRequestSecret = {
+      name: "BROWSER_TEST_SECRET",
+      reason: "Needed for this test request",
+    };
+    const request: Extract<ChatRequest, { kind: "secret" }> = {
+      id: requestId,
+      blockId: `block-${requestId}`,
+      kind: "secret",
+      responders: "owner",
+      settlement: null,
+      payload: { name: secret.name },
+    };
+    const asked = accumulateEvent(last.blocks, {
+      type: "tool_call.started" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      toolName: "mcp__traycer_a2a__traycer_request_secret",
+      input: {},
+      agentMessageSend: null,
+    });
+    this.records[this.records.length - 1] = {
+      ...last,
+      blocks: accumulateEvent(asked, {
+        type: "request.stamped" as const,
+        blockType: "tool_call" as const,
+        blockId: request.blockId,
+        timestamp: this.now(),
+        request: {
+          requestId,
+          input: null,
+          secret,
+          settlement: null,
+        },
+      }),
+    };
+    this.secrets.push(request);
+    this.broadcastAppend();
+  }
+
+  answerSecret(requestId: string): void {
+    const at = this.secrets.findIndex(({ id }) => id === requestId);
+    if (at === -1) throw new Error(`no open secret request ${requestId}`);
+    const [request] = this.secrets.splice(at, 1);
+    const settled = settlement({ outcome: "provided", at: this.now() });
+    const event = {
+      type: "request.stamped" as const,
+      blockType: "tool_call" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      request: {
+        requestId,
+        input: null,
+        secret: {
+          name: request.payload.name,
+          reason: "Needed for this test request",
+        },
+        settlement: settled,
+      },
+    };
+    this.records = this.records.map((record) =>
+      record.role === "assistant"
+        ? { ...record, blocks: accumulateEvent(record.blocks, event) }
+        : record,
+    );
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
     this.broadcastAppend();
   }
 
@@ -1020,7 +1104,7 @@ class WindowedHostDouble {
         activeTurn,
         pendingApprovals: [],
         pendingInterviews: [],
-        pendingRequests: [...this.questions],
+        pendingRequests: [...this.questions, ...this.secrets],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],
@@ -1862,6 +1946,10 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
           host.answerQuestion(frame.requestId, frame.answers ?? []);
           return;
         }
+        if (frame.kind === "requestProvideSecret") {
+          host.answerSecret(frame.requestId);
+          return;
+        }
         if (frame.kind !== "send") return;
         host.recordSend({
           messageId: frame.messageId,
@@ -2115,7 +2203,10 @@ function noMessageActions(): null {
   return null;
 }
 
-function editLastMessage(message: ChatMessage): ChatMessageActions | null {
+function editLastMessage(
+  message: ChatMessage,
+  closeEditor: () => void,
+): ChatMessageActions | null {
   if (message.persistentMessageId !== `message-${String(TURNS * 2 - 2)}`) {
     return null;
   }
@@ -2140,7 +2231,7 @@ function editLastMessage(message: ChatMessage): ChatMessageActions | null {
       clearsLaterMessages: true,
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
-      onCancel: () => undefined,
+      onCancel: closeEditor,
     },
     onEdit: null,
     onDeleteRequest: null,
@@ -2454,6 +2545,8 @@ const QUESTION_SCOPE = {
   client: null,
 };
 
+if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
+
 export function WindowedFixture(): ReactElement {
   const body = useMemo(
     () =>
@@ -2468,7 +2561,11 @@ export function WindowedFixture(): ReactElement {
       ),
     [],
   );
-  if (params.has("passiveFollow") || params.has("proofSession"))
+  if (
+    params.has("passiveFollow") ||
+    params.has("proofSession") ||
+    QUESTION === "secret"
+  )
     return (
       <QueryClientProvider client={passiveQueryClient}>
         <RunnerHostProvider runnerHost={passiveRunner}>
@@ -2620,6 +2717,7 @@ function fixtureRenderedRowIsCurrent(
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
+  const [editLastOpen, setEditLastOpen] = useState(EDIT_LAST);
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
@@ -3227,7 +3325,12 @@ function WindowedFixtureBody(): ReactElement {
                     coldRewrittenMessageIds={state.coldRewrittenMessageIds}
                     backgroundItems={state.backgroundItems}
                     getMessageActions={
-                      EDIT_LAST ? editLastMessage : noMessageActions
+                      editLastOpen
+                        ? (message) =>
+                            editLastMessage(message, () =>
+                              setEditLastOpen(false),
+                            )
+                        : noMessageActions
                     }
                     nextStepActions={null}
                     instanceId={instance.id}

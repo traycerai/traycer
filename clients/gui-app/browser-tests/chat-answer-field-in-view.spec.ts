@@ -15,6 +15,8 @@ interface FieldSample {
 declare global {
   interface Window {
     __answerFieldSamples: { stop: () => FieldSample[] };
+    __secretInputRef: WeakRef<HTMLInputElement> | null;
+    __secretSamples: { stop: () => number[] } | null;
   }
 }
 
@@ -102,6 +104,78 @@ async function streamUntilGrowth(page: Page): Promise<void> {
 async function stopStream(page: Page): Promise<void> {
   await page.evaluate(() => window.__chatScrollProbe.stopStream());
   await nextFrames(page, 3);
+}
+
+async function focusSecret(page: Page): Promise<void> {
+  const point = await page
+    .locator(`${SCROLL} input[type="password"]`)
+    .evaluate((input) => {
+      const box = input.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    });
+  await page.mouse.click(point.x, point.y);
+  await expect(page.locator(`${SCROLL} input[type="password"]`)).toBeFocused();
+  await page.evaluate(() => {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLInputElement) || field.type !== "password") {
+      throw new Error("secret field is not focused");
+    }
+    window.__secretInputRef = new WeakRef(field);
+    window.__secretSamples = null;
+  });
+}
+
+async function startSecretSampling(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const samples: number[] = [];
+    let active = true;
+    const sample = (): void => {
+      if (!active) return;
+      const field = document.activeElement;
+      if (field instanceof HTMLInputElement && field.type === "password") {
+        samples.push(field.getBoundingClientRect().top);
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    window.__secretSamples = {
+      stop: () => {
+        active = false;
+        return samples;
+      },
+    };
+  });
+}
+
+async function stopSecretSampling(page: Page): Promise<number[]> {
+  return page.evaluate(() => {
+    const samples = window.__secretSamples?.stop() ?? [];
+    window.__secretSamples = null;
+    return samples;
+  });
+}
+
+async function expectSecretCollected(page: Page): Promise<void> {
+  await expect
+    .poll(async () => {
+      await page.requestGC();
+      return page.evaluate(
+        () => window.__secretInputRef?.deref() === undefined,
+      );
+    })
+    .toBe(true);
+}
+
+function expectSecretStayed(samples: number[]): void {
+  const drift =
+    samples.length === 0
+      ? Number.POSITIVE_INFINITY
+      : Math.max(...samples) - Math.min(...samples);
+  expect(samples.length, "secret field frame samples").toBeGreaterThan(3);
+  expect(
+    drift,
+    `secret field top drift ${drift.toFixed(2)}px`,
+  ).toBeLessThanOrEqual(1);
 }
 
 function expectStayed(samples: FieldSample[], label: string): void {
@@ -263,6 +337,155 @@ test.describe("answer field stays in view while the chat grows", () => {
     expectStayed(samples, "sent-message editor");
     expect(samples.at(-1)?.text).toContain("shipped soon");
   });
+
+  test("closing a held sent-message edit with Escape resumes following", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, "view=detailed&edit=1&splitTurn=28&shortAfterSplit=1");
+    const editor = page.locator(FIELD).last();
+    const point = await centreOf(editor);
+    await page.mouse.click(point.x, point.y);
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(" Friday");
+    await streamUntilGrowth(page);
+    await expectHeld(page, "Escape closes held editor");
+    await page.evaluate(() => window.__chatScrollProbe.stopStream());
+    await page.keyboard.press("Escape");
+    await expect(page.locator(FIELD)).toHaveCount(0);
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "following-end",
+    );
+    const afterCancel = await settle(page, 12);
+    expect(
+      afterCancel.scrollHeight -
+        afterCancel.clientHeight -
+        afterCancel.scrollTop,
+    ).toBeLessThanOrEqual(1);
+    const beforeSecondStream = afterCancel.scrollTop;
+    await streamUntilGrowth(page);
+    await page.evaluate(() => window.__chatScrollProbe.stopStream());
+    const afterSecondStream = await settle(page, 12);
+    expect(afterSecondStream.mode).toBe("following-end");
+    expect(afterSecondStream.scrollTop).toBeGreaterThan(beforeSecondStream);
+    expect(
+      afterSecondStream.scrollHeight -
+        afterSecondStream.clientHeight -
+        afterSecondStream.scrollTop,
+    ).toBeLessThanOrEqual(1);
+  });
+
+  test("clicking transcript text does not release a held editor", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await open(page, "view=detailed&edit=1&splitTurn=28&shortAfterSplit=1");
+    const editor = page.locator(FIELD).last();
+    const point = await centreOf(editor);
+    await page.mouse.click(point.x, point.y);
+    await expect(editor).toBeFocused();
+    await page.keyboard.type(" Friday");
+    await streamUntilGrowth(page);
+    await expectHeld(page, "transcript text click");
+    await page.evaluate(() => window.__chatScrollProbe.stopStream());
+    const before = await page
+      .locator(SCROLL)
+      .evaluate((node) => node.scrollTop);
+    const paragraphPoint = await page.locator(SCROLL).evaluate((node) => {
+      const editor = document.activeElement;
+      if (!(editor instanceof HTMLElement)) {
+        throw new Error("held editor is no longer focused");
+      }
+      const view = node.getBoundingClientRect();
+      const editorTop = editor.getBoundingClientRect().top;
+      const paragraph = [...node.querySelectorAll("p")].find((candidate) => {
+        const box = candidate.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return (
+          y < editorTop &&
+          x >= view.left &&
+          x <= view.right &&
+          y >= view.top &&
+          y <= view.bottom
+        );
+      });
+      if (paragraph === undefined) {
+        throw new Error("no visible transcript paragraph above the editor");
+      }
+      const box = paragraph.getBoundingClientRect();
+      const point = {
+        x: box.left + box.width / 2,
+        y: box.top + box.height / 2,
+      };
+      const hit = document.elementFromPoint(point.x, point.y);
+      if (
+        hit === null ||
+        !node.contains(hit) ||
+        hit.closest('input, textarea, select, [contenteditable="true"]') !==
+          null
+      ) {
+        throw new Error(
+          "transcript text point does not hit plain transcript text",
+        );
+      }
+      return point;
+    });
+    await page.mouse.click(paragraphPoint.x, paragraphPoint.y);
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement === document.body))
+      .toBe(true);
+    const afterClick = await settle(page, 12);
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+    expect(Math.abs(afterClick.scrollTop - before)).toBeLessThanOrEqual(1);
+  });
+
+  for (const streaming of [false, true]) {
+    test(`closing a secret card ${streaming ? "after a reply stream" : "without a reply"} releases its field`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await open(page, "view=detailed&question=secret");
+      await ask(page, "q1");
+      await focusSecret(page);
+      await page.keyboard.type("abcdefgh");
+      if (streaming) {
+        await startSecretSampling(page);
+        await streamUntilGrowth(page);
+        await stopStream(page);
+        const samples = await stopSecretSampling(page);
+        expectSecretStayed(samples);
+      }
+      expect(
+        await page.evaluate(
+          () => window.__secretInputRef?.deref() !== undefined,
+        ),
+      ).toBe(true);
+      // Enter leaves a removed field focused, and React keeps it; Save exposes only what the latch retains.
+      const save = page.locator('[data-request-card] button[type="submit"]');
+      const savePoint = await centreOf(save);
+      await page.mouse.click(savePoint.x, savePoint.y);
+      await expect(
+        page.locator("[data-request-card][data-settled]"),
+      ).toHaveCount(1);
+      await expectSecretCollected(page);
+      if (streaming) {
+        await expect(page.locator(SCROLL)).toHaveAttribute(
+          "data-scroll-mode",
+          "following-end",
+        );
+        const end = await settle(page, 12);
+        expect(end.mode).toBe("following-end");
+        expect(
+          end.scrollHeight - end.clientHeight - end.scrollTop,
+        ).toBeLessThanOrEqual(1);
+      }
+    });
+  }
 
   test("sending after the held field resumes following at the end", async ({
     page,

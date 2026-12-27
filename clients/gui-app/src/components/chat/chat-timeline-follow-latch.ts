@@ -1272,11 +1272,13 @@ function isInFullView(
   return box.top >= top && box.bottom <= top + scrollNode.clientHeight;
 }
 
-/** The text field in the transcript that last took the caret. */
+/** What the latch keeps of the text field in the transcript that last took
+ *  the caret. Never the field: it can be a secret's, and must go from memory
+ *  with its card. */
 interface TypedField {
-  readonly element: HTMLElement;
-  /** The request card it answers; `null` for a field of anything else. */
-  readonly card: Element | null;
+  /** The request card the field answers, or the field itself when it is in
+   *  none. The person is done with the field once this leaves the page. */
+  readonly owner: WeakRef<Element>;
   /** The content below it when it took the caret, or when the reader last
    *  started to follow (`contentBelowField`). */
   readonly contentBelowPx: number;
@@ -1306,26 +1308,38 @@ function fieldFootFromEdge(field: HTMLElement, node: HTMLElement): number {
   );
 }
 
+/** The field `typed` is about, while it has the caret. */
+function focusedField(typed: TypedField | null): HTMLElement | null {
+  const active = document.activeElement;
+  return active instanceof HTMLElement &&
+    isEditableEventTarget(active) &&
+    typed?.owner.deref()?.contains(active) === true
+    ? active
+    : null;
+}
+
 /** Whether content came in below a field the person is typing in, which
- *  going to the end would carry away: the field has the caret and is on
- *  screen. */
-function endLeavesTypedField(typed: TypedField, node: HTMLElement): boolean {
-  if (document.activeElement !== typed.element) return false;
-  const box = typed.element.getBoundingClientRect();
+ *  going to the end would carry away: the field is on screen. */
+function endLeavesTypedField(
+  typed: TypedField,
+  field: HTMLElement,
+  node: HTMLElement,
+): boolean {
+  const box = field.getBoundingClientRect();
   const top = node.getBoundingClientRect().top + node.clientTop;
   return (
     box.bottom > top &&
     box.top < top + node.clientHeight &&
-    contentBelowField(typed.element, node) >
+    contentBelowField(field, node) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );
 }
 
-/** Whether the person is done with the field: its card was answered, or the
- *  caret is outside the transcript. A press on the transcript's own text
- *  leaves the caret nowhere, which is neither. */
+/** Whether the person is done with the field: its card was answered, its
+ *  editor closed, or the caret is outside the transcript. A press on the
+ *  transcript's own text leaves the caret nowhere, which is none of these. */
 function isTypedFieldLeft(typed: TypedField, node: HTMLElement): boolean {
-  if (typed.card?.isConnected === false) return true;
+  if (typed.owner.deref()?.isConnected !== true) return true;
   const active = document.activeElement;
   return active !== null && active !== document.body && !node.contains(active);
 }
@@ -3003,14 +3017,16 @@ export function useChatTimelineFollowLatch(
         readerAnchorTravelRef.current = null;
         moveOwnerGeneration();
         const typed = typedFieldRef.current;
+        const field = focusedField(typed);
         const node = listRef.current?.getScrollableNode();
-        if (typed !== null && node) {
-          typedFieldRef.current = {
-            ...typed,
-            contentBelowPx: contentBelowField(typed.element, node),
-            held: false,
-          };
-        }
+        typedFieldRef.current =
+          typed !== null && field !== null && node
+            ? {
+                ...typed,
+                contentBelowPx: contentBelowField(field, node),
+                held: false,
+              }
+            : null;
       }
       readerAnchorStore.publish({ detached: !isFollowing, capture: null });
       if (!isFollowing) noteReaderAnchorActivity();
@@ -3583,9 +3599,9 @@ export function useChatTimelineFollowLatch(
   // Puts a field the person types in back where it stood with the view at the
   // end and nothing yet come in below it.
   const keepTypedFieldInPlace = useCallback(
-    (typed: TypedField, node: HTMLElement): void => {
+    (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
       const moved =
-        fieldFootFromEdge(typed.element, node) +
+        fieldFootFromEdge(field, node) +
         typed.contentBelowPx -
         node.clientHeight;
       if (Math.abs(moved) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX) return;
@@ -3611,7 +3627,12 @@ export function useChatTimelineFollowLatch(
       // A person typing in the transcript stays where they type, as a reader
       // who scrolled up does.
       const typed = typedFieldRef.current;
-      if (typed !== null && endLeavesTypedField(typed, node)) {
+      const field = focusedField(typed);
+      if (
+        typed !== null &&
+        field !== null &&
+        endLeavesTypedField(typed, field, node)
+      ) {
         // The list may hold an end command, or still be opening at the end:
         // both are retired before they can write. Finishing the opening
         // releases a scroll report, which is not the reader's.
@@ -3620,7 +3641,7 @@ export function useChatTimelineFollowLatch(
         publishingDepartureRef.current = true;
         list.retireReaderAnchor(retired);
         publishingDepartureRef.current = false;
-        keepTypedFieldInPlace(typed, node);
+        keepTypedFieldInPlace(typed, field, node);
         setExplicitFollowIntent(false);
         typedFieldRef.current = { ...typed, held: true };
         return;
@@ -4862,11 +4883,9 @@ export function useChatTimelineFollowLatch(
         if (isReattachSuppressed?.() !== true) grantFollow("typed-field-left");
         return;
       }
-      if (
-        document.activeElement === typed.element &&
-        !hasCurrentReaderAnchor()
-      ) {
-        keepTypedFieldInPlace(typed, node);
+      const field = focusedField(typed);
+      if (field !== null && !hasCurrentReaderAnchor()) {
+        keepTypedFieldInPlace(typed, field, node);
       }
     },
     [
@@ -5644,8 +5663,7 @@ export function useChatTimelineFollowLatch(
       const { target } = event;
       if (target instanceof HTMLElement && isEditableEventTarget(target)) {
         typedFieldRef.current = {
-          element: target,
-          card: target.closest("[data-request-card]"),
+          owner: new WeakRef(target.closest("[data-request-card]") ?? target),
           contentBelowPx: contentBelowField(target, node),
           held: typedFieldRef.current?.held === true,
         };
