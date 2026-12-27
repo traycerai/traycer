@@ -10,6 +10,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  brokenTurn,
+  failedRowAt,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
+import {
+  courierFailure,
+  failedRow,
+} from "@/components/courier/courier-failures";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   installHostDirectoryRows,
@@ -89,6 +97,72 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("RUNTIME_THROWN")).toBeDefined();
     expect(screen.getByText("Boom went the host")).toBeDefined();
+  });
+
+  describe("a message mentioning a document", () => {
+    const message =
+      "Open the task of the document you mentioned first, then send the message again.";
+
+    function renderFailure(code: string, focused: boolean) {
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      const error = { ...brokenTurn(1), code, message };
+      const item = courierFailure(failedRow(failedRowAt(1, 0, error)), error);
+      return render(
+        <TooltipProvider>
+          <CourierSkinContext value={focused}>
+            <ErrorSegment
+              {...error}
+              reportTurnId={item.reportTurnId}
+              turnId={null}
+              findUnitId={null}
+              harnessId={null}
+              settledNotice={null}
+              settledNoticeFindUnitId={null}
+              failures={focused ? [item] : undefined}
+            />
+          </CourierSkinContext>
+        </TooltipProvider>,
+      );
+    }
+
+    it.each([
+      { mode: "Focused", focused: true },
+      { mode: "Detailed", focused: false },
+    ])(
+      "shows the host's remedy in $mode and keeps the code for reports",
+      ({ focused }) => {
+        const code = "ARTIFACT_MENTION_RESOLUTION_FAILED";
+        const { container } = renderFailure(code, focused);
+        expect(screen.getByText(message)).toBeDefined();
+        expect(container.textContent).not.toContain(code);
+        expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+        expect(screen.queryByText("Details")).toBeNull();
+        expect(container.querySelector("[data-sandbox-refusal]")).toBeNull();
+        expect(
+          screen.getByText("Couldn't open the mentioned document"),
+        ).toBeDefined();
+        const row = focused
+          ? screen.getByTestId("failure-card")
+          : container.firstElementChild;
+        expect(row?.getAttribute("data-failure-presentation")).toBe(
+          "interrupted",
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+        expect(
+          useDesktopDialogStore.getState().reportIssueDraftContext
+            ?.privateDiagnostics.cause,
+        ).toMatchObject({ errorCode: code, message });
+      },
+    );
+
+    it("still folds the same words for an unrelated error in Focused", () => {
+      renderFailure("RUNTIME_THROWN", true);
+      expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+      expect(screen.queryByText(message)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(screen.getByText(message)).toBeDefined();
+    });
   });
 
   it("omits the code badge when there is no code", () => {
