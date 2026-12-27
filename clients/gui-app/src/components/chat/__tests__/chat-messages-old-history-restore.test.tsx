@@ -28,6 +28,7 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { activityId } from "@/components/courier/outside-fold-open";
 import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { screenFor } from "@/stores/chats/drawn-screen";
 import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
   CUT_AT,
@@ -942,4 +943,35 @@ describe("the first render of a chat whose saved place is in the closed fold", (
 
     expect(firstRender.parkAtEnd).toBe(true);
   });
+});
+
+it("shows the first arrivals as one line while the original ordinary screen has a gap", async () => {
+  const screenScope = {};
+  const first = userRow(0, "First", 1);
+  const last = userRow(1, "Last", 2);
+  const prior = [first, last];
+  const view = mount({
+    ...scene(null, prior),
+    transcriptWindow: { ...replacementWindow(prior, true), screenScope },
+  });
+  await letTheRestoreRun();
+  expect(screenFor(screenScope, sceneIdentity(null))?.hasActivity).toBe(false);
+  const arrivals = [activityArrival(2), activityArrival(3)];
+  const next = [last, ...arrivals];
+  view.update({
+    messages: next,
+    transcriptWindow: {
+      ...windowOf({
+        rowCount: 4,
+        skeleton: [],
+        spans: [span(1, next.map(row => row.id))],
+        skeletonComplete: false,
+        invalidated: true,
+      }),
+      screenScope,
+    },
+  });
+  await letTheRestoreRun();
+  expect(screen.queryAllByTestId("outside-fold")).toHaveLength(1);
+  for (const arrival of arrivals) expect(rowOf(arrival.id)).toBeNull();
 });

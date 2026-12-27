@@ -3861,8 +3861,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   } | null>(null);
   const movingInPicture = useRef(false);
   const savedPresentation = useMemo(
-    () =>
-      heldPresentation({
+    () => {
+      // An ordinary picture would append the first folded arrivals as bubbles.
+      if (activityLines.size && !screenFor(screenOwner, identity)?.hasActivity)
+        return null;
+      return heldPresentation({
         owner: screenOwner,
         movedReader,
         identity,
@@ -3870,8 +3873,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rows: projectedRows,
         rendered: renderedMessages,
         height: window.innerHeight,
-      }),
+      });
+    },
     [
+      activityLines.size,
       screenOwner,
       identity,
       transcriptWindow,
