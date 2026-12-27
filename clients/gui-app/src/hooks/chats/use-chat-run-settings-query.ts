@@ -281,8 +281,8 @@ const NO_CHAT_RUN_SETTINGS_CHUNKS: ReadonlyArray<ChatRunSettingsChunk> = [];
  *
  * - **Chunks.** One request per {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS}
  *   chats, in the order each host's `chats` give, so a host holding more
- *   than that is asked in several. A caller that appends new chats at the
- *   end moves only the last chunk's key when one arrives.
+ *   than that is asked in several. A chat that comes or goes later leaves
+ *   the chunks of the others as they are ({@link useChatReadGroups}).
  * - **Freshness.** A chunk is re-asked whenever one of its chats is seen
  *   listed on another harness or the chunk reattaches. An unobserved return
  *   to the same harness does not establish that its model stayed the same.
@@ -325,35 +325,29 @@ export function useChatRunSettingsBatchByHost(args: {
     () => ["office", viewerUserId],
     [viewerUserId],
   );
+  const groups = useChatReadGroups(hosts);
   const chunks = useMemo<ReadonlyArray<ChatRunSettingsChunk>>(
     () =>
-      hosts.flatMap((host, hostIndex) =>
-        chunksOf(host.chats, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS).map(
-          (chats) => {
-            const params = {
-              epicId,
-              chatIds: chats.map((chat) => chat.chatId),
-            };
-            const queryKey = [
-              ...hostQueryKeys.method<HostRpcRegistry, typeof BATCH_METHOD>(
-                host.hostId,
-                BATCH_METHOD,
-                params,
-              ),
-              officeIdentity,
-            ];
-            return {
-              hostIndex,
-              hostId: host.hostId,
-              chats,
-              params,
-              queryKey,
-              hash: hashKey(queryKey),
-            };
-          },
-        ),
-      ),
-    [epicId, hosts, officeIdentity],
+      groups.map(({ hostId, chats }) => {
+        const params = { epicId, chatIds: chats.map((chat) => chat.chatId) };
+        const queryKey = [
+          ...hostQueryKeys.method<HostRpcRegistry, typeof BATCH_METHOD>(
+            hostId,
+            BATCH_METHOD,
+            params,
+          ),
+          officeIdentity,
+        ];
+        return {
+          hostIndex: hostIds.indexOf(hostId),
+          hostId,
+          chats,
+          params,
+          queryKey,
+          hash: hashKey(queryKey),
+        };
+      }),
+    [epicId, groups, hostIds, officeIdentity],
   );
   const activeChunks = useMemo(
     () =>
@@ -444,6 +438,50 @@ export function useChatRunSettingsBatchByHost(args: {
     );
   });
   return useQueries({ queries, combine });
+}
+
+/**
+ * The chats of `hosts` in the groups they are asked in. A group is asked, and
+ * its answer kept, by the chats in it, so it stays as it is for as long as one
+ * of them is there: taking one out or adding one would leave all the others
+ * without an answer until the host gives it again. Whoever comes later is in a
+ * group of their own.
+ */
+function useChatReadGroups(
+  hosts: ReadonlyArray<HostChatReads>,
+): ReadonlyArray<HostChatReads> {
+  const [held, setHeld] = useState(() => ({
+    hosts,
+    groups: chatReadGroups([], hosts),
+  }));
+  if (held.hosts === hosts) return held.groups;
+  const groups = chatReadGroups(held.groups, hosts);
+  setHeld({ hosts, groups });
+  return groups;
+}
+
+function chatReadGroups(
+  held: ReadonlyArray<HostChatReads>,
+  hosts: ReadonlyArray<HostChatReads>,
+): ReadonlyArray<HostChatReads> {
+  return hosts.flatMap(({ hostId, chats }) => {
+    const readById = new Map(chats.map((chat) => [chat.chatId, chat]));
+    const kept = held
+      .filter(
+        (group) =>
+          group.hostId === hostId &&
+          group.chats.some((chat) => readById.has(chat.chatId)),
+      )
+      .map((group) =>
+        group.chats.map((chat) => readById.get(chat.chatId) ?? chat),
+      );
+    const keptIds = new Set(kept.flat().map((chat) => chat.chatId));
+    const entering = chats.filter((chat) => !keptIds.has(chat.chatId));
+    return [
+      ...kept,
+      ...chunksOf(entering, GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS),
+    ].map((group) => ({ hostId, chats: group }));
+  });
 }
 
 /**

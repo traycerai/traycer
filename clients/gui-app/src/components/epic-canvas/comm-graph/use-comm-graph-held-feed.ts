@@ -41,7 +41,7 @@ export function useCommGraphHeldFeed(
       older: "end",
       newer: "end",
       wholeSnapshot: { isComplete, isWhole },
-      state: heldState(opened, history),
+      state: heldState(isWhole, history),
       opened,
       lastArrival: snapshot.lastArrival,
       hosts: snapshot.hosts,
@@ -53,11 +53,12 @@ export function useCommGraphHeldFeed(
   );
 }
 
+/** Once read to its end the history is held, whatever a new connection reads. */
 function heldState(
-  opened: boolean,
+  isWhole: boolean,
   history: CommGraphHistoryState,
 ): CommGraphHeldState {
-  if (opened) return "ready";
+  if (isWhole) return "ready";
   return history === "unavailable" ? "unavailable" : "loading";
 }
 

@@ -78,7 +78,10 @@ export interface CommGraphHeldFeed {
   readonly older: "end" | "more";
   /** Whether `events` ends at the newest message, or newer ones exist. */
   readonly newer: "end" | "more";
-  /** Arrival-order reads may still be filling a gap in the capture-time list. */
+  /**
+   * Of a feed that reads the task's whole history, and brings no cards. It
+   * reads in arrival order, so it may still be filling a gap in the list.
+   */
   readonly wholeSnapshot?: {
     readonly isComplete: boolean;
     readonly isWhole: boolean;

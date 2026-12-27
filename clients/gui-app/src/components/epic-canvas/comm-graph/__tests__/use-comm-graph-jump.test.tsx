@@ -24,6 +24,11 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { queryClient } from "@/lib/query-client";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   build,
   followDirectoryInRegistry,
@@ -321,6 +326,75 @@ function reach(
 ): void {
   hostDirectory.entries.set(hostId, { ...localHost(dialability), hostId });
 }
+
+describe("an agent whose public id only the cloud's list states", () => {
+  const listKey = cloudChatListQueryKey({
+    hostId: "host-a",
+    viewerUserId: "user-1",
+    taskId: "epic-1",
+  });
+  const auth = useAuthStore.getState();
+
+  beforeEach(() => {
+    followDirectoryInRegistry();
+    hostDirectory.entries.set("host-a", localHost("dialable"));
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "U" },
+    });
+    queryClient.setQueryData(listKey, {
+      chats: [
+        {
+          ...cloudRowOwnedBy({
+            taskId: "epic-1",
+            chatId: "b",
+            ownerHostId: "host-a",
+            ownerUserId: "user-1",
+            isOwnedByViewer: true,
+          }),
+          publicId: "agt-reviewer",
+        },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    queryClient.removeQueries({ queryKey: listKey });
+    useAuthStore.setState(auth, true);
+  });
+
+  it.each([
+    { tab: "another chat's of the same id", publicId: "agt-fork", tabs: 2 },
+    { tab: "its own", publicId: "agt-reviewer", tabs: 1 },
+  ])("opens beside or on $tab", ({ publicId, tabs }) => {
+    const task = taskSession();
+    task.store.getState().applyChatRecords([recordOf("b", "host-a")], null);
+    const { result } = renderHook(() => useCommGraphJump("epic-1", AGENTS), {
+      wrapper: task.wrapper,
+    });
+    const open = {
+      id: "b",
+      publicId,
+      instanceId: "open-tab",
+      type: "chat" as const,
+      name: "Open",
+      hostId: "host-a",
+    };
+    act(() => {
+      tileNavigation.openTileReportingPlacement(
+        tileIntent(open, { epicId: "epic-1" }, "explicit", "direct_ui"),
+        "user",
+      );
+    });
+
+    act(() => result.current.openerOf("b")?.());
+
+    expect(canvasTiles()).toHaveLength(tabs);
+    expect(
+      tileNavigation.openTileReportingPlacement.mock.lastCall?.[0].node,
+    ).toMatchObject({ id: "b", publicId: "agt-reviewer" });
+  });
+});
 
 describe("what opening an agent opens", () => {
   beforeEach(() => {
