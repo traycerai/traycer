@@ -299,6 +299,14 @@ function Outcome(props: {
   }
 }
 
+/** The computer turns down no card whose own call never settled it. */
+function offersNotNow(
+  answer: WebhookCardAnswer,
+  publishedCopy: boolean,
+): boolean {
+  return publishedCopy || (answer.settles && answer.stamp.state !== "adding");
+}
+
 /**
  * The card's answers for a person who can edit the bot. In a published copy
  * the ones its computer has to take stay in view, disabled. Without the
@@ -392,7 +400,7 @@ function Answers(props: {
       {/* The line beside the answers wraps under them, so it moves none. */}
       <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
         <WebhookCardAnswers>
-          {answer.settles || publishedCopy
+          {offersNotNow(answer, publishedCopy)
             ? button("Not now", "ghost", {
                 offer: "ready",
                 sends: "dismiss",

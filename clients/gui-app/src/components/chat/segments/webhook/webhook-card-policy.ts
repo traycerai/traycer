@@ -90,7 +90,12 @@ function cardBody(input: {
       return { kind: "ask", always: stamp.kind !== "no-key" };
     case "adding":
       if (allowing) return { kind: "adding" };
-      return running ? { kind: "preparing" } : { kind: "failed", reason: null };
+      if (running) return { kind: "preparing" };
+      // The call ended without a word, so nobody was asked yet. A fork's copy
+      // takes no answer.
+      return stamp.forkedWithoutAnswer === true
+        ? { kind: "failed", reason: null }
+        : { kind: "ask", always: stamp.kind !== "no-key" };
     case "failed":
       return { kind: "failed", reason: stamp.reason };
     case "done":
