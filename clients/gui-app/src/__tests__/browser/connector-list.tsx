@@ -572,6 +572,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
       },
     ];
   },
+  narrowRows: () => {
+    world.connect("slack", "one-atlas-z8n1l-production", 1);
+    world.countsBots = false;
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;
@@ -633,6 +637,8 @@ const base = new ConnectorPageRunner({
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
+    if (request.op === "jira-apps.list" && query.has("failJiraList"))
+      return Promise.resolve({ kind: "unavailable" });
     const jira = world.jira?.answer(request) ?? null;
     if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);
