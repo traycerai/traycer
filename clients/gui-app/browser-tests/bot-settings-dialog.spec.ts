@@ -13,6 +13,7 @@ const BOT_ID = "bot-row-idle";
 type MentionFixture =
   | false
   | "linear"
+  | "linear-tools"
   | "jira"
   | "jira-taken"
   | "jira-update-taken";
@@ -32,8 +33,11 @@ async function loadFixture(
   settingsMentions: MentionFixture,
 ): Promise<Locator> {
   const service = settingsMentions === "linear" ? "linear" : "jira";
-  const mentionQuery =
-    settingsMentions === false ? "" : `&settings-mentions=${service}`;
+  let mentionQuery = "";
+  if (settingsMentions === "linear-tools")
+    mentionQuery = "&settings-linear-tools";
+  else if (settingsMentions !== false)
+    mentionQuery = `&settings-mentions=${service}`;
   const takenQuery =
     settingsMentions === "jira-taken" ? "&settings-name-taken=1" : "";
   const updateTakenQuery =
@@ -1066,3 +1070,55 @@ test.describe("Local computer channels and triggers", () => {
     await expect(github).toBeVisible();
   });
 });
+
+for (const width of [390, 1440]) {
+  test(`Channels omits tools-only Linear on a server without bot apps at ${String(width)} px`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.setViewportSize({ width, height: 844 });
+    await page.clock.install();
+    const calls: string[] = [];
+    await page.route("**/api/connector-bindings/**", async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.includes("/channels/linear-app")) {
+        calls.push(path);
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      const replies: Readonly<Record<string, unknown>> = {
+        channels: {
+          channels: [{ provider: "slack", state: "not_connected" }],
+          mayChange: true,
+        },
+        descriptors: { providers: [] },
+        mentions: { mentions: [], canEdit: true },
+        "chat-services": { bots: [] },
+      };
+      const key = path.slice("/api/connector-bindings/".length);
+      await route.fulfill({ json: replies[key] });
+    });
+    const dialog = await openSettings(page, "linear-tools");
+    await expect(
+      dialog.getByRole("button", { name: "Add to Slack" }),
+    ).toBeVisible();
+    await page.waitForFunction(
+      "window.__botRowProbe?.readingSettings() === false",
+    );
+    const channels = dialog.getByRole("region", { name: "Channels" });
+    await expect(channels).not.toContainText(/Linear|Retry|Waiting/);
+    await expect(channels.getByRole("button", { name: /Linear/ })).toHaveCount(
+      0,
+    );
+    await expectNoHorizontalOverflow(dialog);
+    await page.clock.fastForward(61_000);
+    await page.waitForFunction(
+      "window.__botRowProbe?.readingSettings() === false",
+    );
+    expect(calls).toEqual(["/api/connector-bindings/channels/linear-app"]);
+    await expect(channels).not.toContainText(/Linear|Retry|Waiting/);
+    expect(await page.evaluate("window.__botRowProbe.toastCount()")).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}
