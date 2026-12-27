@@ -27,7 +27,9 @@ function OwnComputerLine(props: {
 }): ReactNode {
   const powers = useChatRowPowers(props.chatId, props.hostId);
   return powers === "full" ? null : (
-    <span className="font-normal">{CHAT_POWERS_ROW_LINE[powers]}</span>
+    <span className="font-normal wrap-anywhere">
+      {CHAT_POWERS_ROW_LINE[powers]}
+    </span>
   );
 }
 
@@ -49,8 +51,10 @@ function OtherComputerLines(props: {
   const openThere = words?.openThere ?? null;
   return (
     <>
-      <span>{NOT_UPDATED_ROW_LINE}</span>
-      {openThere === null ? null : <span>{openThere}</span>}
+      <span className="wrap-anywhere">{NOT_UPDATED_ROW_LINE}</span>
+      {openThere === null ? null : (
+        <span className="wrap-anywhere">{openThere}</span>
+      )}
     </>
   );
 }
