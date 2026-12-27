@@ -62,6 +62,7 @@ import {
   type ChatTimelineOldHistory,
 } from "@/components/chat/chat-timeline";
 import {
+  CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
   CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
@@ -7260,38 +7261,52 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const releaseSettle = claimNavigationSettle(
         () => pendingRestoreScrollPromise,
       );
-      // New pages can move the message between two command completions.
-      // The list writes the new positions to its containers' styles and
-      // can recycle the target's container. Read the current one after
-      // those writes, before paint, only while this restore owns the view.
-      const observer = restoringHandoff
-        ? new MutationObserver(() => {
-            if (
-              readerPositionGenerationRef.current !== generationAtIssue ||
-              pendingHydrationRestoreAnchorIdRef.current !== messageId ||
-              !handoffBodyRef.current ||
-              !isLaidOutScrollNode(scrollNode)
-            )
-              return;
-            const state = list.getState();
-            const index = state.indexByKey(messageId);
-            const row: unknown =
-              index === undefined ? null : state.elementAtIndex(index);
-            if (!(row instanceof HTMLElement) || !scrollNode.contains(row))
-              return;
-            const top =
-              row.getBoundingClientRect().top -
-              scrollNode.getBoundingClientRect().top;
-            const delta = top - targetViewOffset();
-            if (Math.abs(delta) > 0.5) scrollNode.scrollTop += delta;
-          })
-        : null;
-      observer?.observe(scrollNode, {
-        subtree: true,
-        attributeFilter: ["style"],
-      });
+      // Hydrating an earlier page can both reposition a row and move
+      // the scroller. The list can apply the scroll adjustment after the
+      // style mutations have already been delivered in this frame.
+      let observer: MutationObserver | null = null;
+      const holdBody = (): void => {
+        if (
+          observer === null ||
+          readerPositionGenerationRef.current !== generationAtIssue ||
+          pendingHydrationRestoreAnchorIdRef.current !== messageId ||
+          !handoffBodyRef.current ||
+          !isLaidOutScrollNode(scrollNode)
+        )
+          return;
+        const state = list.getState();
+        const index = state.indexByKey(messageId);
+        const row: unknown =
+          index === undefined ? null : state.elementAtIndex(index);
+        if (!(row instanceof HTMLElement) || !scrollNode.contains(row)) return;
+        const top =
+          row.getBoundingClientRect().top -
+          scrollNode.getBoundingClientRect().top;
+        const delta = top - targetViewOffset();
+        if (Math.abs(delta) > 0.5) scrollNode.scrollTop += delta;
+      };
+      // Let the list finish its write before reading the mounted row.
+      const afterMove = (): void => queueMicrotask(holdBody);
+      if (restoringHandoff) {
+        observer = new MutationObserver(holdBody);
+        observer.observe(scrollNode, {
+          subtree: true,
+          attributeFilter: ["style"],
+        });
+        scrollNode.addEventListener(
+          CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+          afterMove,
+        );
+      }
       const releaseRestore = (): void => {
-        observer?.disconnect();
+        if (observer !== null) {
+          observer.disconnect();
+          observer = null;
+          scrollNode.removeEventListener(
+            CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+            afterMove,
+          );
+        }
         releaseSettle();
       };
       const endRestore = (): void => {
