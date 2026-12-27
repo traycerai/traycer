@@ -165,7 +165,11 @@ export function ArtifactRowBody(props: {
       Math.min(MAX_PAGE_HEIGHT_PX, Math.max(MIN_PAGE_HEIGHT_PX, size.height)),
     );
   }, []);
+  // A failed read can outlast the normal height settling delay. Keep the
+  // space the reader saw even if the page eventually turns out to be short.
+  const [retryRoom, setRetryRoom] = useState(0);
   const roomKept = useRoomKept(toolCallId, height, previewHeight);
+  const reserved = Math.max(roomKept, Math.min(retryRoom, previewHeight ?? 0));
 
   let content: ReactNode;
   if (view.kind === "version-unavailable") {
@@ -219,6 +223,7 @@ export function ArtifactRowBody(props: {
         pick={props.pick}
         height={height ?? MIN_PAGE_HEIGHT_PX}
         previewHeight={previewHeight}
+        onPageWaiting={() => setRetryRoom(reserved)}
         onSize={handleSize}
         onStatus={handleStatus}
         onPick={props.onPick}
@@ -245,7 +250,7 @@ export function ArtifactRowBody(props: {
       )}
       style={
         {
-          "--room-kept": `${String(showsPage ? roomKept : 0)}px`,
+          "--room-kept": `${String(showsPage ? reserved : 0)}px`,
           "--preview-height": `${String(previewHeight ?? 0)}px`,
         } as CSSProperties
       }
@@ -270,6 +275,7 @@ function CardPage(props: {
   readonly height: number;
   /** Where a phone's chat cuts a longer page; `null` shows all of it. */
   readonly previewHeight: number | null;
+  readonly onPageWaiting: () => void;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
@@ -346,6 +352,7 @@ function CardPage(props: {
           height={height}
           onCutPress={cut ? open : undefined}
           className="w-full"
+          onPageWaiting={props.onPageWaiting}
           onSize={props.onSize}
           onStatus={props.onStatus}
           toolbarControls={
@@ -384,6 +391,7 @@ function CardPage(props: {
           onCutPress={cut ? open : undefined}
           commenting={false}
           onCommentPage={null}
+          onPageWaiting={props.onPageWaiting}
           onSize={props.onSize}
           onStatus={props.onStatus}
           onBridge={null}

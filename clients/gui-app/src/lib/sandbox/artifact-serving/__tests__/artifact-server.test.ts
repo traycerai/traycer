@@ -1,10 +1,11 @@
 // @vitest-environment node
 //
-// Pure data/logic over ArtifactServer, no DOM needed: running under jsdom
+// Use a separate DOM only for the generated page. Running the suite under jsdom
 // would put this file's own `new TextEncoder().encode(...)` / `new
 // Uint8Array(...)` literals and the production code's internal byte
 // construction in different realms, and toEqual on cross-realm typed arrays
 // can fail even when the bytes are identical.
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { Buffer } from "node:buffer";
 import {
   EPIC_READ_ARTIFACT_OBJECT_RANGE_MAX_BYTES,
@@ -15,6 +16,7 @@ import {
   isSandboxArtifactRepresentationId,
   sandboxArtifactRepresentationId,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import { JSDOM, VirtualConsole } from "jsdom";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildArtifactAddress,
@@ -397,7 +399,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
    * say what happened.
    */
   it.each(["failed", "not-downloaded", "missing"])(
-    "answers a document the host refused with %s using the unreachable stand-in",
+    "answers a document read of %s with the appropriate stand-in",
     async (reason) => {
       const readSpan = vi.fn((): Promise<ArtifactReadSpanResult> =>
         Promise.resolve({ unavailable: reason }),
@@ -419,12 +421,79 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
       expect(page.kind).toBe("bytes");
       if (page.kind === "bytes") {
         expect(new TextDecoder().decode(page.bytes)).toBe(
-          buildUnreachablePageDocument(DOCUMENT_OPTIONS),
+          buildUnreachablePageDocument(
+            DOCUMENT_OPTIONS,
+            reason === "missing" ? "unreachable" : "waiting",
+          ),
         );
         expect(page.mediaType).toBe("text/html; charset=utf-8");
       }
     },
   );
+
+  it("distinguishes an unanswered page read from a denial, even on the same mount", async () => {
+    const read = vi
+      .fn<ArtifactReadSpan>()
+      .mockResolvedValueOnce({ unavailable: "not-downloaded" })
+      .mockRejectedValueOnce(
+        new HostRpcError({
+          code: "FORBIDDEN",
+          message: "Access withdrawn",
+          requestId: "1",
+          method: "epic.readArtifactObject",
+          fatalDetails: null,
+        }),
+      );
+    const server = new ArtifactServer({
+      treePath: "site",
+      manifest: htmlPage(10),
+      readSpan: read,
+      document: DOCUMENT_OPTIONS,
+    });
+    const ask = async () => {
+      const page = await server.serve({
+        path: "site/report.html",
+        offset: 0,
+        length: FOUR_MIB,
+        signal: signal(),
+      });
+      if (page.kind !== "bytes") throw new Error("expected the stand-in");
+      return new TextDecoder().decode(page.bytes);
+    };
+    const url = "traycer-artifact://artifact-a1--m1/site/report.html";
+    const posts: unknown[] = [];
+    const { window } = new JSDOM(await ask(), {
+      url,
+      runScripts: "dangerously",
+      virtualConsole: new VirtualConsole(),
+      beforeParse(win) {
+        win.postMessage = (message: unknown) => posts.push(message);
+        win.ResizeObserver = class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        };
+      },
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        window.addEventListener("load", () => resolve(), { once: true }),
+      );
+      const ready = posts.find(
+        (message) =>
+          typeof message === "object" &&
+          message !== null &&
+          "method" in message &&
+          message.method === "traycer/notifications/document-ready",
+      );
+      expect(ready).toMatchObject({
+        params: { nonce: DOCUMENT_OPTIONS.nonce, url, waiting: true },
+      });
+    } finally {
+      window.close();
+    }
+    expect(await ask()).toContain('"artifactPage":"unreachable"');
+  });
 
   /**
    * The two stand-ins must not be one document. They report themselves
@@ -433,17 +502,14 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
    * try again" — so one server has to tell a page it LACKS from a page whose
    * read it could not finish.
    *
-   * The roles are also asserted as the strings the serialized bootstrap and
-   * the bridge's dispatcher agree on. Nothing else ties those three literals
-   * together: the bootstrap is `toString`'d into the document and never runs
-   * in a test, so a typo there would ship with every test green and the
-   * overlay would simply never appear.
+   * The serialized bootstrap and the bridge's dispatcher agree on these
+   * strings. A typo in either would leave the reader with an empty page.
    */
   it("answers a refused page and an absent one with different stand-ins", async () => {
     const server = new ArtifactServer({
       treePath: "site",
       manifest: htmlPage(10),
-      readSpan: () => Promise.resolve({ unavailable: "failed" }),
+      readSpan: () => Promise.resolve({ unavailable: "missing" }),
       document: DOCUMENT_OPTIONS,
     });
     const text = async (path: string): Promise<string> => {
@@ -507,7 +573,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     expect(refused.kind).toBe("bytes");
     if (refused.kind === "bytes") {
       expect(new TextDecoder().decode(refused.bytes)).toBe(
-        buildUnreachablePageDocument(DOCUMENT_OPTIONS),
+        buildUnreachablePageDocument(DOCUMENT_OPTIONS, "waiting"),
       );
     }
 
@@ -525,8 +591,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
   });
 
   /**
-   * A read that throws delivered no bytes, so it gets the same stand-in and
-   * the same retry as a host refusal.
+   * A connection that broke before the host could answer may recover.
    */
   it("answers a page whose read threw with the retry stand-in, and reads again on the next ask", async () => {
     const rawHtml = new TextEncoder().encode("<p>report</p>");
@@ -562,7 +627,7 @@ describe("ArtifactServer.serve — a page the host will not hand over", () => {
     const first = await ask();
     if (first.kind !== "bytes") throw new Error("expected the stand-in page");
     expect(new TextDecoder().decode(first.bytes)).toBe(
-      buildUnreachablePageDocument(DOCUMENT_OPTIONS),
+      buildUnreachablePageDocument(DOCUMENT_OPTIONS, "waiting"),
     );
 
     const second = await ask();
@@ -2485,7 +2550,7 @@ describe("ArtifactServer.serve — a span's representation identity", () => {
       sandboxArtifactRepresentationId([
         "stand-in",
         DOCUMENT_OPTIONS.nonce,
-        "unreachable",
+        "waiting",
       ]),
     );
   });
