@@ -19,6 +19,7 @@ import {
   placeKey,
   rowMatches,
   sourceKey,
+  sourceRepositoryName,
   whoKeys,
   type ListPlace,
   type ListRow,
@@ -163,7 +164,11 @@ export function sourceValue(
     return { key, label: row.owner.name ?? "A team", mark: { kind: "team" } };
   return row.source === null
     ? MADE_HERE
-    : { key, label: row.source.label, mark: { kind: "repository" } };
+    : {
+        key,
+        label: sourceRepositoryName(row.source),
+        mark: { kind: "repository" },
+      };
 }
 
 export const MADE_HERE: ColumnValue = {
@@ -174,7 +179,7 @@ export const MADE_HERE: ColumnValue = {
 
 export const TRAYCER: ColumnValue = {
   key: TRAYCER_SOURCE,
-  label: "Traycer",
+  label: "Traycer built-in",
   mark: { kind: "traycer" },
 };
 
@@ -226,7 +231,7 @@ export function botTableContents(
       from: fromValues(environment, bot, rows),
       source: sourceValues(environment, rows),
       mode: modeValues(rows),
-      status: [],
+      status: STATUS_VALUES,
     },
   };
 }
@@ -248,11 +253,9 @@ export function secondColumn({ bot }: TableContents): "who" | "from" {
   return bot === null ? "who" : "from";
 }
 
-/** What the table can be filtered by. All that reaches a bot is on. */
+/** What the table can be filtered by. */
 function valueColumns(table: TableContents): readonly ValueColumn[] {
-  return table.bot === null
-    ? ["source", "who", "mode", "status"]
-    : ["source", "from", "mode"];
+  return ["source", secondColumn(table), "mode", "status"];
 }
 
 type TaskPlace = Extract<TaskOrBotPlace, { kind: "factory" }>;

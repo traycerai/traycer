@@ -57,7 +57,7 @@ export interface AddRefusal {
   readonly follow: boolean;
 }
 
-export interface FollowChoice extends FollowedSkillsStart {
+interface FollowChoice extends FollowedSkillsStart {
   readonly appliesTo: AppliesTo;
 }
 
@@ -181,7 +181,6 @@ export function FoundRepositoryForm(props: {
                 source.refKind === "pinned"
                   ? null
                   : { kind: "repo", label: source.label },
-                environment.personal,
               )}
               disabled={pending}
               onMode={(mode) => setToImport({ ...toImport, mode })}

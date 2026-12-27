@@ -365,14 +365,24 @@ export async function writeTraycerSkillSetting(
   caller: SkillStoreCaller,
   name: string,
   enabled: boolean,
+  press: string | null,
 ): Promise<void> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "traycer-skill",
-    requestInEnvironment(caller, { name, enabled }),
+    requestInEnvironment(caller, { name, enabled, ...pressField(press) }),
   );
   answerAs(answer, traycerSkillSettingSchema);
+}
+
+/**
+ * The id that every write of one press carries, which makes them one entry in
+ * History (`sendEachSkillWrite`). Null for a press that sends one write, which
+ * is an entry without it.
+ */
+function pressField(press: string | null): { readonly press?: string } {
+  return press === null ? {} : { press };
 }
 
 export type SkillStoreWriteAnswer =
@@ -388,12 +398,13 @@ export type SkillStoreWriteAnswer =
 export async function writeSkillStore(
   caller: SkillStoreCaller,
   operation: object,
+  press: string | null,
 ): Promise<SkillStoreWriteAnswer> {
   const answer = await callSkillStore(
     caller.auth,
     caller.userId,
     "write",
-    requestInEnvironment(caller, { operation }),
+    requestInEnvironment(caller, { operation, ...pressField(press) }),
   );
   if (answer.status === 409 && skillStaleSchema.safeParse(answer.body).success)
     return { kind: "stale" };

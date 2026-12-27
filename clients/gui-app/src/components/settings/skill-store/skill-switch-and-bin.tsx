@@ -9,6 +9,7 @@ import { useKnownTeamViewer } from "@/hooks/environment/use-known-team-viewer";
 import {
   changeableSkill,
   useSkillRemove,
+  useSkillTurn,
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
@@ -18,84 +19,168 @@ import {
 import {
   skillIsFollowed,
   skillSourceOf,
-  type SkillSource,
   type SkillWithCopy,
-  type TraycerSkill,
 } from "@/lib/skill-store/skill-store-answers";
-import { ownerEnvironmentName } from "@/lib/skill-store/skill-store-words";
+import {
+  ownerEnvironmentName,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { focusOpenTab } from "./focus-open-tab";
 import {
+  LOCK_TOOLTIP_MEMBER,
+  LOCK_TOOLTIP_VIEWER,
   TRAYCER_SKILLS_STAY,
   UNAVAILABLE_WHILE_WAITING,
-  alwaysOnWhileFollowed,
   deletedInRepository,
   deletionQuestion,
+  turnOffQuestion,
+  type TurnOffQuestion,
 } from "./skill-dialog-words";
-import { ownedHere } from "./skill-list-model";
+import {
+  WHOLE_ENVIRONMENT,
+  environmentOwner,
+  listPlaces,
+  ownedHere,
+  type ListRow,
+} from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
 /** Where a switch and a bin stand: last in the skill's row, or over the skill when it is open. */
 type SwitchAndBinPlace = "row" | "opened";
 
-/**
- * A skill's bin, and its switch where it has one. A followed skill is on for as
- * long as its repository is followed, so there both are drawn off and say why.
- */
+/** A skill's switch and its bin, which a followed one has off: its repository keeps it. */
 export function SkillSwitchAndBin(props: {
   readonly place: SwitchAndBinPlace;
   /** The page's, whose list the skill is in. */
   readonly environment: SkillsPickEnvironment;
+  /** Whose list the page has open; null in the whole one. */
+  readonly bot: BotPlace | null;
   readonly skill: SkillWithCopy;
   /** Once it is deleted, or its deletion is sent to an admin. */
   readonly onDeleted: () => void;
 }): ReactNode {
-  const { skill } = props;
+  const { environment, skill } = props;
   const source = skillIsFollowed(skill) ? skillSourceOf(skill) : null;
-  if (source !== null)
-    return (
-      <SwitchAndBinLine>
-        <AlwaysOn name={skill.inUse.name} source={source} />
-        <BinPlace place={props.place}>
+  return (
+    <SwitchAndBinLine>
+      <SkillSwitch environment={environment} bot={props.bot} skill={skill} />
+      <BinPlace place={props.place}>
+        {source === null ? (
+          <SkillBin
+            environment={environment}
+            skill={skill}
+            onDeleted={props.onDeleted}
+          />
+        ) : (
           <BinOff
             name={skill.inUse.name}
             reason={deletedInRepository(source)}
           />
-        </BinPlace>
-      </SwitchAndBinLine>
-    );
-  return (
-    <SwitchAndBinLine>
-      <BinPlace place={props.place}>
-        <SkillBin
-          environment={props.environment}
-          skill={skill}
-          onDeleted={props.onDeleted}
-        />
+        )}
       </BinPlace>
     </SwitchAndBinLine>
+  );
+}
+
+/** Off, no agent is given the skill, and nothing else of it changes. */
+function SkillSwitch(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace | null;
+  readonly skill: SkillWithCopy;
+}): ReactNode {
+  const { environment, skill } = props;
+  const { name, on, mayTurn, places } = skill.inUse;
+  const turn = useSkillTurn(environment.environmentId, skill);
+  const writing = useSkillWriteOnItsWay(skill.skillId);
+  const viewer = useKnownTeamViewer(skill.owner.environmentId);
+  // A server from before a skill could be off lets nobody turn one, not even
+  // who decides on everything else of it.
+  if (skill.reviewer && !mayTurn) return null;
+  const lock =
+    viewer && skill.mode === "self_evolving"
+      ? LOCK_TOOLTIP_VIEWER
+      : LOCK_TOOLTIP_MEMBER;
+  return (
+    <TurnSwitch
+      name={name}
+      on={turn.isPending ? turn.variables : on}
+      turnedOffBy={null}
+      locked={mayTurn ? null : lock}
+      pending={turn.isPending}
+      busy={writing}
+      question={turnOffQuestion(environment, props.bot, [
+        { name, owner: skill.owner, places: listPlaces(places, skill.owner) },
+      ])}
+      onTurn={turn.mutate}
+    />
   );
 }
 
 /** The switch of one of Traycer's skills. It comes with the app, so its bin is off. */
 export function TraycerSkillSwitchAndBin(props: {
   readonly place: SwitchAndBinPlace;
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
+  readonly bot: BotPlace | null;
   readonly name: string;
-  readonly off: TraycerSkill["off"];
+  readonly off: ListRow["off"];
 }): ReactNode {
-  const { environmentId, name, off } = props;
-  const change = useTraycerSkillChange(environmentId, name);
-  const changing = useTraycerSkillChanging(environmentId, name);
+  const { environment, name, off } = props;
+  const change = useTraycerSkillChange(environment.environmentId, name);
+  const changing = useTraycerSkillChanging(environment.environmentId, name);
   const locked = useViewerLock();
-  const on = change.isPending ? change.variables : off === null;
   return (
     <SwitchAndBinLine>
-      {change.isPending ? <MutedAgentSpinner /> : null}
+      <TurnSwitch
+        name={name}
+        on={change.isPending ? change.variables : off === null}
+        turnedOffBy={off?.by ?? null}
+        locked={locked}
+        pending={change.isPending}
+        busy={changing}
+        question={turnOffQuestion(environment, props.bot, [
+          {
+            name,
+            owner: environmentOwner(environment),
+            places: WHOLE_ENVIRONMENT,
+          },
+        ])}
+        onTurn={change.mutate}
+      />
+      <BinPlace place={props.place}>
+        <BinOff name={name} reason={TRAYCER_SKILLS_STAY} />
+      </BinPlace>
+    </SwitchAndBinLine>
+  );
+}
+
+function TurnSwitch(props: {
+  readonly name: string;
+  readonly on: boolean;
+  readonly turnedOffBy: string | null;
+  /** Why this person may not turn it; null who may. */
+  readonly locked: string | null;
+  /** Its own press is on its way. */
+  readonly pending: boolean;
+  /** A write on the skill is, from whichever control. */
+  readonly busy: boolean;
+  readonly question: TurnOffQuestion | null;
+  readonly onTurn: (
+    on: boolean,
+    options: { readonly onSettled: () => void },
+  ) => void;
+}): ReactNode {
+  const { name, on, locked, busy, question, onTurn } = props;
+  const [asks, setAsks] = useState(false);
+  const turn = (next: boolean) =>
+    onTurn(next, { onSettled: () => setAsks(false) });
+  return (
+    <>
+      {props.pending ? <MutedAgentSpinner /> : null}
       <TooltipWrapper
-        label={locked ?? switchWords(on, off?.by ?? null)}
+        label={locked ?? switchWords(on, props.turnedOffBy)}
         side="top"
         sideOffset={undefined}
         align="end"
@@ -105,18 +190,33 @@ export function TraycerSkillSwitchAndBin(props: {
             checked={on}
             aria-label={name}
             // Not `disabled`: the keyboard stays on it while its press is on its way.
-            aria-disabled={changing || undefined}
+            aria-disabled={busy || undefined}
             {...unavailableAria(locked)}
             onCheckedChange={(next) => {
-              if (locked === null && !changing) change.mutate(next);
+              if (locked !== null || busy) return;
+              if (next || question === null) turn(next);
+              else setAsks(true);
             }}
           />
         </span>
       </TooltipWrapper>
-      <BinPlace place={props.place}>
-        <BinOff name={name} reason={TRAYCER_SKILLS_STAY} />
-      </BinPlace>
-    </SwitchAndBinLine>
+      {question === null ? null : (
+        <ConfirmDestructiveDialog
+          open={asks}
+          onOpenChange={setAsks}
+          title={question.title}
+          description={question.description}
+          cascadeSummary={null}
+          actionLabel="Turn off"
+          actionVariant="default"
+          isPending={props.pending}
+          blockedReason={null}
+          onConfirm={() => {
+            if (!busy) turn(false);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -152,25 +252,6 @@ function BinPlace(props: {
     >
       {props.children}
     </span>
-  );
-}
-
-function AlwaysOn(props: {
-  readonly name: string;
-  readonly source: SkillSource;
-}): ReactNode {
-  const reason = alwaysOnWhileFollowed(props.source);
-  return (
-    <TooltipWrapper
-      label={reason}
-      side="top"
-      sideOffset={undefined}
-      align="end"
-    >
-      <span className="inline-flex opacity-50">
-        <Switch checked aria-label={props.name} {...unavailableAria(reason)} />
-      </span>
-    </TooltipWrapper>
   );
 }
 

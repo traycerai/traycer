@@ -17,6 +17,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { SkillSetting } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import { PausedMark } from "./paused-mark";
 import { PickedLabel } from "./picked-label";
 import {
   LOCK_TOOLTIP_MEMBER,
@@ -44,6 +45,8 @@ export function SkillModeSelect<Setting extends SkillSetting>({
   readonly memberReadOnly: boolean;
   readonly pending: boolean;
   readonly ariaLabel: string;
+  /** Why agents do nothing of what the setting lets them, for now; null while they may, or where it lets them nothing. */
+  readonly paused: string | null;
   /** `quiet` in a table's row: a box only while it is pointed at. */
   readonly look: "boxed" | "quiet";
   readonly onChange: (setting: Setting) => void;
@@ -88,6 +91,8 @@ export function SkillModeSelect<Setting extends SkillSetting>({
     );
     (set ?? list.current)?.focus();
   }, [offNow]);
+  const { paused } = props;
+  const lock = props.memberReadOnly ? LOCK_TOOLTIP_MEMBER : null;
   return (
     <span className="inline-flex max-w-full items-center gap-1.5">
       <Select
@@ -109,26 +114,39 @@ export function SkillModeSelect<Setting extends SkillSetting>({
         }}
       >
         <TooltipWrapper
-          label={props.memberReadOnly ? LOCK_TOOLTIP_MEMBER : null}
+          label={
+            paused === null || lock === null
+              ? (paused ?? lock)
+              : `${paused} ${lock}`
+          }
           side="bottom"
           sideOffset={undefined}
           align="end"
         >
           {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
-          <span className="inline-flex min-w-0">
+          <span className="relative inline-flex min-w-0">
+            {paused === null ? null : <PausedMark hangs />}
             <SelectTrigger
               ref={ref}
               size="sm"
               variant={props.look === "quiet" ? "quiet" : "outline"}
               aria-label={props.ariaLabel}
+              aria-description={paused ?? undefined}
               aria-disabled={props.disabled || undefined}
               data-testid="skill-mode-select"
             >
               <SelectValue>
-                <PickedLabel
-                  label={skillModeLabel(props.value)}
-                  look={props.look}
-                />
+                <span
+                  className={cn(
+                    "flex min-w-0",
+                    paused !== null && "text-muted-foreground",
+                  )}
+                >
+                  <PickedLabel
+                    label={skillModeLabel(props.value)}
+                    look={props.look}
+                  />
+                </span>
               </SelectValue>
             </SelectTrigger>
           </span>
