@@ -4,6 +4,8 @@ import {
   expectPositionKept,
   intentOf,
   readView,
+  settle,
+  transcriptMounted,
   type ChatScrollView,
   type ReaderIntent,
 } from "./support/chat-scroll-oracle";
@@ -551,3 +553,111 @@ test.describe("W7: a following reader at the tail while the skeleton streams in"
     });
   }
 });
+
+for (const [delta, queued] of [
+  [120, true],
+  [80, true],
+  [120, false],
+] as const) {
+  test(`a native wheel of ${String(delta)} px sent ${queued ? "before" : "after"} the reply grows and older rows load`, async ({
+    page,
+  }) => {
+    await open(page, "&mountLater=1");
+    await page.evaluate(() => {
+      const probe = window.__chatScrollProbe;
+      probe.holdRanges();
+      probe.mountNow();
+    });
+    await transcriptMounted(page);
+    await settle(page, 12);
+    await page.evaluate(() => window.__chatScrollProbe.grow());
+    await expectAtRest(page, { kind: "tail" }, "streaming");
+    await pointAtTranscript(page);
+    await wheel(page, [-120], 0);
+    const parked = await settle(page, 12);
+    expect(parked.fromEnd).toBe(120);
+
+    // Keep the time of input separate from dispatch. Chrome performs the
+    // hit test and the scroll, after the list has compensated for history.
+    const sent = await page.evaluate(() => {
+      const input = performance.now();
+      const probe = window.__chatScrollProbe;
+      for (let i = 0; i < 3; i++) probe.grow();
+      return input;
+    });
+    const grown = await settle(page, 12);
+    expect(grown.fromEnd).toBeGreaterThan(120);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    const shifted = await settle(page, 12);
+    expect(shifted.scrollTop - parked.scrollTop).toBeGreaterThan(
+      shifted.clientHeight,
+    );
+    expect(Math.abs(shifted.fromEnd - grown.fromEnd)).toBeLessThanOrEqual(1);
+
+    const scroller = page.locator('[data-testid="chat-messages-scroll"]');
+    const receipt = await scroller.evaluateHandle(
+      (node, start) => {
+        const time = start ?? performance.now();
+        const rect = node.getBoundingClientRect();
+        const observed = { timeStamp: -1, writes: 0 };
+        node.addEventListener(
+          "wheel",
+          (e) => {
+            if (e.isTrusted) observed.timeStamp = e.timeStamp;
+          },
+          { capture: true, once: true, passive: true },
+        );
+        // A correction can land before the first native scroll report.
+        // Subtract all announced writes to isolate the wheel itself.
+        node.addEventListener("legend-list-scroller-moved", (event) => {
+          const detail: unknown = Reflect.get(event, "detail");
+          if (
+            typeof detail === "object" &&
+            detail !== null &&
+            "from" in detail &&
+            typeof detail.from === "number" &&
+            "to" in detail &&
+            typeof detail.to === "number"
+          )
+            observed.writes += detail.to - detail.from;
+        });
+        return {
+          observed,
+          time,
+          input: {
+            x: rect.x + rect.width / 2,
+            y: rect.y + rect.height / 2,
+            timestamp: (performance.timeOrigin + time) / 1000,
+          },
+        };
+      },
+      queued ? sent : null,
+    );
+    const input = await receipt.evaluate((handle) => handle.input);
+    const client = await page.context().newCDPSession(page);
+    await client.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      ...input,
+      deltaX: 0,
+      deltaY: delta,
+    });
+    await client.detach();
+    const view = await settle(page, 12);
+    const { observed, time } = await receipt.jsonValue();
+    expect(
+      Math.abs(observed.timeStamp - time),
+      "trusted wheel kept its input time",
+    ).toBeLessThan(1);
+    expect(
+      view.scrollTop - shifted.scrollTop - observed.writes,
+      "native travel before correction",
+    ).toBe(delta);
+    if (queued && delta === 120) {
+      await expectAtRest(page, { kind: "tail" }, "reached the shifted old end");
+    } else {
+      expect(view.scrollTop - shifted.scrollTop).toBe(delta);
+      expect(view.mode).toBe("free-scrolling");
+      expect(view.pill).toBe(true);
+    }
+  });
+}

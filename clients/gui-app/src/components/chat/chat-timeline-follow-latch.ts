@@ -1381,7 +1381,7 @@ function nestedScrollerTakes(
 }
 
 interface EndBeforeGrowth {
-  readonly geometry: ChatTimelineScrollGeometry;
+  geometry: ChatTimelineScrollGeometry;
   readonly frame: CSSNumberish | null;
   readonly replacedAt: number;
 }
@@ -1394,6 +1394,132 @@ const RECENT_WHEEL_ENDS = 8;
 interface WheelEndHistory {
   readonly ends: EndBeforeGrowth[];
   last: ReaderEndTracking | null;
+  adjustment: { readonly before: EndBeforeGrowth; delta: number } | null;
+  translated: boolean;
+}
+
+function forgetWheelEnds(history: WheelEndHistory): void {
+  history.ends.length = 0;
+  history.last = null;
+  history.adjustment = null;
+  history.translated = false;
+}
+
+function beforeGrowth(geometry: ChatTimelineScrollGeometry): EndBeforeGrowth {
+  const frame = "timeline" in document ? document.timeline.currentTime : null;
+  return { geometry, frame, replacedAt: performance.now() };
+}
+
+function hasAdjustmentPad(list: LegendListRef): boolean {
+  const content = contentContainerOf(list.getScrollableNode());
+  return content instanceof HTMLElement && content.style.paddingBottom !== "";
+}
+
+// The list can write before it places the rows. Keep the last stationary
+// view until a read (possibly the wheel itself) can check what moved. The
+// difference between one write's end and the next one's start may be native
+// travel, so add only the distance each write actually moved the view.
+function noteWheelAdjustment(
+  history: WheelEndHistory,
+  from: ChatTimelineScrollGeometry | null,
+  move: ChatTimelineScrollerMove,
+): void {
+  if (!history.last) return;
+  if (
+    !from ||
+    !history.last.tailBlock ||
+    move.source !== "list" ||
+    move.cause !== "offset" ||
+    Math.abs(move.intended - move.to) > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  ) {
+    forgetWheelEnds(history);
+    return;
+  }
+  if (move.to === move.from) return;
+  history.adjustment ??= { before: beforeGrowth(from), delta: 0 };
+  history.adjustment.delta += move.to - move.from;
+}
+
+function sameWheelTarget(
+  list: LegendListRef | null,
+  last: ReaderEndTracking,
+  delta: number,
+): boolean {
+  if (!list || !last.lastRow || !last.tailBlock) return false;
+  const state = list.getState();
+  const index = state.data.length - 1;
+  if (index < 0 || state.keyAtIndex(index) !== last.lastRow.key) return false;
+  const row: unknown = state.elementAtIndex(index);
+  if (!(row instanceof HTMLElement) || !row.contains(last.tailBlock.element))
+    return false;
+  const rowTop = state.positionAtIndex(index);
+  const shift = tailBlockShift(list, last.tailBlock);
+  if (
+    rowTop === undefined ||
+    shift === null ||
+    Math.abs(rowTop - last.lastRow.top - shift) >= 1
+  )
+    return false;
+  // scrollTop rounds the difference between two fractional positions.
+  return delta === 0
+    ? shift === 0
+    : Math.abs(shift - delta) < 1 && shift * delta > 0;
+}
+
+function wheelTargetStayed(
+  list: LegendListRef | null,
+  last: ReaderEndTracking,
+  translated: boolean,
+): boolean {
+  return translated
+    ? sameWheelTarget(list, last, 0)
+    : readerEndShift(list, last) === 0;
+}
+
+// A row re-keyed in place or an estimated row is not evidence here. The
+// recorded paragraph must still be in the same row and have moved with the
+// list. Translate both origin and end once, preserving the input cutoff.
+function applyWheelAdjustment(
+  history: WheelEndHistory,
+  live: ChatTimelineScrollGeometry,
+  list: LegendListRef | null,
+): void {
+  const { adjustment, last, ends } = history;
+  if (!adjustment) return;
+  history.adjustment = null;
+  const { before, delta } = adjustment;
+  const shifted = geometryMovedBy(before.geometry, delta);
+  const height =
+    list && hasAdjustmentPad(list)
+      ? Math.round(list.getState().contentLength)
+      : live.scrollHeight;
+  if (
+    !last ||
+    delta === 0 ||
+    last.targetContentEnd !== before.geometry.scrollHeight ||
+    live.clientHeight !== shifted.clientHeight ||
+    height < shifted.scrollHeight ||
+    !sameWheelTarget(list, last, delta)
+  ) {
+    forgetWheelEnds(history);
+    return;
+  }
+  if (height > shifted.scrollHeight) recordWheelEnd(ends, before);
+  for (const sample of ends)
+    sample.geometry = geometryMovedBy(sample.geometry, delta);
+  history.translated = ends.length > 0;
+  history.last = readerEndTrackingFor(live, list, undefined);
+}
+
+function sameWheelView(
+  from: ChatTimelineScrollGeometry | null,
+  to: ChatTimelineScrollGeometry,
+): from is ChatTimelineScrollGeometry {
+  return (
+    from !== null &&
+    from.scrollTop === to.scrollTop &&
+    from.clientHeight === to.clientHeight
+  );
 }
 
 function noteEndBeforeGrowth(
@@ -1402,6 +1528,17 @@ function noteEndBeforeGrowth(
   to: ChatTimelineScrollGeometry,
   list: LegendListRef | null,
 ): void {
+  if (history.adjustment) {
+    if (!sameWheelView(from, to)) {
+      forgetWheelEnds(history);
+      return;
+    }
+    // The temporary end pad precedes the row placement and outlives it.
+    // Neither the short range nor the padded one was a painted destination.
+    if (list && hasAdjustmentPad(list)) return;
+    applyWheelAdjustment(history, to, list);
+    return;
+  }
   const { ends, last } = history;
   if (last?.targetContentEnd !== to.scrollHeight) {
     history.last = readerEndTrackingFor(to, list, undefined);
@@ -1410,27 +1547,25 @@ function noteEndBeforeGrowth(
   // An image resolving above the final paragraph can move it without
   // moving scrollTop. Only retain ranges whose content stayed in place.
   if (
-    !from ||
-    from.clientHeight !== to.clientHeight ||
-    from.scrollTop !== to.scrollTop ||
+    !sameWheelView(from, to) ||
     from.scrollHeight >= to.scrollHeight ||
     last?.targetContentEnd !== from.scrollHeight ||
-    readerEndShift(list, last) !== 0
+    !wheelTargetStayed(list, last, history.translated)
   ) {
     ends.length = 0;
+    history.translated = false;
     return;
   }
-  recordWheelEnd(ends, from);
+  recordWheelEnd(ends, beforeGrowth(from));
 }
 
 function recordWheelEnd(
   ends: EndBeforeGrowth[],
-  geometry: ChatTimelineScrollGeometry,
+  sample: EndBeforeGrowth,
 ): void {
-  const frame = "timeline" in document ? document.timeline.currentTime : null;
-  if (frame !== null && ends.at(-1)?.frame === frame) return;
+  if (sample.frame !== null && ends.at(-1)?.frame === sample.frame) return;
   if (ends.length === RECENT_WHEEL_ENDS) ends.shift();
-  ends.push({ geometry, frame, replacedAt: performance.now() });
+  ends.push(sample);
 }
 
 function queuedWheelEnds(input: {
@@ -1441,6 +1576,7 @@ function queuedWheelEnds(input: {
   readonly list: LegendListRef | null;
 }): number[] | undefined {
   const { live, wheel, origin, list, history } = input;
+  if (live) applyWheelAdjustment(history, live, list);
   const { ends, last } = history;
   if (
     ends.length === 0 ||
@@ -1450,7 +1586,7 @@ function queuedWheelEnds(input: {
     wheel.deltaY <= 0 ||
     // Layout can change again before the listener runs.
     !last ||
-    readerEndShift(list, last) !== 0
+    !wheelTargetStayed(list, last, history.translated)
   )
     return undefined;
   return ends
@@ -2547,7 +2683,12 @@ export function useChatTimelineFollowLatch(
   const lastObservedGeometryRef = useRef<ChatTimelineScrollGeometry | null>(
     null,
   );
-  const wheelHistoryRef = useRef<WheelEndHistory>({ ends: [], last: null });
+  const wheelHistoryRef = useRef<WheelEndHistory>({
+    ends: [],
+    last: null,
+    adjustment: null,
+    translated: false,
+  });
   // A write announced under a finger read back short of what it asked for:
   // iOS holds it back and lands it after the lift, unannounced.
   const touchWriteMayLandRef = useRef(false);
@@ -3394,6 +3535,8 @@ export function useChatTimelineFollowLatch(
         accountedOrigin: origin,
       });
       wheelHistoryRef.current.ends.length = 0;
+      wheelHistoryRef.current.adjustment = null;
+      wheelHistoryRef.current.translated = false;
       if (
         intent.publishesReaderPosition &&
         blocksAutomaticCorrection &&
@@ -3617,8 +3760,7 @@ export function useChatTimelineFollowLatch(
       // A slice can lose the tail without changing its measured height.
       // Its edge cannot be a wheel destination when the slice extends.
       if (permissionRef.current || isTailOutsideList?.() === true) {
-        wheelHistoryRef.current.ends.length = 0;
-        wheelHistoryRef.current.last = null;
+        forgetWheelEnds(wheelHistoryRef.current);
       } else {
         noteEndBeforeGrowth(
           wheelHistoryRef.current,
@@ -4359,8 +4501,8 @@ export function useChatTimelineFollowLatch(
       // `clientHeight` has not even seen - would be swallowed by that assertion
       // and charged to the reader at the next read. The content height each kind
       // of write leaves behind is in `geometryAfterAnnouncedMove`.
-      wheelHistoryRef.current.ends.length = 0;
       const lastObserved = lastObservedGeometryRef.current;
+      noteWheelAdjustment(wheelHistoryRef.current, lastObserved, move);
       if (lastObserved !== null) {
         lastObservedGeometryRef.current = geometryAfterAnnouncedMove(
           lastObserved,
@@ -6134,6 +6276,7 @@ export function useChatTimelineFollowLatch(
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
       if (concealed) {
+        forgetWheelEnds(wheelHistoryRef.current);
         readerAnchorTravelRef.current = null;
         readerEndCandidateRef.current = null;
         readerMomentumEndRef.current = null;
