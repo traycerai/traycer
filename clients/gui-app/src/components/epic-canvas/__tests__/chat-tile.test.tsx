@@ -340,6 +340,10 @@ const poolComposerActionsTestState = vi.hoisted(() => {
 });
 const nextConversationCreateTestState = vi.hoisted(() => ({
   useRealMutation: false,
+  reply: null as Promise<{
+    chatId: string;
+    initialTurnStarted: boolean;
+  }> | null,
   calls: [] as Array<{
     readonly hostId: string;
     readonly input: unknown;
@@ -595,6 +599,8 @@ function requestFromHost(
   }
   if (method === "epic.createChat") {
     nextConversationCreateTestState.calls.push({ hostId, input: params });
+    if (nextConversationCreateTestState.reply !== null)
+      return nextConversationCreateTestState.reply;
     return Promise.resolve({
       chatId: params?.chatId,
       initialTurnStarted: true,
@@ -648,6 +654,8 @@ function requestWithOptionsFromHost(
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
   if (method === "chat.locateRow") return locateFromHost(hostId, params);
+  if (method === "epic.createChat")
+    return requestFromHost(hostId, method, params);
   if (method === "drafts.findFiles")
     return (
       workspaceRpcTestState.answerFindFiles?.() ??
@@ -4731,6 +4739,7 @@ describe("<ChatTile />", () => {
     poolComposerActionsTestState.teamAttachCalls.length = 0;
     nextConversationCreateTestState.calls.length = 0;
     nextConversationCreateTestState.useRealMutation = false;
+    nextConversationCreateTestState.reply = null;
     poolComposerActionsTestState.auth.createSandbox.mockReset();
     poolComposerActionsTestState.auth.createSandbox.mockResolvedValue({
       kind: "network-error",
@@ -18556,6 +18565,147 @@ describe("<ChatTile />", () => {
     },
   );
 
+  it.each(["next step", "plan", "confirmation"])(
+    "pauses a %s with the away box before the cloud snapshot",
+    async (action) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      if (action === "confirmation") stageChatWorktreeDraft("/wt/a");
+      const { authority } = await openChatBeforeComputerLoss(true);
+      const show = async () => {
+        const frame = poolWindowedSnapshot({
+          canAct: true,
+          messageText: "Computer copy",
+          additionalMessages: [
+            openMessageSchema.parse(
+              action === "plan"
+                ? planAssistantMessage()
+                : nextStepsAssistantMessage(),
+            ),
+          ],
+        });
+        act(() => {
+          chatHarness.callbacks().onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              worktreeBinding: testWorktreeBinding(),
+              managedCommands:
+                action === "confirmation" ? [runningShellOnProject()] : [],
+            },
+          });
+        });
+        await settleLegendList();
+      };
+      await show();
+      const button = () =>
+        getButtonContainingText(
+          action === "plan" ? "Implement" : "/implementation-validation all",
+        );
+      expect(button().disabled).toBe(false);
+      if (action === "confirmation") {
+        fireEvent.click(button());
+        await advanceLegendListTime(0);
+        expect(
+          screen
+            .getByTestId("teardown-commit-immediate")
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      }
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByText("Computer copy")).toBeTruthy();
+      const paused =
+        action === "confirmation"
+          ? screen.getByTestId("teardown-commit-immediate")
+          : button();
+      expect(paused.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(paused);
+      expect(chatHarness.sent).toHaveLength(0);
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      await advanceLegendListTime(0);
+      await show();
+      expect(chatHarness.sent).toHaveLength(0);
+      const restored =
+        action === "confirmation"
+          ? screen.getByTestId("teardown-commit-immediate")
+          : button();
+      expect(restored.hasAttribute("disabled")).toBe(false);
+    },
+  );
+
+  it("finishes an away clone after the original computer returns", async () => {
+    openMovedChatTab({
+      tabId: CHAT_TILE_TAB_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+    });
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
+    });
+    const reply = Promise.withResolvers<{
+      chatId: string;
+      initialTurnStarted: boolean;
+    }>();
+    nextConversationCreateTestState.useRealMutation = true;
+    nextConversationCreateTestState.reply = reply.promise;
+    poolChatRoutingTestState.namedHostClientsEnabled = true;
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "remote",
+      true,
+      "other-person",
+    );
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    const other = fleetHost("other-computer", "remote");
+    act(() => {
+      authority.publishFleet([...authority.fleetComputers(), other], null);
+      authority.connectComputer(other.hostId);
+      authority.finishReturnDamping();
+    });
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+    await advanceLegendListTime(0);
+    expect(nextConversationCreateTestState.calls).toMatchObject([
+      { hostId: other.hostId },
+    ]);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Live again", true);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    const original = readComposerDraftSnapshot(CHAT_ADDRESS);
+    await act(async () => {
+      reply.resolve({ chatId: "actual-clone", initialTurnStarted: false });
+      await reply.promise;
+    });
+    await advanceLegendListTime(0);
+    expect(
+      readComposerDraftSnapshot({ ...CHAT_ADDRESS, chatId: "actual-clone" })
+        .content,
+    ).toEqual(original.content);
+    const canvas =
+      useEpicCanvasStore.getState().canvasByTabId[CHAT_TILE_TAB_ID];
+    if (canvas === undefined) throw new Error("The clone has no canvas");
+    expect(Object.values(canvas.tilesByInstanceId)).toContainEqual(
+      expect.objectContaining({ id: "actual-clone", hostId: other.hostId }),
+    );
+    expect(chatDraftPlainText()).toBe("kept words");
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
   it("keeps approvals and dock controls active while the chat stream is still open during a restart", async () => {
     dockChat.forced = true;
     const { authority } = await openChatOnComputer(
@@ -26431,6 +26581,31 @@ describe("<ChatTile />", () => {
         expect(chatHarness.streamCreations()).toBe(streams + 1);
       },
     );
+
+    it("keeps Send draft-only through a failed move while the pool copy is late", async () => {
+      const { authority } = await openChatBeforeComputerLoss(true);
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: vi.fn(),
+        });
+      });
+      expect(sendRefused()).toBe(false);
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+      expect(screen.getByText("Computer copy")).toBeTruthy();
+      expect(sendRefused()).toBe(true);
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+      await advanceLegendListTime(0);
+      expect(chatDraftPlainText()).toBe("kept words");
+      expect(chatHarness.sent).toHaveLength(0);
+    });
 
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
       directoryListTestState.entries = [

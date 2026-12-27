@@ -3,7 +3,15 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
@@ -1136,6 +1144,11 @@ describe("cloneChatOnHostSwitch: run settings", () => {
     async (ending) => {
       const source = { epicId: "epic-1", chatId: "source-chat-1" };
       const target = { ...source, chatId: "cloned-chat" };
+      const prior = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      onTestFinished(() => useAuthStore.setState(prior));
       useComposerDraftStore.setState({ drafts: {} });
       const write = (address: typeof source, text: string) =>
         useComposerDraftStore.getState().replaceDraft(

@@ -7995,6 +7995,7 @@ function useChatTileSessionViewModel(
     hasActiveTurn: false,
   });
   const [teardownDialog, setTeardownDialog] = useState<{
+    readonly fromEviction: boolean;
     readonly holders: readonly WorktreeBusyHolder[];
     readonly choice: "submit" | "save";
   } | null>(null);
@@ -8257,6 +8258,7 @@ function useChatTileSessionViewModel(
           ownerId: node.id,
         };
         setTeardownDialog({
+          fromEviction: send.fromEviction,
           holders: judged.holders,
           choice: teardownChoiceFor(send.folders),
         });
@@ -8988,7 +8990,20 @@ function useChatTileSessionViewModel(
       state.pendingFileEditApprovals.length,
     );
   const canSendOnceReady = (canAct || sendsHeld) && takesSends;
-  const canSendNextStep = canSendOnceReady && !sendWait.waits;
+  // The computer can drop out of the fleet before its stream closes.
+  // A step, its file upload and its confirmation follow the box throughout.
+  const awayDraft =
+    inputClosed || isAgentChat ? null : (props.awayDraft ?? null);
+  const pausedForComputer = awayDraft !== null;
+  const pausedNow = useRef(pausedForComputer);
+  useLayoutEffect(() => {
+    pausedNow.current = pausedForComputer;
+    return () => {
+      pausedNow.current = true;
+    };
+  }, [pausedForComputer]);
+  const canSendNextStep =
+    canSendOnceReady && !sendWait.waits && !pausedForComputer;
   // Where nothing can go out yet, only a sandbox on its way is worth a reason.
   const sendOffReason = canSendOnceReady
     ? sendWait.reason
@@ -8998,6 +9013,7 @@ function useChatTileSessionViewModel(
   // click checked, and it can be a whole open dialog stale by confirm time —
   // reading the stores imperatively is the point, not a shortcut.
   const nextStepSendRefusal = useCallback((): string | null => {
+    if (pausedNow.current) return CHAT_COMPUTER_RETURN;
     const live = handle.store.getState();
     const liveVerdict = effectiveChatAccessVerdict(live);
     if (
@@ -9501,7 +9517,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
-      awayDraft: inputClosed || isAgentChat ? null : props.awayDraft,
+      awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
@@ -9518,8 +9534,7 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
-      props.awayDraft,
-      isAgentChat,
+      awayDraft,
       readsOnly,
       sandboxesReadOnly,
       canAct,
@@ -9973,7 +9988,13 @@ function useChatTileSessionViewModel(
     [state.pendingFallback, state.pendingReturn],
   );
 
+  const pauseConfirmation =
+    pausedForComputer &&
+    teardownDialog?.choice === "submit" &&
+    !teardownDialog.fromEviction;
+
   function takeConsentedTeardownSubmit(): ArmedTeardownSubmit<ArmedChatSend> | null {
+    if (pauseConfirmation) return null;
     if (
       pendingSubmitRef.current?.input.send.fromEviction === true &&
       evictedSendAccessDisposition(handle.store.getState()) === "refuse"
@@ -10124,7 +10145,8 @@ function useChatTileSessionViewModel(
       open: teardownDialog !== null,
       choice: teardownDialog?.choice ?? "submit",
       holders: teardownDialog?.holders ?? [],
-      immediateDisabled: (!canAct && !inputClosed) || profile === null,
+      immediateDisabled:
+        pauseConfirmation || (!canAct && !inputClosed) || profile === null,
       refusalReason: teardownSendRefusalReason(canAct, profile !== null),
       onImmediate: () => {
         const armed = takeConsentedTeardownSubmit();
@@ -10159,6 +10181,7 @@ function useChatTileSessionViewModel(
             ownerId: node.id,
           };
           setTeardownDialog({
+            fromEviction: armed.input.send.fromEviction,
             holders: live.holders,
             choice: teardownChoiceFor(armed.input.send.folders),
           });
