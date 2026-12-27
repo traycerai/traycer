@@ -51,7 +51,8 @@ import {
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
-import { NewBotLine } from "./add-to-bot-picker";
+import { ServiceBotList } from "./service-bot-list";
+import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { StoppingBots } from "./connector-bots";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
@@ -177,12 +178,12 @@ function AddBotToJiraDialog(props: {
                     onClose();
                     newBot.open({
                       environmentId,
+                      service: "Jira",
                       message: "Add yourself to Jira",
                       opener,
                     });
                   }
             }
-            onClose={onClose}
           />
         ) : (
           <AddingBot bot={adding} onClose={onClose} />
@@ -199,7 +200,6 @@ function PickBot(props: {
   readonly onPicked: (bot: JiraAppBot) => void;
   /** Null where a new bot can't be made from here. */
   readonly onNewBot: (() => void) | null;
-  readonly onClose: () => void;
 }): ReactNode {
   const { onConnectTools, onNewBot } = props;
   const read = useJiraAppBotsQuery(props.environmentId);
@@ -220,43 +220,48 @@ function PickBot(props: {
   useEffect(() => {
     if (straightToNew) goStraightToNew();
   }, [straightToNew]);
-  const offersRow = bots.length > 0 || offersNew || onConnectTools !== null;
+  // Jira's own read carries the app state, but only the editable list names the tasks.
+  const editable = useEditableBots(props.environmentId, bots.length > 0);
+  const tasks = new Map(
+    editable.data?.map((bot) => [bot.taskId, bot.taskTitle]),
+  );
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{JIRA_APP_COPY.whichBot}</DialogTitle>
-      </DialogHeader>
-      {read.isPending ? <MutedAgentSpinner /> : null}
-      {read.isError ? (
-        <TeamReadFailed
-          message={JIRA_APP_COPY.botsFailed}
-          onRetry={() => void read.refetch()}
-        />
-      ) : null}
-      {read.isSuccess && bots.length === 0 && !offersNew ? (
-        <p className="text-ui-sm text-muted-foreground">
-          {JIRA_APP_COPY.noBots}
-        </p>
-      ) : null}
-      {offersRow ? (
-        <ul className="max-h-[50dvh] min-w-0 divide-y divide-border/60 overflow-y-auto rounded-lg border border-border/60">
-          {bots.map((bot) => (
-            <BotToAdd key={bot.botChatId} bot={bot} onPicked={props.onPicked} />
-          ))}
-          {offersNew ? (
-            <OtherAnswer onClick={onNewBot}>
-              <NewBotLine />
-            </OtherAnswer>
+    <ServiceBotList
+      service="Jira"
+      bots={bots.map((bot) => {
+        const stands = jiraAppOnItsWay(bot.jiraApp);
+        return {
+          ...bot,
+          taskTitle: tasks.get(bot.taskId),
+          detail: stands,
+          label:
+            stands === null
+              ? JIRA_APP_COPY.adding(bot.title)
+              : JIRA_APP_COPY.continuing(bot.title),
+          action:
+            stands === null ? JIRA_APP_COPY.add : JIRA_APP_COPY.continueAdding,
+          onPick: () => props.onPicked(bot),
+        };
+      })}
+      onNewBot={offersNew ? onNewBot : null}
+      other={<ToolsAlone onConnectTools={onConnectTools} />}
+      notice={
+        <>
+          {read.isPending ? <MutedAgentSpinner /> : null}
+          {read.isError ? (
+            <TeamReadFailed
+              message={JIRA_APP_COPY.botsFailed}
+              onRetry={() => void read.refetch()}
+            />
           ) : null}
-          <ToolsAlone onConnectTools={onConnectTools} />
-        </ul>
-      ) : null}
-      <DialogFooter>
-        <Button type="button" variant="ghost" onClick={props.onClose}>
-          {COPY.cancel}
-        </Button>
-      </DialogFooter>
-    </>
+          {read.isSuccess && bots.length === 0 && !offersNew ? (
+            <p className="text-ui-sm text-muted-foreground">
+              {JIRA_APP_COPY.noBots}
+            </p>
+          ) : null}
+        </>
+      }
+    />
   );
 }
 
@@ -288,37 +293,6 @@ function OtherAnswer(props: {
       >
         {props.children}
       </button>
-    </li>
-  );
-}
-
-function BotToAdd(props: {
-  readonly bot: JiraAppBot;
-  readonly onPicked: (bot: JiraAppBot) => void;
-}): ReactNode {
-  const { bot } = props;
-  const stands = jiraAppOnItsWay(bot.jiraApp);
-  return (
-    <li className="flex min-w-0 items-center gap-2.5 px-3 py-2.5">
-      <BotLook bot={bot} />
-      <div className="flex min-w-0 flex-1 flex-col text-ui-sm">
-        <span className="truncate">{bot.title}</span>
-        {stands === null ? null : (
-          <span className="text-muted-foreground">{stands}</span>
-        )}
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        aria-label={
-          stands === null
-            ? JIRA_APP_COPY.adding(bot.title)
-            : JIRA_APP_COPY.continuing(bot.title)
-        }
-        onClick={() => props.onPicked(bot)}
-      >
-        {stands === null ? JIRA_APP_COPY.add : JIRA_APP_COPY.continueAdding}
-      </Button>
     </li>
   );
 }

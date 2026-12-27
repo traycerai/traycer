@@ -3,7 +3,9 @@ import { useRouterState } from "@tanstack/react-router";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
+import { useEditableBots } from "@/hooks/bot-connectors/use-editable-bots-query";
+import { ServiceBotList } from "./service-bot-list";
 import {
   botWindowUp,
   settleUsageBotSettings,
@@ -15,13 +17,8 @@ import {
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
@@ -40,46 +37,36 @@ import {
   useEnvironmentOverrideHostList,
   type EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
-import { NewBotItem } from "./new-bot-item";
+import { useNewServiceBot } from "./use-new-service-bot";
 import { useLeaveSettingsForTask } from "./use-leave-settings-for-task";
 import { useStatusReadStandsFailed } from "./use-listed-hosts";
 
-/** What heads the bots: the open task's name, or what is being added to them. */
-type PickerHeading = "task" | "service";
-
-/**
- * The bots of the open task that a service can be added to. Picking one opens
- * its Triggers with adding the service ready.
- */
+/** Picking an existing bot opens its Triggers with adding the service ready. */
 export function BotServicePicker(props: {
   readonly service: BotService;
-  readonly heading: PickerHeading;
-  readonly align: "start" | "end";
+  readonly environmentId: string | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly disabled: boolean;
-  /** The one button that opens it. */
   readonly children: ReactNode;
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <DropdownMenu open={props.open} onOpenChange={props.onOpenChange}>
-      <DropdownMenuTrigger ref={trigger} asChild disabled={props.disabled}>
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogTrigger ref={trigger} asChild disabled={props.disabled}>
         {props.children}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align={props.align}
-        className="w-max max-w-[min(20rem,var(--radix-dropdown-menu-content-available-width))] min-w-52"
-      >
-        {props.open ? (
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg" aria-describedby={undefined}>
+        {props.open && props.environmentId !== null ? (
           <PickerItems
             service={props.service}
-            heading={props.heading}
+            environmentId={props.environmentId}
             opener={() => trigger.current}
+            close={() => props.onOpenChange(false)}
           />
         ) : null}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -95,53 +82,99 @@ interface PickableBot {
 
 function PickerItems(props: {
   readonly service: BotService;
-  readonly heading: PickerHeading;
+  readonly environmentId: string;
   readonly opener: () => HTMLElement | null;
+  readonly close: () => void;
 }): ReactNode {
-  const { service } = props;
+  const { service, close } = props;
   const { task, newBotTaskId, bots, startable, loading, hostsFailed } =
     usePickerChoices();
-  const heading =
-    props.heading === "service" ? service.addTo : (task?.name ?? null);
+  const editable = useEditableBots(props.environmentId, true);
+  const leaveForTask = useLeaveSettingsForTask();
+  const busy = useBotSettingsDialogStore(
+    (state) => botWindowUp(state.target) !== null,
+  );
+  const makeNew = useNewServiceBot(service, newBotTaskId, startable);
+  function pick(key: ConnectorBotKey): void {
+    const opener = props.opener();
+    if (opener === null || !service.addToBot(key, opener)) return;
+    close();
+    const pending = useBotSettingsDialogStore.getState().pendingUsage;
+    if (pending !== null)
+      leaveForTask(key.taskId, () => settleUsageBotSettings(pending, null));
+  }
+
+  // Prefer the open task's current names and computer checks. Other tasks'
+  // choices come from the environment's editable bot list.
+  const local = bots.map((bot) => ({
+    ...bot.key,
+    title: bot.name,
+    taskTitle: task?.name,
+    appearance: bot.appearance ?? undefined,
+    disabled: busy,
+    onPick: () => pick(bot.key),
+  }));
+  const others = (editable.data ?? []).filter(
+    (bot) =>
+      bot.taskId !== task?.id || !task.state?.chatRecordListAuthoritative,
+  );
+  const known = new Set(local.map(usageBotKey));
+  const choices = [
+    ...local,
+    ...others
+      .filter((bot) => !known.has(usageBotKey(bot)))
+      .map((bot) => ({
+        ...bot,
+        disabled: busy,
+        onPick: () =>
+          pick({
+            taskId: bot.taskId,
+            botOwnerKey: bot.botOwnerKey,
+            botChatId: bot.botChatId,
+          }),
+      })),
+  ];
   return (
-    <>
-      {heading === null ? null : (
-        <DropdownMenuLabel className="wrap-anywhere">
-          <span className="tracking-normal normal-case">{heading}</span>
-        </DropdownMenuLabel>
-      )}
-      {bots.map((bot) => (
-        <BotItem
-          key={bot.key.botChatId}
-          service={service}
-          bot={bot}
-          opener={props.opener}
-        />
-      ))}
-      {loading ? (
-        <DropdownMenuItem disabled>
-          <MutedAgentSpinner />
-        </DropdownMenuItem>
-      ) : null}
-      {hostsFailed ? (
-        <DropdownMenuItem disabled>
-          Couldn’t load the computers.
-        </DropdownMenuItem>
-      ) : null}
-      {startable.length > 0 ? (
-        <NewBotItem
-          service={service}
-          taskId={newBotTaskId}
-          hostIds={startable}
-        />
-      ) : null}
-      {bots.length > 0 ||
-      loading ||
-      hostsFailed ||
-      startable.length > 0 ? null : (
-        <DropdownMenuItem disabled>No bots available</DropdownMenuItem>
-      )}
-    </>
+    <ServiceBotList
+      service="Webhook"
+      bots={choices}
+      onNewBot={
+        startable.length === 0
+          ? null
+          : () => {
+              close();
+              makeNew();
+            }
+      }
+      notice={
+        <>
+          {loading || editable.isPending ? <MutedAgentSpinner /> : null}
+          {hostsFailed ? (
+            <p role="status">Couldn’t load the computers.</p>
+          ) : null}
+          {editable.isError ? (
+            <p role="status">
+              Couldn't load bots.{" "}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void editable.refetch()}
+              >
+                Retry
+              </Button>
+            </p>
+          ) : null}
+          {!loading &&
+          !hostsFailed &&
+          editable.isSuccess &&
+          choices.length === 0 &&
+          startable.length === 0 ? (
+            <p>No bots available</p>
+          ) : null}
+        </>
+      }
+    />
   );
 }
 
@@ -244,38 +277,6 @@ function useOpenTask(): OpenTask | null {
     state,
     hostId,
   };
-}
-
-function BotItem(props: {
-  readonly service: BotService;
-  readonly bot: PickableBot;
-  readonly opener: () => HTMLElement | null;
-}): ReactNode {
-  const { service, bot } = props;
-  const leaveForTask = useLeaveSettingsForTask();
-  const busy = useBotSettingsDialogStore(
-    (state) => botWindowUp(state.target) !== null,
-  );
-
-  function pick(): void {
-    const opener = props.opener();
-    if (opener === null || !service.addToBot(bot.key, opener)) return;
-    const pending = useBotSettingsDialogStore.getState().pendingUsage;
-    if (pending !== null)
-      leaveForTask(bot.key.taskId, () => settleUsageBotSettings(pending, null));
-  }
-
-  return (
-    <DropdownMenuItem disabled={busy} onSelect={pick}>
-      <BotMascot
-        chatId={bot.key.botChatId}
-        appearance={bot.appearance}
-        taskId={bot.key.taskId}
-        size="sm"
-      />
-      <span className="min-w-0 truncate">{bot.name}</span>
-    </DropdownMenuItem>
-  );
 }
 
 /** The person's own bots in a task, in the order its panel lists them. */

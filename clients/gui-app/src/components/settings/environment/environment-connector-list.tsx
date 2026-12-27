@@ -642,6 +642,7 @@ function webhookEntry(
   const shared = {
     ...picker,
     service: WEBHOOK_SERVICE,
+    environmentId: page.environmentId,
     held: page.held,
     canEdit: page.canEdit && page.environmentId !== null,
   };
