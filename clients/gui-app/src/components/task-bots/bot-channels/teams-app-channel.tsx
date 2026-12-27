@@ -250,7 +250,7 @@ function TeamsMenu(
             external: true,
             destructive: false,
             disabled: false,
-            onSelect: () => void openLink(openUrl, "app", null),
+            onSelect: () => void openLink(openUrl, "service", null),
           },
         ]),
     {

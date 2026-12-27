@@ -89,7 +89,7 @@ function useInTelegram(
       link.mutate(connected.installKey, {
         onSuccess: (url) => {
           if (!alive()) return;
-          if (here) void openLink(url, "auth", null);
+          if (here) void openLink(url, "service", null);
           // A panel closed meanwhile stays closed.
           else setScan((now) => (now?.url === null ? { url } : now));
         },

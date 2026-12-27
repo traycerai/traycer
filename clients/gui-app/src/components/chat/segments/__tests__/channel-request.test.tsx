@@ -845,7 +845,9 @@ describe("a request to add the bot to Slack", () => {
       const before = toggles();
       fireEvent.click(button("Open in Slack"));
 
-      expect(openLink.mock.calls).toEqual([[PAGE, "auth", expect.anything()]]);
+      expect(openLink.mock.calls).toEqual([
+        [PAGE, "service", expect.anything()],
+      ]);
       expect(toggles()).toEqual(before);
       expectFoundOnce(segment);
     },
@@ -1143,7 +1145,7 @@ describe("a request to add the bot to a Discord server", () => {
     await screen.findByText("Added to Discord");
     fireEvent.click(button("Open in Discord"));
     expect(openLink.mock.calls).toEqual([
-      ["https://discord.com/channels/1001", "auth", expect.anything()],
+      ["https://discord.com/channels/1001", "service", expect.anything()],
     ]);
   });
 
@@ -1311,7 +1313,7 @@ describe("a request to add the bot to Teams", () => {
     } else {
       fireEvent.click(button("Open in Teams"));
       expect(openLink.mock.calls).toEqual([
-        [openUrl, "auth", expect.anything()],
+        [openUrl, "service", expect.anything()],
       ]);
     }
   });

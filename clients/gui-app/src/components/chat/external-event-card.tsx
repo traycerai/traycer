@@ -120,7 +120,7 @@ export function EventCard(props: {
             size="sm"
             variant="outline"
             className="ml-auto @max-md:min-h-11"
-            onClick={(press) => void openLink(url, "markdown", press)}
+            onClick={(press) => void openLink(url, "service", press)}
           >
             Open in {service}
             <ArrowUpRight aria-hidden />
@@ -222,7 +222,7 @@ export function EventRow(props: {
           size="icon-sm-touch"
           variant="ghost"
           aria-label={`Open ${title} in ${service}`}
-          onClick={(press) => void openLink(url, "markdown", press)}
+          onClick={(press) => void openLink(url, "service", press)}
         >
           <ArrowUpRight aria-hidden />
         </Button>
