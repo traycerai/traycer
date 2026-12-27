@@ -1275,6 +1275,7 @@ import {
   epicChangeChatRoleV10,
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
+import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -12028,6 +12029,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicRetryChatMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional and off the released floor: a person's own chats on this computer
+  // while their task's data is migrating (`epic/chats-during-migration.ts`). A
+  // host without it leaves the client with the server's list alone.
+  "epic.listChatsDuringMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListChatsDuringMigrationV10,
           upgradeFromPreviousVersion: null,
         },
       },
