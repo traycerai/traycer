@@ -1,3 +1,8 @@
+import {
+  useChatCloneOffer,
+  useMayMoveChat,
+  type ChatOfferSource,
+} from "./use-chat-clone-offer";
 import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -343,6 +348,7 @@ export interface ChatLowerAccessState {
    * session, which takes none itself.
    */
   readonly parksEvictedSend?: boolean;
+  readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
   readonly isViewer: boolean;
@@ -1784,7 +1790,7 @@ function resolveComposerStandIn(input: {
   readonly stateLine: ChatStateLine | null;
   readonly poolActionsReplaceComposer: boolean;
 }): ReactNode {
-  if (input.liveMoving) return null;
+  if (input.liveMoving || input.model.access.awayDraft) return null;
   return composerStandIn(
     input.model,
     input.layout,
@@ -2387,12 +2393,14 @@ function poolActionsForChat(
 }
 
 function PoolChatActions(props: {
+  readonly compact?: boolean;
   readonly model: ComposerSurfaceModel;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
   const { currentEpicId, nodeId } = composer;
   return (
     <PoolComposerActions
+      compact={props.compact === true}
       epicId={currentEpicId}
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
@@ -2697,6 +2705,7 @@ function ChatLiveMoveComposerNotice(props: {
 }
 
 function resolveComposerSendState(input: {
+  readonly draftOnly: boolean;
   readonly awaitsAccess: boolean;
   readonly sendGate: {
     readonly disabled: boolean;
@@ -2712,7 +2721,7 @@ function resolveComposerSendState(input: {
   readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
-  const locked = isLiveMoving;
+  const locked = isLiveMoving || input.draftOnly;
   let sendDisabledHint: string | null = null;
   if (input.liveMoveBanner?.kind === "moving") {
     sendDisabledHint = movingStatusCopy(input.liveMoveBanner.targetLabel);
@@ -2729,6 +2738,98 @@ function resolveComposerSendState(input: {
         ? "tooltip"
         : "toast",
   };
+}
+
+function AwayChatActions({
+  model,
+  visible,
+  onCloningChange,
+}: {
+  readonly model: ComposerSurfaceModel;
+  readonly visible: boolean;
+  readonly onCloningChange: (cloning: boolean) => void;
+}) {
+  const chat: ChatOfferSource = {
+    epicId: model.composer.currentEpicId,
+    chatId: model.composer.nodeId,
+    tabId: model.viewTabId,
+    sourceHostId: model.ownerHostId,
+    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
+  };
+  const { offer, sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  useLayoutEffect(() => {
+    onCloningChange(offer.cloning);
+  }, [offer.cloning, onCloningChange]);
+  if (!visible) return model.composer.workspaceControls;
+  return (
+    // Match the host selector's seven spacing units and two borders.
+    <div className="col-span-full flex min-h-[calc(1.75rem+2px)] min-w-0 items-center">
+      {!offer.hasOtherComputer ? (
+        <PoolChatActions model={model} compact />
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          disabled={offer.cloning}
+          onClick={
+            moves
+              ? () => open({ chat, name: sourceTitle, pickedHostId: null })
+              : offer.clone
+          }
+        >
+          {moves ? "Change host" : "Clone"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function chatEditorState(
+  model: ComposerSurfaceModel,
+  chatKind: ChatTitleKind,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+  held: boolean,
+) {
+  // A move banner takes the status line, never the right to send.
+  const draftOnly = (model.access.awayDraft ?? null) !== null;
+  const away =
+    liveMoveBanner === null ? (model.access.awayDraft ?? null) : null;
+  const returning =
+    away !== null &&
+    model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) === true;
+  const sendState = resolveComposerSendState({
+    draftOnly,
+    awaitsAccess: model.runtime.awaitsAccess !== undefined,
+    sendGate: composerSendGate(model, chatKind, held || draftOnly),
+    liveMoveBanner,
+    sandboxSendRefusal: model.access.sandboxSendRefusal,
+  });
+  return {
+    away,
+    returning: returning ? CHAT_COMPUTER_RETURN : null,
+    draftOnly,
+    showActions: away !== null && !returning,
+    sendState,
+  };
+}
+
+function useComposerWorkspaceControls(
+  model: ComposerSurfaceModel,
+  showActions: boolean,
+) {
+  // The target can still be creating the clone when the source returns.
+  // Keep the offer mounted until its reply, even under the normal controls.
+  const [cloning, setCloning] = useState(false);
+  if (!showActions && !cloning) return model.composer.workspaceControls;
+  return (
+    <AwayChatActions
+      model={model}
+      visible={showActions}
+      onCloningChange={setCloning}
+    />
+  );
 }
 
 function LiveChatComposer(props: {
@@ -2750,14 +2851,10 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
-  const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
+  const { away, returning, showActions, draftOnly, sendState } =
+    chatEditorState(model, chatKind, liveMoveBanner, props.heldForComposition);
+  const workspaceControls = useComposerWorkspaceControls(model, showActions);
   const accessWait = model.runtime.awaitsAccess;
-  const sendState = resolveComposerSendState({
-    awaitsAccess: accessWait !== undefined,
-    sendGate,
-    liveMoveBanner,
-    sandboxSendRefusal: model.access.sandboxSendRefusal,
-  });
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(
@@ -2827,7 +2924,10 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus />
+        <ChatComposerDeliveryStatus
+          offlineComputer={away}
+          returning={returning}
+        />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2835,6 +2935,8 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
+      away,
+      returning,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2899,9 +3001,9 @@ function LiveChatComposer(props: {
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}
-      stopDisabled={model.turn.stopDisabled}
-      onStopTurn={model.turn.onStopTurn}
-      workspaceControls={model.composer.workspaceControls}
+      stopDisabled={draftOnly || model.turn.stopDisabled}
+      onStopTurn={draftOnly ? null : model.turn.onStopTurn}
+      workspaceControls={workspaceControls}
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}

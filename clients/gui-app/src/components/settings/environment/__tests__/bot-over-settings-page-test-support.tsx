@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 // Draws the Connectors page with a bot window over it.
 import { BOT, readList, taskHandle } from "./bot-over-settings-test-support";
 import { type ReactNode } from "react";
@@ -76,6 +77,8 @@ class SentryBotClient implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list")
       return this.server.client.send(request, origin);
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",
       installs: [

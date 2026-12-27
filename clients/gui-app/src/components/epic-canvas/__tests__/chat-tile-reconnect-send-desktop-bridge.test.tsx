@@ -327,6 +327,10 @@ describe("a reconnecting send backed by the desktop draft bridge", () => {
       ],
     };
     expect(mainDraftContent(tracked)).toEqual(expected);
+    // Main updates the slot before its queued turn publishes the draft to the window.
+    await act(async () => {
+      await desktopMain.flush();
+    });
     await waitFor(() => {
       expect(
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]

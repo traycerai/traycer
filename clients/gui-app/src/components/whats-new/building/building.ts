@@ -8,9 +8,9 @@ import {
   drawBehind,
   drawBoxes,
   drawInFront,
-  isNapping,
   LAPTOP_SHUTS,
   RESIDENTS,
+  SANDBOX_SLEEPS,
   SANDBOXES,
   type Caller,
   type Resident,
@@ -80,7 +80,12 @@ const STOP_BY_THE_LAPTOP = 100;
 /** In the setup it stands beside the boxes it brings in. */
 const STOP_BY_THE_BOXES = 118;
 /** Where the person's own bots wait, once the one that rode along is there. */
-const FRIENDS_AT = [70, 104];
+const FRIENDS_AT = [104, 70];
+/**
+ * When the first of them steps out of the lift, in seconds after the last
+ * screen came. Its row in the page lights up as it gets to its place.
+ */
+const FRIENDS_STEP_OUT = 0.8;
 
 /** How far into its work a room is shown when nothing moves, in seconds. */
 const CALM_TIME = 2;
@@ -205,6 +210,7 @@ export function createBuilding(options: {
   let lightsOn = scene.step === "end";
   let lightsOnAt = -99;
   let lampOnAt = -99;
+  let onRoofAt = -99;
   /** The floors whose own lamp the person has had on. */
   const visited = new Set<number>();
   /** When each bot of the crew, and each box, dropped in. */
@@ -269,6 +275,13 @@ export function createBuilding(options: {
     return clock - lampOnAt;
   }
 
+  /** Pixel's sandbox, once its work is done and until it gets a message. */
+  function sandboxSleeps(): boolean {
+    if (scene.step !== FLOOR.sandboxes || !scene.lamp || scene.woken)
+      return false;
+    return calm || roomTime(FLOOR.sandboxes) > SANDBOX_SLEEPS;
+  }
+
   /** Who stands on a floor: on the first one, the person's own agents. */
   function residentsOf(floor: number, inSetup: boolean): readonly Resident[] {
     if (inSetup) return [];
@@ -322,6 +335,7 @@ export function createBuilding(options: {
         caller,
         opening: scene.opening,
         lit: awake,
+        asleep: sandboxSleeps(),
       },
       roomTime(floor),
     );
@@ -412,6 +426,13 @@ export function createBuilding(options: {
     });
   }
 
+  /** The person's own bots step out of the lift, the farther one first. */
+  function friendAt(i: number): number {
+    if (calm) return FRIENDS_AT[i];
+    const since = clock - onRoofAt - FRIENDS_STEP_OUT - i * 0.9;
+    return clamp(LIFT_X + since * 80, LIFT_X, FRIENDS_AT[i]);
+  }
+
   function drawWorld(): void {
     world.clearRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     world.drawImage(shell.canvas, 0, 0);
@@ -428,13 +449,11 @@ export function createBuilding(options: {
     for (let floor = 0; floor < FLOOR_COUNT; floor++) drawFloor(floor);
     drawLift();
     const onStep = clamp((bot.x - 104) / 36, 0, 1) * STEPS_UP[bot.floor];
-    const napping =
-      scene.step === FLOOR.sandboxes && isNapping(roomTime(FLOOR.sandboxes));
     const drawOwnBot = (feet: number): void =>
       drawBot(
         { x: bot.x, feet, cell: 3 },
         scene.look,
-        napping ? "away" : "working",
+        sandboxSleeps() ? "away" : "working",
         {
           phase: 0,
           hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
@@ -453,8 +472,10 @@ export function createBuilding(options: {
       // On its way to its sandbox it passes behind the person's own.
       drawOwnBot(bot.y - STEPS_UP[FLOOR_COUNT - 1]);
       scene.friends.forEach((look, i) => {
-        const place = { x: FRIENDS_AT[i], feet: bot.y, cell: 3 };
-        drawBot(place, look, "working", { phase: 1 + i, hops: false });
+        const x = friendAt(i);
+        const place = { x, feet: bot.y, cell: 3 };
+        const hops = x < FRIENDS_AT[i];
+        if (x > LIFT_X) drawBot(place, look, "working", { phase: 1 + i, hops });
       });
     }
     drawBot(
@@ -938,6 +959,7 @@ export function createBuilding(options: {
         lightsOn = true;
         lightsOnAt = clock;
       }
+      if (next.step === "end") onRoofAt = clock;
       // Only the first time there.
       if (next.step === "end" && !calm && burstAt < 0) burstAt = clock + 0.7;
     },

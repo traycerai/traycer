@@ -211,6 +211,7 @@ interface PressGuard {
 }
 
 export function ComputerNeededActions(props: {
+  readonly compact?: boolean;
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
   const binding = useHostBinding();
@@ -218,17 +219,24 @@ export function ComputerNeededActions(props: {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {binding !== null ? (
-        <StartSandbox binding={binding} placement={placement} />
+        <StartSandbox
+          binding={binding}
+          placement={placement}
+          size={props.compact ? "sm" : "default"}
+          arrowSize={props.compact ? "icon-sm" : "icon"}
+        />
       ) : null}
       <ConnectComputerAction
         beforeOpen={placement?.releaseNamedHostOnConnect ?? null}
-        size="default"
+        size={props.compact ? "sm" : "default"}
       />
     </div>
   );
 }
 
 function StartSandbox(props: {
+  readonly size: "sm" | "default";
+  readonly arrowSize: "icon-sm" | "icon";
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
   readonly placement: ComposerSandboxPlacement | null;
 }): ReactNode {
@@ -423,6 +431,7 @@ function StartSandbox(props: {
   const startButton = (
     <Button
       type="button"
+      size={props.size}
       className={cn(placement !== null && "rounded-r-none")}
       disabled={pending || catalogueState === "loading" || personal.uncreatable}
       aria-busy={rereading}
@@ -460,7 +469,7 @@ function StartSandbox(props: {
         <DropdownMenuTrigger asChild>
           <Button
             type="button"
-            size="icon"
+            size={props.arrowSize}
             className="rounded-l-none"
             aria-label="Host: none selected"
             disabled={pending}
