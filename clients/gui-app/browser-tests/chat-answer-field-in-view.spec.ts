@@ -821,7 +821,7 @@ test.describe("answer field stays in view while the chat grows", () => {
     await open(page, "view=detailed&question=text");
     await ask(page, "q1");
     const node = page.locator(SCROLL);
-    const initialTop = await node.evaluate((element) => element.scrollTop);
+    const initialTop = (await settle(page, 12)).scrollTop;
     await page.mouse.move(400, 500);
     await page.mouse.wheel(0, -40);
     const view = await settle(page, 12);
