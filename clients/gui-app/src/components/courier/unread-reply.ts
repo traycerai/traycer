@@ -65,15 +65,8 @@ export function loadedUnreadKey(
   rows: readonly TranscriptListRow[],
   closedOver: ReadonlyMap<string, string> | undefined,
 ): string | null {
-  const event = closedOver?.get(rowId);
-  if (event !== undefined) {
-    const header = rows.find(
-      (row) =>
-        row.kind === "hydrated" &&
-        row.outsideFold?.head?.events.includes(event),
-    );
-    return header?.key ?? null;
-  }
+  const line = closedOver?.get(rowId);
+  if (line !== undefined) return line;
   const row = rows.find((candidate) => candidate.key === rowId);
   if (row?.kind !== "hydrated") return null;
   return chatTimelineRowKeyForBlock(

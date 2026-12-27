@@ -3,24 +3,16 @@ import { useShallow } from "zustand/react/shallow";
 import type { StoreApi } from "zustand/vanilla";
 import type { ActivityGroupOpenState } from "@/stores/chats/activity-group-open-store-context";
 
-const OPEN_ID_PREFIX = "outside-exchange:";
+const PREFIX = "outside-activity:";
 
-/** The id the reader's choice to open the fold over an outside message is kept under. */
-export function outsideFoldOpenId(eventId: string): string {
-  return `${OPEN_ID_PREFIX}${eventId}`;
+export function activityId(day:number,after:string):string {
+  return PREFIX + JSON.stringify([day,after]);
 }
 
-/** The outside messages whose folds the reader opened, or closed, by id. */
-export function useChosenOutsideEvents(
-  store: StoreApi<ActivityGroupOpenState>,
-  choice: "openIds" | "closedIds",
-): ReadonlyArray<string> {
-  return useStore(
-    store,
-    useShallow((state) =>
-      [...state[choice]]
-        .filter((id) => id.startsWith(OPEN_ID_PREFIX))
-        .map((id) => id.slice(OPEN_ID_PREFIX.length)),
-    ),
-  );
+export function conversationId(line:string,conversation:string):string {
+  return line + ":" + conversation;
+}
+
+export function useOpenActivity(store: StoreApi<ActivityGroupOpenState>):readonly string[] {
+  return useStore(store,useShallow(state=>[...state.openIds].filter(id=>id.startsWith(PREFIX))));
 }

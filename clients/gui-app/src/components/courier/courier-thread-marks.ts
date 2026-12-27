@@ -468,7 +468,6 @@ function holdsOtherPersonMessage(
   teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated" || row.model.role !== "user") return false;
-  if (row.outsideFold?.head?.written === true) return true;
   // A fork can carry its source's members. A message from a connected service
   // still has an outside author, even on a personal computer.
   if (!teamChat && row.model.externalMessage === undefined) return false;
@@ -622,22 +621,11 @@ function endRun(walk: Walk, marks: MutableMarks): void {
   walk.run = null;
 }
 
-/**
- * Whether `row` is the divider of a closed fold, which draws no bubble. A
- * divider, closed or open, stands between runs as a day does.
- */
-function atClosedFold(
-  walk: Walk,
-  row: HydratedRow,
-  marks: MutableMarks,
-): boolean {
-  const head = row.outsideFold?.head ?? null;
-  if (head === null) return false;
-  endRun(walk, marks);
-  if (head.open) return false;
-  for (const send of head.sends) {
-    markUnread(walk.unseen, { rowKey: row.key, send }, marks);
-  }
+function atActivityLine(walk:Walk,row:HydratedRow,marks:MutableMarks):boolean {
+  const item=row.activity;
+  if(!item || item.content.kind==="thread") return false;
+  endRun(walk,marks);
+  if(item.content.kind==="head") for(const send of item.content.sends) markUnread(walk.unseen,{rowKey:row.key,send},marks);
   return true;
 }
 
@@ -661,7 +649,7 @@ function drawnSegments(
     )) {
       drawn.add(segment);
     }
-    if (row.outsideFold?.end === true) break;
+    if (row.activity?.last === true) break;
   }
   return drawn;
 }
@@ -767,7 +755,7 @@ export function courierThreadMarks(
       endRun(walk, marks);
       previousMessageId = null;
     }
-    afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
+    afterFold = row.kind === "hydrated" && row.activity?.last === true;
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
       previousMessageId = null;
@@ -787,7 +775,7 @@ export function courierThreadMarks(
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
       endRun(walk, marks);
     }
-    if (atClosedFold(walk, row, marks)) continue;
+    if (atActivityLine(walk, row, marks)) continue;
     const drawn = drawnSegments(row, rows, index);
     walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }

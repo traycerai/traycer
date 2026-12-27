@@ -68,23 +68,13 @@ export function markUnreadLineSeen(
   const { target, loadedReply } = line;
   if (target === null && loadedReply === null) return;
   const row = rows.find(({ key }) => key === line.rowKey);
-  const folded = closedFoldSends(row) ?? [];
+  if (row?.kind==="hydrated" && row.activity?.content.kind==="head" && !row.activity.open) return;
   seenUnreadReplies.set(line.showing, {
     blockIds: [
       target === null ? loadedReplyBlockId(line) : target.firstBlockId,
-      ...folded.map((send) => send.blockId),
     ],
     loaded: target === null ? loadedReply : null,
   });
-}
-
-/** The replies under a closed fold's divider; `null` for any other row. */
-function closedFoldSends(
-  row: TranscriptListRow | undefined,
-): ReadonlyArray<BotSend> | null {
-  if (row?.kind !== "hydrated") return null;
-  const head = row.outsideFold?.head ?? null;
-  return head === null || head.open ? null : head.sends;
 }
 
 export function loadedReplyBlockId(line: CourierUnreadLine): string | null {
@@ -104,9 +94,6 @@ export function loadedUnreadReplyRowKey(
   if (blockId === null || from === -1) return null;
   const first = rows[from];
   if (first.kind !== "hydrated") return null;
-  const folded = closedFoldSends(first);
-  if (folded !== null)
-    return folded.some((send) => send.blockId === blockId) ? first.key : null;
   for (let at = from; at < rows.length; at++) {
     const row = rows[at];
     if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;

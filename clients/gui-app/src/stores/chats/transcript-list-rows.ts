@@ -1,3 +1,4 @@
+import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   isUnstoredLocalSend,
@@ -156,40 +157,6 @@ export interface BotSend {
   readonly rowKey: string;
 }
 
-/** The divider an outside exchange folds into. */
-export interface OutsideFoldHead {
-  /** The outside messages it stands for, by id, oldest first. */
-  readonly events: ReadonlyArray<string>;
-  readonly label: string;
-  /** After the label, "!42": which merge request or issue of the project it is. */
-  readonly number: string | null;
-  /** How many messages it stands for. */
-  readonly count: number;
-  /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
-  readonly noun?: string;
-  /**
-   * Whether someone wrote one of them, rather than each being a note of what
-   * happened or a webhook's request.
-   */
-  readonly written: boolean;
-  /** It counts a webhook's requests under the webhook's name alone. */
-  readonly requests?: boolean;
-  readonly open: boolean;
-  /** The messages the bot sent the person that the fold holds. */
-  readonly sends: ReadonlyArray<BotSend>;
-}
-
-export interface OutsideFoldEdges {
-  /** The divider above the item; closed, it is all the item draws. */
-  readonly head: OutsideFoldHead | null;
-  /** The item is the last of an open fold, which a rule closes under it. */
-  readonly end: boolean;
-  /** Under that last item the line of the next open fold stands, not a rule. */
-  readonly endsAtLine: boolean;
-  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
-  readonly box?: OutsideFoldBox;
-}
-
 /** Where in its open fold's box an item stands. */
 export interface OutsideFoldBox {
   readonly first: boolean;
@@ -225,8 +192,7 @@ export type TranscriptListRow =
        * assistant turn with at most one text block.
        */
       readonly part: TranscriptRowPart | null;
-      /** What the fold of an outside exchange draws around this item. */
-      readonly outsideFold?: OutsideFoldEdges;
+      readonly activity?: ActivityItem;
       readonly heldStart?: HeldRowStart;
     }
   | {

@@ -529,6 +529,7 @@ function toolCallBlockContentVersion(
   const requestVersion = requestStampVersion(block);
   const outside = [
     block.connectorPost,
+    block.reading,
     block.connectorLine,
     block.answersEvent,
   ].filter((stamp) => stamp !== undefined);
@@ -6441,9 +6442,10 @@ function toolCallSandboxField(
 /** What a call did in a service outside, each field absent where it did none. */
 function toolCallOutsideFields(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
-): Pick<ToolSegment, "connectorPost" | "connectorLine" | "answersEvent"> {
+): Pick<ToolSegment, "connectorPost" | "connectorLine" | "answersEvent" | "reading"> {
   const { connectorPost, connectorLine, answersEvent } = block;
   return {
+    ...(block.reading === undefined ? {} : {reading:block.reading}),
     ...(connectorPost === undefined ? {} : { connectorPost }),
     ...(connectorLine === undefined ? {} : { connectorLine }),
     ...(answersEvent === undefined ? {} : { answersEvent }),
