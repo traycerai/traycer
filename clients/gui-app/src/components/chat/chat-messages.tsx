@@ -4071,21 +4071,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
     skeleton: transcriptWindow?.skeleton,
+    carried: transcriptWindow?.carriedSkeleton,
+    awaitingIndex:
+      transcriptWindow !== null &&
+      transcriptWindow.rowCount > 0 &&
+      !transcriptWindow.skeletonComplete,
     openStore: activityGroupOpenStore,
   });
   usePublishActivityLines(instanceId, activityLines);
   const openedActivity = useRetainActivity(activityGroupOpenStore, activityLines, activityTargets);
   const outsideIndex =
     projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
-  useEffect(() => {
-    if (!outsideIndex || !holdTranscriptOrdinal) return;
-    const release = outsideIndex.flatMap((entry, i) =>
-      entry?.outside?.kind === "mixed" ? [holdTranscriptOrdinal(i)] : [],
-    );
-    return () => {
-      for (const drop of release) drop();
-    };
-  }, [outsideIndex, holdTranscriptOrdinal]);
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
@@ -4515,6 +4511,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     props.readerSession === undefined
       ? sharedReaderSession
       : props.readerSession;
+  useEffect(() => {
+    if (!outsideIndex) return;
+    const required = outsideIndex.flatMap((entry, i) =>
+      entry?.outside?.kind === "mixed" ? [i] : [],
+    );
+    if (!required.length) return;
+    if (readerSession)
+      return readerSession.store.getState().holdTranscriptOrdinals(required);
+    if (!holdTranscriptOrdinal) return;
+    const release = required.map((i) => holdTranscriptOrdinal(i));
+    return () => {
+      for (const drop of release) drop();
+    };
+  }, [outsideIndex, readerSession, holdTranscriptOrdinal]);
   const restoreAuthorityRef = useRef({
     store: readerSession?.store,
     baselineEpoch,

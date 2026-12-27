@@ -1,3 +1,4 @@
+import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
 import { unreadSource } from "@/components/courier/unread-reply";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
@@ -6615,6 +6616,10 @@ function useChatTileSessionViewModel(
     state.restoringWithdrawnMessageId,
     state.restoringWithdrawnOrigin,
   ]);
+  const liveAssistantMessage = useFocusedLiveMessage(
+    transcript.liveAssistantMessage,
+    props.courierSkin,
+  );
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -6634,7 +6639,7 @@ function useChatTileSessionViewModel(
       restoringWithdrawnDelivery,
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
-      liveAssistantMessage: transcript.liveAssistantMessage,
+      liveAssistantMessage,
       activeTurn: state.activeTurn,
       pendingApprovals: state.pendingApprovals,
       pendingFileEditApprovals: state.pendingFileEditApprovals,

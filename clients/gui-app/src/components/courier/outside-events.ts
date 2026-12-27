@@ -67,8 +67,7 @@ function eventStampOf(
  * nothing there for, by segment id: nobody outside got them.
  *
  * Nobody stands behind a webhook's request, so a message to the person counts
- * as its answer too, and the words that name no message are on every request
- * their turn took in before them.
+ * as its answer too.
  */
 export function unpostedOutsideTexts(
   messages: ReadonlyArray<ChatMessage>,
@@ -88,14 +87,10 @@ export function unpostedOutsideTexts(
     if (message.role !== "assistant") continue;
     const rowEvents = turnEvents.get(message.id) ?? NO_EVENTS;
     const requests = turnRequests.get(message.id) ?? NO_EVENTS;
-    const webhookIds = [
-      ...requests,
-      ...rowEvents.filter((id) => webhookRequests.has(id)),
-    ];
     const held = [...rowEvents, ...requests];
     for (const segment of message.segments) {
       if (segment.kind === "text") {
-        for (const id of answeredBy([segment], webhookIds)) {
+        for (const id of answeredBy([segment], held)) {
           lastTexts.set(id, segment.id);
         }
       }
