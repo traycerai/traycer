@@ -74,9 +74,6 @@ vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
   AddHostDialog: () => null,
 }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => true,
-}));
 vi.mock("@/providers/keybinding-context", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/providers/keybinding-context")>()),
   useSettingsLeaderModifierForIndex: () => null,

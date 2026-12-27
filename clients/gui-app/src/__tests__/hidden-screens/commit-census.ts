@@ -36,6 +36,8 @@ interface HookLink {
 export interface RenderCause {
   /** The `use…` functions between React and the component, innermost first. */
   readonly hooks: readonly string[];
+  /** A shared snapshot has many callers. Its stack names only the last one. */
+  readonly getSnapshot?: unknown;
   readonly label: string;
 }
 
@@ -137,7 +139,10 @@ function causesOf(fiber: Fiber, previous: Fiber): RenderCause[] {
         readonly getSnapshot?: unknown;
       };
       const hooks = hooksOf(queue.getSnapshot ?? queue.dispatch);
-      causes.push(cause(hooks, `hook ${String(index)}`, next.memoizedState));
+      causes.push({
+        ...cause(hooks, `hook ${String(index)}`, next.memoizedState),
+        getSnapshot: queue.getSnapshot,
+      });
     }
     next = next.next;
     old = old.next;

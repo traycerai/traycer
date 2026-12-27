@@ -14,6 +14,7 @@ import {
   setupDialogChannelsHooks,
   BOT_ID,
   EPIC_ID,
+  KEY,
   HOST_ID,
   OWNER_ID,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
@@ -44,6 +45,8 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import {
   createServer,
   DISABLED_SLACK,
+  telegramConnected,
+  telegramRead,
   opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
@@ -51,6 +54,10 @@ import {
   placeRow,
   placesPage,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
+  ADDED,
+  linearServer,
+} from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   openBotOverSettings,
@@ -60,6 +67,7 @@ import {
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { botConnectorQueryKeys } from "@/lib/query-keys/bot-connector-query-keys";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -78,6 +86,7 @@ setupDialogChannelsHooks();
 setupHeldTask();
 
 interface Page {
+  readonly service?: "telegram" | "linear";
   /** The Settings page with the connector's row is on screen. */
   readonly shown: boolean;
   /** The bots the connector's row lists. */
@@ -98,7 +107,7 @@ function SettingsPage(props: Page): ReactNode {
       {props.shown ? (
         <ul>
           <ConnectorRow
-            connector="sentry"
+            connector={props.service ?? "sentry"}
             connecting={false}
             connected
             onLit={null}
@@ -112,7 +121,7 @@ function SettingsPage(props: Page): ReactNode {
                 bots: props.bots,
                 more: 0,
               }}
-              catalogueId="sentry"
+              catalogueId={props.service ?? "sentry"}
               canEdit={false}
               adding={null}
             />
@@ -280,6 +289,105 @@ describe("a bot opened over Settings", () => {
       expect(targetOpen()).toBe(false);
       expect(editBot().getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it.each(["menuitem", "button"] as const)(
+    "keeps focus on the Linear Remove %s after opening Channels from Connectors",
+    async (role) => {
+      if (role === "button") {
+        vi.stubGlobal("innerWidth", 390);
+        onTestFinished(() => {
+          vi.unstubAllGlobals();
+        });
+      }
+      const user = userEvent.setup();
+      const server = linearServer(ADDED);
+      server.state.places = placesPage({ paused: null });
+      const page = renderPage(server, true);
+      page.change({ service: "linear" });
+      await user.click(
+        await screen.findByRole("button", { name: "More for Triage Bot" }),
+      );
+      await user.click(
+        await screen.findByRole(role, { name: "Remove from Linear" }),
+      );
+      readList(true);
+      const remove = await screen.findByRole(role, {
+        name: "Remove from Linear",
+      });
+      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+      expect(document.activeElement).toBe(remove);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(remove.isConnected).toBe(false));
+      expect(targetOpen()).toBe(true);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
+
+  it.each(["Cancel", "Remove"])(
+    "opens Telegram's question from Connectors and returns focus after %s and closing Channels",
+    async (action) => {
+      const user = userEvent.setup();
+      const gate = Promise.withResolvers<void>();
+      const server = createServer({
+        channels: [],
+        telegram: telegramRead(telegramConnected({})),
+        telegramReadGate: gate.promise,
+        places: placesPage({ paused: null }),
+      });
+      // On a return visit the old Telegram answer draws a row during the read.
+      if (action === "Cancel") {
+        dialogState.queryClient.setQueryData(
+          botConnectorQueryKeys.telegram(
+            { client: server.client, signIn: server.client.signIn() },
+            KEY,
+          ),
+          telegramRead(telegramConnected({})),
+        );
+      }
+      const page = renderPage(server, true);
+      page.change({ service: "telegram" });
+      const more = await screen.findByRole("button", {
+        name: "More for Triage Bot",
+      });
+      const row = screen.getAllByRole("listitem")[0];
+      await user.click(more);
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Remove from Telegram" }),
+      );
+      readList(true);
+      await waitFor(() =>
+        expect(opsOf(server, "telegram.get").length).toBeGreaterThan(0),
+      );
+      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(1));
+      expect(
+        screen.queryByRole("dialog", {
+          name: "Remove Telegram from Triage Bot?",
+        }),
+      ).toBeNull();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
+      const question = await screen.findByRole("dialog", {
+        name: "Remove Telegram from Triage Bot?",
+      });
+      expect(opsOf(server, "telegram.remove")).toEqual([]);
+      await user.click(within(question).getByRole("button", { name: action }));
+      await waitFor(() => expect(question.isConnected).toBe(false));
+      if (action === "Remove") {
+        await waitFor(() =>
+          expect(opsOf(server, "telegram.remove")).toHaveLength(1),
+        );
+        page.change({ service: "telegram", bots: [] });
+      }
+      expect(targetOpen()).toBe(true);
+      await user.keyboard("{Escape}");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(action === "Cancel" ? more : row),
+      );
+      expect(targetOpen()).toBe(false);
     },
   );
 

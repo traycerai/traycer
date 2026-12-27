@@ -42,6 +42,7 @@ import {
   useGithubBotReach,
   useGithubEventTriggers,
   useGithubConnector,
+  type GithubInEnvironment,
   useGithubInEnvironment,
 } from "./use-github-bot";
 import {
@@ -52,6 +53,8 @@ import {
 
 /** GitHub in a bot's Channels: its row, or the press that adds it. */
 export interface GithubInChannels {
+  readonly removalRead: "reading" | "failed" | "ready";
+  readonly hasAccounts: boolean;
   /** Null while the bot has nothing on GitHub. */
   readonly row: ReactNode;
   /** Null once it has, and for someone who can't edit the bot. */
@@ -60,7 +63,13 @@ export interface GithubInChannels {
   readonly windows: ReactNode;
 }
 
-const NOTHING: GithubInChannels = { row: null, add: null, windows: null };
+const NOTHING: GithubInChannels = {
+  removalRead: "ready",
+  hasAccounts: false,
+  row: null,
+  add: null,
+  windows: null,
+};
 
 interface GithubChannelArgs {
   readonly bot: ConnectorBotKey;
@@ -83,6 +92,15 @@ interface GithubChannelArgs {
    * why, and tells when an account is connected there after all.
    */
   readonly onConnect: (connected: () => void) => void;
+}
+
+function removalRead({
+  github,
+  services,
+}: GithubInEnvironment): GithubInChannels["removalRead"] {
+  if (github === "reading" || services.fetchStatus === "fetching")
+    return "reading";
+  return github === "failed" || services.isError ? "failed" : "ready";
 }
 
 /**
@@ -161,10 +179,13 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     refused,
     action,
   ) => trips.goOn(refused, action, whenConnected());
-  if (view.kind === "reading") return { ...NOTHING, windows };
+  if (view.kind === "reading")
+    return { ...NOTHING, removalRead: "reading", windows };
   if (view.kind === "addable") {
     if (trip !== null)
       return {
+        removalRead: "ready",
+        hasAccounts: false,
         row: (
           <GithubTripRow
             trip={trip}
@@ -181,6 +202,8 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
       };
     const asks = !view.connected && connector === "other";
     return {
+      removalRead: "ready",
+      hasAccounts: false,
       ...addable({
         may: { edit: args.canEdit, change: args.canChange },
         connected: view.connected,
@@ -199,6 +222,8 @@ export function useGithubChannel(args: GithubChannelArgs): GithubInChannels {
     };
   }
   return {
+    removalRead: removalRead(environment),
+    hasAccounts: hasAccounts(service, environment.github),
     row: (
       <GithubChannel
         key={botId}

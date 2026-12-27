@@ -479,6 +479,7 @@ const epicHandle = openStoreForTest({
 epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
+  hostTransportStatus: "open",
   artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
   commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
 });

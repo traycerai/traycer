@@ -9,6 +9,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
+  refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
   type BotConnectorViewer,
@@ -30,7 +31,10 @@ import {
 import { botBindingsQueryOptions } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { createWindowKept } from "@/components/task-bots/window-kept";
-import { botConnectorMutationKeys } from "@/lib/query-keys";
+import {
+  botConnectorMutationKeys,
+  botConnectorQueryKeys,
+} from "@/lib/query-keys";
 
 /** One press on what a bot listens to, sent as it is made. */
 export type TriggerChange =
@@ -263,5 +267,10 @@ async function sendRemove(
     io.origin,
   );
   holdBindings(io, seen, (rows) => rows.filter(({ id }) => id !== bindingId));
+  // The bot has to ask again before it sets up another one.
+  if (row.provider === "traycer")
+    void refreshBotConnectorReads(io.queryClient, {
+      queryKey: botConnectorQueryKeys.standing(io.scope, io.bot),
+    });
   return restorable === true ? row : null;
 }

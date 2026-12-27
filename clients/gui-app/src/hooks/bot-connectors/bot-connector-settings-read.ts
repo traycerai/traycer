@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type {
   Query,
   QueryClient,
@@ -15,6 +15,7 @@ import type {
 import type { DiscordServersResponse } from "@traycer/protocol/environment/connector-discord-bots";
 import {
   liveSignIn,
+  sameSignIn,
   useBotConnectorSettingsClient,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
@@ -111,11 +112,11 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const live = client ?? SIGNED_OUT_CLIENT;
   // Draws again on every move of the client's own sign-in, including a
   // sign-out and sign-in the store's values do not show.
-  useSyncExternalStore(
+  const read = useMemo(() => signInReader(live), [live]);
+  const signIn = useSyncExternalStore(
     useCallback((listener: () => void) => live.subscribe(listener), [live]),
-    () => signInMark(live.signIn()),
+    read,
   );
-  const signIn = live.signIn();
   const agreed =
     signedIn && signIn !== null && signIn.identity === userId ? signIn : null;
   return {
@@ -126,11 +127,15 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   };
 }
 
-/** A sign-in as a value React can compare between draws. */
-function signInMark(signIn: BotConnectorSignIn | null): string | null {
-  return signIn === null
-    ? null
-    : JSON.stringify([signIn.identity, signIn.session, signIn.credential]);
+// A client can return a fresh object for the same sign-in on each read.
+function signInReader(client: BotConnectorSettingsClient) {
+  let previous: BotConnectorSignIn | null = null;
+  return () => {
+    const current = client.signIn();
+    if (previous !== null && sameSignIn(current, previous)) return previous;
+    previous = current;
+    return current;
+  };
 }
 
 /** The `ok` answer of a call, narrowed to the op it was for. */

@@ -56,7 +56,9 @@ const PUBLISHED_BOT: CloudChatSummaryV13 = {
 
 function pressRow(chat: CloudChatSummaryV13): void {
   const { result } = renderHook(() => useOpenCloudTaskChat(TASK_ID, null));
-  act(() => result.current(chat, "Their bot", "bots"));
+  act(() => {
+    result.current(chat, "Their bot", "bots");
+  });
 }
 
 function tilesOf(tabId: string): ReadonlyArray<EpicCanvasTileRef | undefined> {
