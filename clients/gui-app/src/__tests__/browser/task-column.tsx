@@ -594,7 +594,7 @@ function Drawer() {
 
 export function Column(): ReactNode {
   const [session, setSession] = useState(held ? null : SESSION);
-  const binding = useHostBinding();
+  const auth = useHostBinding()?.auth ?? null;
   useEffect(() => {
     installHostConnectionRegistrySource({
       directory: {
@@ -605,11 +605,11 @@ export function Column(): ReactNode {
     });
     if (PAGE_PARAMS.has("ownedHost")) {
       queryClient.setQueryData(
-        authQueryKeys.hostOwnership(binding.auth, OWNER_ID, HOST_ID),
+        authQueryKeys.hostOwnership(auth, OWNER_ID, HOST_ID),
         { hostId: HOST_ID, owner: { kind: "user", id: OWNER_ID } },
       );
     }
-  }, [binding.auth]);
+  }, [auth]);
   useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
