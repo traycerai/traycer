@@ -522,3 +522,65 @@ it("preserves the encoded open of every earlier minor, including the 1.75 provid
       c.client.close();
     }
 });
+
+it.each([
+  { objects: 2, size: 2, accepted: false },
+  { objects: 2, size: 4, accepted: true },
+  { objects: 2, size: 5, accepted: false },
+  { objects: 2, size: 10_000_000, accepted: false },
+  { objects: 3, size: 4, accepted: false },
+  { objects: 3, size: 3, accepted: true },
+])(
+  "checks the extent of a split definition of $size bytes in a $objects object transfer",
+  ({ objects, size, accepted }) => {
+    const c = open();
+    c.params(version);
+    c.receive(
+      {
+        ...data,
+        packet: {
+          ...packet,
+          objectEnd: true,
+          begin: { ...packet.begin, objects, bytes: 6 },
+        },
+      },
+      bytes,
+    );
+    expect(c.dispatch).toHaveBeenCalledOnce();
+    const def = {
+      ...packet,
+      begin: null,
+      offset: 2,
+      object: 1,
+      length: 1,
+      definition: {
+        handle: { slot: 1, incarnation: 1 },
+        kind: "part",
+        witness: "proof",
+        revision: 1,
+        bytes: size,
+      },
+    };
+    c.receive({ ...data, packet: def }, bytes.slice(0, 1));
+    expect(c.dispatch).toHaveBeenCalledTimes(accepted ? 2 : 1);
+    if (accepted) {
+      c.receive(
+        {
+          ...data,
+          packet: {
+            ...def,
+            definition: null,
+            offset: 3,
+            objectOffset: 1,
+            length: size - 1,
+            objectEnd: true,
+            end: objects === 2,
+          },
+        },
+        new Uint8Array(size - 1),
+      );
+      expect(c.dispatch).toHaveBeenCalledTimes(3);
+    }
+    c.client.close();
+  },
+);
