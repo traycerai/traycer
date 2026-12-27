@@ -2070,6 +2070,55 @@ describe("text that arrives at once", () => {
     expect(customConnectorDefinition(result.form)).toMatchObject(expected);
   });
 
+  it("keeps a literal config label ahead of a command-derived name", () => {
+    const form = paste(
+      openAddForm(SERVICES),
+      '{"mcpServers":{"api-tools-2025":{"command":"npx","args":["acme-mcp"]}}}',
+    );
+    const result = submit(form);
+
+    expect(result.step).toBe("save");
+    expect(customConnectorDefinition(result.form)).toEqual({
+      name: "api-tools-2025",
+      transport: "stdio",
+      url: null,
+      command: "npx",
+      args: ["acme-mcp"],
+    });
+  });
+
+  it("converts mcp-remote after the npx separator and resolves its env header", () => {
+    const url = "https://mcp.example/mcp";
+    const form = paste(
+      openAddForm(SERVICES),
+      JSON.stringify({
+        mcpServers: {
+          "remote-tools-1": {
+            command: "npx",
+            args: [
+              "--",
+              "mcp-remote",
+              url,
+              "--header",
+              "X-Workspace: ${REGION}",
+            ],
+            env: { REGION: "eu" },
+          },
+        },
+      }),
+    );
+
+    expect(form.target).toMatchObject({ kind: "web", url });
+    expect(form.headers).toMatchObject([{ name: "X-Workspace", value: "eu" }]);
+    expect(customConnectorDefinition(form)).toEqual({
+      name: "remote-tools-1",
+      transport: "http",
+      url,
+      command: null,
+      args: [],
+    });
+  });
+
   it("keeps both pasted servers available with their literal names", () => {
     const form = paste(
       openAddForm(SERVICES),
@@ -2149,20 +2198,70 @@ describe("text that arrives at once", () => {
   });
 
   it.each([
-    `{"mcpServers":{"acme":{"url":"${ADDRESS}","headers":{"X-API-Key":"${KEY}"}}`,
-    `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "${KEY}" }`,
-    `[mcp_servers.acme]\ncommand = "npx"\nargs = ["-y", "acme-mcp"`,
-    `[mcp_servers.acme]\ncommand = "npx`,
+    [
+      "flag after flag",
+      '{"command":"node","args":["--stdio","--password","basil"]',
+    ],
+    [
+      "token option with an equals value",
+      '{"command":"node","args":["--stdio","--token=basil"]',
+    ],
+    [
+      "short password option",
+      '{"command":"node","args":["--stdio","-p","basil"]',
+    ],
+    [
+      "single-quoted config",
+      "{'command':'node','args':['--stdio','--password','basil']",
+    ],
+    [
+      "TOML args",
+      '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "--password", "basil"',
+    ],
+    [
+      "a value cut off before its closing quote",
+      '{"command":"node","args":["--stdio","--password","basil',
+    ],
+    [
+      "a command string cut off before its final brace",
+      '{"command":"acme -p basil"',
+    ],
+    [
+      "a TOML command string without its closing quote",
+      '[mcp_servers.acme]\ncommand = "acme -p basil',
+    ],
+    [
+      "inline command argv cut off before its final brace",
+      '{"command":["node","--password","basil"]',
+    ],
+    [
+      "a malformed TOML heading with a credential",
+      `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "basil" }`,
+    ],
+    ["an unclosed TOML command string", '[mcp_servers.acme]\ncommand = "npx'],
+    [
+      "a header cut off after its credential value",
+      '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"basil"',
+    ],
+    [
+      "an env map cut off after a header",
+      '{"mcpServers":{"acme":{"command":"node","args":["--stdio","--password","basil"],"headers":{"X-API-Key":"basil"},"env":{"TOKEN":"basil"',
+    ],
+    [
+      "nested server in mcpServers",
+      '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","--password","basil"]}}}',
+    ],
   ])(
-    "keeps malformed JSON and TOML config masked and readable as text: %s",
-    (text) => {
+    "keeps malformed %s masked and readable as the original text",
+    (_shape, text) => {
       const form = paste(openAddForm(SERVICES), text);
       const result = submit(form);
 
       expect(result.step).toBe("stopped");
       expect(lineTexts(result.form)).toContain("Couldn't read this config.");
       expect(boxText(result.form)).toBe(text);
-      expect(result.form.box).not.toContain(KEY);
+      expect(result.form.box).not.toContain("basil");
+      expect(result.form.box.replace(/•+/g, "basil")).toBe(text);
     },
   );
 

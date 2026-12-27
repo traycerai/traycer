@@ -75,8 +75,8 @@ const PLACEHOLDER =
   /^(?:<.*>|\[.*\]|\{.*\}|\$.*|%.*%|\*+|\.+|x{3,}|(?:your|my|insert|replace|enter|example|changeme|todo|some|the)(?:[-_ ].*)?)$/i;
 /** `ACME_API_KEY`. The same words in small letters may be a password. */
 const VARIABLE_NAME = /^[A-Z]+(?:_[A-Z]+)+$/;
-const KEY_PREFIX =
-  /^(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|pat|lin|key|tok|token|ntn|secret|figd|shpat|npm|hf|api|dop|pypi)[-_]/i;
+const PROVIDER_PREFIX =
+  /^(?:(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|lin|ntn|figd|shpat|hf|dop|pypi)[-_]|npm_)/i;
 const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
 const LAUNCHER =
   /^(?:npx|uvx|bunx|pnpx|node|python3?|docker|podman|deno|uv|pnpm|yarn|npm|bun|go|cargo|dotnet|java|pipx|sh|bash|zsh)$/;
@@ -147,6 +147,13 @@ export function isPath(value: string): boolean {
   );
 }
 
+function hasKeyPrefix(word: string): boolean {
+  return (
+    PROVIDER_PREFIX.test(word) ||
+    /^(?:pat|key|tok|token|secret|npm|api)[-_]/i.test(word)
+  );
+}
+
 /** Whether one word reads as a key. */
 export function looksLikeKey(value: string): boolean {
   if (
@@ -159,8 +166,7 @@ export function looksLikeKey(value: string): boolean {
   )
     return false;
   if (TOKEN_START.test(value)) return true;
-  if (KEY_PREFIX.test(value))
-    return digitCount(value) > 0 || value.length >= 24;
+  if (hasKeyPrefix(value)) return digitCount(value) > 0 || value.length >= 24;
   if (
     value.length >= 16 &&
     /^[A-Za-z]+$/.test(value) &&
@@ -179,7 +185,7 @@ export function looksLikeKey(value: string): boolean {
 function isSurelyKey(value: string): boolean {
   if (!looksLikeKey(value)) return false;
   if (TOKEN_START.test(value)) return true;
-  if (KEY_PREFIX.test(value) && value.length >= 12) return true;
+  if (hasKeyPrefix(value) && value.length >= 12) return true;
   return (
     value.length >= 16 &&
     !/[.:]/.test(value) &&
@@ -334,27 +340,6 @@ function secretsAndPlaces(text: string): {
     )
       places.push([from, from + value.length]);
   };
-  // When a config is incomplete the box still shows it. Even an arbitrary
-  // variable or header name may carry a credential in these sections.
-  if (isConfigText(text)) {
-    const tokens =
-      /\b(?:env|environment|headers|http_headers)["']?\s*[:=]\s*\{|\.(?:env|http_headers)\]|[}\[]|[:=]\s*(["']?)/gi;
-    let inSection = false;
-    for (let token = tokens.exec(text); token; token = tokens.exec(text)) {
-      const [whole, quote] = token;
-      if (quote === undefined) {
-        inSection = whole !== "}" && whole !== "[";
-      } else if (inSection) {
-        const at = tokens.lastIndex;
-        const value = quote
-          ? quotedAt(text, at, quote)
-          : readAt(text, at, /[^\s,}]+/);
-        addLogin(value, at);
-        // A quoted value can itself contain a closing brace, as in `${TOKEN}`.
-        tokens.lastIndex += value.length;
-      }
-    }
-  }
   for (const match of text.matchAll(/:\/\/[^\s/:@"']*:([^\s/"']+)@/g)) {
     const [whole, password = ""] = match;
     addLogin(password, match.index + whole.length - 1 - password.length);
@@ -468,8 +453,13 @@ export function hideSecretsWith(
   text: string,
   also: readonly string[],
   at: readonly (readonly [number, number])[],
-): { readonly text: string; readonly marks: SecretMarks } {
-  return marked(text, hiddenParts(text, also, at), also);
+): {
+  readonly text: string;
+  readonly marks: SecretMarks;
+  readonly parts: readonly (readonly [number, number])[];
+} {
+  const parts = hiddenParts(text, also, at);
+  return { ...marked(text, parts, also), parts };
 }
 
 function marked(
@@ -681,6 +671,7 @@ function packageWord(words: readonly string[]): string {
         !word.startsWith("-") &&
         !/^(?:run|exec|tool|dlx|x|install)$/.test(word) &&
         (!before.startsWith("-") ||
+          before === "--" ||
           before.includes("=") ||
           PLAIN_OPTION.test(before)) &&
         (!container || word.includes("/"))
@@ -1201,7 +1192,10 @@ function isWordList(value: unknown): value is string[] {
  * Generated names use a stricter guess because they come from arbitrary text. */
 function configName(id: string): string {
   for (const word of id.split(/[\s/=:]+/))
-    if ((KEY_PREFIX.test(word) || TOKEN_START.test(word)) && isSurelyKey(word))
+    if (
+      (PROVIDER_PREFIX.test(word) || TOKEN_START.test(word)) &&
+      isSurelyKey(word)
+    )
       return "";
   return /[:=]/.test(id) && secretsIn(id).length > 0 ? "" : id;
 }
@@ -1576,7 +1570,7 @@ function keysIn(text: string, original: string): readonly PastedKey[] {
   }
   for (const word of text.split(/[\s"'`*<>(),]+/)) {
     const key = word.replace(/[.,;!?]+$/, "");
-    if (looksLikeKey(key) && (KEY_PREFIX.test(key) || key.startsWith("eyJ")))
+    if (looksLikeKey(key) && (hasKeyPrefix(key) || key.startsWith("eyJ")))
       keys.add(key);
   }
   if (keys.size === 0)
