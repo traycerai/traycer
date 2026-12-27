@@ -418,10 +418,13 @@ interface McpToolListing {
 function toolLabel(name: string): string {
   const words = name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    // Split URLInfo before Info but keep the plural in URLs.
+    .replace(/([A-Z])([A-Z](?!s(?:$|[_\s-]))[a-z])/g, "$1 $2")
     .split(/[_\s-]+/)
     .filter(Boolean)
-    .map((word) => (/^[A-Z][A-Z0-9]+$/.test(word) ? word : word.toLowerCase()));
+    .map((word) =>
+      /^[A-Z][A-Z0-9]+s?$/.test(word) ? word : word.toLowerCase(),
+    );
   const label = words.join(" ");
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : name;
 }

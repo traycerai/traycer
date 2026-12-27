@@ -210,38 +210,50 @@ describe("Undo for bulk MCP tool changes", () => {
     });
   });
 
-  it("does not apply Undo over a teammate's newer revision", async () => {
-    negotiateMethods(ALL_METHODS);
-    let count = 0;
-    const { harness } = mountToolsPage(
-      { [codex]: { search: true }, "unseen-provider": { oldTool: false } },
-      () => {
-        count += 1;
-        return count === 1
-          ? { outcome: "saved", revision: 5 }
-          : {
-              outcome: "conflict",
-              current: { revision: 6, changedBy: "Teammate", changedAt: 2 },
-            };
-      },
-    );
+  it.each(["open", "closed"])(
+    "reports an Undo conflict once with Settings %s",
+    async (settings) => {
+      negotiateMethods(ALL_METHODS);
+      let count = 0;
+      const { harness, page } = mountToolsPage(
+        { [codex]: { search: true }, "unseen-provider": { oldTool: false } },
+        () => {
+          count += 1;
+          return count === 1
+            ? { outcome: "saved", revision: 5 }
+            : {
+                outcome: "conflict",
+                current: { revision: 6, changedBy: "Teammate", changedAt: 2 },
+              };
+        },
+      );
 
-    await press("github", "Tools");
-    await setupConnectorUser().click(
-      await screen.findByRole("button", { name: "Disable all" }),
-    );
-    await settled(harness);
-    undoAction("All github tools turned off")();
-    await settled(harness);
+      await press("github", "Tools");
+      await setupConnectorUser().click(
+        await screen.findByRole("button", { name: "Disable all" }),
+      );
+      await settled(harness);
+      const undo = undoAction("All github tools turned off");
+      if (settings === "closed") page.unmount();
+      undo();
+      await settled(harness);
 
-    expect(
-      await screen.findByText("Changed by Teammate a moment ago"),
-    ).toBeTruthy();
-    expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
-      expect.objectContaining({ revision: 4 }),
-      expect.objectContaining({ revision: 5 }),
-    ]);
-  });
+      if (settings === "closed") {
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't save these settings.",
+        );
+      } else {
+        expect(
+          await screen.findByText("Changed by Teammate a moment ago"),
+        ).toBeTruthy();
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+      expect(harness.paramsOf("environment.configuration.items.put")).toEqual([
+        expect.objectContaining({ revision: 4 }),
+        expect.objectContaining({ revision: 5 }),
+      ]);
+    },
+  );
 
   it.each([
     "tool press",

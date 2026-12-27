@@ -570,6 +570,8 @@ describe("MCP server and tool switches", () => {
     const toolNames = [
       "delete_monitor_environment",
       "getURLInfo",
+      "getURLs",
+      "listAPIsByName",
       "fetch-API-tokens",
       "doThing",
       "do-thing",
@@ -593,6 +595,8 @@ describe("MCP server and tool switches", () => {
     ).toEqual([
       ["Delete monitor environment", "github Delete monitor environment"],
       ["Get URL info", "github Get URL info"],
+      ["Get URLs", "github Get URLs"],
+      ["List APIs by name", "github List APIs by name"],
       ["Fetch API tokens", "github Fetch API tokens"],
       ["doThing", "github doThing"],
       ["do-thing", "github do-thing"],
