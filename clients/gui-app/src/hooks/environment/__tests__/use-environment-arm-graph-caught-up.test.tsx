@@ -12,12 +12,15 @@ import {
   publishEnvironmentArmScope,
   reopenEnvironmentArms,
   useEnvironmentArmGraphEvents,
+  useEnvironmentArmGraphFeeds,
+  type EnvironmentArmScope,
 } from "@/hooks/environment/use-environment-arms";
 
 const EPIC_ID = "epic-test";
 const FIRST_ENVIRONMENT = "environment-first";
 const SECOND_ENVIRONMENT = "environment-second";
 const FIRST_TEAM = "team-first";
+const SECOND_TEAM = "team-second";
 
 function eventIds(events: readonly HostCommunicationGraphCloudFeedEvent[]) {
   return events.map((event) => event.eventId);
@@ -43,35 +46,42 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     return pool.armSessions[opens[opens.length - 1]];
   }
 
-  beforeEach(() => {
-    pool = new PoolArmClient();
+  const environmentIds = [FIRST_ENVIRONMENT, SECOND_ENVIRONMENT];
+  const environmentIdByTeamId = new Map([
+    [FIRST_TEAM, FIRST_ENVIRONMENT],
+    [SECOND_TEAM, SECOND_ENVIRONMENT],
+  ]);
+
+  function publishScope(supported: EnvironmentArmScope["supported"]): void {
     publishEnvironmentArmScope(
       {
         poolHostId: "pool-host-id",
         client: pool,
         viewerId: "viewer-1",
-        environmentIds: [FIRST_ENVIRONMENT, SECOND_ENVIRONMENT],
-        environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
-        supported: new Set(["environment.communicationGraph.subscribe"]),
+        environmentIds,
+        environmentIdByTeamId,
+        supported,
       },
       "ready",
       false,
+      false,
     );
+  }
+
+  beforeEach(() => {
+    pool = new PoolArmClient();
+    publishScope(new Set(["environment.communicationGraph.subscribe"]));
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, "ready", false);
+    publishEnvironmentArmScope(null, "ready", false, false);
     resetHostConnectionRegistryForTest();
   });
 
   it("is settled only once every environment's arm has reached its head, however many pages it took", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
     expect(pool.armSessions).toHaveLength(2);
-    expect(view.result.current).toEqual({
-      events: [],
-      historySettled: false,
-      pending: false,
-    });
+    expect(view.result.current).toEqual({ events: [], historySettled: false });
 
     // The second arm reaches its head at once; the first, delayed, has sent
     // nothing yet.
@@ -257,27 +267,86 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current.historySettled).toBe(true);
   });
 
-  it("is pending exactly while the published scope says which arms there are is unknown", () => {
-    publishEnvironmentArmScope(null, "ready", false);
+  it("keeps its streams and rows through a scope that differs only in what the pool serves, and closes them once the graph is not served", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    act(() => {
+      armOf(FIRST_ENVIRONMENT).emit(
+        eventsFrame({
+          epicId: EPIC_ID,
+          generation: 0,
+          events: [armEvent("first-1", 1)],
+          caughtUp: true,
+        }),
+        null,
+      );
+    });
+
+    act(() =>
+      publishScope(
+        new Set([
+          "environment.chats.subscribe",
+          "environment.communicationGraph.subscribe",
+        ]),
+      ),
+    );
+
+    // No second subscribe: the stream that holds the resume cursor is the same.
+    expect(pool.armSessions).toHaveLength(2);
+    expect(pool.armSessions.map((arm) => arm.closed)).toEqual([false, false]);
+    expect(eventIds(view.result.current.events)).toEqual(["first-1"]);
+
+    act(() => publishScope(new Set(["environment.chats.subscribe"])));
+
+    expect(pool.armSessions.map((arm) => arm.closed)).toEqual([true, true]);
+    expect(view.result.current.events).toEqual([]);
+  });
+
+  it("has its history read while the arm is down, and not once it is refused", () => {
+    const view = renderHook(() => useEnvironmentArmGraphFeeds(EPIC_ID));
+    const first = () =>
+      view.result.current.arms.find((arm) => arm.teamId === FIRST_TEAM);
+    act(() => {
+      armOf(FIRST_ENVIRONMENT).emit(
+        eventsFrame({
+          epicId: EPIC_ID,
+          generation: 0,
+          events: [armEvent("first-1", 1)],
+          caughtUp: true,
+        }),
+        null,
+      );
+    });
+
+    act(() => {
+      armOf(FIRST_ENVIRONMENT).emitStatus("reconnecting");
+    });
+
+    expect(first()).toMatchObject({ answer: "down", historyRead: true });
+
+    act(() => {
+      armOf(FIRST_ENVIRONMENT).forbid();
+    });
+
+    expect(first()).toMatchObject({ answer: "refused", historyRead: false });
+  });
+
+  it("is pending exactly while the published scope says which arms there are is unknown", () => {
+    publishEnvironmentArmScope(null, "ready", false, false);
+    const view = renderHook(() => useEnvironmentArmGraphFeeds(EPIC_ID));
     expect(view.result.current.pending).toBe(false);
 
-    act(() => publishEnvironmentArmScope(null, "ready", true));
+    act(() => publishEnvironmentArmScope(null, "ready", true, false));
     expect(view.result.current.pending).toBe(true);
 
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     expect(view.result.current.pending).toBe(false);
   });
 
   it("is settled with no arm to read", () => {
-    publishEnvironmentArmScope(null, "ready", false);
+    publishEnvironmentArmScope(null, "ready", false, false);
 
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 
-    expect(view.result.current).toEqual({
-      events: [],
-      historySettled: true,
-      pending: false,
-    });
+    expect(view.result.current).toEqual({ events: [], historySettled: true });
   });
 });

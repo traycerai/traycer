@@ -73,6 +73,7 @@ function renderList(
     },
     "ready",
     false,
+    false,
   );
   const queryClient = createAppQueryClient();
   const spine = new HostClient<HostRpcRegistry>({
@@ -149,7 +150,7 @@ describe("useCloudChatList with the environment arm", () => {
 
   afterEach(() => {
     cleanup();
-    publishEnvironmentArmScope(null, "ready", false);
+    publishEnvironmentArmScope(null, "ready", false, false);
     resetHostConnectionRegistryForTest();
     useCloudChatDeletions.setState({
       pending: new Map(),

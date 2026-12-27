@@ -21,6 +21,19 @@ export type EnvironmentArmFrame<Frame> =
   | { readonly kind: "pong" };
 
 /**
+ * What the pool has last said of an arm: `pending` before its first answer,
+ * `delivering` once a frame of the stream that is open has brought everything
+ * up to the head the pool read, `down` from when the stream drops, or closes for
+ * any other reason than a refusal, until it delivers again, and `refused` when
+ * the viewer may not read the arm.
+ */
+export type EnvironmentArmAnswer =
+  | "pending"
+  | "delivering"
+  | "down"
+  | "refused";
+
+/**
  * One environment arm stream - one environment's rows in one task - as a
  * lane: what to open, how to read its frames, and how a frame moves the
  * state.
@@ -57,11 +70,14 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
     session: IStreamSession,
   ) => EnvironmentArmFrame<Frame> | null;
   readonly reduce: (state: State, frame: Frame) => State;
+  /** Whether `frame` brings everything the pool had as it was read. */
+  readonly reachesHead: (frame: Frame) => boolean;
 }
 
 interface Lane<State> {
   refs: number;
   state: State;
+  answer: EnvironmentArmAnswer;
   readonly dispose: () => void;
   /** Replaces the arm's stream with a fresh one; the old one's closes stop counting. */
   readonly replaceSession: () => void;
@@ -77,13 +93,16 @@ interface Lane<State> {
  */
 function endsTheArm(reason: StreamCloseReason | null): boolean {
   if (reason === null || reason.kind !== "fatalError") return false;
-  return (
-    reason.details.code === "FORBIDDEN" || !isReopenableHostStreamClose(reason)
-  );
+  return isRefusal(reason) || !isReopenableHostStreamClose(reason);
+}
+
+function isRefusal(reason: StreamCloseReason | null): boolean {
+  return reason?.kind === "fatalError" && reason.details.code === "FORBIDDEN";
 }
 
 function openLane<State, Frame>(
   spec: EnvironmentArmLaneSpec<State, Frame>,
+  firstAnswer: "pending" | "down",
   notify: () => void,
 ): Lane<State> {
   const connection = acquireHostConnection(spec.poolHostId);
@@ -108,6 +127,7 @@ function openLane<State, Frame>(
   const lane: Lane<State> = {
     refs: 0,
     state: spec.initial,
+    answer: firstAnswer,
     dispose: () => {
       disposed = true;
       reopen.dispose();
@@ -122,13 +142,17 @@ function openLane<State, Frame>(
       const previous = session;
       session = null;
       previous?.close();
-      if (lane.state === spec.ended) publish(spec.reopenedFromEnd);
+      publish(
+        lane.state === spec.ended ? spec.reopenedFromEnd : lane.state,
+        lane.answer === "refused" ? "pending" : lane.answer,
+      );
       openSession();
     },
   };
-  const publish = (state: State): void => {
-    if (state === lane.state) return;
+  const publish = (state: State, answer: EnvironmentArmAnswer): void => {
+    if (state === lane.state && answer === lane.answer) return;
     lane.state = state;
+    lane.answer = answer;
     notify();
   };
   function openSession(): void {
@@ -148,7 +172,10 @@ function openLane<State, Frame>(
       if (parsed.generation < newestGeneration) return;
       newestGeneration = parsed.generation;
       reopen.resetBackoff();
-      publish(spec.reduce(lane.state, parsed.frame));
+      publish(
+        spec.reduce(lane.state, parsed.frame),
+        spec.reachesHead(parsed.frame) ? "delivering" : lane.answer,
+      );
     });
     current.onStatusChange((status, reason, _retryCause, continuity) => {
       if (session !== current) return;
@@ -156,17 +183,24 @@ function openLane<State, Frame>(
         if (continuity !== "continued") newestGeneration = -1;
         return;
       }
-      if (
-        lane.state === spec.initial &&
-        spec.interrupted !== undefined &&
-        (status === "reconnecting" ||
-          (status === "closed" && !endsTheArm(reason)))
-      )
-        publish(spec.interrupted);
+      const isInterrupted =
+        status === "reconnecting" ||
+        (status === "closed" && !endsTheArm(reason));
+      const held =
+        isInterrupted && lane.state === spec.initial
+          ? (spec.interrupted ?? lane.state)
+          : lane.state;
+      // One that is held is still the pool's, and resumes as it was.
+      if (status === "reconnecting") {
+        publish(held, continuity === "held" ? lane.answer : "down");
+      }
       if (status !== "closed") return;
       reopenFor = current;
       reopen.scheduleAfterClose(reason);
-      if (endsTheArm(reason)) publish(spec.ended);
+      publish(
+        endsTheArm(reason) ? spec.ended : held,
+        isRefusal(reason) ? "refused" : "down",
+      );
     });
   }
   openSession();
@@ -190,11 +224,21 @@ export interface EnvironmentArmLanes<State, Frame> {
   readonly reopen: (key: string) => void;
   /** The lane's state, or `initial` while no one holds it. */
   readonly read: (key: string, initial: State) => State;
+  /** What the pool has last said of the lane, `pending` while no one holds it. */
+  readonly readAnswer: (key: string) => EnvironmentArmAnswer;
   /**
    * Hears every change of the lane `key` names, including its opening and
    * closing, so a reader may subscribe before the lane exists.
    */
   readonly subscribe: (key: string, listener: () => void) => () => void;
+}
+
+/** Whether `lane` reads as no lane does. */
+function isUntouched<State, Frame>(
+  lane: Lane<State>,
+  spec: EnvironmentArmLaneSpec<State, Frame>,
+): boolean {
+  return lane.state === spec.initial && lane.answer === "pending";
 }
 
 /** One kind of arm's lanes: chats, plain terminals or graph events. */
@@ -204,6 +248,9 @@ export function createEnvironmentArmLanes<State, Frame>(): EnvironmentArmLanes<
 > {
   const lanes = new Map<string, Lane<State>>();
   const listenersByKey = new Map<string, Set<() => void>>();
+  // A pool that was down as a lane was let go of is so until it answers: the
+  // next stream, on a client rebuilt after a close, is no news of it.
+  const downKeys = new Set<string>();
   const notify = (key: string): void => {
     for (const listener of [...(listenersByKey.get(key) ?? [])]) listener();
   };
@@ -211,11 +258,15 @@ export function createEnvironmentArmLanes<State, Frame>(): EnvironmentArmLanes<
     acquire: (spec) => {
       let lane = lanes.get(spec.key);
       if (lane === undefined) {
-        lane = openLane(spec, () => notify(spec.key));
+        lane = openLane(
+          spec,
+          downKeys.delete(spec.key) ? "down" : "pending",
+          () => notify(spec.key),
+        );
         lanes.set(spec.key, lane);
         // A stream can end while it opens (a close replayed synchronously),
         // publishing before `read` can see the lane: told again once it can.
-        if (lane.state !== spec.initial) notify(spec.key);
+        if (!isUntouched(lane, spec)) notify(spec.key);
       }
       lane.refs += 1;
       const held = lane;
@@ -226,14 +277,16 @@ export function createEnvironmentArmLanes<State, Frame>(): EnvironmentArmLanes<
         held.refs -= 1;
         if (held.refs > 0) return;
         if (lanes.get(spec.key) === held) lanes.delete(spec.key);
+        if (held.answer === "down") downKeys.add(spec.key);
         held.dispose();
-        if (held.state !== spec.initial) notify(spec.key);
+        if (!isUntouched(held, spec)) notify(spec.key);
       };
     },
     reopen: (key) => {
       lanes.get(key)?.replaceSession();
     },
     read: (key, initial) => lanes.get(key)?.state ?? initial,
+    readAnswer: (key) => lanes.get(key)?.answer ?? "pending",
     subscribe: (key, listener) => {
       const listeners = listenersByKey.get(key) ?? new Set<() => void>();
       listeners.add(listener);

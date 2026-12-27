@@ -469,7 +469,7 @@ function openFeed(
       return { close: () => undefined };
     },
     () => undefined,
-    0,
+    { dataCommitWindowMs: 0, refusedForAll: false },
   );
   manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
   manager.attach();

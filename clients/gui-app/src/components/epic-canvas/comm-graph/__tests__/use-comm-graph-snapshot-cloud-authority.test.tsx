@@ -1,3 +1,5 @@
+import { useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
@@ -12,17 +14,14 @@ import {
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { PERSON_OWNER } from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
 import {
   useCommGraphComposition,
   useCommGraphSnapshot,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
-import {
-  __resetCommGraphCloudRegistryForTests,
-  getCommGraphCloudSubscriptionManager,
-  useCommGraphCloudTask,
-} from "@/lib/comm-graph/comm-graph-cloud-registry";
+import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   acquireCommGraphSubscription,
   getCommGraphSubscriptionManager,
@@ -88,6 +87,14 @@ function cloudEvent(
   };
 }
 
+/** The composition asks the cloud who owns the task, through a query. */
+function WithQueries({ children }: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+}
+
 describe("useCommGraphSnapshot cloud authority", () => {
   beforeEach(() => {
     // Frames publish as they are applied: these cases read the snapshot in
@@ -147,16 +154,14 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    renderHook(() => useCommGraphSnapshot("epic-1", ["origin-a"], null));
+    const { result } = renderHook(() =>
+      useCommGraphSnapshot("epic-1", ["origin-a"], null),
+    );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
 
     act(() => cloudRequests[0].handlers.onStatus("unsupported"));
 
-    expect(
-      getCommGraphCloudSubscriptionManager(
-        renderHook(() => useCommGraphCloudTask("epic-1")).result.current,
-      ).getAvailability(),
-    ).toBe("unsupported");
+    expect(result.current.hosts[0]?.status).toBe("unsupported");
     expect(localManager.isAttached()).toBe(false);
   });
 
@@ -601,8 +606,9 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", ["unlisted-origin"], null),
+    const { result } = renderHook(
+      () => useCommGraphComposition("epic-1", ["unlisted-origin"], null),
+      { wrapper: WithQueries },
     );
 
     expect(cloudRequests).toEqual([]);
@@ -617,8 +623,9 @@ describe("useCommGraphSnapshot cloud authority", () => {
       return { close: vi.fn() };
     });
 
-    const { result } = renderHook(() =>
-      useCommGraphComposition("epic-1", [], null),
+    const { result } = renderHook(
+      () => useCommGraphComposition("epic-1", [], null),
+      { wrapper: WithQueries },
     );
     await waitFor(() => expect(cloudRequests).toHaveLength(1));
     expect(cloudRequests[0].hostId).toBe("this-machine");
@@ -873,8 +880,9 @@ describe("useCommGraphSnapshot cloud authority", () => {
       });
       directoryEntries.current = null;
 
-      const { result, rerender } = renderHook(() =>
-        useCommGraphComposition("epic-1", ["aaa-origin"], "zzz-tab"),
+      const { result, rerender } = renderHook(
+        () => useCommGraphComposition("epic-1", ["aaa-origin"], "zzz-tab"),
+        { wrapper: WithQueries },
       );
       expect(cloudRequests).toEqual([]);
       expect(result.current.history).toBe("loading");
@@ -904,7 +912,7 @@ function directoryEntry(
     transportDialability: "dialable",
     version: null,
     publicKey: "public-key-a",
-    owner: null,
+    owner: PERSON_OWNER,
     relayFuseGrace: false,
     sandbox: null,
     remoteStatus: {

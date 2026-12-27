@@ -3,9 +3,11 @@
  * held on a team environment's message outlasts every moment at which the app
  * does not know which arms there are.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
@@ -14,7 +16,12 @@ import {
   armEvent,
   eventsFrame,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
-import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
+import { useEnvironmentArmGraphFeeds } from "@/hooks/environment/use-environment-arms";
+import { CloudFeed } from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
+import {
+  personComputer,
+  teamComputer,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -44,6 +51,8 @@ interface PoolEdge {
     | undefined;
   /** The last read of the environments brought none. */
   readonly listFailed: boolean;
+  /** It is being asked for again. */
+  readonly listRetrying: boolean;
 }
 
 const edge = vi.hoisted(() => {
@@ -53,6 +62,7 @@ const edge = vi.hoisted(() => {
     support: "unknown",
     environments: undefined,
     listFailed: false,
+    listRetrying: false,
   };
   return {
     read: () => value,
@@ -105,13 +115,17 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
     useEnvironmentListQuery: () => {
-      const { environments, listFailed } = useSyncExternalStore(
+      const { environments, listFailed, listRetrying } = useSyncExternalStore(
         edge.subscribe,
         edge.read,
       );
+      const isUnread = environments === undefined;
       return {
         data: environments,
-        isFetching: environments === undefined && !listFailed,
+        isFetching: isUnread && (!listFailed || listRetrying),
+        isFetched: !isUnread || listFailed,
+        isError: listFailed && !listRetrying,
+        failureCount: 0,
       };
     },
   };
@@ -120,12 +134,12 @@ const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-vi.mock("@/hooks/host/use-listed-hosts", async () => {
-  const { personComputer } =
-    await import("@/lib/comm-graph/__tests__/listed-computers");
-  const listed = [personComputer("origin-a")];
-  return { useListedHosts: () => listed };
-});
+const listedHosts = vi.hoisted(() => ({
+  current: [] as ReadonlyArray<HostDirectoryEntry>,
+}));
+vi.mock("@/hooks/host/use-listed-hosts", () => ({
+  useListedHosts: () => listedHosts.current,
+}));
 
 const EPIC = "epic-arm-scope";
 const TEAM = {
@@ -162,20 +176,57 @@ function cursorOn(
   };
 }
 
+const OWN_COMPUTER = personComputer("origin-a");
+const TEAM_COMPUTER = teamComputer("team-computer", TEAM.teamId);
+const OWN_ONLY = [OWN_COMPUTER];
+const WITH_TEAM_COMPUTER = [OWN_COMPUTER, TEAM_COMPUTER];
+
 const ORDERS = [
   { order: "the mount first", mountFirst: true },
   { order: "the graph first", mountFirst: false },
 ];
 
 let requests: CommGraphCloudSubscriptionRequest[] = [];
+/**
+ * Each case signs in a viewer of its own: an arm let go of while the pool was
+ * down starts as down for the same viewer again.
+ */
+let viewer = 0;
+/** What the team's computer reads, none of which is `TEAM_ROW`. */
+let teamFeed: CloudFeed;
 
 function openApp(mountFirst: boolean) {
+  const queryClient = new QueryClient();
+  function tree(mounted: boolean) {
+    const mount = mounted ? <EnvironmentArmScopeMount key="mount" /> : null;
+    const graph = <Graph key="graph" />;
+    return (
+      <QueryClientProvider client={queryClient}>
+        {mountFirst ? [mount, graph] : [graph, mount]}
+      </QueryClientProvider>
+    );
+  }
   const latest: {
     positionId: string | undefined;
+    eventIds: ReadonlyArray<string | undefined>;
     pending: boolean | null;
+    unread: boolean | null;
     isWhole: boolean | null;
-  } = { positionId: undefined, pending: null, isWhole: null };
-  const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
+    /** What the pool has last said of the team's arm. */
+    answer: string | undefined;
+    /** Takes the mount away, or brings one back, while the graph stays. */
+    showMount: (mounted: boolean) => void;
+  } = {
+    positionId: undefined,
+    eventIds: [],
+    pending: null,
+    unread: null,
+    isWhole: null,
+    answer: undefined,
+    showMount: (mounted) => view.rerender(tree(mounted)),
+  };
+  const publish = (rendered: Partial<typeof latest>) =>
+    Object.assign(latest, rendered);
   function Graph() {
     const { snapshot, isComplete, isWhole } = useCommGraphComposition(
       EPIC,
@@ -188,13 +239,18 @@ function openApp(mountFirst: boolean) {
       isComplete,
       isWhole,
     });
-    const { pending } = useEnvironmentArmGraphEvents(EPIC);
-    publish({ positionId: position?.eventId, pending, isWhole });
+    const { arms, pending, unread } = useEnvironmentArmGraphFeeds(EPIC);
+    publish({
+      positionId: position?.eventId,
+      eventIds: events.map((event) => event.eventId),
+      pending,
+      unread,
+      isWhole,
+      answer: arms.at(0)?.answer,
+    });
     return null;
   }
-  const mount = <EnvironmentArmScopeMount key="mount" />;
-  const graph = <Graph key="graph" />;
-  render(<>{mountFirst ? [mount, graph] : [graph, mount]}</>);
+  const view = render(tree(true));
   return latest;
 }
 
@@ -274,17 +330,25 @@ describe("a position held on a team environment's message", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
     requests = [];
+    viewer += 1;
+    listedHosts.current = OWN_ONLY;
+    teamFeed = new CloudFeed("teams", 3);
     __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      if (request.hostId === TEAM_COMPUTER.hostId) {
+        return teamFeed.open(request);
+      }
       requests.push(request);
       return { close: vi.fn() };
     });
-    useAuthStore
-      .getState()
-      .setSignedIn(
-        { userId: "user-1", userName: "U", email: "u@example.com" },
-        { userId: "user-1", username: "U" },
-        [TEAM],
-      );
+    useAuthStore.getState().setSignedIn(
+      {
+        userId: `user-${String(viewer)}`,
+        userName: "U",
+        email: "u@example.com",
+      },
+      { userId: `user-${String(viewer)}`, username: "U" },
+      [TEAM],
+    );
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
@@ -298,6 +362,7 @@ describe("a position held on a team environment's message", () => {
       support: "unknown",
       environments: undefined,
       listFailed: false,
+      listRetrying: false,
     });
     useAuthStore.getState().setSignedOut();
     __setCommGraphCloudSubscriptionOpenerForTests(null);
@@ -326,6 +391,110 @@ describe("a position held on a team environment's message", () => {
       bringTeamRow(next);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
+    },
+  );
+
+  it.each(ORDERS)(
+    "keeps its one stream while what the pool serves is unknown, with $order",
+    async ({ mountFirst }) => {
+      const { app, client } = await holdOnTeamRow(mountFirst);
+
+      change({ support: "unknown" });
+      expect(app.eventIds).toContain(TEAM_ROW.eventId);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      change({ support: "supported" });
+      expect(app.eventIds).toContain(TEAM_ROW.eventId);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+      expect(client.armSessions).toHaveLength(1);
+      expect(client.armSessions[0].closed).toBe(false);
+    },
+  );
+
+  it.each(ORDERS)(
+    "does not dial the team's computer before the mount has said which arms there are, with $order",
+    async ({ mountFirst }) => {
+      listedHosts.current = WITH_TEAM_COMPUTER;
+      const client = new PoolArmClient();
+      change({
+        client,
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+
+      openApp(mountFirst);
+      await catchUpCloud();
+      bringTeamRow(client);
+
+      expect(teamFeed.openedBy).toEqual([]);
+    },
+  );
+
+  it.each(ORDERS)(
+    "stays while the mount goes and comes back, its arms pending in between, with $order",
+    async ({ mountFirst }) => {
+      listedHosts.current = WITH_TEAM_COMPUTER;
+      const { app, client } = await holdOnTeamRow(mountFirst);
+
+      act(() => app.showMount(false));
+      expect(app.pending).toBe(true);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      act(() => app.showMount(true));
+      expect(app.pending).toBe(false);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      bringTeamRow(client);
+      expect(app.positionId).toBe(TEAM_ROW.eventId);
+      expect(teamFeed.openedBy).toEqual([]);
+    },
+  );
+
+  it.each(ORDERS)(
+    "stays while the pool is down and its client is then replaced, with $order",
+    async ({ mountFirst }) => {
+      const { app, client } = await holdOnTeamRow(mountFirst);
+      const next = new PoolArmClient();
+
+      act(() => client.armSessions[0].emitStatus("reconnecting"));
+      change({ client: null, support: "unknown" });
+      change({ client: next, support: "supported" });
+      // The new arm is down from the start, and has brought nothing.
+      expect(app.answer).toBe("down");
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      bringTeamRow(next);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+      expect(app.positionId).toBe(TEAM_ROW.eventId);
+    },
+  );
+
+  it.each(ORDERS)(
+    "is given up once the team's computer has brought the whole feed without it, the arm being down, with $order",
+    async ({ mountFirst }) => {
+      listedHosts.current = WITH_TEAM_COMPUTER;
+      teamFeed.withhold();
+      const client = new PoolArmClient();
+      change({
+        client,
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      openApp(mountFirst);
+      await catchUpCloud();
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
+      });
+
+      expect(teamFeed.readers()).toEqual([]);
+
+      act(() => client.armSessions[0].emitStatus("reconnecting"));
+      expect(teamFeed.readers()).toEqual([TEAM_COMPUTER.hostId]);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      act(() => teamFeed.deliver());
+
+      await waitFor(() => expect(cursor()).toBeNull());
     },
   );
 
@@ -419,6 +588,23 @@ describe("a position held on a team environment's message", () => {
   );
 
   it.each(ORDERS)(
+    "keeps a team's computer connected while a list that failed is asked for again, with $order",
+    async ({ mountFirst }) => {
+      listedHosts.current = WITH_TEAM_COMPUTER;
+      change({ client: new PoolArmClient(), support: "supported" });
+      openApp(mountFirst);
+      await catchUpCloud();
+      change({ listFailed: true });
+      expect(teamFeed.readers()).toEqual([TEAM_COMPUTER.hostId]);
+
+      change({ listRetrying: true });
+
+      expect(teamFeed.openedBy).toEqual([TEAM_COMPUTER.hostId]);
+      expect(teamFeed.readers()).toEqual([TEAM_COMPUTER.hostId]);
+    },
+  );
+
+  it.each(ORDERS)(
     "is given up once its arm has ended for good, with $order",
     async ({ mountFirst }) => {
       const { client } = await holdOnTeamRow(mountFirst);
@@ -439,6 +625,19 @@ describe("a position held on a team environment's message", () => {
 
       change({ environments: { environments: [] } });
       expect(app.pending).toBe(false);
+    },
+  );
+
+  it.each(ORDERS)(
+    "has its arms unread, not pending, once the environment list has failed, with $order",
+    ({ mountFirst }) => {
+      change({ client: new PoolArmClient(), support: "supported" });
+      const app = openApp(mountFirst);
+
+      change({ listFailed: true });
+
+      expect(app.pending).toBe(false);
+      expect(app.unread).toBe(true);
     },
   );
 

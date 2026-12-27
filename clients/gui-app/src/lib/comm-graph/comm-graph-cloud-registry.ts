@@ -1,14 +1,14 @@
 import { useMemo } from "react";
 import { create } from "zustand";
-import {
-  CommGraphCloudSubscriptionManager,
-  type CommGraphCloudSubscriptionOpener,
-} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { CommGraphCloudFeeds } from "@/lib/comm-graph/comm-graph-cloud-feeds";
+import type { CommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { teamCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
 
-const DETACHED_CLOUD_MANAGER_LIMIT = 3;
+/** Counted in tasks: a task keeps or loses all its feeds together. */
+const DETACHED_CLOUD_ENTRY_LIMIT = 3;
 export type CommGraphCloudSubscriptionClaim = object;
 
 /**
@@ -41,7 +41,7 @@ export function useCommGraphCloudTask(epicId: string): CommGraphCloudTask {
 }
 
 interface CloudRegistryEntry {
-  readonly manager: CommGraphCloudSubscriptionManager;
+  readonly feeds: CommGraphCloudFeeds;
   readonly openersByClaim: Map<
     CommGraphCloudSubscriptionClaim,
     CommGraphCloudSubscriptionOpener
@@ -63,7 +63,7 @@ function entryOf(task: CommGraphCloudTask): CloudRegistryEntry | undefined {
 }
 
 function disposeEveryEntry(): void {
-  for (const entry of entriesByEpicId.values()) entry.manager.dispose();
+  for (const entry of entriesByEpicId.values()) entry.feeds.dispose();
   entriesByEpicId.clear();
   detachedEpicIds.length = 0;
   pendingEvictionsByEpicId.clear();
@@ -94,15 +94,15 @@ function newestLiveClaim(
   return claim;
 }
 
-/** For a task of an ended era, a manager that is disposed already. */
-export function getCommGraphCloudSubscriptionManager(
+/** For a task of an ended era, feeds that are disposed already. */
+export function getCommGraphCloudFeeds(
   task: CommGraphCloudTask,
-): CommGraphCloudSubscriptionManager {
+): CommGraphCloudFeeds {
   const existing = entryOf(task);
-  if (existing !== undefined) return existing.manager;
+  if (existing !== undefined) return existing.feeds;
   const { era, epicId } = task;
   const entry: CloudRegistryEntry = {
-    manager: new CommGraphCloudSubscriptionManager(
+    feeds: new CommGraphCloudFeeds(
       epicId,
       (request) => {
         const claim = newestLiveClaim(epicId, entry);
@@ -123,18 +123,18 @@ export function getCommGraphCloudSubscriptionManager(
     observers: new Set(),
   };
   if (era === useAccountEra.getState()) entriesByEpicId.set(epicId, entry);
-  else entry.manager.dispose();
-  return entry.manager;
+  else entry.feeds.dispose();
+  return entry.feeds;
 }
 
 /** Registers a claim-free reader. See the local registry's equivalent. */
 export function observeCommGraphCloudSubscription(
   task: CommGraphCloudTask,
   observer: object,
-): CommGraphCloudSubscriptionManager {
-  const manager = getCommGraphCloudSubscriptionManager(task);
+): CommGraphCloudFeeds {
+  const feeds = getCommGraphCloudFeeds(task);
   entryOf(task)?.observers.add(observer);
-  return manager;
+  return feeds;
 }
 
 /** Drops a reader, disposing the entry when it was ONLY ever watched. */
@@ -150,7 +150,7 @@ export function releaseCommGraphCloudObserver(
   if (entry.openersByClaim.size > 0) return;
   if (detachedEpicIds.includes(epicId)) return;
   pendingEvictionsByEpicId.delete(epicId);
-  entry.manager.dispose();
+  entry.feeds.dispose();
   entriesByEpicId.delete(epicId);
 }
 
@@ -158,7 +158,6 @@ export function acquireCommGraphCloudSubscription(
   task: CommGraphCloudTask,
   claim: CommGraphCloudSubscriptionClaim,
   opener: CommGraphCloudSubscriptionOpener,
-  relayHostIds: ReadonlyArray<string>,
 ): void {
   const entry = entryOf(task);
   if (entry === undefined) return;
@@ -167,8 +166,19 @@ export function acquireCommGraphCloudSubscription(
   const detachedIndex = detachedEpicIds.indexOf(epicId);
   if (detachedIndex >= 0) detachedEpicIds.splice(detachedIndex, 1);
   entry.openersByClaim.set(claim, opener);
-  entry.manager.setRelayHostIds(relayHostIds);
-  entry.manager.attach();
+  entry.feeds.attach();
+}
+
+/**
+ * Asks the computers of the team `teamId` for the task again, once it is
+ * attached to that team: they were refused while it was not, and nothing they
+ * are dialed by has changed since. That holds for whoever reads the task by then.
+ */
+export function askTeamCommGraphFeedAgain(
+  teamId: string,
+  epicId: string,
+): void {
+  entriesByEpicId.get(epicId)?.feeds.askAgain(teamCommGraphFeed(teamId));
 }
 
 export function releaseCommGraphCloudSubscription(
@@ -184,13 +194,13 @@ export function releaseCommGraphCloudSubscription(
       ([hostId, owner]) => (owner === claim ? [hostId] : []),
     );
     for (const hostId of orphaned) entry.claimByRelayHostId.delete(hostId);
-    entry.manager.redialHosts(orphaned);
+    entry.feeds.redialHosts(orphaned);
     return;
   }
-  entry.manager.detach();
+  entry.feeds.detach();
   entry.claimByRelayHostId.clear();
   detachedEpicIds.push(epicId);
-  while (detachedEpicIds.length > DETACHED_CLOUD_MANAGER_LIMIT) {
+  while (detachedEpicIds.length > DETACHED_CLOUD_ENTRY_LIMIT) {
     const evictedEpicId = detachedEpicIds.shift();
     if (evictedEpicId === undefined) break;
     const evictionToken = {};
@@ -203,7 +213,7 @@ export function releaseCommGraphCloudSubscription(
       const evicted = entriesByEpicId.get(evictedEpicId);
       // An observed entry is live even with no claim: the header's feed-health
       // dot is reading it, and disposing underneath that reader would strand it
-      // on a dead manager.
+      // on dead feeds.
       if (
         evicted === undefined ||
         evicted.openersByClaim.size > 0 ||
@@ -211,7 +221,7 @@ export function releaseCommGraphCloudSubscription(
       ) {
         return;
       }
-      evicted.manager.dispose();
+      evicted.feeds.dispose();
       entriesByEpicId.delete(evictedEpicId);
     });
   }

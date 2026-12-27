@@ -1,9 +1,10 @@
 import { useLayoutEffect, useMemo } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   publishEnvironmentArmScope,
+  unpublishEnvironmentArmScope,
   type EnvironmentArmMethod,
   type EnvironmentArmScope,
   type ChatDiscovery,
@@ -57,17 +58,24 @@ function PoolEnvironmentArmScope(): null {
   );
   const environments = useEnvironmentListQuery(authorized);
   const environmentData = environments.data;
-  const teams = useMemo(
-    () =>
-      (environmentData?.environments ?? []).filter(
-        (environment) => environment.ownerKind === "organization",
-      ),
-    [environmentData],
-  );
-  const scope = useMemo(() => {
-    const environmentIds = teams.map(
-      (environment) => environment.environmentId,
+  // Apart from what the pool serves, which moves with its connection: a reader
+  // that keys on these keeps its arms through that.
+  const { environmentIds, environmentIdByTeamId } = useMemo(() => {
+    const teams = (environmentData?.environments ?? []).filter(
+      (environment) => environment.ownerKind === "organization",
     );
+    return {
+      environmentIds: teams.map((environment) => environment.environmentId),
+      // An organization environment's `ownerId` is its team's id.
+      environmentIdByTeamId: new Map(
+        teams.map((environment) => [
+          environment.ownerId,
+          environment.environmentId,
+        ]),
+      ),
+    };
+  }, [environmentData]);
+  const scope = useMemo(() => {
     if (
       pool === null ||
       !authorized ||
@@ -82,7 +90,7 @@ function PoolEnvironmentArmScope(): null {
     if (terminals === "supported") {
       supported.add("environment.plainTerminals.subscribe");
     }
-    if (graph === "supported") {
+    if (graph !== "unsupported") {
       supported.add("environment.communicationGraph.subscribe");
     }
     return {
@@ -90,22 +98,27 @@ function PoolEnvironmentArmScope(): null {
       client,
       viewerId,
       environmentIds,
-      // An organization environment's `ownerId` is its team's id.
-      environmentIdByTeamId: new Map(
-        teams.map((environment) => [
-          environment.ownerId,
-          environment.environmentId,
-        ]),
-      ),
+      environmentIdByTeamId,
       supported,
     };
-  }, [authorized, chats, client, teams, graph, pool, terminals, viewerId]);
+  }, [
+    authorized,
+    chats,
+    client,
+    environmentIdByTeamId,
+    environmentIds,
+    graph,
+    pool,
+    terminals,
+    viewerId,
+  ]);
+  const hasTeamEnvironment = environmentIds.length > 0;
   // A directory that failed to load cannot certify that there are no
   // team chats. Keep any authorized rows from a previous answer usable.
   const needsDirectory =
     authorized &&
     viewerId !== null &&
-    (hasTeams || teams.length > 0) &&
+    (hasTeams || hasTeamEnvironment) &&
     chats !== "unsupported";
   let discovery: ChatDiscovery = "ready";
   if (needsDirectory && environments.isError) discovery = "failed";
@@ -113,7 +126,7 @@ function PoolEnvironmentArmScope(): null {
     needsDirectory &&
     (environmentData === undefined ||
       // A cached directory can arrive before the pool binds the viewer.
-      (teams.length > 0 && (client === null || chats !== "supported")))
+      (hasTeamEnvironment && (client === null || chats !== "supported")))
   )
     discovery =
       chats === "supported" &&
@@ -121,41 +134,47 @@ function PoolEnvironmentArmScope(): null {
       environments.failureCount === 0
         ? "directory"
         : "pending";
-  const graphPending = isGraphPending({
-    viewerId,
-    areTeamsRead: environmentData !== undefined,
+  const { graphPending, graphUnread } = graphDiscovery({
+    isViewerKnown: viewerId !== null,
     hasTeams,
-    teamEnvironments: teams.length,
+    hasTeamEnvironment,
+    authorized,
+    environments,
     scope,
-    graph,
   });
   useLayoutEffect(() => {
-    publishEnvironmentArmScope(scope, discovery, graphPending);
-  }, [scope, discovery, graphPending]);
-  useLayoutEffect(
-    () => () => publishEnvironmentArmScope(null, "ready", false),
-    [],
-  );
+    publishEnvironmentArmScope(scope, discovery, graphPending, graphUnread);
+  }, [scope, discovery, graphPending, graphUnread]);
+  useLayoutEffect(() => unpublishEnvironmentArmScope, []);
   return null;
 }
 
 /**
- * Whether there may be a graph arm that cannot say so itself yet. Without a team
- * environment there is none, whatever becomes of the pool's connection. With one
- * there is, until its stream can be opened; from then on each arm says itself
- * whether it delivers or was refused. A list that could not be read leaves it as
- * unknown which arms there are as one still on its way.
+ * What is known of which graph arms there are. Without a team environment there
+ * is none, whatever becomes of the pool's connection. With one there is, and from
+ * when its stream can be opened it says itself whether it delivers.
  */
-function isGraphPending(known: {
-  readonly viewerId: string | null;
+function graphDiscovery(known: {
+  readonly isViewerKnown: boolean;
   readonly hasTeams: boolean;
-  readonly areTeamsRead: boolean;
-  readonly teamEnvironments: number;
+  readonly hasTeamEnvironment: boolean;
+  readonly authorized: boolean;
+  readonly environments: Pick<
+    UseQueryResult,
+    "data" | "isFetched" | "isFetching"
+  >;
   readonly scope: EnvironmentArmScope | null;
-  readonly graph: StreamMethodSupport | null;
-}): boolean {
-  if (known.viewerId === null) return false;
-  if (known.hasTeams && !known.areTeamsRead) return true;
-  const canOpen = known.scope !== null && known.graph !== "unknown";
-  return known.teamEnvironments > 0 && !canOpen;
+}): { readonly graphPending: boolean; readonly graphUnread: boolean } {
+  if (!known.isViewerKnown) return { graphPending: false, graphUnread: false };
+  const { data, isFetched, isFetching } = known.environments;
+  const graphUnread = known.hasTeams && data === undefined;
+  // A list that has failed once names none until it is in: that it is asked for
+  // again is no answer.
+  const isListOnItsWay = !known.authorized || (isFetching && !isFetched);
+  return {
+    graphUnread,
+    graphPending: graphUnread
+      ? isListOnItsWay
+      : known.hasTeamEnvironment && known.scope === null,
+  };
 }

@@ -34,6 +34,14 @@ const hostDirectoryMock = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+const directory = vi.hoisted(() => ({
+  current: [] as ReadonlyArray<HostDirectoryEntry>,
+}));
+vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
+  useHostDirectoryList: () => ({ data: directory.current }),
+  useHostDirectoryListQuery: () => ({ data: directory.current }),
+}));
+
 vi.mock("@/lib/host", () => ({
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -138,6 +146,11 @@ import {
   advanceLegendListTime,
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  computer,
+  PERSON_OWNER,
+} from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -234,6 +247,11 @@ const HOST_A = "host-a";
 const HOST_B = "host-b";
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
+/** The person's two computers, which relay their feed. */
+const DIRECTORY = [
+  computer(HOST_A, PERSON_OWNER),
+  computer(HOST_B, PERSON_OWNER),
+];
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
@@ -721,6 +739,7 @@ async function pushResolvedChat(
 }
 
 beforeEach(() => {
+  directory.current = DIRECTORY;
   // Frames publish as they are applied: these cases read the snapshot in the
   // tick they push in.
   __setCommGraphDataCommitWindowMsForTests(0);
@@ -1282,6 +1301,7 @@ describe("CommGraphTile", () => {
   });
 
   it("keeps a legacy chat's host unresolved and captions the node as such", async () => {
+    directory.current = [];
     harness.teardown();
     harness.install(EMPTY_SEED, "owner");
     harness.holdRecordList();
@@ -1338,6 +1358,7 @@ describe("CommGraphTile", () => {
   });
 
   it("opens the relay for the resolved host while a carried chat stays captioned 'Host unknown'", async () => {
+    directory.current = [];
     harness.teardown();
     harness.install(EMPTY_SEED, "owner");
     harness.holdRecordList();
@@ -1474,6 +1495,7 @@ describe("CommGraphTile", () => {
       // as pre-settled existed only to unblock Auto's measurement gate on a
       // fully hostless epic. That gate is gone, so a hostless epic needs no
       // special case at all: it resolves and draws exactly like any other.
+      directory.current = [];
       harness.teardown();
       harness.install(EMPTY_SEED, "owner");
       harness.holdRecordList();

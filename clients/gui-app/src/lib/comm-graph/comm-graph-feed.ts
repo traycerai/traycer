@@ -9,7 +9,7 @@ import {
  */
 export type CommGraphDirectory = ReadonlyArray<HostDirectoryEntry> | null;
 
-const PERSON_FEED = "person";
+export const PERSON_COMM_GRAPH_FEED = "person";
 const TEAM_FEED = "team:";
 
 /**
@@ -30,7 +30,7 @@ export function commGraphFeedsOf(
   directory: CommGraphDirectory,
 ): ReadonlyMap<string, string> {
   return new Map([
-    [POOL_HOST_ID, PERSON_FEED],
+    [POOL_HOST_ID, PERSON_COMM_GRAPH_FEED],
     ...(directory ?? []).map((entry): [string, string] => [
       entry.hostId,
       feedOfListed(entry),
@@ -39,7 +39,14 @@ export function commGraphFeedsOf(
 }
 
 function feedOfListed({ owner }: HostDirectoryEntry): string {
-  return owner?.kind === "team" ? `${TEAM_FEED}${owner.id}` : PERSON_FEED;
+  return owner?.kind === "team"
+    ? teamCommGraphFeed(owner.id)
+    : PERSON_COMM_GRAPH_FEED;
+}
+
+/** The feed that the computers of the team `teamId` read. */
+export function teamCommGraphFeed(teamId: string): string {
+  return `${TEAM_FEED}${teamId}`;
 }
 
 /**
@@ -49,5 +56,5 @@ function feedOfListed({ owner }: HostDirectoryEntry): string {
  * environment does not hold.
  */
 export function isPersonCommGraphFeed(feed: string): boolean {
-  return feed === PERSON_FEED;
+  return feed === PERSON_COMM_GRAPH_FEED;
 }

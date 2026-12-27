@@ -7,19 +7,14 @@
 // the cursor it was opened with, and nothing else.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  HostCommunicationGraphCloudFeedCursor,
-  HostCommunicationGraphCloudFeedEvent,
-} from "@traycer/protocol/host/epic/communication-graph";
-import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  computer,
+  PERSON_OWNER,
+} from "@/components/epic-canvas/comm-graph/__tests__/comm-graph-computers-test-support";
 import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { CloudFeed } from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
-import type {
-  CommGraphCloudSubscriptionHandle,
-  CommGraphCloudSubscriptionRequest,
-} from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import type { CommGraphSnapshot } from "@/lib/comm-graph/comm-graph-events";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
@@ -30,11 +25,8 @@ import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-st
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
 
-const OWN_COMPUTER = computer("own-computer", { kind: "user", id: "user-1" });
-const OTHER_OWN_COMPUTER = computer("other-own-computer", {
-  kind: "user",
-  id: "user-1",
-});
+const OWN_COMPUTER = computer("own-computer", PERSON_OWNER);
+const OTHER_OWN_COMPUTER = computer("other-own-computer", PERSON_OWNER);
 const TEAM_COMPUTER = computer("team-computer", {
   kind: "team",
   id: "team-1",
@@ -51,121 +43,6 @@ vi.mock("@/hooks/host/use-listed-hosts", () => ({
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => openTransportStub,
 }));
-
-function computer(
-  hostId: string,
-  owner: HostOwnerPrincipal,
-): HostDirectoryEntry {
-  return { ...remoteEntry(hostId, null), owner };
-}
-
-/** One feed as Traycer cloud keeps it, and the computers that read it. */
-class CloudFeed {
-  private readonly name: string;
-  private rows: HostCommunicationGraphCloudFeedEvent[] = [];
-  private boundary: number | null = null;
-  /** The version each connection asked to go on from, `null` for the start. */
-  readonly openedFrom: (number | null)[] = [];
-  private readonly connections = new Set<{
-    cursor: HostCommunicationGraphCloudFeedCursor | null;
-    readonly request: CommGraphCloudSubscriptionRequest;
-  }>();
-
-  constructor(name: string, versions: number) {
-    this.name = name;
-    for (let version = 1; version <= versions; version += 1) {
-      this.rows.push(this.row(version));
-    }
-  }
-
-  open(
-    request: CommGraphCloudSubscriptionRequest,
-  ): CommGraphCloudSubscriptionHandle {
-    const connection = { cursor: request.readSinceCursor(), request };
-    this.connections.add(connection);
-    this.openedFrom.push(connection.cursor?.ingestVersion ?? null);
-    request.handlers.onStatus("live");
-    request.handlers.onAvailability("available");
-    request.handlers.onSnapshot(
-      this.rowsAfter(connection.cursor),
-      this.rows.length,
-      this.boundary,
-    );
-    this.catchUp(connection);
-    return { close: () => void this.connections.delete(connection) };
-  }
-
-  /** The next message of this feed, delivered to whoever is reading it. */
-  record(): void {
-    this.rows.push(this.row(this.rows.length + 1));
-    for (const connection of this.connections) {
-      for (const row of this.rowsAfter(connection.cursor)) {
-        connection.request.handlers.onEvent(row);
-      }
-      this.catchUp(connection);
-    }
-  }
-
-  /** Every row of this feed below `boundary` is deleted. */
-  deleteBelow(boundary: number): void {
-    this.boundary = boundary;
-    for (const connection of this.connections) {
-      connection.request.handlers.onSnapshot([], this.rows.length, boundary);
-      this.catchUp(connection);
-    }
-  }
-
-  messages(fromVersion: number): string[] {
-    return this.rows.slice(fromVersion - 1).map((row) => row.messageText ?? "");
-  }
-
-  private rowsAfter(
-    cursor: HostCommunicationGraphCloudFeedCursor | null,
-  ): HostCommunicationGraphCloudFeedEvent[] {
-    const after = cursor?.ingestVersion ?? 0;
-    return this.rows.filter(
-      (row) =>
-        row.ingestVersion > after && row.ingestVersion >= (this.boundary ?? 0),
-    );
-  }
-
-  private catchUp(connection: {
-    cursor: HostCommunicationGraphCloudFeedCursor | null;
-    readonly request: CommGraphCloudSubscriptionRequest;
-  }): void {
-    const last = this.rowsAfter(connection.cursor).at(-1);
-    if (last !== undefined) {
-      connection.cursor = {
-        ingestVersion: last.ingestVersion,
-        eventId: last.eventId,
-      };
-    }
-    connection.request.handlers.onCaughtUp(connection.cursor, this.rows.length);
-  }
-
-  private row(version: number): HostCommunicationGraphCloudFeedEvent {
-    return {
-      eventId: `${this.name}-${String(version)}`,
-      originHostId: `${this.name}-origin`,
-      originSequence: version,
-      ingestVersion: version,
-      kind: "a2a_message",
-      capturedAt: 1_000 + version,
-      senderAgentId: "agent-a",
-      receiverAgentId: "agent-b",
-      responseId: null,
-      inReplyTo: null,
-      expectReply: true,
-      messageText: `${this.name} ${String(version)}`,
-      noticeReason: null,
-      originKind: null,
-      originChatId: null,
-      originRefId: null,
-      peerEpicId: null,
-      historicalUpload: false,
-    };
-  }
-}
 
 /** The messages of the feed called `name` that the graph shows, in its order. */
 function shownOf(snapshot: CommGraphSnapshot, name: string): string[] {

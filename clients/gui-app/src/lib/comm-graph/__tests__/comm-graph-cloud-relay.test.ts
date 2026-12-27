@@ -61,6 +61,18 @@ function recordedRelay(): RecordedRelay {
   };
 }
 
+/** Installs the hosts to ask, with nothing to dial them by. */
+function listHosts(
+  relay: CommGraphCloudRelay,
+  hostIds: ReadonlyArray<string>,
+): void {
+  relay.reconcileRelays({
+    hostIds,
+    readinessKeys: new Map(),
+    feeds: KNOWN_RELAYS.feeds,
+  });
+}
+
 describe("CommGraphCloudRelay", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -70,7 +82,7 @@ describe("CommGraphCloudRelay", () => {
     "does not hear %s from a turn that is over",
     (status) => {
       const { relay, turns, closedHostIds } = recordedRelay();
-      relay.setRelayHostIds(["relay-a", "relay-b"]);
+      listHosts(relay, ["relay-a", "relay-b"]);
       relay.attach();
       turns[0].report("unreachable");
 
@@ -86,14 +98,14 @@ describe("CommGraphCloudRelay", () => {
 
   it("is not exhausted before it is attached", () => {
     const { relay } = recordedRelay();
-    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    listHosts(relay, ["relay-a", "relay-b"]);
 
     expect(relay.isExhausted()).toBe(false);
   });
 
   it("is not exhausted with no hosts to ask", () => {
     const { relay } = recordedRelay();
-    relay.setRelayHostIds([]);
+    listHosts(relay, []);
     relay.attach();
 
     expect(relay.isExhausted()).toBe(false);
@@ -101,7 +113,7 @@ describe("CommGraphCloudRelay", () => {
 
   it("is exhausted only once every host has ended its turn, until it is detached", () => {
     const { relay, turns, exhaustedAtChange } = recordedRelay();
-    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    listHosts(relay, ["relay-a", "relay-b"]);
     relay.attach();
     expect(relay.isExhausted()).toBe(false);
 
@@ -118,7 +130,7 @@ describe("CommGraphCloudRelay", () => {
 
   it("is not unsupported when one host was only unreachable, attached or not", () => {
     const { relay, turns } = recordedRelay();
-    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    listHosts(relay, ["relay-a", "relay-b"]);
     relay.attach();
     turns[0].report("unsupported");
     turns[1].report("unreachable");
@@ -128,7 +140,7 @@ describe("CommGraphCloudRelay", () => {
     relay.detach();
     expect(relay.isUnsupported()).toBe(false);
 
-    relay.setRelayHostIds(["relay-a"]);
+    listHosts(relay, ["relay-a"]);
     expect(relay.isUnsupported()).toBe(false);
   });
 
@@ -160,7 +172,7 @@ describe("CommGraphCloudRelay", () => {
 
   it("passes over a host whose feed is not known and asks the next one", () => {
     const { relay, turns } = recordedRelay();
-    relay.setRelayHostIds(["unlisted", "relay-a"]);
+    listHosts(relay, ["unlisted", "relay-a"]);
 
     relay.attach();
 
@@ -266,7 +278,7 @@ describe("CommGraphCloudRelay", () => {
 
   it("is not exhausted while a redialled host's stream is closing", () => {
     const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
-    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    listHosts(relay, ["relay-a", "relay-b"]);
     relay.attach();
 
     relay.redialHosts(["relay-a"]);
@@ -280,7 +292,7 @@ describe("CommGraphCloudRelay", () => {
   it("is not exhausted while a stream that stayed reconnecting is closing", () => {
     vi.useFakeTimers();
     const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
-    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    listHosts(relay, ["relay-a", "relay-b"]);
     relay.attach();
     turns[0].report("unreachable");
     turns[1].report("reconnecting");
@@ -308,10 +320,11 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
         return { close: () => undefined };
       },
       () => undefined,
-      0,
+      { dataCommitWindowMs: 0, refusedForAll: false },
     );
-    manager.reconcileRelays(KNOWN_RELAYS);
-    manager.setRelayHostIds(["relay-a", "relay-b"]);
+    manager.reconcileRelays(
+      relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
+    );
     manager.attach();
     const stale = requests[0].handlers;
     stale.onSnapshot([armEvent("event-10", 10)], 10, null);
@@ -355,10 +368,9 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
           };
         },
         () => undefined,
-        0,
+        { dataCommitWindowMs: 0, refusedForAll: false },
       );
-    manager.reconcileRelays(KNOWN_RELAYS);
-    manager.setRelayHostIds(["relay-a"]);
+    manager.reconcileRelays(relaysThrough([personComputer("relay-a")]));
     manager.attach();
     const { handlers } = requests[0];
     handlers.onAvailability("available");
@@ -370,6 +382,6 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
 
     expect(caughtUpAtClose).toEqual([true]);
     expect(manager.isInitialHistoryCaughtUp()).toBe(false);
-    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
+    expect(manager.getSnapshot().historyCaughtUp).toBe(false);
   });
 });

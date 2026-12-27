@@ -368,7 +368,7 @@ beforeEach(() => {
 afterEach(() => {
   assistant.task = false;
   cleanup();
-  publishEnvironmentArmScope(null, "ready", false);
+  publishEnvironmentArmScope(null, "ready", false, false);
   coolAllEpics();
   useAuthStore.setState(useAuthStore.getInitialState());
   queryClient.clear();
@@ -402,7 +402,7 @@ describe("the task column's Bots panel", () => {
         chatRecordListFailed: source === "records",
       });
       if (source === "directory")
-        publishEnvironmentArmScope(null, "failed", false);
+        publishEnvironmentArmScope(null, "failed", false, false);
       const section = renderColumnPanel("bots");
       expect(within(section).getByText("Release helper")).toBeTruthy();
       expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
@@ -411,13 +411,13 @@ describe("the task column's Bots panel", () => {
   );
 
   it("waits for a team environment even after the own and cloud lists answered empty", () => {
-    publishEnvironmentArmScope(null, "directory", false);
+    publishEnvironmentArmScope(null, "directory", false, false);
     putBots([]);
     const update = mountColumn("bots", false);
     const section = screen.getByTestId("epic-left-panel-section-bots");
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
     teammateRows.value = [TEAMMATE_BOT];
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     update();
     expect(headerTitleRow(section, "Bots")).toBe("Bots1");
     expect(within(section).getByText("Dana's helper")).toBeTruthy();
@@ -564,6 +564,7 @@ describe("the task column's Bots panel", () => {
         },
         "ready",
         false,
+        false,
       );
     bind();
     putBots([bot("one", "Release helper"), bot("two", "Reviewer")]);
@@ -578,7 +579,7 @@ describe("the task column's Bots panel", () => {
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
     act(() => client.armSessions[0].emitStatus("reconnecting"));
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
-    act(() => publishEnvironmentArmScope(null, "pending", false));
+    act(() => publishEnvironmentArmScope(null, "pending", false, false));
     expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
       2,
     );
@@ -653,7 +654,7 @@ describe("the task column's Bots panel", () => {
       putBots(bots.slice(0, 2));
       const section = renderColumnPanel("bots");
       expect(headerTitleRow(section, "Bots")).toBe("Bots2");
-      act(() => publishEnvironmentArmScope(null, "pending", false));
+      act(() => publishEnvironmentArmScope(null, "pending", false, false));
       putBots(bots.slice(0, size));
       expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
         size,
@@ -910,7 +911,7 @@ describe("the bots that came ahead of the task's own list", () => {
     coolAllEpics();
     openTask([], false);
     sources.cloud = "pending";
-    publishEnvironmentArmScope(null, "directory", false);
+    publishEnvironmentArmScope(null, "directory", false, false);
   });
 
   it("come with their count, which stays while the cloud is asked for a team's", () => {
@@ -930,7 +931,7 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(section.innerHTML).toBe(drawn);
 
     sources.cloud = "ready";
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     update();
     expect(section.innerHTML).toBe(drawn);
   });
@@ -942,7 +943,7 @@ describe("the bots that came ahead of the task's own list", () => {
     answerList();
 
     sources.cloud = "refused";
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     update();
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
@@ -979,7 +980,7 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
 
     sources.cloud = "ready";
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     answerList();
     expect(
       await within(section).findByTestId("task-panel-bots-search-empty"),
@@ -998,7 +999,7 @@ describe("the bots that came ahead of the task's own list", () => {
       const section = screen.getByTestId("epic-left-panel-section-bots");
       sendAhead(rows);
       sources.cloud = "ready";
-      act(() => publishEnvironmentArmScope(null, "ready", false));
+      act(() => publishEnvironmentArmScope(null, "ready", false, false));
       update();
       expect(headerTitleRow(section, "Bots")).toBe("Bots");
 
@@ -1012,7 +1013,7 @@ describe("the bots that came ahead of the task's own list", () => {
       const section = screen.getByTestId("epic-left-panel-section-bots");
       sendAhead(rows);
       sources.cloud = "refused";
-      act(() => publishEnvironmentArmScope(null, "ready", false));
+      act(() => publishEnvironmentArmScope(null, "ready", false, false));
       update();
 
       expect(headerTitleRow(section, "Bots")).toBe("Bots");
@@ -1053,7 +1054,7 @@ describe("the bots that came ahead of the task's own list", () => {
       putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
       act(() => handle.store.getState().markChatRecordListAuthoritative());
       sources.cloud = "ready";
-      act(() => publishEnvironmentArmScope(null, "ready", false));
+      act(() => publishEnvironmentArmScope(null, "ready", false, false));
       update();
       expect(headerTitleRow(section, "Bots")).toBe("Bots2");
       expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
@@ -1076,7 +1077,7 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(artifacts()).not.toContain("No artifacts yet.");
 
     sources.cloud = "ready";
-    act(() => publishEnvironmentArmScope(null, "ready", false));
+    act(() => publishEnvironmentArmScope(null, "ready", false, false));
     answerList();
     expect(artifacts()).toContain("No artifacts yet.");
   });

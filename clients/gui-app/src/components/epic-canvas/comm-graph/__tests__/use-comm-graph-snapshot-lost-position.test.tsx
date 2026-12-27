@@ -2,6 +2,8 @@
  * A held position whose message the history does not hold, with none before it:
  * there is nothing to show at it, so the graph is live again.
  */
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -57,8 +59,25 @@ const arm = vi.hoisted(() => ({
   pending: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
 }));
+const armFeeds = vi.hoisted(() => {
+  let key: ReadonlyArray<unknown> = [];
+  let feeds: unknown = null;
+  /** One object while the arm says the same, as the hook hands out. */
+  return ({ historySettled, pending, events }: typeof arm) => {
+    const next = [historySettled, pending, events];
+    if (next.some((part, index) => part !== key[index])) {
+      key = next;
+      const answer = historySettled ? "delivering" : "pending";
+      const arms = [
+        { teamId: "team-arm", events, historyRead: historySettled, answer },
+      ];
+      feeds = { arms, pending, unread: false };
+    }
+    return feeds;
+  };
+});
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => arm,
+  useEnvironmentArmGraphFeeds: () => armFeeds(arm),
 }));
 
 const EPIC = "epic-lost-position";
@@ -243,11 +262,19 @@ describe("a held position without a message at or before it", () => {
     },
   );
 
-  it("counts the history as complete while which arms there are is unknown", async () => {
+  it("is loading while which arms there are is unknown, and complete once it is known", async () => {
     arm.pending = true;
     const requests = captureSubscriptions([]);
+    const queryClient = new QueryClient();
     const view = renderHook(
       () => useCommGraphComposition(EPIC, ["origin-a"], null).history,
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
     );
     await waitFor(() => expect(requests).toHaveLength(1));
 
@@ -256,6 +283,11 @@ describe("a held position without a message at or before it", () => {
       requests[0].handlers.onSnapshot(ROWS, 2, null);
       requests[0].handlers.onCaughtUp(HEAD, 2);
     });
+
+    expect(view.result.current).toBe("loading");
+
+    arm.pending = false;
+    view.rerender();
 
     expect(view.result.current).toBe("complete");
   });

@@ -27,14 +27,21 @@ import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/
 import {
   __resetCommGraphCloudRegistryForTests,
   acquireCommGraphCloudSubscription,
-  getCommGraphCloudSubscriptionManager,
+  getCommGraphCloudFeeds,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   releaseCommGraphCloudSubscription,
   useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
+import {
+  askedOf,
+  feedsUpdate,
+} from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  commGraphFeedsOf,
+  PERSON_COMM_GRAPH_FEED,
+} from "@/lib/comm-graph/comm-graph-feed";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -357,7 +364,15 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => {
   const hasReadySessionFor = () => false;
   return { useRemoteSessionsPollReadiness: () => hasReadySessionFor };
 });
+/** No environment arm is named for the graph. */
+const armFeeds = vi.hoisted(() => ({
+  arms: [],
+  pending: false,
+  unread: false,
+}));
+
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
+  useEnvironmentArmGraphFeeds: () => armFeeds,
   useEnvironmentArmGraphEvents: () => ({
     events: armFixture.events,
     historySettled: true,
@@ -580,8 +595,8 @@ interface SharedFeed {
 
 /**
  * The task's shared feed of whoever is signed in, holding `events`, until it is
- * released. It is read
- * through computer A, whether or not the tab is told of that one.
+ * released. It is read through computer A, whether or not the tab is told of
+ * that one.
  */
 export async function claimSharedFeed(
   events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
@@ -590,21 +605,19 @@ export async function claimSharedFeed(
   const claim = {};
   const task = renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current;
   // As a surface does: made as it renders, observed once it is on screen.
-  getCommGraphCloudSubscriptionManager(task).reconcileRelays({
-    hostIds: ["host-a"],
-    readinessKeys: new Map(),
-    feeds: commGraphFeedsOf([rowOf("host-a")]),
-  });
-  observeCommGraphCloudSubscription(task, claim);
-  acquireCommGraphCloudSubscription(
-    task,
-    claim,
-    (request) => {
-      opened.resolve(request);
-      return { close: () => undefined };
-    },
-    ["host-a"],
+  const feedByHostId = commGraphFeedsOf([rowOf("host-a")]);
+  const feed = feedByHostId.get("host-a") ?? PERSON_COMM_GRAPH_FEED;
+  getCommGraphCloudFeeds(task).reconcile(
+    feedsUpdate(
+      { [feed]: askedOf(["host-a"]) },
+      Object.fromEntries(feedByHostId),
+    ),
   );
+  observeCommGraphCloudSubscription(task, claim);
+  acquireCommGraphCloudSubscription(task, claim, (request) => {
+    opened.resolve(request);
+    return { close: () => undefined };
+  });
   const request = await opened.promise;
   // The feed stands at its newest row: nothing later has passed it by.
   const head = Math.max(...events.map((event) => event.ingestVersion));

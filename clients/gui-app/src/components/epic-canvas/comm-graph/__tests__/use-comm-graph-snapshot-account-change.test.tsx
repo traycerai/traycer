@@ -11,7 +11,11 @@ import {
   useCommGraphSnapshot,
   type CommGraphTaskSnapshot,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
+import { CloudFeed } from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
+import {
+  personComputer,
+  teamComputer,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
   CommGraphCloudSubscriptionHandlers,
@@ -208,6 +212,42 @@ describe("useCommGraphSnapshot across a change of account", () => {
     expect({ openedAfter, shown: shown(graph) }).toEqual({
       openedAfter: [null, null],
       shown: messagesOf(A),
+    });
+  });
+
+  it("shows B nothing of A's person or team feed, and opens each from the start", () => {
+    directoryEntries.current = [
+      personComputer("computer-1"),
+      teamComputer("team-computer", "team-1"),
+    ];
+    const cloudsOf = ({ name }: Account) => ({
+      person: new CloudFeed(`${name} person`, 2),
+      team: new CloudFeed(`${name} team`, 2),
+    });
+    const ofA = cloudsOf(A);
+    const ofB = cloudsOf(B);
+    const messagesIn = ({ person, team }: typeof ofA): string[] =>
+      [...person.messages(1), ...team.messages(1)].sort();
+    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+      const userId = useAuthStore.getState().contextMetadata?.userId;
+      const clouds = userId === A.userId ? ofA : ofB;
+      const cloud =
+        request.hostId === "team-computer" ? clouds.team : clouds.person;
+      return cloud.open(request);
+    });
+    const graph = openGraph();
+    expect(shown(graph).sort()).toEqual(messagesIn(ofA));
+
+    act(() => signIn(B));
+
+    expect({
+      shown: shown(graph).sort(),
+      personOpenedFrom: ofB.person.openedFrom,
+      teamOpenedFrom: ofB.team.openedFrom,
+    }).toEqual({
+      shown: messagesIn(ofB),
+      personOpenedFrom: [null],
+      teamOpenedFrom: [null],
     });
   });
 

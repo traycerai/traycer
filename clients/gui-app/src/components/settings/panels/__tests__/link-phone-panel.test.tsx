@@ -61,12 +61,15 @@ vi.mock("@/stores/auth/auth-store", () => ({
     ): T {
       return selector(authStoreMock.state);
     },
-    // The landing draft store reads and follows the account as it loads.
+    // The landing draft store and the communication graph's registry read and
+    // follow the account as they load.
     {
       getState: () => authStoreMock.state,
       subscribe: authStoreMock.subscribe,
     },
   ),
+  accountUserId: (state: typeof authStoreMock.state) =>
+    state.contextMetadata?.userId ?? null,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({

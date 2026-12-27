@@ -67,7 +67,15 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));
+/** No environment arm is named for the graph. */
+const armFeeds = vi.hoisted(() => ({
+  arms: [],
+  pending: false,
+  unread: false,
+}));
+
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
+  useEnvironmentArmGraphFeeds: () => armFeeds,
   useEnvironmentArmGraphEvents: () => ({ events: [], historySettled: true }),
   useEnvironmentArmChats: () => [],
 }));
