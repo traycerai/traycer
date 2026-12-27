@@ -6,7 +6,10 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
 import { PLACEHOLDER_MIN_HEIGHT_PX } from "@/components/chat/chat-transcript-placeholder-height";
 import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
-import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  applySkeletonChunk,
+  emptyTranscriptWindow,
+} from "@/stores/chats/transcript-window";
 import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -211,6 +214,28 @@ describe("outside activity in a chat's opening transcript", () => {
     cleanup();
     harness.handle.dispose();
     vi.unstubAllGlobals();
+  });
+
+  it("uses the completed ordinary index without walking it again to look for activity", () => {
+    let reads = 0;
+    const entries = Array.from({ length: ROW_COUNT }, (_, i) => ({
+      ...skeletonEntry(String(i)),
+      get outside() {
+        reads += 1;
+        return undefined;
+      },
+    }));
+    const window = applySkeletonChunk(
+      { ...emptyTranscriptWindow(), epoch: 1, rowCount: entries.length },
+      { epoch: 1, fromOrdinal: 0, entries, isFinal: true },
+    );
+    expect(window.skeletonComplete).toBe(true);
+    reads = 0;
+    const rows: TranscriptListRow[] = [
+      { kind: "hydrated", key: "0", ordinal: 0, part: null, model: model("0") },
+    ];
+    expect(projection(rows, window.skeleton, false).rows).toBe(rows);
+    expect(reads).toBe(0);
   });
 
   it("holds only the ordinary and mixed rows needed at the saved opening place", () => {
