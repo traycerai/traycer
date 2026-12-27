@@ -171,8 +171,9 @@ export function ListedChoiceField(
       ? read.text
       : null;
   const none = noneSends(choices, near);
+  const refused = isRefused(list);
   const known =
-    read.status === "ready" || (unsent !== null && staysListed(list));
+    read.status === "ready" || (unsent !== null && shown !== null && !refused);
   return (
     <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
@@ -186,9 +187,10 @@ export function ListedChoiceField(
         offersAny={!none}
         emptiable={choices.choose !== null}
         search={choices.searchable ? `Search ${choices.plural}` : null}
-        // Until the list is read, only what was ticked is known to be in it.
+        // A list that is read again without being asked to stays while it is,
+        // and after an outage. Without one, only what was ticked is known.
         options={
-          known ? options : options.filter(({ value }) => kept.includes(value))
+          known ? options : tickedOptions(options, refused ? stored : kept)
         }
         values={stored}
         read={read}
@@ -280,15 +282,16 @@ function tickedLabels(
     .join(", ");
 }
 
-/**
- * A list that is read again without being asked to stays while it is, and
- * after an outage. Any other failure is the server's answer that it is no
- * longer there to pick from.
- */
-function staysListed(list: BotTriggerScopeOptions): boolean {
-  return (
-    list.whole !== null && (list.status === "ready" || list.retry !== null)
-  );
+function tickedOptions(
+  options: readonly PickManyOption[],
+  ticked: readonly string[] | null,
+): readonly PickManyOption[] {
+  return options.filter(({ value }) => ticked?.includes(value) === true);
+}
+
+/** The server answered that the list isn't there to pick from, unlike an outage. */
+function isRefused({ status, retry }: BotTriggerScopeOptions): boolean {
+  return status !== "ready" && status !== "loading" && retry === null;
 }
 
 /** Whether the list was read and nothing in it can start the bot. */

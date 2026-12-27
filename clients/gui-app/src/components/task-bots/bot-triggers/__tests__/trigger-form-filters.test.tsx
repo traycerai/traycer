@@ -412,6 +412,35 @@ describe("the rules of an alert", () => {
     expect(reads).toBe(2);
   });
 
+  it("reads no more once the form is closed", async () => {
+    const early = deferred();
+    let reads = 0;
+    const server = createServer({
+      options: PROJECTS,
+      bindings: [alertRow(null)],
+      intercept: answerRules(async () => {
+        reads += 1;
+        await early.promise;
+        return rulesAnswer(RULES);
+      }),
+    });
+    const user = userEvent.setup();
+    const client = mount(server, { ...BASE, services: [SENTRY_FORM] });
+    await editAlert(user);
+    await waitFor(() => {
+      expect(reads).toBe(1);
+    });
+
+    fireEvent.focus(window);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    early.resolve();
+    await waitFor(() => {
+      expect(client.isFetching()).toBe(0);
+    });
+
+    expect(reads).toBe(1);
+  });
+
   it("keeps the rules in the open list while they are read again on return, also when that fails", async () => {
     const again = deferred();
     let held = false;
@@ -453,7 +482,10 @@ describe("the rules of an alert", () => {
     mount(server, { ...BASE, services: [SENTRY_FORM] });
     await editAlert(user);
     await openFilter(user, "Rule");
-    await screen.findByRole("menuitem", { name: "Refresh" });
+    await user.click(
+      await screen.findByRole("menuitemcheckbox", { name: "Payment failures" }),
+    );
+    await user.click(item("Payment failures"));
 
     refused = true;
     fireEvent.focus(window);
