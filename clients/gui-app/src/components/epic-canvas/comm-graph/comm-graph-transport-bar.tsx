@@ -955,7 +955,7 @@ function CommGraphTimeAndLive(props: {
  *
  * BUT IT HOLDS ITS FOOTPRINT WHILE LIVE, which is a different question and one
  * the chip never had to answer. This sits in the bar's flex row beside a track
- * that is `flex-1 min-w-0`, so a readout that mounts on the first seek TAKES
+ * that is `flex-1`, so a readout that mounts on the first seek TAKES
  * ITS WIDTH OUT OF THE TRACK - and the first seek is a pointer-down ON that
  * track. The playhead would land some seventy pixels left of the finger that
  * placed it, every marker would slide with it, and the next `pointermove`
@@ -983,7 +983,7 @@ function CommGraphCursorTime(props: {
   return (
     <span
       ref={timeRef}
-      // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
+      // `shrink-0` against a track that is `flex-1`: the readout is a
       // fixed handful of digits and the track is what should give up width.
       className="relative shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
       style={{ width: width ?? undefined }}
