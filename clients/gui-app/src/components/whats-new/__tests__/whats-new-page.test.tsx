@@ -36,6 +36,8 @@ const startNewTask = vi.hoisted(() => vi.fn());
 vi.mock("@/components/task-bots/new-conversation-actions", () => ({
   startNewTask,
 }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("sonner", () => ({ toast }));
 // The building needs a real canvas; `whats-new-tour.spec.ts` draws it.
 const scenes = vi.hoisted((): TourScene[] => []);
 vi.mock("@/components/whats-new/whats-new-stage", () => ({
@@ -62,6 +64,7 @@ beforeEach(() => {
   window.localStorage.clear();
   navigate.mockClear();
   startNewTask.mockClear();
+  toast.mockClear();
   scenes.length = 0;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
@@ -342,6 +345,16 @@ describe("WhatsNewPage", () => {
     expect(screen.queryByRole("button", { name: "See what moved" })).toBeNull();
   });
 
+  it("goes on by one screen at a double click", () => {
+    openTour("new");
+    const go = screen.getByRole("button", { name: "Show me around" });
+    fireEvent.click(go, { detail: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Next floor" }), {
+      detail: 2,
+    });
+    expect(heading()).toBe("Give a bot a task.");
+  });
+
   it("is left from the first screen, from a floor, with Escape and from the end", () => {
     const leaveWith = (leave: () => void): void => {
       openTour("from-v1");
@@ -357,10 +370,18 @@ describe("WhatsNewPage", () => {
       press("Start working esc");
     });
     leaveWith(() => fireEvent.keyDown(window, { key: "Escape" }));
+    // Whoever left early is told the way back. The last screen says it itself.
+    expect(toast.mock.calls).toEqual(
+      Array.from({ length: 3 }, () => [
+        "Open the tour again in Settings › Getting started.",
+      ]),
+    );
+    toast.mockClear();
     leaveWith(() => {
       toTheLastScreen();
       press("Go to my tasks");
     });
+    expect(toast).not.toHaveBeenCalled();
     expect(navigate).not.toHaveBeenCalled();
     expect(startNewTask).not.toHaveBeenCalled();
   });
