@@ -831,22 +831,27 @@ function watchDials(hostId: string): {
 } {
   const lost = milestones();
   const admitted = milestones();
-  const watchLoss = (
-    report: "reportDialRefusal" | "reportDialIndeterminate",
-  ): void => {
-    const original = transportEvidenceRelay[report].bind(
-      transportEvidenceRelay,
-    );
-    const spy = vi
-      .spyOn(transportEvidenceRelay, report)
-      .mockImplementation((reportedHostId, attemptId, transportKind) => {
-        original(reportedHostId, attemptId, transportKind);
-        if (reportedHostId === hostId) lost.reach();
-      });
-    onTestFinished(() => {
-      spy.mockRestore();
+  const reportRefusal = transportEvidenceRelay.reportDialRefusal.bind(
+    transportEvidenceRelay,
+  );
+  const refusalSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialRefusal")
+    .mockImplementation((...args) => {
+      reportRefusal(...args);
+      if (args[0] === hostId) lost.reach();
     });
-  };
+  const reportIndeterminate =
+    transportEvidenceRelay.reportDialIndeterminate.bind(transportEvidenceRelay);
+  const indeterminateSpy = vi
+    .spyOn(transportEvidenceRelay, "reportDialIndeterminate")
+    .mockImplementation((...args) => {
+      reportIndeterminate(...args);
+      if (args[0] === hostId) lost.reach();
+    });
+  onTestFinished(() => {
+    refusalSpy.mockRestore();
+    indeterminateSpy.mockRestore();
+  });
   // A parked connection's refusal carries the park it came from as well.
   const originalHostAbsent = transportEvidenceRelay.reportDialHostAbsent.bind(
     transportEvidenceRelay,
@@ -860,8 +865,6 @@ function watchDials(hostId: string): {
   onTestFinished(() => {
     hostAbsentSpy.mockRestore();
   });
-  watchLoss("reportDialRefusal");
-  watchLoss("reportDialIndeterminate");
   const reportSuccess = transportEvidenceRelay.reportDialSuccess.bind(
     transportEvidenceRelay,
   );
