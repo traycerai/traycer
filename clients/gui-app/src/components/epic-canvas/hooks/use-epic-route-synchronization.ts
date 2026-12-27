@@ -61,6 +61,7 @@ import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import {
   isChatTabTileRef,
   isPublishedChatTileRef,
+  sameChat,
   type ChatTabTileRef,
   type EpicCanvasState,
   type EpicCanvasTileRef,
@@ -1662,6 +1663,16 @@ function recordUnseenTransferRefetchKey(
   return true;
 }
 
+function heldCanvasChatPublicId(
+  tile: ChatTabTileRef,
+  input: Parameters<typeof publicIdForCanvasChat>[1],
+): string | null | undefined {
+  const chatId = tile.type === "published-chat" ? tile.chatId : tile.id;
+  if (typeof tile.publicId === "string" && !sameChat(tile, { chatId }))
+    return tile.publicId;
+  return publicIdForCanvasChat(tile, input) ?? tile.publicId;
+}
+
 function publicIdForCanvasChat(
   tile: ChatTabTileRef,
   input: {
@@ -1734,8 +1745,8 @@ function reconcileMovedChatTabsInCanvas(input: {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
       if (tile === undefined || !isChatTabTileRef(tile)) continue;
-      const publicId = tile.publicId ?? publicIdForCanvasChat(tile, input);
-      if (typeof publicId === "string" && typeof tile.publicId !== "string") {
+      const publicId = heldCanvasChatPublicId(tile, input);
+      if (typeof publicId === "string" && tile.publicId !== publicId) {
         fillChatTilePublicId(tabId, tile, publicId);
       }
       if (tile.type !== "chat") continue;
