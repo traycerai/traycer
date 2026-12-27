@@ -64,11 +64,13 @@ import {
   competingHeadings,
 } from "./change-review-context";
 import { ChangeSummary, DecisionNotes } from "./change-summary";
+import { countingAlready } from "./needs-approval-model";
 import {
   LOCK_TOOLTIP_MEMBER,
   READ_CHANGE_FAILED,
   changeFrom,
   skillModeOptions,
+  takenBackLines,
   whyLine,
 } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
@@ -370,6 +372,7 @@ function ReviewDialogHeader(props: {
       </div>
       {props.steps === null ? null : (
         <ReviewStepper
+          skillId={props.skill.skillId}
           steps={props.steps}
           onStep={props.onStep}
           onWithdrawnWithFocus={focusClose}
@@ -396,12 +399,16 @@ function ReviewDialogHeader(props: {
  * the dialog's Close instead of falling out of the dialog.
  */
 function ReviewStepper(props: {
+  /** Of the skill whose review is on screen. */
+  readonly skillId: string;
   readonly steps: ReviewSteps;
   readonly onStep: (selection: OpenOverList) => void;
   readonly onWithdrawnWithFocus: () => void;
 }): ReactNode {
   const { position, count, previous, next } = props.steps;
   const { onWithdrawnWithFocus } = props;
+  // Its answer moves the review on, and would take a person who stepped along.
+  const deciding = useSkillWriteOnItsWay(props.skillId);
   const stepper = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = stepper.current;
@@ -416,7 +423,11 @@ function ReviewStepper(props: {
       ref={stepper}
       className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground tabular-nums"
     >
-      <StepButton label="Previous change" to={previous} onStep={props.onStep}>
+      <StepButton
+        label="Previous change"
+        to={deciding ? null : previous}
+        onStep={props.onStep}
+      >
         <ChevronLeft />
       </StepButton>
       {/* As wide as its widest position, held by an invisible copy of it
@@ -431,7 +442,11 @@ function ReviewStepper(props: {
           {position} of {count}
         </span>
       </span>
-      <StepButton label="Next change" to={next} onStep={props.onStep}>
+      <StepButton
+        label="Next change"
+        to={deciding ? null : next}
+        onStep={props.onStep}
+      >
         <ChevronRight />
       </StepButton>
     </div>
@@ -439,9 +454,10 @@ function ReviewStepper(props: {
 }
 
 /**
- * At the first or the last change it is `aria-disabled`, not `disabled`, and
- * a press does nothing: Chromium drops the focus of a button that becomes
- * `disabled`, and a step that reaches an end keeps the focus on this one.
+ * With nowhere to go, at the first or the last change and while a decision is on
+ * its way, it is `aria-disabled`, not `disabled`, and a press does nothing:
+ * Chromium drops the focus of a button that becomes `disabled`, and a step that
+ * reaches an end keeps the focus on this one.
  */
 function StepButton(props: {
   readonly label: string;
@@ -640,6 +656,7 @@ function CompetingDiffReview(props: {
             change={props.change}
             compared={versions.kind === "read" ? versions.change : null}
             competes
+            takesBackSaid
           />
         </div>
         <SkillVersionComparison
@@ -701,6 +718,7 @@ function CompetingNewSkillReview(props: {
           environmentId={props.environmentId}
           skill={props.skill}
           change={props.change}
+          competes
           review={review}
         />
         <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
@@ -756,6 +774,7 @@ function CompetingFooter(props: {
   if (!props.skill.reviewer)
     return <MemberFooter environmentName={props.environmentName} />;
   const unavailable = !props.shown || props.writing;
+  const declined = { skill: props.skill, changes: props.reviewedChanges };
   const mergePrompt = reviewSelectedWaitingPrompt(props.environmentName, [
     { skill: props.skill, changes: props.changes },
   ]);
@@ -764,6 +783,12 @@ function CompetingFooter(props: {
   const acceptLabel = `Approve ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DecisionFooter failure={failure}>
+      {/* Decline goes for all of them, whichever tab is open. */}
+      {takenBackLines(countingAlready(declined)).map((line) => (
+        <p key={line} className="basis-full text-ui-xs text-pretty">
+          {line}
+        </p>
+      ))}
       <Button
         type="button"
         variant="outline"
@@ -853,6 +878,7 @@ function ChangeReview(props: {
           change={props.change}
           compared={versions.kind === "read" ? versions.change : null}
           competes={false}
+          takesBackSaid={false}
         />
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-5 pb-4">
@@ -988,6 +1014,7 @@ function NewSkillReview(props: {
               environmentId={props.environmentId}
               skill={props.skill}
               change={props.change}
+              competes={false}
               review={review}
             />
             <div className="flex min-h-0 flex-1 flex-col border-t border-border/60">
@@ -1053,18 +1080,18 @@ function useNewSkillReview(input: {
   const [mode, setMode] = useState<SkillMode>(() =>
     modeOnceAccepted(skill, input.newSkillsMode),
   );
-  // Of the change on screen: another that competes with it can ask for others.
-  const [chosen, setChosen] = useState<{
-    readonly version: string;
-    readonly appliesTo: AppliesTo;
-  } | null>(null);
+  // By version: each of several that compete can ask for others, and keeps what
+  // was picked for it. The mode is the skill's, whichever is approved.
+  const [chosen, setChosen] = useState<ReadonlyMap<string, AppliesTo>>(
+    () => new Map(),
+  );
   const { version, entryText, loading, shown } = useWholeSkill(
     environmentId,
     skill.skillId,
     change.version,
   );
   const { data } = version;
-  const picked = chosen?.version === change.version ? chosen.appliesTo : null;
+  const picked = chosen.get(change.version) ?? null;
   return {
     version,
     loading,
@@ -1075,7 +1102,7 @@ function useNewSkillReview(input: {
         : null,
     appliesTo: picked ?? askedPlaces(data),
     onAppliesTo: (appliesTo) =>
-      setChosen({ version: change.version, appliesTo }),
+      setChosen(new Map(chosen).set(change.version, appliesTo)),
     mode,
     onMode: setMode,
     gives: { mode, moved: movedBy(picked, data) },
@@ -1103,6 +1130,8 @@ function NewSkillReviewSummary(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  /** Another waits beside it, and what declining takes back stands beside Decline. */
+  readonly competes: boolean;
   readonly review: NewSkillShown;
 }): ReactNode {
   const { skill, change, review } = props;
@@ -1124,7 +1153,7 @@ function NewSkillReviewSummary(props: {
         <DecisionNotes
           skill={skill}
           change={change}
-          inUseWhereMade={skill.mode === "self_evolving"}
+          inUseWhereMade={!props.competes && skill.mode === "self_evolving"}
           restores={false}
           stopsFollowing={false}
           personal={owner.kind === "user"}

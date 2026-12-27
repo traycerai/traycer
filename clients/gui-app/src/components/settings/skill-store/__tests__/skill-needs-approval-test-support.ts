@@ -151,6 +151,7 @@ export function competingImportedSkill(input: {
   });
 }
 
+/** A store that settles whatever it is asked to: one in use has nothing waiting then, and a new one is gone. */
 export function shellWithSettlement(
   skills: readonly ListedSkill[],
 ): SkillStoreShell {
@@ -174,9 +175,10 @@ export function shellWithSettlement(
   }
   shell.onWrite = (operation) => {
     const skillId = String(operation.skillId);
-    shell.skills = shell.skills.map((skill) =>
-      skill.skillId === skillId ? { ...skill, waiting: [] } : skill,
-    );
+    shell.skills = shell.skills.flatMap((skill) => {
+      if (skill.skillId !== skillId) return [skill];
+      return skill.inUse === null ? [] : [{ ...skill, waiting: [] }];
+    });
     return answered({
       outcome: "live",
       skillId,

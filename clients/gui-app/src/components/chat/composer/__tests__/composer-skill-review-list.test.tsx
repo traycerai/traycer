@@ -197,6 +197,10 @@ describe("the list of the skills attached to a message", () => {
     expect(
       within(rules).getByText("The agent goes through both. You choose one."),
     ).toBeTruthy();
+    // Nothing is declined here, so each says for itself that it is in use.
+    expect(within(rules).getAllByText(/^Agents in Acme already use/)).toHaveLength(
+      2,
+    );
 
     await user.click(toggleOf(list, "notes"));
     expect(
