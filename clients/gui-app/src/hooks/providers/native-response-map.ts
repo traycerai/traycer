@@ -34,6 +34,8 @@ export type McpListData = {
   readonly coverage: ProviderMcpCoverage | null;
   /** A failed full-list refresh retained when other responses update rows. */
   readonly refreshError: HostRpcError | null;
+  /** The servers that were asked and answered after that failed refresh. */
+  readonly answeredSince?: readonly string[];
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
 export type SkillsListData = {
