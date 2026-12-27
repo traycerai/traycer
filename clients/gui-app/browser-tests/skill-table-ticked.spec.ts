@@ -244,11 +244,14 @@ test("leaves the list where it is as the keyboard goes to the bar at its foot, a
   ).toBeVisible();
   const pane = page.locator("[data-settings-panel-pane]");
   // The way from a row into the bar leads through the rows after it, so it is
-  // taken from the last one. There the pane has next to nothing left to scroll,
-  // and a scroll could not show: room under the list gives it some.
+  // taken from the last one. At the end of the list the pane has next to
+  // nothing left to scroll, and a scroll could not show: something tall after
+  // the page gives it room. (Padding would lift the bar off its foot.)
   const room = 300;
-  await pane.evaluate((element, under) => {
-    element.style.paddingBottom = `${String(under)}px`;
+  await pane.evaluate((element, height) => {
+    const after = document.createElement("div");
+    after.style.height = `${String(height)}px`;
+    element.append(after);
   }, room);
   const scrollToTheEnd = () =>
     pane.evaluate((element, under) => {
