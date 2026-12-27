@@ -83,3 +83,24 @@ it("ends the wait where the page has no font set", async () => {
 
   expect(ended).toHaveBeenCalledOnce();
 });
+
+it("keeps waiting for one font file after the other fails", async () => {
+  const latin = Promise.withResolvers<FontFace[]>();
+  const ended = vi.fn();
+  void waitForAppFonts(
+    {
+      load: (_font, sample) =>
+        sample === "A"
+          ? latin.promise
+          : Promise.reject(new Error("font file unreadable")),
+    },
+    1000,
+  ).then(ended);
+
+  await vi.advanceTimersByTimeAsync(400);
+  expect(ended).not.toHaveBeenCalled();
+
+  latin.resolve([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ended).toHaveBeenCalledOnce();
+});
