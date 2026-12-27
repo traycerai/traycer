@@ -129,67 +129,30 @@ function tailChanges(
   return { before, appended: appended.reverse() };
 }
 
-function hiddenSources(
-  screen: DrawnScreen,
-  current: ReadonlyMap<string, TranscriptListRow>,
-  unavailable: ReadonlySet<string>,
-): ReadonlySet<string> {
-  const hidden = new Set(unavailable);
-  for (const row of screen.rows) {
-    const activity = row.activity;
-    if (activity?.content.kind !== "head" || current.has(row.key)) continue;
-    for (const group of activity.line.conversations)
-      for (const part of group.parts) hidden.add(part.row.key);
-  }
-  return hidden;
-}
-
-// A line, its cards and its threads carry presentation on the list row.
-// Rebuilding these from a message alone either loses the line or shows its
-// source messages as new sends during an index replacement.
+// A provisional interval can have the same key and empty message content
+// as a complete line. It can also split into several new keys. Neither is
+// evidence of a change to the picture the reader has already seen.
 function drawActivity(
   screen: DrawnScreen,
   window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
   const unavailable = new Set(window.unavailableRowIds);
-  const current = new Map<string, DrawnScreen["rows"][number]>();
-  const byModel = new Map<ChatMessage, TranscriptListRow[]>();
+  const picture = unavailable.size
+    ? screen.rows.filter((row) => !unavailable.has(row.model.id))
+    : screen.rows;
+  if (!screen.atEnd) return picture;
+
+  const suffix: TranscriptListRow[] = [];
+  const live = liveBackingLookup(window, inListOrder(screen, rows));
   for (const row of rows) {
-    if (row.kind !== "hydrated") continue;
-    const held = { ...row, ordinal: null };
-    current.set(row.key, held);
-    const parts = byModel.get(row.model) ?? [];
-    parts.push(held);
-    byModel.set(row.model, parts);
+    if (row.kind !== "hydrated" || screen.ids.has(row.model.id)) continue;
+    const { model } = row;
+    if (unavailable.has(model.id) || screen.retiredIds.has(model.id)) continue;
+    if (model.createdAt <= screen.tailTime && !live(model)) continue;
+    suffix.push({ ...row, ordinal: null });
   }
-  const { before, appended } = tailChanges(
-    screen,
-    inListOrder(screen, rows),
-    window,
-    hiddenSources(screen, current, unavailable),
-  );
-  const updated: TranscriptListRow[] = [];
-  const insert = (model: ChatMessage) => {
-    const parts = byModel.get(model);
-    if (parts) updated.push(...parts);
-  };
-  for (const row of screen.rows) {
-    const id = row.model.id;
-    const inserted = before.get(id);
-    if (inserted) {
-      inserted.reverse().forEach(insert);
-      before.delete(id);
-    }
-    if (unavailable.has(id)) continue;
-    const latest = current.get(row.key);
-    if (latest) updated.push(latest);
-    else if (row.activity || row.model.persistentMessageId !== null)
-      updated.push(row);
-  }
-  restoreRowStart(screen, updated);
-  appended.forEach(insert);
-  return updated;
+  return suffix.length ? [...picture, ...suffix] : picture;
 }
 
 function draw(
@@ -318,6 +281,7 @@ function stillDrawn(
   rows: readonly TranscriptListRow[],
   invalidated: boolean,
 ): boolean {
+  if (screen.rows.some((row) => row.activity)) return false;
   let previous = 0;
   for (const row of rows) {
     // A steer can split the running reply after the last saved bubble.
