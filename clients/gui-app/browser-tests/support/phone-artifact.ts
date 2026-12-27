@@ -37,6 +37,11 @@ export async function openPhoneArtifact(
   page: Page,
   artifact: Artifact,
 ): Promise<void> {
+  await serveArtifacts(page);
+  await page.goto(`${fixture("phone-artifact-tile")}?artifact=${artifact}`);
+}
+
+export async function serveArtifacts(page: Page): Promise<void> {
   await page.route(
     /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
     async (route) => {
@@ -56,7 +61,6 @@ export async function openPhoneArtifact(
       });
     },
   );
-  await page.goto(`${fixture("phone-artifact-tile")}?artifact=${artifact}`);
 }
 
 export async function raiseKeyboard(
