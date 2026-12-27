@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { fixture } from "./fixtures.ts";
+import { fixture, waitForFiniteAnimations } from "./fixtures.ts";
 
 const VIEWER_ID = "skills-viewer";
 
@@ -73,4 +73,5 @@ export async function openSkillsSettings(
     });
     useSettingsEnvironmentPickStore.getState().setPick(${JSON.stringify(world.pick)});
   })()`);
+  await waitForFiniteAnimations(page);
 }

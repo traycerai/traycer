@@ -20,9 +20,12 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import type {
-  BotConnectorSettingsRequest,
-  BotConnectorSettingsResult,
+import { toast } from "sonner";
+import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  botConnectorSettingsViaHttp,
+  type BotConnectorSettingsRequest,
+  type BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -145,6 +148,8 @@ export interface BotRowProbe {
   readonly clickedControls: () => ReadonlyArray<string>;
   /** Bot connector operations sent through the fixture client. */
   readonly connectorOperations: () => ReadonlyArray<string>;
+  readonly toastCount: () => number;
+  readonly readingSettings: () => boolean;
   /** Each `counts.list` request sent for `?settings-triggers`, oldest first. */
   readonly countRequests: () => ReadonlyArray<{
     readonly want: string;
@@ -1741,6 +1746,31 @@ function connectorAppAnswer(
           botAddress: null,
         },
       };
+    case "linear-app.get": {
+      const connected = SETTINGS_MENTIONS === "linear";
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          linearApp: {
+            state: connected ? "connected" : "unavailable",
+            ref: connected
+              ? {
+                  installKey: LINEAR_INSTALL_KEY,
+                  ownershipGeneration: "22222222-2222-4222-8222-222222222223",
+                  stamp: "22222222-2222-4222-8222-222222222224",
+                }
+              : null,
+            workspaceName: connected ? "Traycer" : null,
+            workspaceUrl: connected ? "https://linear.app/traycer" : null,
+            name: connected ? "Release reviewer" : null,
+            number: null,
+            expiresAt: null,
+            actions: connected ? ["disconnect"] : [],
+          },
+        },
+      };
+    }
     case "jira-app.get":
       return {
         kind: "ok",
@@ -1867,6 +1897,31 @@ function connectorAnswer(
 
 const answerWebhooks = fixtureWebhooks(PARAMS, "bot-row-idle-worker");
 
+function fixtureResponse(
+  request: BotConnectorSettingsRequest,
+): Promise<BotConnectorSettingsResult> | null {
+  if (
+    PARAMS.has("settings-linear-tools") &&
+    (request.op.startsWith("linear-app.") ||
+      request.op === "descriptors.list" ||
+      request.op === "mentions.list" ||
+      request.op === "channels.list" ||
+      request.op === "chat-services.list")
+  )
+    return botConnectorSettingsViaHttp(
+      window.location.origin,
+      "fixture",
+      null,
+      fetchEnvironmentTransport,
+      request,
+    );
+  return (
+    PAGERDUTY_ANSWER?.(request) ??
+    TRIGGER_WORLD?.answer(request) ??
+    answerWebhooks(request)
+  );
+}
+
 /** The connector client of the signed-in person, answering from {@link connectorAnswer}. */
 class FixtureConnectorClient implements BotConnectorSettingsClient {
   signIn(): BotConnectorSignIn | null {
@@ -1885,10 +1940,7 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
-    const answered =
-      PAGERDUTY_ANSWER?.(request) ??
-      TRIGGER_WORLD?.answer(request) ??
-      answerWebhooks(request);
+    const answered = fixtureResponse(request);
     if (answered !== null) return answered;
     const answer =
       GITLAB_WORLD?.respond(request) ??
@@ -2100,6 +2152,8 @@ function buildProbe(): BotRowProbe {
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
     clickedControls: () => [...clickedControls],
     connectorOperations: () => [...connectorOperations],
+    toastCount: () => toast.getHistory().length,
+    readingSettings: () => queryClient.isFetching() > 0,
     countRequests: () => TRIGGER_WORLD?.countRequests() ?? [],
     answerProjects: (outcome) => TRIGGER_WORLD?.answerProjects(outcome),
     releaseWrites: () => {

@@ -228,6 +228,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
                 Promise.resolve({ kind: "ok" as const }),
               ),
               getIdentityGeneration: () => 1,
+              onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -263,6 +264,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
                 Promise.resolve({ kind: "ok" as const }),
               ),
               getIdentityGeneration: () => 1,
+              onVoiceCallStandingChange: () => ({ dispose: () => undefined }),
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,

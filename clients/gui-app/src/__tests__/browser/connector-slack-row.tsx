@@ -136,8 +136,8 @@ if (scene === "all") {
 for (const service of ["slack", "linear"])
   world.change(service, { tools: null, saved: false });
 
-function usage(): ConnectorUsageResponse {
-  const held = world.usage();
+function usage(part: "github" | "others"): ConnectorUsageResponse {
+  const held = world.usage(part);
   return {
     ...held,
     installs: held.installs.map((install) =>
@@ -202,7 +202,7 @@ const runner = new ConnectorPageRunner({
     if (request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",
-        answer: { op: "usage.list", usage: usage() },
+        answer: { op: "usage.list", usage: usage(request.part) },
       });
     if (request.op === "chat-services.waiting")
       return Promise.resolve({
