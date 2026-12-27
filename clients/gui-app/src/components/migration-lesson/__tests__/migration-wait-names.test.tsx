@@ -34,7 +34,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
   beginCloudChatDeletion,
-  confirmCloudChatDeletion,
+  settleCloudChatDeletion,
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { reconcileCloudChatSummary } from "@/lib/chats/cloud-chat-visibility-cache";
@@ -609,36 +609,68 @@ describe("migration wait names", () => {
     expect(after.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("keeps names on a transient failure, removes them on refusal, and accepts a later answer", async () => {
+  it.each(["RPC_ERROR", "FORBIDDEN", "UNAUTHORIZED"] as const)(
+    "shows grey shapes after a %s read failure until the next good answer",
+    async (code) => {
+      const rows = ownNineForTask(TASK_ID);
+      const task = await openWait(rows);
+      await waitForRows(9);
+      const queryKey = cloudChatListQueryKey({
+        hostId: HOST_ID,
+        viewerUserId: "lesson-viewer",
+        taskId: TASK_ID,
+      });
+
+      task.setCloudListAnswer(() => Promise.reject(rpcError(code)));
+      await task.queryClient.invalidateQueries({ queryKey });
+      await waitFor(() =>
+        expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+      );
+      await waitForRows(0);
+
+      if (code === "FORBIDDEN") {
+        task.setCloudListAnswer(() => Promise.reject(rpcError("RPC_ERROR")));
+        await task.queryClient.invalidateQueries({ queryKey });
+        await waitFor(() =>
+          expect(
+            task.queryClient.getQueryState(queryKey)?.errorUpdateCount,
+          ).toBe(2),
+        );
+        await waitForRows(0);
+      }
+
+      task.setCloudListAnswer(() => Promise.resolve(parsedCloudList(rows)));
+      await task.queryClient.invalidateQueries({ queryKey });
+      await waitForRows(9);
+    },
+  );
+
+  it("shows no names after an empty answer and a failed read while the task is away", async () => {
     const rows = ownNineForTask(TASK_ID);
     const task = await openWait(rows);
     await waitForRows(9);
-    task.setCloudListAnswer(() => Promise.reject(rpcError("RPC_ERROR")));
-    await task.queryClient.invalidateQueries();
-    await waitFor(() => {
-      expect(
-        task.queryClient.getQueryState(
-          cloudChatListQueryKey({
-            hostId: HOST_ID,
-            viewerUserId: "lesson-viewer",
-            taskId: TASK_ID,
-          }),
-        )?.status,
-      ).toBe("error");
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
     });
-    expect(sideRows("Before")).toHaveLength(9);
-    task.setCloudListAnswer(() => Promise.reject(rpcError("FORBIDDEN")));
-    await task.queryClient.invalidateQueries();
-    await waitFor(() => expect(sideRows("Before")).toHaveLength(0));
+
+    task.leave();
+    task.setCloudListAnswer(() => Promise.resolve(parsedCloudList([])));
+    await task.queryClient.invalidateQueries({ queryKey, refetchType: "all" });
+    await waitForCachedCloudRows(task, 0);
+
     task.setCloudListAnswer(() => Promise.reject(rpcError("RPC_ERROR")));
-    await task.queryClient.invalidateQueries();
-    expect(sideRows("Before")).toHaveLength(0);
+    await task.queryClient.invalidateQueries({ queryKey, refetchType: "all" });
+    await waitFor(() =>
+      expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    );
+    task.comeBack();
+    await waitForRows(0);
+
     task.setCloudListAnswer(() => Promise.resolve(parsedCloudList(rows)));
-    await task.queryClient.invalidateQueries();
-    await waitFor(() => expect(sideRows("Before")).toHaveLength(9));
-    task.setCloudListAnswer(() => Promise.reject(rpcError("UNAUTHORIZED")));
-    await task.queryClient.invalidateQueries();
-    await waitFor(() => expect(sideRows("Before")).toHaveLength(0));
+    await task.queryClient.invalidateQueries({ queryKey });
+    await waitForRows(9);
   });
 
   it.each(["late sharing reply", "chat move"] as const)(
@@ -758,31 +790,33 @@ describe("migration wait names", () => {
     expect(screen.getByRole("progressbar")).not.toBeNull();
   });
 
-  it("removes a deleted chat from both sides while the list is failing", async () => {
+  it("brings a chat back on both sides when its pending delete is cancelled", async () => {
     const rows = ownNineForTask(TASK_ID);
     const task = await openWait(rows);
     await waitForRows(9);
+    const requests = task.cloudListCalls();
     const deleted = rows.at(4);
     if (deleted === undefined)
       throw new Error("the expected test row is missing");
-    const token = beginCloudChatDeletion({
-      taskId: task.epicId,
-      ownerUserId: "lesson-viewer",
-      ownerHostId: deleted.ownerHostId,
-      chatId: deleted.identity.chatId,
+    let token = "";
+    act(() => {
+      token = beginCloudChatDeletion({
+        taskId: task.epicId,
+        ownerUserId: "lesson-viewer",
+        ownerHostId: deleted.ownerHostId,
+        chatId: deleted.identity.chatId,
+      });
     });
-    confirmCloudChatDeletion(token, {
-      taskId: task.epicId,
-      ownerUserId: "lesson-viewer",
-      ownerHostId: deleted.ownerHostId,
-      chatId: deleted.identity.chatId,
-    });
-    task.setCloudListAnswer(() => Promise.reject(rpcError("RPC_ERROR")));
-    await task.queryClient.invalidateQueries();
     await waitFor(() => {
       expect(sideRows("Before")).toHaveLength(8);
       expect(sideRows("After")).toHaveLength(8);
     });
+    act(() => settleCloudChatDeletion(token, false));
+    await waitFor(() => {
+      expect(sideRows("Before")).toHaveLength(9);
+      expect(sideRows("After")).toHaveLength(9);
+    });
+    expect(task.cloudListCalls()).toBe(requests);
   });
 
   it("shows added, renamed, and removed chats from the next list answer", async () => {
@@ -846,10 +880,12 @@ describe("migration wait names", () => {
     ).not.toBeNull();
     await waitForRows(9);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(task.retries()).toHaveLength(1));
     await act(async () => {
-      task.transport.open();
+      task.retries()[0].accept();
       await task.rig.handle.flush();
     });
+    await replaceWithExpectedSession(task);
     await waitFor(() => expect(sideRows("Before")).toHaveLength(9));
   });
 
