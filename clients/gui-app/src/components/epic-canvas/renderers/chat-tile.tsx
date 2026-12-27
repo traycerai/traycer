@@ -3831,6 +3831,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
+  const worker = use(ChatTitleKindContext) === "agent";
+  const showUnreadReplies = courierChat || worker;
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
@@ -5078,9 +5080,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                   <ChatModelContext value={view.modelScope}>
                     <ChatUnreadScope
                       chatId={view.node.id}
-                      bot={courierChat}
+                      bot={showUnreadReplies}
                       source={unreadSource({
-                        bot: courierChat,
+                        bot: showUnreadReplies,
                         transcript: view.transcriptWindow,
                         currentSnapshot,
                         canAskHost,

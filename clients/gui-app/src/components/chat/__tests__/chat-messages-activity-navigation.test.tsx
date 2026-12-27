@@ -17,6 +17,8 @@ import {
 } from "./chat-activity-navigation-fixtures";
 import {
   BOT,
+  CUT_AT,
+  FOLDED,
   EPIC_ID,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
@@ -66,6 +68,25 @@ describe("revealing activity inside the chat", () => {
     expect(rowOf("message-1")).toBeNull();
   });
 
+  it("opens old history before resolving activity for a link", async () => {
+    const view = mount(
+      scene(FOLDED, [arrivals[0], activityNote(1), userRow(2, "Now", CUT_AT)]),
+    );
+    await settle();
+    expect(screen.getByTestId("old-history-fold")).toBeTruthy();
+    expect(rowOf("message-0")).toBeNull();
+    view.update({
+      scrollRequest: {
+        kind: "message",
+        messageId: "message-0",
+        blockId: null,
+        requestId: 4,
+      },
+    });
+    await settle();
+    expect(rowOf("message-0")?.textContent).toContain("Incident 0");
+  });
+
   it("opens the answer's conversation for a quote", async () => {
     const view = mount(scene(null, [...arrivals, activityNote(6)]));
     await settle();
@@ -98,99 +119,120 @@ describe("revealing activity inside the chat", () => {
     expect(rowOf("message-0")).toBeNull();
   });
 
-  it("shows New until the conversation is revealed and lets the reader open it from the marker", async () => {
-    const view = mount({
-      ...scene(null, [
-        activityArrival(0),
-        activityNote(1),
-        userRow(2, "Later", 150),
-      ]),
-      visible: false,
-    });
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (!handle) throw new Error("Expected an open task");
-    handle.store.setState((state) => ({
-      chats: {
-        ...state.chats,
-        byId: {
-          ...state.chats.byId,
-          [BOT]: { ...state.chats.byId[BOT], updatedAt: 200 },
-        },
-      },
-    }));
-    useThreadReadStore.setState({ byChatId: { [BOT]: { lastSeenAt: 105 } } });
-    view.update({ courierSkin: false });
-    await settle();
-    view.update({ courierSkin: true, visible: true });
-    await settle();
-    expect(screen.getByRole("button", { name: "New" })).toBeTruthy();
-    fireEvent.click(
-      within(screen.getByTestId("outside-fold")).getByRole("button"),
-    );
-    await settle();
-    expect(rowOf("message-1")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "New" }));
-    await settle();
-    expect(rowOf("message-1")?.textContent).toContain("A note for you");
-    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
-  });
-
-  it("holds a cold minimap target until its own row mounts, then releases it", async () => {
-    const tail = userRow(6, "My question", 200);
-    const skeleton: RowSkeletonEntry[] = arrivals.map((row) => {
-      if (!row.externalMessage) throw new Error("Missing issue");
-      const outside = outsideArrival(row.externalMessage, row.id, "unknown");
-      if (!outside) throw new Error("Missing arrival");
-      return {
-        ...skeletonEntry(row.id),
-        role: "user",
-        preview: row.content,
-        outside,
-      };
-    });
-    skeleton.push({
-      ...skeletonEntry(tail.id),
-      role: "user",
-      outside: { kind: "end" },
-    });
-    const window = (loaded: boolean) =>
-      windowOf({
-        rowCount: skeleton.length,
-        skeleton,
-        skeletonComplete: true,
-        invalidated: false,
-        spans: loaded
-          ? [span(0, [arrivals[0].id]), span(6, [tail.id])]
-          : [span(6, [tail.id])],
+  it.each(["bot", "agent"])(
+    "opens the hidden %s reply from New only when requested",
+    async (kind) => {
+      const view = mount({
+        ...scene(null, [
+          activityArrival(0),
+          activityNote(1),
+          userRow(2, "Later", 150),
+        ]),
+        visible: false,
       });
-    const release = vi.fn();
-    const hold = vi.fn(() => release);
-    const view = mount({
-      ...scene(null, [tail]),
-      transcriptWindow: window(false),
-      holdTranscriptOrdinal: hold,
-    });
-    await settle();
-    expect(railEntries()).toContain("Incident 0");
-    fireEvent.click(
-      within(screen.getByTestId("chat-turn-minimap-card")).getByText(
-        "Incident 0",
-      ),
-    );
-    await settle();
-    expect(hold).toHaveBeenCalledWith(0);
-    expect(release).not.toHaveBeenCalled();
-    expect(rowOf("message-0")).toBeNull();
-    view.update({
-      messages: [arrivals[0], tail],
-      transcriptWindow: window(true),
-    });
-    await settle();
-    expect(rowOf("message-0")?.textContent).toContain("Incident 0");
-    for (let i = 0; i < 90 && release.mock.calls.length === 0; i++)
-      await advanceLegendListFrames(1);
-    expect(release).toHaveBeenCalledTimes(1);
-  });
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (!handle) throw new Error("Expected an open task");
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [BOT]: {
+              ...state.chats.byId[BOT],
+              updatedAt: 200,
+              chatKind: kind === "bot" ? "bot" : "agent",
+            },
+          },
+        },
+      }));
+      useThreadReadStore.setState({ byChatId: { [BOT]: { lastSeenAt: 105 } } });
+      view.update({ courierSkin: kind === "agent" });
+      await settle();
+      view.update({ courierSkin: kind === "bot", visible: true });
+      await settle();
+      expect(screen.getByRole("button", { name: "New" })).toBeTruthy();
+      fireEvent.click(
+        within(screen.getByTestId("outside-fold")).getByRole("button"),
+      );
+      await settle();
+      expect(rowOf("message-1")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "New" }));
+      await settle();
+      expect(rowOf("message-1")?.textContent).toContain("A note for you");
+      expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    },
+  );
+
+  it.each(["minimap", "link"])(
+    "holds a cold %s target until its own row mounts, then releases it",
+    async (source) => {
+      const tail = userRow(6, "My question", 200);
+      const skeleton: RowSkeletonEntry[] = arrivals.map((row) => {
+        if (!row.externalMessage) throw new Error("Missing issue");
+        const outside = outsideArrival(row.externalMessage, row.id, "unknown");
+        if (!outside) throw new Error("Missing arrival");
+        return {
+          ...skeletonEntry(row.id),
+          role: "user",
+          preview: row.content,
+          outside,
+        };
+      });
+      skeleton.push({
+        ...skeletonEntry(tail.id),
+        role: "user",
+        outside: { kind: "end" },
+      });
+      const window = (loaded: boolean) =>
+        windowOf({
+          rowCount: skeleton.length,
+          skeleton,
+          skeletonComplete: true,
+          invalidated: false,
+          spans: loaded
+            ? [span(0, [arrivals[0].id]), span(6, [tail.id])]
+            : [span(6, [tail.id])],
+        });
+      const release = vi.fn();
+      const hold = vi.fn(() => release);
+      const view = mount({
+        ...scene(null, [tail]),
+        transcriptWindow: window(false),
+        holdTranscriptOrdinal: hold,
+      });
+      await settle();
+      if (source === "link") {
+        view.update({
+          scrollRequest: {
+            kind: "message",
+            messageId: "message-0",
+            blockId: null,
+            requestId: 5,
+          },
+        });
+      } else {
+        expect(railEntries()).toContain("Incident 0");
+        fireEvent.click(
+          within(screen.getByTestId("chat-turn-minimap-card")).getByText(
+            "Incident 0",
+          ),
+        );
+      }
+      await settle();
+      expect(hold).toHaveBeenCalledWith(0);
+      expect(release).not.toHaveBeenCalled();
+      expect(rowOf("message-0")).toBeNull();
+      view.update({
+        messages: [arrivals[0], tail],
+        transcriptWindow: window(true),
+      });
+      await settle();
+      expect(rowOf("message-0")?.textContent).toContain("Incident 0");
+      for (let i = 0; i < 90 && release.mock.calls.length === 0; i++)
+        await advanceLegendListFrames(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("targets only the second note across a visible send in one turn", async () => {
     const twoNotes = {

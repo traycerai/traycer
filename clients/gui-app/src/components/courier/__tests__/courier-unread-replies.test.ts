@@ -19,6 +19,9 @@ import {
   words,
   type ContentBlock,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { unreadMarks } from "@/components/courier/unread-reply";
 import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 
@@ -119,6 +122,37 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
       unreadFrom: result.firstRowId,
       unreadMore: false,
     });
+  });
+
+  it("keeps the counted reply on the heading while its expanded conversation is still loading", () => {
+    const firstRowId = "assistant:pending";
+    const entry: RowSkeletonEntry = {
+      ...skeletonEntry(firstRowId),
+      outside: { kind: "work", outsideOnly: true, target: "ask" },
+    };
+    const project = (opened: ReadonlySet<string>) =>
+      foldOutsideActivity({
+        skeleton: [entry],
+        rows: [
+          {
+            kind: "placeholder",
+            key: firstRowId,
+            entry,
+            ordinal: 0,
+            provenance: "index",
+          },
+        ],
+        turnEvents: new Map(),
+        opened,
+      });
+    const closed = project(new Set());
+    const target = closed.targets.get(firstRowId);
+    if (!target) throw new Error("Expected an indexed conversation");
+    const expanded = project(new Set([target.line, target.conversation]));
+    const answer = { count: 1, firstRowId, firstBlockId: "waiting" };
+    expect(
+      unreadMarks(answer, expanded.rows, expanded.closedOver).unreadFrom,
+    ).toBe(target.line);
   });
 
   it("places New at the second hidden note across an important reply, then at the revealed piece", () => {

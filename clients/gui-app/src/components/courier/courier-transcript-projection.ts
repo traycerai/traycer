@@ -1611,6 +1611,12 @@ export function courierReplyTime(
   segment: MessageSegment,
   row: ChatMessage,
 ): number | null {
+  // Worker activity keeps the original tool call in Detailed, including
+  // while the conversation is closed and only its header is drawn.
+  if (segment.kind === "tool" && segment.reading === "skippable")
+    return isReplySend(personMessageOf(segment), segment.request !== undefined)
+      ? segment.startedAt
+      : null;
   if (segment.kind !== "text" || !isReplyBubble(segment)) return null;
   if (!isCourierPersonSend(segment) && !isRecoveryReply(segment)) return null;
   return courierSegmentTime(segment) ?? courierRowTime(row);

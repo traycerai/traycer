@@ -162,7 +162,10 @@ export function placeChatReaderAnchor(
       placements.set(key, {
         key,
         captureKey: preferred.savedKey,
-        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
+        offsetInRow:
+          key === preferred.savedKey || reading.row.activity !== undefined
+            ? reading.offsetInRow
+            : 0,
         screenOffset: reading.screenOffset,
         reading,
       });

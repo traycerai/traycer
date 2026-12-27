@@ -13,6 +13,7 @@ import {
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import {
   CourierOldHistoryContext,
@@ -207,7 +208,13 @@ export function SceneProviders(props: SceneProvidersProps): ReactElement {
           <TabHostContext value={props.scene.hostId}>
             <TileFindContext value={props.scene.tileFind}>
               <PersonMembersContext value={props.scene.members}>
-                <Scene {...props.scene} />
+                <ChatUnreadScope
+                  key={props.scene.courierSkin ? "courier" : "transcript"}
+                  chatId={props.scene.chatId}
+                  bot
+                >
+                  <Scene {...props.scene} />
+                </ChatUnreadScope>
               </PersonMembersContext>
             </TileFindContext>
           </TabHostContext>
