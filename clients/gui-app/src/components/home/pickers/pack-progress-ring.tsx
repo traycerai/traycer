@@ -26,8 +26,8 @@ export function PackProgressRing(props: {
   return (
     <span
       className={cn(
-        "relative inline-flex items-center justify-center",
-        props.compact ? "size-4" : "size-5",
+        "relative items-center justify-center",
+        props.compact ? "flex size-4" : "inline-flex size-5",
       )}
     >
       <svg

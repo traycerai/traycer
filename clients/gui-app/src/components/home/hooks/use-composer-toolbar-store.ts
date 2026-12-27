@@ -838,7 +838,9 @@ function useToolbarModelsData(input: {
   // The default line is not a cache key. Avoid a second, unscoped
   // list request while the host is still identifying the engine.
   const discovering =
-    input.pack?.line === null && isOpencodeFamilyHarness(harnessId);
+    input.pack?.line === null &&
+    input.pack.pending &&
+    isOpencodeFamilyHarness(harnessId);
   const hostLists = useListActivity(
     activityEnabled && !cloudTraycer && !discovering,
   );

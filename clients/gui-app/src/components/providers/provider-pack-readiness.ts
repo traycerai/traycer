@@ -556,6 +556,18 @@ const DISCOVERING: NewBotPack = {
   pending: true,
 };
 
+// The host can resolve a custom binary during a catalog read even when
+// providers.list has no display version (notably with OpenCode disabled).
+// Require fresh harness and model answers without naming a line or Retry.
+function needsHostCatalog(engine: ProviderCliState) {
+  if (engine.availabilityPending || engine.selected.kind === "bundled")
+    return false;
+  const candidate = selectedExternalCandidate(engine);
+  if (candidate?.versionPending && engine.enabled) return false;
+  if (!candidate?.available) return engine.selected.kind === "custom";
+  return candidateOpencodeLine(candidate) === null;
+}
+
 export function newBotPack(
   harness: GuiHarnessId,
   providers: readonly ProviderCliState[] | undefined,
@@ -569,6 +581,7 @@ export function newBotPack(
   const engine = providers.find((row) => row.providerId === "opencode");
   // Older peers have no line-specific proof. Keep the existing gate there.
   if (!engine?.managedLines) return null;
+  if (needsHostCatalog(engine)) return { ...DISCOVERING, pending: false };
   const line = newChatOpencodeLineFromProviders(providers);
   if (line === null) return DISCOVERING;
   const managed = engine.managedLines.find((entry) => entry.line === line);

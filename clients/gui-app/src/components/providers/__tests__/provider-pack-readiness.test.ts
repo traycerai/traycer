@@ -875,6 +875,30 @@ describe("New bot pack", () => {
       newBotPack("openrouter", [providerState("opencode", null), product]),
     ).toBeNull();
   });
+  it("lets the host choose the line if disabled OpenCode has no custom version", () => {
+    const custom = candidate("custom", true);
+    const external = {
+      ...engine,
+      selected: { kind: "custom" as const, path: custom.path },
+      candidates: [custom],
+    };
+    const providers = [external, product];
+    expect(newBotPack("openrouter", providers)).toEqual({
+      pending: false,
+      line: null,
+      pack: null,
+      preparing: null,
+    });
+    const { rows, targets } = newBotRail(providers, true);
+    expect(rows.has("openrouter")).toBe(false);
+    expect(targets.get("openrouter")).toBeNull();
+    expect(
+      newBotPack("openrouter", [
+        { ...external, candidates: [{ ...custom, version: "1.0.0" }] },
+        product,
+      ]),
+    ).toMatchObject({ pending: false, line: 1 });
+  });
   it("scopes the unselected OpenRouter rail too, including the Retry method floor", () => {
     const providers = [
       providerState("pi", { status: "installed" }),
