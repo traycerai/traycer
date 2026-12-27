@@ -284,6 +284,8 @@ export default defineConfig({
     // installs `indexedDB` when it is first evaluated, so a file that imports it
     // after another file in the worker got a cached module and no `indexedDB`.
     // `@vitest/web-worker` installs `Worker` the same way.
+    // `@legendapp/list` builds one ResizeObserver for its module's lifetime, so
+    // a later file's stubbed observer would never hear from the list.
     // The worker reset cancels pending animation frames. Motion's frame batcher
     // must reset with them, since it keeps a latch for an already scheduled frame.
     // It cancels pending timers too, and both editors keep one for the whole
@@ -297,6 +299,7 @@ export default defineConfig({
         inline: [
           /[\\/]node_modules[\\/]zod[\\/]/,
           /[\\/]node_modules[\\/]sonner[\\/]/,
+          /[\\/]node_modules[\\/]@legendapp[\\/]list[\\/]/,
           /[\\/]node_modules[\\/]fake-indexeddb[\\/]/,
           /[\\/]node_modules[\\/]@vitest[\\/]web-worker[\\/]/,
           /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/,
