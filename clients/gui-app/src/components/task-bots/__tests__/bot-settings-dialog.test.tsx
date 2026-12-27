@@ -1657,7 +1657,7 @@ describe("a bot's Delete bot", () => {
         }),
       );
       fireEvent.click(
-        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
+        within(confirm).getByRole("button", { name: "Delete both" }),
       );
 
       // The bot's delete went through; the thread's was refused.

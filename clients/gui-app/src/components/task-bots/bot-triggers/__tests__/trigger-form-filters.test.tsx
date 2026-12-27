@@ -537,6 +537,26 @@ describe("the rules of an alert", () => {
     expect(item("Payment failures")).toBeTruthy();
   });
 
+  it("keeps the list open when the person leaves the window, and still closes it on Escape", async () => {
+    const user = userEvent.setup();
+    mount(sentryServer(ONE_OF_THREE, [alertRow(null)]), {
+      ...BASE,
+      services: [SENTRY_FORM],
+    });
+    await editAlert(user);
+    await openFilter(user, "Rule");
+    await screen.findByRole("menuitem", { name: "Refresh" });
+
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+
+    expect(item("Payment failures")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+  });
+
   it("offers only what is ticked once the service refuses the list", async () => {
     let refused = false;
     const server = createServer({
