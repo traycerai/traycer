@@ -1,6 +1,6 @@
 import { CONNECTOR_CATALOGUE, isGithubMcpUrl } from "./connector-catalogue";
 import { GITHUB_ACCOUNT_COPY } from "./connector-installs";
-import { commandPasswords } from "./connector-list";
+import { commandPasswords, CONNECTOR_LIST_COPY } from "./connector-list";
 import {
   commandLine,
   commandWords,
@@ -1516,9 +1516,9 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     if (isConfigText(text)) return stopped(UNREADABLE_CONFIG, null);
     if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
       return stopped("This address is too long", null);
-    if (isUnknownWord(text)) return stopped("Not an address", "key");
-    return mayBeCommand(text)
-      ? stopped("Not an address", "command")
+    const unknownWord = isUnknownWord(text);
+    return unknownWord || mayBeCommand(text)
+      ? stopped("Not an address or a command", unknownWord ? "key" : "command")
       : stopped("Paste an address or a command", null);
   }
   if (target.kind === "command") {
@@ -1791,6 +1791,11 @@ export function saveRefused(
           : { signIn: DISCONNECT_FIRST.signIn },
       };
     }
+    case "oauth_not_enabled":
+      return {
+        ...form,
+        errors: { signIn: CONNECTOR_LIST_COPY.noBrowserLogin },
+      };
     case "oauth_client_unconfigured":
       return {
         ...form,

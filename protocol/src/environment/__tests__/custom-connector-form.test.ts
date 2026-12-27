@@ -707,7 +707,7 @@ describe("what is in the box", () => {
     expect(boxLines(stopped.form)).toEqual([
       {
         tone: "error",
-        text: "Not an address",
+        text: "Not an address or a command",
         busy: false,
         action: { kind: "use-as-command", label: "Use as a command" },
       },
@@ -721,6 +721,7 @@ describe("what is in the box", () => {
 
   it("takes an unknown word as the key when told to", () => {
     const stopped = submit(pasted("correct-horse-battery"));
+    expect(stopped.form.errors.box).toBe("Not an address or a command");
     const form = takeBoxAsKey(stopped.form);
     expect(form.box).toBe("");
     expect(form.key).toMatchObject({ value: "correct-horse-battery" });
@@ -1648,6 +1649,13 @@ describe("a save that is refused", () => {
       "secret_not_bindable",
       "Acme key",
       { secret: "Acme key can’t be sent to this address" },
+    ],
+    [
+      "a browser login the connector does not offer",
+      signingIn(ADDRESS, "browser"),
+      "oauth_not_enabled",
+      null,
+      { signIn: "This connector doesn’t offer a browser login" },
     ],
     [
       "a browser login that isn't set up",
