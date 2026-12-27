@@ -234,7 +234,7 @@ function NoticeBody(
     return () => {
       window.clearInterval(timer);
     };
-  }, []);
+  }, [notice]);
   return (
     <div ref={body} className="@container">
       <EpicSessionContext value={notice.handle}>
