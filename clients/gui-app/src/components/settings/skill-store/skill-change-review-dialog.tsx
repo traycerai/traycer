@@ -6,7 +6,9 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
@@ -100,6 +102,32 @@ const LeaveReview = createContext<() => void>(() => {});
  */
 const MovesOn = createContext(false);
 
+/** What the reviewer set for the new skills they went through, until the review is closed. */
+interface SetForNewSkills {
+  /**
+   * Who gets it, by version: each of several that compete can ask for others.
+   * What a new skill's version holds never changes under its id, so one that
+   * replaced it starts as it asks itself.
+   */
+  readonly appliesTo: ReadonlyMap<string, AppliesTo>;
+  /**
+   * By skill: it has one mode, whichever of its versions is approved. It stands
+   * while one of the versions it was set `over` waits.
+   */
+  readonly modes: ReadonlyMap<
+    string,
+    { readonly mode: SkillMode; readonly over: readonly string[] }
+  >;
+}
+
+const NOTHING_SET: SetForNewSkills = { appliesTo: new Map(), modes: new Map() };
+
+/** Held over the reviews, since a step back to one mounts it afresh. */
+const ForNewSkills = createContext<{
+  readonly set: SetForNewSkills;
+  readonly onSet: Dispatch<SetStateAction<SetForNewSkills>>;
+}>({ set: NOTHING_SET, onSet: () => {} });
+
 const OFF_LOOK = "aria-disabled:cursor-default aria-disabled:opacity-50";
 
 /** What a button carries while `movesOn`; it looks `OFF_LOOK` then. */
@@ -147,6 +175,7 @@ export function SkillChangeReviewDialog(props: {
     waiting,
     steps: props.steps,
   });
+  const [set, setSet] = useState(NOTHING_SET);
   const content = useRef<HTMLDivElement>(null);
   const focusAfterClose = useFocusAfterClose(null, null);
   const drawnReview = useRef(onScreen.key);
@@ -211,30 +240,32 @@ export function SkillChangeReviewDialog(props: {
             leaves focus on the stepper. */}
         <LeaveReview.Provider value={props.onLeave}>
           <MovesOn.Provider value={coming !== null}>
-            <div className="relative flex min-h-0 flex-1 flex-col">
-              {(coming === null ? [onScreen] : [onScreen, coming]).map(
-                (review) => (
-                  <div
-                    key={review.key}
-                    inert={review === coming}
-                    aria-hidden={review === coming || undefined}
-                    className={cn(
-                      "flex min-h-0 flex-1 flex-col",
-                      review === coming && "invisible absolute inset-0",
-                    )}
-                  >
-                    <ReviewBody
-                      environmentId={props.environmentId}
-                      review={review}
-                      newSkillsMode={props.newSkillsMode}
-                      onReady={() => onReady(review.key)}
-                      onDecided={props.onDecided}
-                      onClose={props.onClose}
-                    />
-                  </div>
-                ),
-              )}
-            </div>
+            <ForNewSkills.Provider value={{ set, onSet: setSet }}>
+              <div className="relative flex min-h-0 flex-1 flex-col">
+                {(coming === null ? [onScreen] : [onScreen, coming]).map(
+                  (review) => (
+                    <div
+                      key={review.key}
+                      inert={review === coming}
+                      aria-hidden={review === coming || undefined}
+                      className={cn(
+                        "flex min-h-0 flex-1 flex-col",
+                        review === coming && "invisible absolute inset-0",
+                      )}
+                    >
+                      <ReviewBody
+                        environmentId={props.environmentId}
+                        review={review}
+                        newSkillsMode={props.newSkillsMode}
+                        onReady={() => onReady(review.key)}
+                        onDecided={props.onDecided}
+                        onClose={props.onClose}
+                      />
+                    </div>
+                  ),
+                )}
+              </div>
+            </ForNewSkills.Provider>
           </MovesOn.Provider>
         </LeaveReview.Provider>
       </DialogContent>
@@ -1077,21 +1108,23 @@ function useNewSkillReview(input: {
   readonly newSkillsMode: NewSkillsMode;
 }): NewSkillShown {
   const { environmentId, skill, change } = input;
-  const [mode, setMode] = useState<SkillMode>(() =>
+  const { set, onSet } = useContext(ForNewSkills);
+  const [startsOn] = useState<SkillMode>(() =>
     modeOnceAccepted(skill, input.newSkillsMode),
   );
-  // By version: each of several that compete can ask for others, and keeps what
-  // was picked for it. The mode is the skill's, whichever is approved.
-  const [chosen, setChosen] = useState<ReadonlyMap<string, AppliesTo>>(
-    () => new Map(),
-  );
+  const versions = skill.waiting.map((waiting) => waiting.version);
+  const modeSet = set.modes.get(skill.skillId);
+  const mode =
+    modeSet !== undefined && modeSet.over.some((id) => versions.includes(id))
+      ? modeSet.mode
+      : startsOn;
   const { version, entryText, loading, shown } = useWholeSkill(
     environmentId,
     skill.skillId,
     change.version,
   );
   const { data } = version;
-  const picked = chosen.get(change.version) ?? null;
+  const picked = set.appliesTo.get(change.version) ?? null;
   return {
     version,
     loading,
@@ -1102,9 +1135,19 @@ function useNewSkillReview(input: {
         : null,
     appliesTo: picked ?? askedPlaces(data),
     onAppliesTo: (appliesTo) =>
-      setChosen(new Map(chosen).set(change.version, appliesTo)),
+      onSet((now) => ({
+        ...now,
+        appliesTo: new Map(now.appliesTo).set(change.version, appliesTo),
+      })),
     mode,
-    onMode: setMode,
+    onMode: (chosen) =>
+      onSet((now) => ({
+        ...now,
+        modes: new Map(now.modes).set(skill.skillId, {
+          mode: chosen,
+          over: versions,
+        }),
+      })),
     gives: { mode, moved: movedBy(picked, data) },
   };
 }

@@ -1,6 +1,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import {
+  PICKER_NAME,
   SkillStoreShell,
   answered,
   listedSkill,
@@ -8,6 +9,7 @@ import {
   needsApprovalRowButtons,
   said,
   waitingChange,
+  whoGetsItButtonName,
   type ListedSkill,
   type WaitingChange,
   openNeedsApproval,
@@ -143,4 +145,21 @@ export function stepButton(
 
 export function refocus(): void {
   fireEvent(window, new Event("focus"));
+}
+
+/** The button in the review of a new skill that says who gets it. */
+export function whoGetsIt(review: HTMLElement): Promise<HTMLElement> {
+  return within(review).findByRole("button", { name: whoGetsItButtonName() });
+}
+
+export async function openPicker(
+  user: UserEvent,
+  review: HTMLElement,
+): Promise<HTMLElement> {
+  await user.click(await whoGetsIt(review));
+  return screen.findByRole("dialog", { name: PICKER_NAME });
+}
+
+export function applyButton(panel: HTMLElement): HTMLElement {
+  return within(panel).getByRole("button", { name: "Apply" });
 }
