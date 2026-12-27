@@ -7386,6 +7386,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "reason"
                                               ],
                                               "additionalProperties": false
+                                            },
+                                            "reading": {
+                                              "type": "string",
+                                              "enum": [
+                                                "must_read",
+                                                "skippable"
+                                              ]
                                             }
                                           },
                                           "required": [

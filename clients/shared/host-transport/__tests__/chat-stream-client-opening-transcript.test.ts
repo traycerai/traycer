@@ -11,6 +11,7 @@ import {
 import {
   IDS,
   StubStreamSession,
+  snapshotEnvelope,
   noopCallbacks,
 } from "./chat-stream-client-test-support";
 
@@ -149,4 +150,60 @@ describe("ChatStreamClient text before the first snapshot", () => {
     expect(onWindowedSnapshot).not.toHaveBeenCalled();
     client.close();
   });
+});
+it("hands a compact opening to the store as ordinary ordered entries", () => {
+  const onWindowedSnapshot = vi.fn<ChatStreamCallbacks["onWindowedSnapshot"]>();
+  const { client, session } = openedAt({ major: 1, minor: 76 }, undefined, {
+    onWindowedSnapshot,
+  });
+  const frame = snapshotEnvelope([], []);
+  if (!frame.snapshot || typeof frame.snapshot !== "object")
+    throw new Error("Missing snapshot");
+  const compactIndexSuffix = {
+    fromOrdinal: 7,
+    indexRevision: 4,
+    places: [
+      [
+        "slack",
+        "eng",
+        "#eng",
+        "message",
+        1,
+        true,
+        "ended",
+        "drawn",
+        "Hello",
+        false,
+      ],
+    ],
+    rows: [
+      ["new", 22, 100, "digest", 0, "thread"],
+      ["old", -5, 110, "digest2", 0, "thread"],
+    ],
+  };
+  try {
+    session.deliver({
+      ...frame,
+      snapshot: { ...frame.snapshot, rowCount: 9, compactIndexSuffix },
+    });
+    expect(onWindowedSnapshot).toHaveBeenCalledOnce();
+    const [call] = onWindowedSnapshot.mock.calls[0];
+    expect(call.snapshot).not.toHaveProperty("compactIndexSuffix");
+    expect(call.snapshot.indexSuffix).toMatchObject({
+      base: null,
+      fromOrdinal: 7,
+      indexRevision: 4,
+      entries: [
+        {
+          rowId: "old",
+          createdAt: 17,
+          preview: "Hello",
+          outside: { messageId: "old", conversation: "thread" },
+        },
+        { rowId: "new", createdAt: 22, byteLength: 100 },
+      ],
+    });
+  } finally {
+    client.close();
+  }
 });

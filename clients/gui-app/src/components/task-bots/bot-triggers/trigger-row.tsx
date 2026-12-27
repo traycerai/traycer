@@ -17,6 +17,7 @@ import {
   PagerDutyTriggerTry,
 } from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import { TriggerInstruction } from "@/components/task-bots/bot-triggers/trigger-instruction";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -143,6 +144,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             {line}
           </span>
         ))}
+        <TriggerInstruction text={binding.instruction} removed={removed} />
         {binding.provider === "pagerduty" && !removed ? (
           <PagerDutyTriggerLines
             binding={binding}

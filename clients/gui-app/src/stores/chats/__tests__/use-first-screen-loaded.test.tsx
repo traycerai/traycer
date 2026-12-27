@@ -658,6 +658,76 @@ describe("useFirstScreenLoaded", () => {
     expect(Math.max(...askedOrdinals(stream))).toBe(19);
   });
 
+  describe.each(["focused", "detailed"] as const)(
+    "ordinary saved places with the %s index",
+    (index) => {
+      const chat = chatOf(201, () => false);
+      const frame = snapshotOf(chat, chat.entries.length - 64);
+      const snapshot = inIndex(index, {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+        },
+      });
+      const chunk = hostSkeleton(chat, 1, {
+        fromOrdinal: 0,
+        toOrdinal: chat.entries.length,
+      });
+
+      function requests(minor: number, ordinal: number) {
+        const session = fakeStreams(true, minor);
+        const handle = createChatSessionStore({
+          ...storeOptions(session),
+          transcriptViews: {
+            opensIn: "focused",
+            streamClientFactory: fakeStreams(true, minor).factory,
+          },
+        });
+        const stream = streamAt(session, 0);
+        answer(stream, snapshot);
+        stream.callbacks.onSkeletonChunk(chunk);
+        const view = drawView(handle.store, {
+          index: "focused",
+          replaces: false,
+          firstPresentation: true,
+          borrowsFullIndex: index === "detailed",
+          opening: {
+            savedPlace: {
+              mode: "free-scrolling",
+              anchorMessageId: chat.entries[ordinal].rowId,
+              anchorIndex: ordinal,
+              offset: 0,
+            },
+            oldHistory: null,
+          },
+        });
+        const ranges = stream.ranges.map(({ fromOrdinal, toOrdinal }) => [
+          fromOrdinal,
+          toOrdinal,
+        ]);
+        view.unmount();
+        handle.dispose();
+        return ranges;
+      }
+
+      it.each([844, 1440, 2160])(
+        "asks for the same rows on 1.75 and 1.76 at height %i",
+        (height) => {
+          vi.stubGlobal("innerHeight", height);
+          vi.stubGlobal("innerWidth", 390);
+          const ranges = (minor: number) =>
+            chat.entries.map((_, ordinal) => requests(minor, ordinal));
+          const previous = ranges(75);
+          if (height === 844) expect(previous[95]).toEqual([[95, 114]]);
+          expect(ranges(76)).toEqual(previous);
+        },
+      );
+    },
+  );
+
   it("waits for the screen that starts at a reading place", () => {
     const chat = chatOf(60, () => false);
     const { harness, stream } = opened("focused", chat, 59);

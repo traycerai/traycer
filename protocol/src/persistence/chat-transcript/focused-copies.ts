@@ -237,6 +237,7 @@ export function neutralToolCallCopy(
     deferredTriggerProposal: undefined,
     webhook: undefined,
     nextSteps: undefined,
+    reading: undefined,
     skillChange: undefined,
     connectorPost: undefined,
     connectorLine: undefined,
@@ -368,6 +369,7 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
       payload === "send" && message?.externalReply !== undefined
         ? externalReplyCopy(message.externalReply)
         : undefined,
+    reading: payload === "send" ? block.reading : undefined,
     nextSteps:
       payload === "send" && message?.nextSteps !== undefined
         ? [...message.nextSteps]

@@ -1,0 +1,472 @@
+import { rowSkeletonOf } from "@/stores/chats/__tests__/paged-chat-frames";
+import { renderHook } from "@testing-library/react";
+import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
+import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
+import { UNRESOLVED_MEMBERS } from "@/lib/identity/member-directory";
+import { resolvePersonIdentity } from "@/lib/identity/person-identity";
+import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { describe, expect, it } from "vitest";
+import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import {
+  asListed,
+  DAY_ONE,
+  DAY_TWO,
+  drawRun,
+  IDLE,
+  renderedInput,
+  outsideRow,
+  ownerRow,
+  post,
+  posted,
+  priya,
+  reply,
+  turn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  createActivityProjection,
+  foldOutsideActivity,
+  type FoldedOutsideRows,
+} from "@/components/courier/courier-outside-folds";
+import {
+  activityTabOrdinals,
+  previewConversations,
+} from "@/components/courier/outside-activity";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
+import type { OutsideTurnEvents } from "@/components/courier/outside-events";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+
+interface ActivityInput {
+  readonly rows: readonly TranscriptListRow[];
+  readonly turnEvents: OutsideTurnEvents;
+  readonly skeleton: TranscriptWindow["skeleton"];
+  readonly opened: ReadonlySet<string>;
+}
+
+function inputFor(messages: readonly Message[]): ActivityInput {
+  const drawn = drawRun(
+    messages,
+    { events: [], activeTurn: null },
+    [],
+    asListed,
+  );
+  const rows = drawn.listed.map((row, ordinal) =>
+    row.kind === "hydrated" ? { ...row, ordinal } : row,
+  );
+  const skeleton = rows.map((row, ordinal) => {
+    const id = row.kind === "hydrated" ? row.model.id : row.key;
+    const model = row.kind === "hydrated" ? row.model : null;
+    const outside = model?.externalMessage
+      ? outsideArrival(
+          model.externalMessage,
+          id,
+          model.externalMessage.ended ? "ended" : "unknown",
+        )
+      : undefined;
+    return {
+      rowId: id,
+      createdAt: model?.createdAt ?? DAY_ONE + ordinal,
+      role: model?.role ?? "assistant",
+      byteLength: 0,
+      bodyDigest: id,
+      ...(outside ? { outside } : {}),
+    };
+  });
+  return {
+    rows,
+    turnEvents: outsideTurnEvents(drawn.rendered),
+    skeleton,
+    opened: new Set(),
+  };
+}
+
+function compare(
+  project: (input: ActivityInput) => FoldedOutsideRows,
+  input: ActivityInput,
+): FoldedOutsideRows {
+  const cached = project(input);
+  expect(cached).toEqual(foldOutsideActivity(input));
+  return cached;
+}
+
+function counts(result: FoldedOutsideRows) {
+  return [...result.lines.values()].map(({ count, answered, active }) => ({
+    count,
+    answered,
+    active,
+  }));
+}
+
+describe("incremental outside activity revisions", () => {
+  it("matches a fresh fold through row and index changes without mutating earlier results", () => {
+    const project = createActivityProjection();
+    const ask = outsideRow(priya("ask", DAY_ONE));
+    const middle = outsideRow(priya("middle", DAY_ONE + 1));
+    const reply = turn("answer", DAY_ONE + 2, [
+      post("post-ask", DAY_ONE + 2, "ask", {
+        status: "checking",
+        cause: null,
+        dismissed: false,
+      }),
+    ]);
+    const later = outsideRow(priya("later", DAY_ONE + 3));
+    const original = compare(project, inputFor([ask, reply, later]));
+    const originalRows = original.rows.map((row) => row.key);
+    const originalCounts = counts(original);
+    expect(originalCounts).toEqual([{ count: 2, answered: 0, active: 1 }]);
+    expect(original.targets.has("ask")).toBe(true);
+
+    const inserted = compare(project, inputFor([ask, middle, reply, later]));
+    expect(counts(inserted).map(({ count }) => count)).toEqual([3]);
+    expect(inserted.targets.has("middle")).toBe(true);
+    const removed = compare(project, inputFor([ask, reply, later]));
+    expect(counts(removed).map(({ count }) => count)).toEqual([2]);
+
+    const unchangedPositions = inputFor([ask, reply, later]);
+    compare(project, {
+      ...unchangedPositions,
+      rows: unchangedPositions.rows.toReversed(),
+    });
+    compare(project, unchangedPositions);
+    const skeleton = unchangedPositions.skeleton.map((entry) =>
+      entry?.rowId === "ask" && entry.outside?.kind === "arrival"
+        ? { ...entry, outside: { ...entry.outside, count: 3 } }
+        : entry,
+    );
+    const indexedChange = compare(project, { ...unchangedPositions, skeleton });
+    expect(counts(indexedChange).map(({ count }) => count)).toEqual([4]);
+
+    const boundary = compare(
+      project,
+      inputFor([ask, ownerRow("human", DAY_ONE + 2), later]),
+    );
+    expect(counts(boundary).map(({ count }) => count)).toEqual([1, 1]);
+    expect(
+      boundary.rows.some(
+        (row) => row.kind === "hydrated" && row.model.id === "human",
+      ),
+    ).toBe(true);
+    expect(boundary.targets.has("ask")).toBe(true);
+    expect(boundary.targets.has("later")).toBe(true);
+
+    const checkingInput = inputFor([ask, reply]);
+    const checking = compare(project, checkingInput);
+    const confirmed = compare(
+      project,
+      inputFor([
+        ask,
+        turn("answer", DAY_ONE + 2, [posted("post-ask", DAY_ONE + 2, "ask")]),
+      ]),
+    );
+    expect(counts(checking)).toEqual([{ count: 1, answered: 0, active: 1 }]);
+    expect(counts(confirmed)).toEqual([{ count: 1, answered: 1, active: 0 }]);
+    expect([...confirmed.lines.keys()]).toEqual([...checking.lines.keys()]);
+    expect(original.rows.map((row) => row.key)).toEqual(originalRows);
+    expect(counts(original)).toEqual(originalCounts);
+  });
+});
+
+function discordArrival(id: string, at: number) {
+  const row = outsideRow({ ...priya(id, at), provider: "discord" });
+  if (row.message.kind !== "external")
+    throw new Error("expected external message");
+  return { ...row, message: { ...row.message, replyable: false } };
+}
+
+it("counts actual Discord deliveries without treating silent messages as unanswered", () => {
+  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) =>
+    discordArrival(id, DAY_ONE + i),
+  );
+  const at = DAY_ONE + 5;
+  const blocks = [
+    posted("sent-post", at, "sent"),
+    post("failed-post", at, "failed", {
+      status: "failed",
+      cause: "no_answer",
+      dismissed: false,
+    }),
+    post("checking-post", at, "checking", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    }),
+  ].map((block) => {
+    if (!block.connectorPost) throw new Error("expected connector post");
+    return {
+      ...block,
+      connectorPost: { ...block.connectorPost, provider: "discord" },
+    };
+  });
+  const input = inputFor([
+    ...messages,
+    turn("delivery", at, blocks),
+    outsideRow(priya("slack", at + 1)),
+  ]);
+  const [line] = foldOutsideActivity(input).lines.values();
+  expect(line).toMatchObject({
+    count: 5,
+    answered: 1,
+    unanswered: 1,
+    failed: 1,
+    active: 1,
+  });
+  const card = previewConversations(line).find(
+    ({ group }) => group.provider === "discord",
+  );
+  expect(card?.counts).toEqual([
+    "4 messages",
+    "1 answered",
+    "1 in progress",
+    "1 not sent",
+  ]);
+  expect(
+    line.conversations
+      .filter((group) => group.answered)
+      .map((group) => group.provider),
+  ).toEqual(["discord"]);
+});
+
+it("looks for a later post to a Discord message even when it cannot be replied to directly", () => {
+  const messages = [
+    discordArrival("incoming", DAY_ONE),
+    ownerRow("human", DAY_ONE + 1),
+    turn("later", DAY_ONE + 2, [
+      posted("post", DAY_ONE + 2, "incoming"),
+      reply("send", DAY_ONE + 3, null),
+    ]),
+  ];
+  const skeleton = rowSkeletonOf("chat", messages);
+  const input = {
+    skeleton,
+    rows: skeleton.map((entry, ordinal) => ({
+      kind: "placeholder" as const,
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: "index" as const,
+    })),
+    turnEvents: new Map(),
+    opened: new Set<string>(),
+  };
+  const project = createActivityProjection();
+  const [pending] = project(input).lines.values();
+  expect(pending).toMatchObject({
+    answered: 0,
+    unanswered: 0,
+    replySearchAfter: 0,
+  });
+  const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
+  if (!mixed) throw new Error("expected a mixed row");
+  const credited = project({
+    ...input,
+    activityReplies: {
+      get: (id) =>
+        id === mixed.rowId
+          ? {
+              bodyDigest: mixed.bodyDigest,
+              credits: [{ answers: "incoming", status: "posted" }],
+            }
+          : undefined,
+    },
+  });
+  expect(credited.lines.get(pending.id)).toMatchObject({
+    answered: 1,
+    unanswered: 0,
+    replySearchAfter: null,
+  });
+});
+
+it("keeps a restored tab's mixed boundaries without fetching earlier turns", () => {
+  const input = inputFor([
+    ownerRow("unrelated", DAY_ONE),
+    ownerRow("before", DAY_ONE + 1),
+    outsideRow(priya("event", DAY_ONE + 2)),
+    ownerRow("after", DAY_ONE + 3),
+  ]);
+  const folded = foldOutsideActivity(input);
+  const [line] = folded.lines.values();
+  const skeleton = input.skeleton.map((entry, at) =>
+    at === 2 || !entry
+      ? entry
+      : { ...entry, outside: { kind: "mixed" as const, outsideOnly: false } },
+  );
+  expect(activityTabOrdinals(line, folded.rows, skeleton, undefined)).toEqual([
+    1, 3,
+  ]);
+});
+
+it("shows the next day's counts without loading a mixed turn before the previous line", () => {
+  const messages = [
+    turn("old", DAY_ONE - 3, [
+      posted("post", DAY_ONE - 2, null),
+      reply("send", DAY_ONE - 1, null),
+    ]),
+    outsideRow(priya("earlier", DAY_ONE)),
+    outsideRow(priya("later", DAY_TWO)),
+  ];
+  const input = inputFor(messages);
+  const skeleton = rowSkeletonOf("chat", messages);
+  const project = createActivityProjection();
+  const cold = compare(project, {
+    ...input,
+    skeleton,
+    rows: skeleton.map((entry, ordinal) => ({
+      kind: "placeholder",
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: "index",
+    })),
+  });
+  const [earlier, later] = cold.lines.values();
+  expect(earlier.complete).toBe(false);
+  expect(activityTabOrdinals(earlier, cold.rows, skeleton, undefined)).toEqual([
+    0,
+  ]);
+  expect(activityTabOrdinals(later, cold.rows, skeleton, undefined)).toEqual(
+    [],
+  );
+  expect(later.counts).toEqual(["1 message"]);
+  const loaded = compare(project, input);
+  expect(loaded.lines.get(later.id)?.counts).toEqual(later.counts);
+});
+
+it("changes only the newly identified sender beside 5,000 outside arrivals", () => {
+  const teammate = {
+    ...ownerRow("other", DAY_ONE),
+    sender: { type: "user" as const, userId: "other" },
+  };
+  const input = renderedInput(
+    [
+      ownerRow("mine", DAY_ONE),
+      teammate,
+      ...Array.from({ length: 5000 }, (_, i) =>
+        outsideRow(priya("event-" + i, DAY_ONE + i + 1)),
+      ),
+      turn("answer", DAY_ONE + 5001, [
+        posted("answer", DAY_ONE + 5001, "event-1"),
+      ]),
+    ],
+    IDLE,
+  );
+  const modelDisplay = {
+    modelLabels: new Map(),
+    modelReasoningLabels: new Map(),
+    modelServiceTierLabels: new Map(),
+  };
+  const project = createActivityProjection();
+  const view = renderHook(
+    (entries: readonly CollaboratorEntry[]) => {
+      const collaborators = flattenCollaborators(entries);
+      const profile = {
+        userId: "owner-1",
+        userName: "Owner",
+        email: "owner@example.com",
+      };
+      const ctx = renderedMessagesDisplayContext(
+        { ...modelDisplay, profile, collaborators },
+        (id) =>
+          resolvePersonIdentity(
+            {
+              viewer: profile,
+              collaborators,
+              resolveMember: UNRESOLVED_MEMBERS,
+            },
+            id,
+          ),
+        null,
+      );
+      const models = useRenderedMessages(input, { ...ctx, modelDisplay });
+      const rows = transcriptListRows({
+        window: null,
+        rendered: models,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      const folded = project({
+        rows,
+        turnEvents: outsideTurnEvents(models),
+        skeleton: [],
+        opened: new Set(),
+      });
+      return { models, folded };
+    },
+    { initialProps: [] as readonly CollaboratorEntry[] },
+  );
+  const before = view.result.current;
+  const [line] = before.folded.lines.values();
+  expect([line.count, line.answered]).toEqual([5000, 1]);
+  const update = (displayName: string, avatarUrl: string) => {
+    view.rerender([collaboratorEntry("other", { displayName, avatarUrl })]);
+    const after = view.result.current;
+    expect(after.models[1]).toMatchObject({
+      senderLabel: displayName,
+      senderAvatarUrl: avatarUrl,
+    });
+    expect(
+      after.models
+        .filter((row, i) => row !== before.models[i])
+        .map((row) => row.id),
+    ).toEqual(["other"]);
+    expect(after.folded.lines.get(line.id)).toBe(line);
+    return after.models[1];
+  };
+  const named = update("Pat", "https://example.com/1");
+  expect(update("Pat", "https://example.com/1")).toBe(named);
+  expect(update("Pat", "https://example.com/2")).not.toBe(named);
+  view.unmount();
+});
+
+it("extends the prefix without rebuilding unchanged carried arrivals on every page", () => {
+  const carried = rowSkeletonOf("chat", [
+    outsideRow(priya("first", DAY_ONE)),
+    ownerRow("cut", DAY_ONE + 1),
+    ...Array.from({ length: 5000 }, (_, i) =>
+      outsideRow(priya("item-" + i, DAY_ONE + 2 + i)),
+    ),
+  ]);
+  const project = createActivityProjection();
+  function load(end: number, entries: typeof carried) {
+    const rows: TranscriptListRow[] = entries.map((entry, ordinal) => ({
+      kind: "placeholder",
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: ordinal < end ? "index" : "carried",
+    }));
+    return project({
+      rows: end ? rows : rows.slice(1),
+      turnEvents: new Map(),
+      opened: new Set(),
+      skeleton: entries.slice(0, end),
+      carried: end === entries.length ? [] : carried,
+    });
+  }
+  const [line] = load(0, carried).lines.values();
+  expect(line.count).toBe(5000);
+  for (const end of [512, 1024, 4096]) {
+    const extended = load(end, carried);
+    expect(extended.lines.size).toBe(2);
+    expect(extended.lines.get(line.id)).toBe(line);
+  }
+  const changed = carried.map((entry, i) =>
+    i === 3 && entry.outside?.kind === "arrival"
+      ? { ...entry, outside: { ...entry.outside, count: 2 } }
+      : entry,
+  );
+  const revised = load(4500, changed).lines.get(line.id);
+  expect(revised?.count).toBe(5001);
+  const final = load(changed.length, changed).lines.get(line.id);
+  expect(final?.counts).toEqual(revised?.counts);
+  expect(
+    final?.conversations.every((group) =>
+      group.parts.every(
+        ({ row }) => row.kind === "placeholder" && row.provenance === "index",
+      ),
+    ),
+  ).toBe(true);
+});

@@ -423,7 +423,9 @@
       + :is([data-connector-menu], [data-connector-add])
   ) {
   display: grid;
-  grid-template-columns: max-content 5.5rem 2rem;
+  --add-width: 5.5rem;
+  --add-slot: var(--add-width);
+  grid-template-columns: max-content var(--add-slot) 2rem;
 
   > [data-connector-add] {
     width: 100%;
@@ -435,7 +437,8 @@
 
   @container (width < 560px) {
     column-gap: 0.25rem;
-    grid-template-columns: max-content 5.25rem 1.75rem;
+    --add-width: 5.25rem;
+    grid-template-columns: max-content var(--add-slot) 1.75rem;
     > [data-connector-count] {
       padding-inline: 0;
     }
@@ -450,6 +453,27 @@
     > [data-connector-add] {
       width: auto;
     }
+  }
+}
+
+/* Without Add a bot, fit just the count and menu before wrapping. Give
+   spare space to the empty column first so counts still line up. */
+.connected-services:has([data-connector-add])
+  div:has(
+    > .connector-actions > [data-connector-count]:only-child,
+    > .connector-actions
+      > [data-connector-count]:first-child
+      + [data-connector-menu]
+  ) {
+  @container (210px <= width < 560px) {
+    > :first-child {
+      flex: 0 1 auto;
+    }
+    > .connector-actions {
+      flex: 1 0 min-content;
+      --add-slot: minmax(0, var(--add-width));
+    }
+    column-gap: 0.25rem;
   }
 }
 
@@ -562,8 +586,7 @@
 .chat-transcript-column.courier-navigation-highlight::before,
 .chat-transcript-column.courier-navigation-highlight::after {
   inset-block: var(--chat-row-pad-top, 0px) var(--chat-row-pad-bottom, 0px);
-  inset-inline: calc(1rem + var(--chat-column-extra-left, 0px))
-    calc(1rem + var(--chat-column-extra-right, 0px));
+  inset-inline: 1rem;
 }
 
 /* A bubble's actions show in a capsule on its top edge
@@ -2092,9 +2115,15 @@ html[data-chips-as-twins]
     100% - 2 * var(--chat-column-side) - var(--chat-column-extra-left) -
       var(--chat-column-extra-right)
   );
-  margin-inline: calc(var(--chat-column-side) - 1rem);
-  padding-left: calc(1rem + var(--chat-column-extra-left));
-  padding-right: calc(1rem + var(--chat-column-extra-right));
+  /* Reserve rail space outside the row. The highlight's inset is relative
+     to the row, where the same percentage would measure a narrower box. */
+  margin-left: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-left)
+  );
+  margin-right: calc(
+    var(--chat-column-side) - 1rem + var(--chat-column-extra-right)
+  );
+  padding-inline: 1rem;
 }
 
 /* A list that scrolls inside its own box: its lower edge is dimmed while there
