@@ -1,3 +1,5 @@
+import { browserApproval, type BrowserApproval } from "./browser-approval";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import {
   type ConnectorApproval,
   connectorApproval,
@@ -17,6 +19,7 @@ import { Check } from "lucide-react";
 import { useStore } from "zustand";
 import type {
   ChatApprovalReason,
+  ChatApprovalState,
   ChatFileEditApprovalState,
   ChatRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -35,6 +38,7 @@ import {
 import { isJudgeUnavailableReason } from "@/components/chat/segments/approval-card-disclosure";
 import {
   ApprovalCallDetails,
+  BrowserApprovalBody,
   ApprovalDisplayFacts,
   JudgeReason,
   JudgeUnavailableLine,
@@ -552,6 +556,15 @@ function ToolPermissionBody(props: {
 }): ReactNode {
   const { approval, detailed } = props;
   const card = approval?.kind === "tool" ? approval.card : null;
+  const browser = browserApproval(card);
+  if (browser)
+    return (
+      <BrowserPermission
+        card={browser.card}
+        browser={browser}
+        segment={props.segment}
+      />
+    );
   const displayFacts = card?.displayFacts ?? [];
   const connector = card === null ? null : connectorApproval(card);
   const facts =
@@ -561,6 +574,7 @@ function ToolPermissionBody(props: {
   const judge = card?.reason ? (
     <PermissionJudgeReason
       reason={card.reason}
+      hideDefaultRule={false}
       detailed={detailed || connector !== null}
     />
   ) : null;
@@ -582,6 +596,35 @@ function ToolPermissionBody(props: {
       />
       {detailed ? facts : null}
       {judge}
+    </>
+  );
+}
+
+function BrowserPermission(props: {
+  readonly card: ChatApprovalState;
+  readonly browser: BrowserApproval;
+  readonly segment: ApprovalSegment;
+}) {
+  const { card, browser } = props;
+  return (
+    <>
+      <BrowserApprovalBody
+        browser={browser}
+        detail={
+          props.segment.inputDetail ??
+          deriveToolInputDetail(card.toolName, card.input)
+        }
+      />
+      {browser.facts.length ? (
+        <ApprovalDisplayFacts facts={browser.facts} />
+      ) : null}
+      {card.reason ? (
+        <PermissionJudgeReason
+          reason={card.reason}
+          detailed
+          hideDefaultRule={browser.hideDefaultRule}
+        />
+      ) : null}
     </>
   );
 }
@@ -657,6 +700,7 @@ function ToolPermissionAsk(props: {
  */
 function PermissionJudgeReason(props: {
   readonly reason: ChatApprovalReason;
+  readonly hideDefaultRule: boolean;
   readonly detailed: boolean;
 }): ReactNode {
   const openSettingsOnHost = useOpenSettingsOnChatHost();
@@ -665,6 +709,7 @@ function PermissionJudgeReason(props: {
     return (
       <JudgeReason
         reason={props.reason}
+        hideDefaultRule={props.hideDefaultRule}
         ruleDraftAction={null}
         ruleDraftWorkspace={{ remote: null, branch: null }}
         canDraftRule={false}
@@ -922,6 +967,11 @@ function PermissionActions(props: {
     <PermissionChoices
       scopes={scopes}
       connector={connector}
+      browserOnce={
+        target.kind === "tool" &&
+        scopes.length === 1 &&
+        browserApproval(target.card) !== null
+      }
       chosen={null}
       actions={{
         busy: session.busy,
@@ -1060,6 +1110,7 @@ interface PermissionChoiceActions {
  */
 function PermissionChoices(props: {
   readonly connector?: ConnectorApproval | null;
+  readonly browserOnce?: boolean;
   readonly scopes: ReadonlyArray<AllowScope>;
   readonly actions: PermissionChoiceActions | null;
   readonly chosen: RequestDecision | null;
@@ -1077,8 +1128,9 @@ function PermissionChoices(props: {
           key={choice.scope}
           decision={choice.decision}
           label={
-            choice.decision === "allowOnce" && props.connector
-              ? props.connector.action
+            choice.decision === "allowOnce"
+              ? (props.connector?.action ??
+                (props.browserOnce ? "Allow" : choice.label))
               : choice.label
           }
           chosen={chosen}
