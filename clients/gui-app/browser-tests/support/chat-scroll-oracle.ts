@@ -103,6 +103,8 @@ export interface ChatScrollProbe {
   /** Host frames and client requests, timestamped; empty on the legacy line. */
   readonly frameLog: () => string[];
 
+  /** Open and focus the last sent message before the next frame (windowed). */
+  readonly openLastEditor: () => void;
   // Windowed line only: each throws on the legacy line.
   /** How long the host takes to answer a range (default 120ms). */
   readonly setHydrationLatency: (ms: number) => void;

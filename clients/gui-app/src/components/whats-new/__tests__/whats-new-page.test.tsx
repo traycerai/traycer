@@ -23,6 +23,7 @@ import {
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
 } from "@/stores/onboarding/whats-new-progress-store";
+import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -88,6 +89,7 @@ beforeEach(() => {
   toast.mockClear();
   scenes.length = 0;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
+  useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
   useWhatsNewProgressStore.setState(useWhatsNewProgressStore.getInitialState());
   useAuthStore
@@ -249,6 +251,15 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ opening: "new" });
   });
 
+  it("shows version 1 to somebody it set this device up for, before anybody has answered", () => {
+    useOnboardingStore.setState({ completedAt: 1, completedInVersion2: false });
+    useWhatsNewStore.setState({ phase: "over-app" });
+    render(<WhatsNewPage setup={null} rides />);
+    expect(scenes.at(-1)).toMatchObject({ opening: "from-v1" });
+    // The servers are still to be asked.
+    expect(useWhatsNewProgressStore.getState().progress.opening).toBeNull();
+  });
+
   it("keeps every floor in version 1 until its light is turned on, there and back", () => {
     openTour("from-v1");
     press("Show me around");
@@ -347,6 +358,33 @@ describe("WhatsNewPage", () => {
       detail: 2,
     });
     expect(heading()).toBe("Give a bot a task.");
+  });
+
+  it("leaves out the press of a double click that lands on another floor's button", () => {
+    openTour("from-v1");
+    fireEvent.click(screen.getByRole("button", { name: "Show me around" }), {
+      detail: 1,
+    });
+    const first = heading();
+    const factories = screen.getByRole("button", { name: /Floor 4/ });
+    fireEvent.click(factories, { detail: 2 });
+    expect(heading()).toBe(first);
+    fireEvent.click(factories, { detail: 1 });
+    expect(heading()).not.toBe(first);
+  });
+
+  it("takes two quick presses on one screen as two", () => {
+    openTour("new");
+    press("Show me around");
+    lightUp();
+    press("Next floor");
+    press("Floor 1, Bots");
+    for (const detail of [1, 2]) {
+      fireEvent.click(screen.getByRole("button", { name: "Play again" }), {
+        detail,
+      });
+    }
+    expect(scenes.at(-1)).toMatchObject({ step: 0, round: 2 });
   });
 
   it("keeps a bot that was dressed for the next task of whoever looks around first", () => {

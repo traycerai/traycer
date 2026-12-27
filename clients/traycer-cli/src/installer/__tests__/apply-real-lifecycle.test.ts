@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -223,11 +224,43 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
+vi.mock("../install", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../install")>()),
+  stageHostInstallSource: vi.fn(),
+}));
+vi.mock("../../host/install-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/install-auth")>()),
+  runSignInPreflight: async () => ({
+    state: "not-checked",
+    reason: "account-unconfirmed",
+  }),
+}));
+vi.mock("../../host/store-format-floor", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../host/store-format-floor")>();
+  return {
+    ...actual,
+    gateStoreFormatFloor: async ({
+      site,
+    }: Parameters<typeof actual.gateStoreFormatFloor>[0]) =>
+      actual.ungatedStoreFormatFloorEvidence(site, false),
+  };
+});
+
+import { runHostUpdate } from "../../host/update-run";
+import { buildHostInstallCommand } from "../../commands/host-install";
+import { SERVICE_TASK_NOT_OWNED_MESSAGE } from "../../service/platforms/windows-task-gate";
+import { SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE } from "@traycer-clients/shared/platform/host-service-notices";
+import { simulateWindowsTask } from "../../__tests__/support/windows-task-conflict";
+import { buildHostApplyCommand } from "../../commands/host-apply";
+import { makeCtx } from "../../commands/__tests__/command-test-helpers";
+import { createWindowsController } from "../../service/platforms/windows";
 import { applyHostWithAttempt } from "../../host/update-mutation";
 import type { WithCliUpdateContenderOptions } from "../../host/update-contender";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
 import {
   commitInstallFromSource,
+  stageHostInstallSource,
   currentInstallArch,
   currentInstallPlatform,
   type InstallPhaseHooks,
@@ -236,6 +269,7 @@ import { createBytesOnlyInstallLifecycle } from "../../service/install-lifecycle
 import { atServiceSpawnEdge } from "../../service/spawn-edge";
 import { ungatedStoreFormatFloorEvidence } from "../../host/store-format-floor";
 import {
+  readHostInstallRecord,
   writeHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
@@ -382,11 +416,71 @@ function makeController(stopGate: Promise<void>): ControllerHarness {
   return { controller, order, stopEntered, registerEntered, stopOptions };
 }
 
+function setupWindowsController(visibility: "readable" | "hidden" | "failed") {
+  simulateWindowsTask(visibility);
+  const harness = makeController(Promise.resolve());
+  const runner = vi.fn(async () => ({
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+  }));
+  const windows = createWindowsController(runner, { now: () => 0 });
+  const controller = {
+    ...harness.controller,
+    status: async () => ({
+      state: "not-installed" as const,
+      version: null,
+      listenUrl: null,
+      pid: null,
+    }),
+    install: vi.fn(windows.install),
+    prepareUnattendedHostSwap: windows.prepareUnattendedHostSwap,
+  };
+  mocks.controller = controller;
+
+  return { harness, runner, install: controller.install };
+}
+
+// Private stages for install and downgrade. Only acquisition is faked. The
+// caller still owns the lifecycle, file swap and registration decision.
+function preparePrivateStage(version: string) {
+  const stagingDir = join(stagingRootFor(ENV), "private");
+  mkdirSync(stagingDir, { recursive: true });
+  const executablePath = join(stagingDir, "traycer-host");
+  const archivePath = join(stagingRootFor(ENV), "archive.tar.gz");
+  writeFileSync(archivePath, "fixture archive");
+  writeFileSync(executablePath, STAGED_BYTES);
+  vi.mocked(stageHostInstallSource).mockImplementationOnce(
+    async ({ beforeExtract }) => {
+      await beforeExtract();
+      return {
+        stagingDir,
+        archivePath,
+        archiveIsTemporary: true,
+        acquiredFromLocalSource: false,
+        executablePath,
+        executableSha256: createHash("sha256")
+          .update(STAGED_BYTES)
+          .digest("hex"),
+        version,
+        runtimeVersion: null,
+        source: { kind: "registry", value: version },
+        archiveSha256: "b".repeat(64),
+        signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+        signatureKeyId: "test-key",
+        sizeBytes: Buffer.byteLength(STAGED_BYTES),
+        targetRegistryEntry: null,
+      };
+    },
+  );
+}
+
 describe("applyHostWithAttempt through the REAL service install lifecycle", () => {
   beforeEach(() => {
     sandboxRoot = mkdtempSync(join(tmpdir(), "traycer-apply-real-lifecycle-"));
     mocks.sandboxHome = sandboxRoot;
     mocks.controller = null;
+    vi.mocked(stageHostInstallSource).mockReset();
     mocks.busyCheckCalls = 0;
     mocks.verifyCapabilityCalls = 0;
     mocks.adoptionPublishedFor = [];
@@ -394,6 +488,149 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
 
   afterEach(() => {
     rmSync(sandboxRoot, { recursive: true, force: true });
+  });
+
+  it.each(["readable", "hidden", "failed"] as const)(
+    "plain host apply with a %s Windows task and no local host running",
+    async (visibility) => {
+      const { harness, runner, install } = setupWindowsController(visibility);
+      await writeInstall("1.0.0");
+      await writeStaged("2.0.0");
+      const apply = buildHostApplyCommand({
+        force: false,
+        noService: false,
+        expectedStageFingerprint: null,
+        respectHold: false,
+        attemptAdoption: null,
+        lifecycleOrigin: "terminal",
+        acceptStoreFormatLoss: false,
+      })(makeCtx());
+
+      if (visibility === "readable") {
+        await expect(apply).resolves.toMatchObject({
+          data: {
+            outcome: "applied",
+            activation: "not-attempted",
+            postSwapWarning: {
+              code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+              details: { reason: "other-owner" },
+            },
+          },
+        });
+        expect(installedBytes()).toBe(STAGED_BYTES);
+        expect(harness.order).toEqual(["controller.stop"]);
+      } else {
+        await expect(apply).rejects.toMatchObject(
+          visibility === "hidden"
+            ? {
+                code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+                message: SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE,
+                details: { reason: "unconfirmed" },
+              }
+            : {
+                code: CLI_ERROR_CODES.SERVICE_DEFINITION_REFRESH_FAILED,
+                details: {
+                  reason: "Windows did not confirm how the task starts",
+                },
+              },
+        );
+        expect(installedBytes()).toBe(INSTALLED_BYTES);
+        expect(existsSync(stagedDirFor(ENV))).toBe(true);
+        expect(harness.order).toEqual([]);
+      }
+      expect(install).not.toHaveBeenCalled();
+      expect(runner).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["update", "downgrade"] as const)(
+    "forced %s with a readable Windows task owned by another account",
+    async (direction) => {
+      const { runner, install } = setupWindowsController("readable");
+      const downgrade = direction === "downgrade";
+      const version = downgrade ? "1.0.0" : "2.0.0";
+      await writeInstall(downgrade ? "2.0.0" : "1.0.0");
+      if (downgrade) preparePrivateStage(version);
+      else await writeStaged(version);
+      const outcome = runHostUpdate(
+        {
+          environment: ENV,
+          logger: makeCtx().runtime.logger,
+          onProgress: vi.fn(),
+          onUpdateLockWait: vi.fn(),
+          lockWaitMs: null,
+          versionRequest: version,
+          allowDowngrade: downgrade,
+          force: true,
+          acceptStoreFormatLoss: false,
+          ackNonce: null,
+          intent: null,
+          expectAttempt: null,
+          expectGeneration: null,
+          expectSequence: null,
+          registryClient: {
+            fetchManifest: async () => ({
+              schemaVersion: 1,
+              generatedAt: "2026-01-01T00:00:00.000Z",
+              latest: version,
+              versions: [],
+            }),
+            resolveAsset: async () => {
+              throw new Error("unexpected registry lookup");
+            },
+            downloadAndVerify: async () => {
+              throw new Error("unexpected download");
+            },
+          },
+          verifyBudgetMs: 200,
+          verifyPollIntervalMs: 5,
+        },
+        {},
+      );
+      // As on main, --force commits the bytes. With no host running,
+      // verification then reports the unavailable service.
+      await expect(outcome).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
+        details: { version, postSwapError: SERVICE_TASK_NOT_OWNED_MESSAGE },
+      });
+      expect(await readHostInstallRecord(ENV)).toMatchObject({ version });
+      expect(installedBytes()).toBe(STAGED_BYTES);
+      expect(install).not.toHaveBeenCalled();
+      expect(runner).not.toHaveBeenCalled();
+    },
+  );
+
+  it("plain install with a readable Windows task keeps the files and warns about registration", async () => {
+    const { runner, install } = setupWindowsController("readable");
+    preparePrivateStage("2.0.0");
+    await expect(
+      buildHostInstallCommand({
+        team: null,
+        versionRequest: "2.0.0",
+        fromPath: null,
+        bundledPath: null,
+        enableLinger: true,
+        allowSelfInvocation: false,
+        noServiceRegister: false,
+        ifIdle: false,
+        force: false,
+        attemptAdoption: null,
+        lifecycleOrigin: "terminal",
+        acceptStoreFormatLoss: false,
+      })(makeCtx()),
+    ).resolves.toMatchObject({
+      data: {
+        serviceLifecycle: {
+          serviceWarning: {
+            code: CLI_ERROR_CODES.SERVICE_TASK_NOT_OWNED,
+            details: { reason: "other-owner" },
+          },
+        },
+      },
+    });
+    expect(installedBytes()).toBe(STAGED_BYTES);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(runner).not.toHaveBeenCalled();
   });
 
   it("holds the swap behind the real stop AND the real beforeSwapCommit forwarding, and the relaunch behind afterSwap", async () => {

@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -791,8 +796,10 @@ test("opening GitHub accounts from the menu stays in the chooser when the linked
   await expect(item(page, "Use another account")).toBeFocused();
   await page.keyboard.press("Enter");
 
-  const chooser = page.getByRole("dialog", { name: "Choose a GitHub account" });
-  await expect(chooser).toBeVisible();
+  const chooser = await settledLayer(
+    page,
+    page.getByRole("dialog", { name: "Choose a GitHub account" }),
+  );
   const switchUser = chooser.getByRole("button", { name: "Switch user" });
   await expect(switchUser).toBeVisible();
   for (let tab = 0; tab < 10; tab += 1) {

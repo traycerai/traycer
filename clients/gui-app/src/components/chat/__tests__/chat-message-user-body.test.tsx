@@ -1156,19 +1156,19 @@ describe("<UserMessageBody /> agent messages", () => {
       const editor = await screen.findByRole("textbox", {
         name: "Edit message",
       });
-      // Mount focus restores the scroller's mount-time offset on every frame
-      // it asks for; run them all before the offset is replaced so a late
-      // restore neither throws nor overwrites it.
-      drainFrames();
-      // Each restore is the app's write to the transcript's scroller, and is
-      // announced as the list announces its own.
-      expect(moves).not.toHaveLength(0);
-      moves.length = 0;
+      // Older rows loaded above the editor after its first focus. Each
+      // remaining attempt must preserve the list's adjusted offset.
       Object.defineProperty(scroller, "scrollTop", {
         configurable: true,
         writable: true,
         value: 300,
       });
+      drainFrames();
+      expect(scroller.scrollTop).toBe(300);
+      // Each restore is the app's write to the transcript's scroller, and is
+      // announced as the list announces its own.
+      expect(moves).not.toHaveLength(0);
+      moves.length = 0;
       // A real scroller lands on the offset it is asked for, so the announced
       // move's end is the write's own target.
       scrollTo.mockImplementation((options: ScrollToOptions) => {
