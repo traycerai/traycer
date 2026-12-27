@@ -23,6 +23,7 @@ import {
   connectorNamed,
   offeredBy,
   standingOf,
+  waitForConnectorList,
   waitForOffer,
 } from "./connector-list-test-support";
 import {
@@ -697,7 +698,7 @@ describe("The MCP servers page", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await screen.findByRole("heading", { name: "Connectors", level: 1 });
-    await screen.findByRole("region", { name: "Connectors" });
+    await waitForConnectorList();
     expect(
       harness.paramsOf("environment.configuration.mcpServers.list"),
     ).toEqual([{ environmentId: "env-personal" }]);

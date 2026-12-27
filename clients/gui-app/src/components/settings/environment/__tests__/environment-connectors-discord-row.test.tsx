@@ -64,6 +64,7 @@ import {
   offeredBy,
   rowButton,
   standingOf,
+  waitForConnectorList,
   waitForOffer,
 } from "./connector-list-test-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
@@ -245,7 +246,7 @@ async function mountPage(role: "editor" | "viewer"): Promise<DiscordClient> {
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await screen.findByRole("region", { name: "Connectors" });
+  await waitForConnectorList();
   if (!client.holds) await settled(harness);
   return client;
 }
