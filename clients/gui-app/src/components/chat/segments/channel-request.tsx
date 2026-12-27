@@ -197,7 +197,7 @@ function OpenChannelRequest(
         row.added === null ? (
           renderRequest({
             kind: "Connector",
-            readOnly: false,
+            readOnly: row.readOnly ?? false,
             subject: `Add ${name} to ${service}`,
             verdict: null,
             body: <ChannelAsk {...props} />,
@@ -419,6 +419,7 @@ function ChannelActions(props: {
 }): ReactNode {
   const { always, canDismiss, locked, onClose, row } = props;
   const { add, leave, standing } = row;
+  if (row.readOnly) return standing;
   const leaveDisabled =
     locked || (leave === null ? !canDismiss : leave.disabled);
   if (standing !== null)
