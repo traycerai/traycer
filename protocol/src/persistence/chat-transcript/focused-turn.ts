@@ -1,14 +1,15 @@
+import { outsideTurnStopped } from "./outside-activity";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   drawsRequestCard,
-  focusedSandboxCard,
+  toolDraws,
+  liftedToolCard,
   isUncheckedCommandNoticeId,
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
-import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   sliceSegmentsOf,
   type FocusedSegment,
@@ -194,6 +195,7 @@ export function focusedTurnSlices(
   }
   const anchor = lastWithFailure ?? lastCandidate;
 
+  const stopped = outsideTurnStopped(input.events);
   const models = new Map<number, FocusedSliceModel>();
   for (const entry of entries) {
     const segments = sliceSegments.get(entry.chunkIndex) ?? [];
@@ -210,6 +212,7 @@ export function focusedTurnSlices(
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
         input.outside === true,
+        stopped && entry === entries.at(-1),
       ),
     );
   }
@@ -277,6 +280,7 @@ function sliceModelOf(
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
   outside: boolean,
+  stopped: boolean,
 ): FocusedSliceModel {
   const drawnIds: string[] = [];
   const pendingInterviewIds: string[] = [];
@@ -286,7 +290,7 @@ function sliceModelOf(
   const exchangeAgentIds = new Set<string>();
   // A recovery reply the bots view draws from the agent's own text, with
   // the images that text resolves: only the whole row carries them.
-  let wholeRow = false;
+  let wholeRow = stopped;
   if (!hidden) {
     // The bots view pairs the bot's reaction, or its clear, on a call under a
     // card as it does a top-level one (`pairCourierReactions` walks the
@@ -370,7 +374,7 @@ function sliceModelOf(
     focusedClass: sliceClassOf(
       wholeRow,
       drawnIds,
-      pendingInterviewIds,
+      pendingInterviewIds.length > 0 || pendingApprovalIds.length > 0,
       decorationIds,
       exchangeIds,
       outside,
@@ -418,14 +422,14 @@ function botReactionIds(segment: FocusedSegment): string[] {
 function sliceClassOf(
   wholeRow: boolean,
   drawnIds: readonly string[],
-  pendingInterviewIds: readonly string[],
+  pending: boolean,
   decorationIds: readonly string[],
   exchangeIds: readonly string[],
   outside: boolean,
 ): FocusedRowClass {
   if (wholeRow) return "full";
   if (drawnIds.length > 0) return "drawn";
-  if (pendingInterviewIds.length > 0) return "pending";
+  if (pending) return "pending";
   // Only assistant slices carry the turn's events. Even a private read or
   // an exchange hidden from this viewer can decide an outside message's fold.
   if (outside || decorationIds.length > 0) return "decoration";
@@ -457,35 +461,6 @@ function hasSendOutcome(block: ToolCallBlock): boolean {
   if (delivery === "failed" || delivery === "expired") return true;
   if (block.status === "completed") return true;
   return block.status === "errored" && !block.stopped;
-}
-
-/** `projectToolSegment`: a top-level call the bots view draws. */
-function toolDraws(block: ToolCallBlock): boolean {
-  if (drawsRequestCard(block)) return true;
-  const message = personMessageOf(block);
-  if (message !== null) return message.reached;
-  return liftedToolCard(block);
-}
-
-/** A host card that survives the removal of a subagent's private work. */
-function liftedToolCard(block: ToolCallBlock): boolean {
-  if (
-    (block.artifact ?? null) !== null ||
-    block.skillChange !== undefined ||
-    block.connectorPost !== undefined ||
-    block.connectorLine !== undefined
-  )
-    return true;
-  if (drawsRequestCard(block)) return false;
-  return (
-    (block.agentMessageSend ?? null) === null &&
-    (block.webhook !== undefined ||
-      block.triggerProposal !== undefined ||
-      block.deferredTriggerProposal !== undefined ||
-      block.connectorProposal !== undefined ||
-      focusedSandboxCard(block) !== null ||
-      dashboardPreviewCall(block) !== null)
-  );
 }
 
 /**

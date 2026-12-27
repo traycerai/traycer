@@ -1,3 +1,4 @@
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import "fake-indexeddb/auto";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -102,6 +103,18 @@ describe("agent conversation tile icon", () => {
         ownerHostId: "host-a",
         name: "Published chat",
         hostId: "host-a",
+      }),
+      "outside-activity": makeOutsideActivityTileRef({
+        epicId: EPIC_ID,
+        hostId: "host-a",
+        chatId: "launch",
+        ownerUserId: "viewer",
+        lineId: "line",
+        day: 0,
+        name: "#support",
+        filter: "all",
+        courier: true,
+        place: null,
       }),
       "agent-conversation": makeAgentConversationTileRef({
         epicId: EPIC_ID,
