@@ -11,6 +11,7 @@ import {
 } from "./skill-applies-to";
 import { readSkillDrop } from "./skill-drop";
 import {
+  skillHistorySchema,
   skillListSchema,
   skillLogSchema,
   skillName,
@@ -196,7 +197,8 @@ async function writtenBy(
   const { skillId } = operation;
   const skill = list.skills.find((each) => each.skillId === skillId);
   if (operation.kind === "delete") return deletedBy(skillId, skill);
-  if (operation.kind === "reconcile") return settledBy(operation, skill);
+  if (operation.kind === "reconcile")
+    return settledBy(caller, operation, skill);
   if (skill === undefined) return null;
   switch (operation.kind) {
     case "set_mode": {
@@ -239,15 +241,15 @@ async function createdBy(
   sentAt: number,
 ): Promise<SkillWritten | null> {
   const name = nameIn(files);
-  // One whose name is in the list already is never sent.
   const skill = list.skills.find((each) => skillName(each) === name);
-  if (skill !== undefined) {
-    const { skillId, inUse, waiting } = skill;
-    if (inUse === null) return { outcome: "waiting", skillId };
-    return waiting.length > 0
-      ? { outcome: "live_here", skillId }
-      : { outcome: "live", skillId, version: inUse.version };
-  }
+  // Somebody else can have added one of the same name meanwhile.
+  if (skill !== undefined)
+    return madeOf(
+      caller,
+      skill,
+      null,
+      await Promise.all(files.map(fingerprinted)),
+    );
   if (list.newSkillsIn === null) return null;
   const { readAt, entries } = await readSkillStore(
     caller,
@@ -293,21 +295,34 @@ function deletedBy(
   return { outcome: skill.inUse === null ? "live_here" : "waiting", skillId };
 }
 
-function settledBy(
+async function settledBy(
+  caller: SkillStoreCaller,
   { skillId, base, replaced, result }: SkillOperationOf<"reconcile">,
   skill: ListedSkill | undefined,
-): SkillWritten | null {
+): Promise<SkillWritten | null> {
   if (skill?.waiting.some(({ version }) => replaced.includes(version)) === true)
     return null;
   const declines = "version" in result ? result.version === base : result.gone;
   const shared = skill?.shared ?? null;
-  // An accepted removal is no longer listed, and neither is a new skill that
-  // was turned down.
-  const isSo =
-    skill === undefined
-      ? declines || base !== null
-      : declines === (shared === base);
-  return isSo ? { outcome: "live", skillId, version: shared } : null;
+  const settled: SkillWritten = { outcome: "live", skillId, version: shared };
+  // A new skill is listed once it is approved, and gone once it is declined.
+  if (base === null) return declines === (shared === null) ? settled : null;
+  const { versions } = await readSkillStore(
+    caller,
+    "history",
+    { skillId },
+    skillHistorySchema,
+  );
+  // Another admin can have decided meanwhile, and changed the skill since.
+  const asked = "version" in result && !declines ? [result.version] : replaced;
+  const decided = declines ? "declined" : "accepted";
+  return asked.every((change) =>
+    versions.some(
+      (version) => version.version === change && version.decided === decided,
+    ),
+  )
+    ? settled
+    : null;
 }
 
 function placedBy(
@@ -344,11 +359,11 @@ function placesKeyOf(places: readonly SkillPlace[]): string | null {
   return sent === null ? null : placesKey(appliesToWire(sent));
 }
 
-/** The version made since `base` that holds `files`: shared, only in use here, or waiting. */
+/** The version made since `base`, null for a new skill, that holds `files`: shared, only in use here, or waiting. */
 async function madeOf(
   caller: SkillStoreCaller,
   { skillId, shared, inUse, waiting }: ListedSkill,
-  base: string,
+  base: string | null,
   files: readonly SkillVersionFile[],
 ): Promise<SkillWritten | null> {
   const wanted = filesKey(files);
