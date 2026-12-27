@@ -87,6 +87,8 @@ async function openSkillSources(
         failures: [],
       },
       deleted: { skills: [] },
+      // A press on the switch stays on its way.
+      settings: null,
     },
   });
   await page
@@ -160,7 +162,7 @@ test("shows the whole answer of Check now in a narrow window, under the facts wh
 });
 
 for (const width of [1280, 760, 400]) {
-  test(`keeps the table where it is while agents add no skills, at ${String(width)}px, also under a sentence that wraps`, async ({
+  test(`keeps the table where it is as the switch is pressed, at ${String(width)}px, also under a sentence that wraps`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -184,7 +186,9 @@ for (const width of [1280, 760, 400]) {
     await expect(arrives).toBeHidden();
     const on = await boxOf(table);
 
-    await openSkillSources(page, { ...picked, ...AGENTS_ADD_NONE }, LONG_NAME);
+    await page
+      .getByRole("switch", { name: "Agents can add and edit skills" })
+      .click();
     await expect(arrives).toBeVisible();
     await expect(sentence).toBeHidden();
     expect(await boxOf(table)).toEqual(on);
