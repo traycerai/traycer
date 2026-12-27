@@ -6,6 +6,8 @@ declare global {
   interface Window {
     __openFind: () => void;
     __receive: (count: number) => void;
+    __webhookCalls: string[];
+    __openedAt: () => string | null;
   }
 }
 
@@ -88,6 +90,40 @@ function leftEdge(element: Locator): Promise<number> {
 async function pressByKeyboard(page: Page, button: Locator): Promise<void> {
   await button.focus();
   await page.keyboard.press("Enter");
+}
+
+async function tapCopyKeyAtBottom(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width: 800, height: 860 });
+  await page.context().grantPermissions(["clipboard-write"]);
+  await open(page, "c-missed");
+  await page.getByTestId("webhook-scene").evaluate((scene, sceneWidth) => {
+    (scene as HTMLElement).style.width = `${sceneWidth}px`;
+  }, width);
+
+  const copyKey = page.getByRole("button", { name: "Copy key", exact: true });
+  await expect(copyKey).toBeVisible();
+  await copyKey.scrollIntoViewIfNeeded();
+  await nextFrames(page, 2);
+  const bounds = await boxOf(copyKey);
+  await page.touchscreen.tap(
+    bounds.x + bounds.width / 2,
+    bounds.y + bounds.height - 1,
+  );
+
+  await expect
+    .poll(() => page.evaluate(() => window.__webhookCalls))
+    .toEqual(["reveal"]);
+  expect(await page.evaluate(() => window.__openedAt())).toBeNull();
+}
+
+for (const width of [158, 270]) {
+  test.describe(`touching Copy key at ${String(width)}px`, () => {
+    test.use({ hasTouch: true });
+
+    test("reveals the key without opening Requests", async ({ page }) => {
+      await tapCopyKeyAtBottom(page, width);
+    });
+  });
 }
 
 test("webhook status and copy fields fit in a narrow chat", async ({

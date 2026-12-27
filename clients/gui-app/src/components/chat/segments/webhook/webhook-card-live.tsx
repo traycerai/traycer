@@ -480,7 +480,8 @@ function EditedCard(
           />
         }
       >
-        <div data-find-skip="">
+        {/* Leave room for the status link’s touch target above its text. */}
+        <div data-find-skip="" className="pointer-coarse:mb-1">
           <WebhookAddressAndKey webhook={webhook} actions={actions} />
         </div>
         <WebhookCardBar
