@@ -1,6 +1,6 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import type {
-  ChangeChatRoleResponse,
   ChatRolePlace,
   PreviewChatRoleChangeResponse,
 } from "@traycer/protocol/host/epic/chat-role-change";
@@ -11,10 +11,11 @@ import {
 } from "@/hooks/chats/use-cloud-chat-queries";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/** The chats of one press, all on one computer, and where they are to go. */
+/** What a press asks for: the chats, their computer, and where they are to go. */
 export interface RoleChange {
   readonly epicId: string;
   readonly hostId: string;
+  /** More than one is refused for now. */
   readonly chats: readonly { readonly id: string; readonly kind: ChatKind }[];
   readonly place: ChatRolePlace;
 }
@@ -30,22 +31,18 @@ export type RefusalCause = NonNullable<ForeseenChange["stopped"]>;
 /** The app's own reason: the computer is known to be off, nothing was sent. */
 export const COMPUTER_IS_OFF = "computer-is-off";
 
+/** The app's own reason: several chats were picked, nothing was sent. */
+export const ONE_AT_A_TIME = "one-at-a-time";
+
 export interface Refusal extends RefusalCause {
-  readonly of: "change" | "undo";
   readonly hostId: string;
 }
 
-/** A press, from its first dots until the list shows its last end. */
+/** A press, from its first dots until the list shows its end. */
 export interface ChangeOnItsWay {
   readonly kind: "on-its-way";
-  /** Counts the presses: an older one never takes the place of a newer. */
+  /** Counts the presses. */
   readonly order: number;
-  readonly personId: string;
-  readonly epicId: string;
-  /** Those that have no end yet, or none that the list shows. */
-  readonly chatIds: readonly string[];
-  /** Names the change it takes back, `null` when it makes one. */
-  readonly undoId: string | null;
   /** When its request went out first, `null` until then. */
   readonly sentAt: number | null;
 }
@@ -55,14 +52,16 @@ export interface RefusedChange {
   readonly refusal: Refusal;
   /** Where it was to go, `null` when that was not chosen. */
   readonly place: ChatRolePlace | null;
-  /** Where it stood then, `null` when no list could tell. */
+  /** Where the chat stood then, `null` when no list could tell. */
   readonly stood: string | null;
+  /** The list did not show the reason yet, so its next move ends nothing. */
+  readonly isListLate: boolean;
 }
 
 /** What the row of one chat says of its last press. */
 export type ChatChange = ChangeOnItsWay | RefusedChange;
 
-/** How many chats go along with bots that become workers. */
+/** How many chats go along with a bot that becomes a worker. */
 export type GoingAlong = Pick<
   Extract<ForeseenChange["chats"][number], { readonly status: "can-change" }>,
   "workers" | "threadsToBots" | "archivedThreadsToBots"
@@ -72,17 +71,13 @@ export type GoingAlong = Pick<
 export interface RoleChangeQuestion {
   /** The `order` of the press that asks. */
   readonly press: number;
-  readonly change: RoleChange;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly place: ChatRolePlace;
   readonly about:
-    | {
-        readonly kind: "goes-along";
-        /** The bots that become workers. */
-        readonly botIds: readonly string[];
-        readonly along: GoingAlong;
-      }
+    | { readonly kind: "goes-along"; readonly along: GoingAlong }
     | {
         readonly kind: "connected";
-        readonly chatId: string;
         readonly connections: RefusalCause["connections"];
       };
   readonly answer: (goOn: boolean) => void;
@@ -93,22 +88,13 @@ export interface DoneChange {
   /** The `order` of its press. */
   readonly order: number;
   readonly hostId: string;
-  readonly chatIds: readonly string[];
+  readonly chatId: string;
   readonly place: ChatRolePlace;
-  /** Takes back `chatIds`, without the chats that were there before. */
-  readonly undo:
-    | (NonNullable<ChangeChatRoleResponse["undo"]> & {
-        readonly chatIds: readonly string[];
-      })
-    | null;
-  /** Why its last Undo was refused. */
-  readonly undoRefused: Refusal | null;
 }
 
 interface RoleChangeState {
-  readonly onTheirWay: readonly ChangeOnItsWay[];
   /** By person, task and chat. */
-  readonly refused: ReadonlyMap<string, RefusedChange>;
+  readonly changes: ReadonlyMap<string, ChatChange>;
   /**
    * By person and task. `order` is the last press that had a say, also when it
    * left nothing to say: one before it has none any more.
@@ -121,14 +107,22 @@ interface RoleChangeState {
 }
 
 export const useRoleChangeStore = create<RoleChangeState>(() => ({
-  onTheirWay: [],
-  refused: new Map(),
+  changes: new Map(),
   headings: new Map(),
   questions: [],
 }));
 
 export function roleChangeKey(...ids: readonly string[]): string {
   return JSON.stringify(ids);
+}
+
+export function putChange(key: string, change: ChatChange | null): void {
+  useRoleChangeStore.setState((state) => {
+    const changes = new Map(state.changes);
+    if (change === null) changes.delete(key);
+    else changes.set(key, change);
+    return { changes };
+  });
 }
 
 /** Where a chat stands, to tell whether it has gone elsewhere. */
@@ -142,52 +136,44 @@ export function standingOf(chat: ChatProjection): string {
   ]);
 }
 
-/** Whether `chat` stands where a change was to put it. */
-export function isAtPlace(chat: ChatProjection, place: ChatRolePlace): boolean {
+/** Whether `chat` stands where a change was to put it, on the same computer. */
+export function isAtPlace(
+  chat: ChatProjection,
+  { hostId, place }: Pick<RoleChange, "hostId" | "place">,
+): boolean {
   return (
+    chat.hostId === hostId &&
     chat.chatKind === place.kind &&
     (place.kind === "bot" || chat.parentId === place.botChatId)
   );
 }
 
-/** The press that has one of the chats, or takes back the same change. */
-export function pressHolding(
-  { onTheirWay }: RoleChangeState,
-  sought: Pick<ChangeOnItsWay, "personId" | "epicId" | "chatIds" | "undoId">,
-): ChangeOnItsWay | null {
-  return (
-    onTheirWay.find(
-      (press) =>
-        press.personId === sought.personId &&
-        press.epicId === sought.epicId &&
-        ((sought.undoId !== null && press.undoId === sought.undoId) ||
-          press.chatIds.some((id) => sought.chatIds.includes(id))),
-    ) ?? null
-  );
-}
-
-/** What the row of `chat` says, `null` once the chat has gone elsewhere. */
+/** What the row of `chat` says. A refusal ends when the chat goes elsewhere. */
 export function useChatChange(
   epicId: string,
   chat: ChatProjection,
 ): ChatChange | null {
-  const personId = useCloudChatViewerId();
-  const press = useRoleChangeStore((state) =>
-    pressHolding(state, {
-      personId,
-      epicId,
-      chatIds: [chat.id],
-      undoId: null,
-    }),
-  );
-  const refused = useRoleChangeStore((state) =>
-    state.refused.get(roleChangeKey(personId, epicId, chat.id)),
-  );
-  if (press !== null) return press;
-  return refused === undefined ||
-    (refused.stood !== null && refused.stood !== standingOf(chat))
-    ? null
-    : refused;
+  const key = roleChangeKey(useCloudChatViewerId(), epicId, chat.id);
+  const change = useRoleChangeStore((state) => state.changes.get(key) ?? null);
+  const stands = standingOf(chat);
+  const moved =
+    change?.kind === "refused" &&
+    change.stood !== null &&
+    change.stood !== stands
+      ? change
+      : null;
+  useEffect(() => {
+    if (
+      moved === null ||
+      useRoleChangeStore.getState().changes.get(key) !== moved
+    )
+      return;
+    putChange(
+      key,
+      moved.isListLate ? { ...moved, stood: stands, isListLate: false } : null,
+    );
+  }, [key, moved, stands]);
+  return moved === null || moved.isListLate ? change : null;
 }
 
 export function useDoneChange(epicId: string): DoneChange | null {
@@ -198,7 +184,7 @@ export function useDoneChange(epicId: string): DoneChange | null {
   );
 }
 
-/** Says nothing of `done` any more, also when its chats come back. */
+/** Says nothing of `done` any more, also when its chat comes back. */
 export function dropDoneChange(epicId: string, done: DoneChange): void {
   const key = roleChangeKey(readCloudChatViewerId(), epicId);
   useRoleChangeStore.setState((state) => {
@@ -221,18 +207,4 @@ export function subscribeDoneChange(
     if (done !== null && done.order !== before.headings.get(key)?.done?.order)
       onDone(done);
   });
-}
-
-/** Whether a press has one of the chats of `done`, or takes it back. */
-export function useIsHeld(epicId: string, done: DoneChange): boolean {
-  const personId = useCloudChatViewerId();
-  return useRoleChangeStore(
-    (state) =>
-      pressHolding(state, {
-        personId,
-        epicId,
-        chatIds: done.chatIds,
-        undoId: done.undo?.undoId ?? null,
-      }) !== null,
-  );
 }

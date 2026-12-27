@@ -1,5 +1,4 @@
 import { use, useEffect, useState, type ReactNode } from "react";
-import { useNavigate } from "@tanstack/react-router";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { Check } from "lucide-react";
 import type { EpicMigrationPhase } from "@traycer/protocol/host/epic/subscribe";
@@ -33,8 +32,8 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
-import { LANDING_ROUTE } from "@/lib/routes";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
+import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { WAITING_FOR_REMOVAL } from "../migration-wait-copy";
 import { TaskWindowFrame } from "./task-window-frame";
@@ -249,15 +248,14 @@ function failureOf(failureCode: string | undefined): {
 }
 
 function useCloseTask(tabId: string): () => void {
-  const navigate = useNavigate();
+  const { requestCloseTab } = useCloseTabFlow();
   return () => {
-    // Navigate FIRST, then hide the tab from the strip. If we closed the tab
-    // before navigating, this route component and scoped modal could
-    // be torn down mid-paint while TanStack-Router still pointed at the
-    // `/epics/$epicId/$tabId` route. Navigating first lets the route change
-    // commit before the tab leaves the visible header order.
-    void navigate({ ...LANDING_ROUTE, replace: true });
-    useEpicCanvasStore.getState().closeTab(tabId);
+    // The strip picks a neighbor before closing. Only after the tab is gone
+    // can the landing route tell that it needs to open a start page.
+    const tab = getHeaderTabs().find(
+      (item) => item.kind === "epic" && item.id === tabId,
+    );
+    if (tab !== undefined) requestCloseTab(tab);
   };
 }
 

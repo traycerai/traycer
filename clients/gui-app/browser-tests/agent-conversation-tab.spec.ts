@@ -7,7 +7,7 @@ declare global {
     __pairPageReleaseOlder?: () => void;
     __pairPageSelect?: (selected: boolean) => void;
     __pairPageRequests?: ReadonlyArray<{
-      readonly ingestVersion: number;
+      readonly capturedAt: number;
       readonly eventId: string;
     } | null>;
   }
@@ -48,8 +48,8 @@ test.describe("read-only agent conversation tab paging", () => {
     expect(
       await page.evaluate(() => window.__pairPageRequests?.[1] ?? null),
     ).toEqual({
-      ingestVersion: 50,
-      eventId: "018f2e34-1234-7abc-8def-000000000050",
+      capturedAt: expect.any(Number),
+      eventId: "018f2e34-1234-7abc-8def-000000000051",
     });
     await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
     await nextFrames(page, 2);

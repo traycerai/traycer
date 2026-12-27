@@ -1,6 +1,7 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   COMPUTER_IS_OFF,
+  ONE_AT_A_TIME,
   type Refusal,
 } from "@/lib/chat-role-change/role-change-store";
 import { ownValue } from "@/lib/own-value";
@@ -21,8 +22,7 @@ export function refusalWords(
   subject: RefusalSubject,
 ): string {
   const cause = causeWords(refusal, subject);
-  const start = refusal.of === "undo" ? "Couldn't undo" : "Couldn't change";
-  return cause === null ? start : `${start}: ${cause}`;
+  return cause === null ? "Couldn't change" : `Couldn't change: ${cause}`;
 }
 
 /** The causes that are the same words for every chat. */
@@ -36,11 +36,12 @@ const CAUSES: Readonly<Partial<Record<string, string>>> = {
   "not-a-bot": BOT_CANNOT,
   "bot-on-another-computer": BOT_CANNOT,
   "under-itself": BOT_CANNOT,
-  "undo-over": "it is too late",
+  "changed-since-asked": "it was changed somewhere else",
+  [ONE_AT_A_TIME]: "only one chat can be changed at a time",
 };
 
-function causeWords(
-  { of, hostId, reason, connections }: Refusal,
+export function causeWords(
+  { hostId, reason, connections }: Refusal,
   { computer, chat }: RefusalSubject,
 ): string | null {
   switch (reason) {
@@ -59,17 +60,13 @@ function causeWords(
       return chat.chatKind !== "bot" || chat.hostId !== hostId
         ? "it is on another computer now"
         : "one of its threads is on another computer";
-    case "changed-since-asked":
-      return of === "undo"
-        ? "it was changed again"
-        : "it was changed somewhere else";
     default:
       return ownValue(CAUSES, reason) ?? null;
   }
 }
 
 /** Whether the same press can end otherwise when it is made again. */
-export function canTryAgain({ of, reason }: Refusal): boolean {
+export function canTryAgain({ reason }: Refusal): boolean {
   switch (reason) {
     case "outside-conversation":
     case "bot-archived":
@@ -78,10 +75,8 @@ export function canTryAgain({ of, reason }: Refusal): boolean {
     case "bot-on-another-computer":
     case "under-itself":
     case "on-another-computer":
-    case "undo-over":
+    case ONE_AT_A_TIME:
       return false;
-    case "changed-since-asked":
-      return of === "change";
     default:
       return true;
   }

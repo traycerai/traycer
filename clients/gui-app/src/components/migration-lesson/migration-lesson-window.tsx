@@ -42,11 +42,11 @@ export function MigrationLessonContent(props: {
     () => [...new Set(rows.allIds.flatMap((id) => rows.byId[id].hostId ?? []))],
     [rows],
   );
-  const showDone = useEffectEvent(({ chatIds, place }: DoneChange) => {
+  const showDone = useEffectEvent(({ chatId, place }: DoneChange) => {
     const { open } = visit.view;
     changeLesson(visit, {
       view: {
-        lit: { chatId: chatIds[0], from: "before" },
+        lit: { chatId, from: "before" },
         open: place.kind === "bot" ? open : new Set(open).add(place.botChatId),
       },
     });

@@ -165,7 +165,9 @@ const TILE_RENDERERS: TileRendererRegistry = {
     <CommGraphTile node={node} viewTabId={viewTabId} />
   ),
   // Epic-scoped as the communication graph is: it reads the open task's chats.
-  "bots-depth": ({ epicId }) => <BotsDepthView epicId={epicId} />,
+  "bots-depth": ({ epicId, viewTabId }) => (
+    <BotsDepthView epicId={epicId} viewTabId={viewTabId} />
+  ),
   dashboard: ({ node, epicId, viewTabId }) => (
     <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />
   ),

@@ -693,7 +693,7 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
     );
   });
 
-  it("handles accepted personal sandboxes (write-back allowed, forgetLogins sent) and rejects team homes & team sandboxes", async () => {
+  it("sends Remove all to personal and team computers but keeps write-back personal", async () => {
     const harness = createRegistryHarness();
     const sandbox = makeRemoteDirectoryEntry({
       hostId: "personal-sandbox",
@@ -768,15 +768,35 @@ describe("BrowserSessionsRegistry remote partition write-back (RT-5B)", () => {
       ).toHaveLength(1),
     );
 
-    // Emit snapshot on all streams to verify forgetLoginsOnEveryHost reaches no team machine.
     sandboxSession.emit(snapshotFrame(), null);
     teamHomeSession.emit(snapshotFrame(), null);
     teamSandboxSession.emit(snapshotFrame(), null);
 
-    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(1);
+    const before = [teamHomeSession, teamSandboxSession].map(
+      (session) => session.sentFrames.length,
+    );
+    const result = registry.prepareForgetLogins("user-1")();
+    for (const [index, session] of [
+      teamHomeSession,
+      teamSandboxSession,
+    ].entries()) {
+      expect(session.sentFrames.slice(before[index])).toEqual([
+        { kind: "forgetLogins", hasBinaryPayload: false },
+      ]);
+      expect(
+        session.sentFrames.filter((frame) =>
+          frame.kind.startsWith("primaryProfile"),
+        ),
+      ).toEqual([]);
+    }
+    expect(result).toEqual(
+      new Map([
+        ["personal-sandbox", true],
+        ["team-home", true],
+        ["team-sandbox", true],
+      ]),
+    );
     expect(sandboxSession.framesOfKind("forgetLogins")).toHaveLength(1);
-    expect(teamHomeSession.framesOfKind("forgetLogins")).toEqual([]);
-    expect(teamSandboxSession.framesOfKind("forgetLogins")).toEqual([]);
 
     // Personal sandbox accepts write-back deltas and forgetRemotePartitionCookies; team targets do not.
     const sbDelta = makeDelta(

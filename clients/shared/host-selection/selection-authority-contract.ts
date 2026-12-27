@@ -971,6 +971,29 @@ function readReturnWatches(value: unknown): {
   return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
+/** A session-loss deadline. Only the authority advances the clock. */
+export interface EditorRecovery {
+  readonly hostId: string;
+  readonly deadline: number;
+}
+
+function readEditorRecoveries(value: unknown): {
+  editorRecoveries?: readonly EditorRecovery[];
+} {
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (item): item is EditorRecovery =>
+        isRecord(item) &&
+        typeof item.hostId === "string" &&
+        typeof item.deadline === "number" &&
+        Number.isFinite(item.deadline),
+    )
+  )
+    return {};
+  return { editorRecoveries: value };
+}
+
 /**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
@@ -997,6 +1020,8 @@ export interface SelectionChange {
    * local computer has its own transport. Absent when there is none.
    */
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   /**
    * The engine's automatic target: the local host when registered (M5), or
@@ -1045,6 +1070,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       : {}),
     ...readDepartures(record.departedHostIds),
     ...readReturnWatches(record.returnWatchHostIds),
+    ...readEditorRecoveries(record.editorRecoveries),
     ...readFleetMembership(record.fleetMembership),
     targetHostId,
     effectiveHostId,
@@ -1070,6 +1096,8 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
 export interface SelectionAuthoritySnapshot {
   departedHostIds?: readonly string[];
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1181,6 +1209,7 @@ export function parseSelectionAttachResult(
       snapshot: {
         ...readDepartures(snapshot.departedHostIds),
         ...readReturnWatches(snapshot.returnWatchHostIds),
+        ...readEditorRecoveries(snapshot.editorRecoveries),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],

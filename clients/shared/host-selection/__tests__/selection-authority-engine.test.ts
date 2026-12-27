@@ -1229,6 +1229,192 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     },
   );
 
+  it("keeps a sibling editor's original deadline when the local outage outlasts authentication", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const listeners = new Set<(value: boolean) => void>();
+    let outage = false;
+    const setOutage = (value: boolean) => {
+      outage = value;
+      for (const listener of listeners) listener(value);
+    };
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local")],
+      },
+      initialIdentityKey: "acct-1",
+      localHostEnsure: readyLocalHostEnsurePort(),
+      localHostOutage: {
+        inExpectedOutage: () => outage,
+        onChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      },
+      clock,
+    });
+    await Promise.resolve();
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const b = attachReporter(engine, "B");
+    const lease = () => findLease(engine.snapshot().leases, "H")?.status;
+    const deadline = EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    const expected = [{ hostId: "H", deadline }];
+    engine.ingestEvidence("A", a, {
+      ...sessionEvidence("H", "s1", "established", clock.now()),
+      hostInstanceId: "first",
+      transportKind: "local-ws",
+    });
+    expect(lease()).toBe("ready");
+    setOutage(true);
+    engine.ingestEvidence(
+      "A",
+      a,
+      sessionEvidence("H", "s1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    clock.advance(12_000);
+    engine.ingestEvidence("B", b, {
+      ...sessionEvidence("H", "s2", "established", clock.now()),
+      hostInstanceId: "second",
+      transportKind: "local-ws",
+    });
+    expect(lease()).toBe("restarting-expected");
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    setOutage(false);
+    expect(lease()).toBe("ready");
+    clock.advance(deadline - clock.now() - 1);
+    expect(engine.snapshot().editorRecoveries).toEqual(expected);
+    clock.advance(1);
+    expect(engine.snapshot().editorRecoveries).toBeUndefined();
+    expect(lease()).toBe("ready");
+    authority.dispose();
+  });
+
+  it("keeps an offline process in the open session's return window until the original deadline", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "H",
+        hosts: [fleetHost("H", "local")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const recovering = () =>
+      parseSelectionChange({
+        ...engine.snapshot(),
+        previousEffectiveHostId: null,
+      })?.editorRecoveries?.map((entry) => entry.hostId) ?? [];
+    expect(recovering()).toEqual([]);
+    engine.ingestEvidence("A", a, {
+      ...sessionEvidence("H", "session", "established", 0),
+      hostInstanceId: "first",
+      transportKind: "local-ws",
+    });
+    engine.ingestEvidence("A", a, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "first",
+      at: 0,
+    });
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    const second = engine.attach(
+      "B",
+      attachRequest(engine.allocateAttachSeq("B"), []),
+    );
+    const parsed = parseSelectionAttachResult(second);
+    expect(parsed?.ok && parsed.snapshot.editorRecoveries).toEqual([
+      { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+    ]);
+    expect(recovering()).toEqual(["H"]);
+    clock.advance(1);
+    expect(recovering()).toEqual([]);
+    authority.dispose();
+  });
+
+  it("expires overlapping editor waits separately while the replacement stays healthy", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const b = attachReporter(engine, "B");
+    const deadlines = () =>
+      engine.snapshot().editorRecoveries?.map((entry) => entry.deadline) ?? [];
+    const limit = EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "established", clock.now()),
+    );
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "lost", clock.now()),
+    );
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s3", "established", clock.now()),
+    );
+    expect(deadlines()).toEqual([limit, limit + 20_000]);
+    clock.advance(limit - 20_000);
+    expect(deadlines()).toEqual([limit + 20_000]);
+    clock.advance(20_000);
+    expect(deadlines()).toEqual([]);
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
+    authority.dispose();
+  });
+
+  it("stops waiting when the relay confirms the missing computer three times", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) clock.advance(15000);
+      expect(engine.snapshot().editorRecoveries).toEqual([
+        { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+      ]);
+      engine.ingestEvidence(
+        "A",
+        a,
+        hostAbsentRefusal("H", String(i), "park", clock.now()),
+      );
+    }
+    expect(engine.snapshot().editorRecoveries).toBeUndefined();
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    authority.dispose();
+  });
+
   it("a confirmed-refusal streak derives a dead lease whose reason is offline", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({

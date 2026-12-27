@@ -10,6 +10,7 @@ import {
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   lessonSnapshot,
@@ -25,11 +26,20 @@ import {
 const EPOCH = "failure-epoch-1";
 const NEXT_EPOCH = "failure-epoch-2";
 const FINAL_EPOCH = "failure-epoch-3";
+// The migration's Close action uses the same live strip as the tab header.
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
-  useRouter: () => null,
+  useRouter: () => ({
+    state: {
+      location: {
+        pathname: `/epics/${useEpicCanvasStore.getState().tabsById["lesson-tab"]?.epicId}/lesson-tab`,
+      },
+    },
+  }),
 }));
 
 vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
@@ -260,13 +270,10 @@ describe("migration failure window", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     task.leave();
 
-    let listCanLoad = false;
     const movedTask = await openTask({
       ...defaultTask(),
       listAnswer: () =>
-        listCanLoad
-          ? Promise.resolve(listOf([]))
-          : Promise.reject(new Error("The list is not complete yet")),
+        Promise.reject(new Error("The list is not complete yet")),
     });
     await movedTask.saySnapshot(
       { state: "due", migratedAt: 81, hideForOtherTasks: "off" },
@@ -278,10 +285,10 @@ describe("migration failure window", () => {
       "authorityEpochChanged",
       1,
     );
-    await movedTask.refreshList();
+    await movedTask.waitForListFailure();
     expect(movedTask.windowNode()).toBeNull();
 
-    listCanLoad = true;
+    movedTask.setListAnswer(() => Promise.resolve(listOf([])));
     await movedTask.refreshList();
     expect(movedTask.windowNode()).not.toBeNull();
     expect(movedTask.windowNode()?.getAttribute("data-layout")).toBe("banded");

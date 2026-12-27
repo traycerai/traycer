@@ -35,6 +35,7 @@ import {
   type HostFleetEntry,
   type HostFleetRoute,
   type HostFleetSource,
+  type EditorRecovery,
   type HostLeaseSnapshot,
   type HostSignIn,
   type LiveSessionAnnouncement,
@@ -584,6 +585,8 @@ interface HostEvidence {
   provedAliveAtLeastOnce: boolean;
   /** Set by a last session loss, never by discovery, selection or a dial. */
   sessionDeadline: number | null;
+  /** A restarting local host may briefly be listed only by its relay route. */
+  sessionWasLocal: boolean;
   /** The host's last answer was that nobody is signed in on it. */
   nobodySignedIn: boolean;
 }
@@ -599,6 +602,7 @@ function emptyHostEvidence(): HostEvidence {
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
     sessionDeadline: null,
+    sessionWasLocal: false,
     nobodySignedIn: false,
   };
 }
@@ -635,6 +639,7 @@ interface LocalEnsureToken {
 interface SelectionState {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   /**
    * The fleet's local host id, or null. An epic session's `targetHostId`
@@ -703,6 +708,11 @@ function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
     hostIdsEqual(a.departedHostIds, b.departedHostIds) &&
     hostIdsEqual(a.returnWatchHostIds, b.returnWatchHostIds) &&
+    a.editorRecoveries?.length === b.editorRecoveries?.length &&
+    (a.editorRecoveries?.every(
+      (entry, i) => entry === b.editorRecoveries?.[i],
+    ) ??
+      true) &&
     fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.targetHostId === b.targetHostId &&
     a.effectiveHostId === b.effectiveHostId &&
@@ -1495,7 +1505,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (host === undefined || host.kind === "sandbox") return;
     }
     const evidence = this.hostEvidence(hostId);
-    evidence.sessionDeadline ??=
+    if (evidence.sessionDeadline !== null) return;
+    if (hostId === this.fleet.localHostId) evidence.sessionWasLocal = true;
+    evidence.sessionDeadline =
       this.options.clock.now() + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
   }
 
@@ -1571,6 +1583,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // no session follow it. Neither extends an open chat's wait.
     if (sessionEstablished && !evidence.awaitingAuthenticatedSession) {
       evidence.sessionDeadline = null;
+      evidence.sessionWasLocal = hostId === this.fleet.localHostId;
     }
     evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
@@ -2023,7 +2036,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const [hostId, evidence] of this.evidence) {
       const host = present.get(hostId);
       if (host === undefined) this.evidence.delete(hostId);
-      else if (host.kind === "sandbox") evidence.sessionDeadline = null;
+      else if (host.kind === "sandbox") {
+        evidence.sessionDeadline = null;
+      }
     }
     for (const hostId of Array.from(this.seenTombstoneIds.keys())) {
       if (!present.has(hostId)) this.seenTombstoneIds.delete(hostId);
@@ -3735,6 +3750,52 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return { admitted, returning };
   }
 
+  // Keep the original deadlines for windows that have not rediscovered
+  // their computer. A window already back on it can join a later outage
+  // without extending the first one's wait. Both use the authority timer.
+  private editorRecoveries(
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): EditorRecovery[] {
+    const previous = this.selection.editorRecoveries ?? [];
+    return leases.flatMap((lease) => {
+      const { hostId } = lease;
+      const evidence = this.evidence.get(hostId);
+      if (
+        !evidence ||
+        evidence.nobodySignedIn ||
+        lease.dead?.reason === "incompatible"
+      )
+        return [];
+      if (
+        !evidence.sessionWasLocal &&
+        hostId !== this.fleet.localHostId &&
+        evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
+      )
+        return [];
+      const deadline = evidence.sessionDeadline;
+      // A replacement session clears the loss deadline before the local
+      // outage signal necessarily clears. Keep the other windows' original
+      // cutoffs while that live session still reads restarting-expected.
+      if (
+        deadline === null &&
+        lease.status !== "ready" &&
+        !this.hasLiveSession(hostId)
+      )
+        return [];
+      const active = previous.filter(
+        (entry) => entry.hostId === hostId && entry.deadline > now,
+      );
+      if (
+        deadline !== null &&
+        deadline > now &&
+        active.at(-1)?.deadline !== deadline
+      )
+        active.push({ hostId, deadline });
+      return active;
+    });
+  }
+
   /** Earliest point when leases or selection may change without new evidence. */
   private nextDeadline(now: number): number | null {
     let earliest: number | null = null;
@@ -3746,12 +3807,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const evidence = this.evidence.get(entry.hostId);
       const deadline = evidence?.sessionDeadline;
       if (deadline !== undefined && deadline !== null) consider(deadline);
+
       const endsAt = evidence?.restartEpisodeEndsAt;
       if (endsAt !== undefined && endsAt !== null) consider(endsAt);
       if (entry.kind === "local" && this.localOutageStartedAt !== null) {
         consider(this.localOutageStartedAt + LOCAL_EXPECTED_OUTAGE_CEILING_MS);
       }
     }
+    for (const recovery of this.selection.editorRecoveries ?? [])
+      consider(recovery.deadline);
     // A damped move completes on TIME, not on evidence: the target came back
     // and then went quiet, which is the normal shape of a recovery. Without
     // this the return-to-target window would only ever be checked when some
@@ -3922,8 +3986,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       derived.servingPeer,
       leases,
     );
+    const editorRecoveries = this.editorRecoveries(leases, now);
     const selection: SelectionState = {
       ...derived,
+      ...(editorRecoveries.length === 0 ? {} : { editorRecoveries }),
       ...(this.departures.size === 0
         ? {}
         : { departedHostIds: [...this.departures.keys()] }),

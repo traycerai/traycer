@@ -87,6 +87,8 @@ async function openSkillSources(
         failures: [],
       },
       deleted: { skills: [] },
+      // A press on the switch stays on its way.
+      settings: null,
     },
   });
   await page
@@ -132,6 +134,30 @@ test("Tab goes from the Sources tab to the switch and through the table, past th
   }
 });
 
+test("leaves the word before a picker in a sentence uncovered as the keyboard comes to it", async ({
+  page,
+}) => {
+  await openSkillSources(page, { agentsChangeSkills: true }, FOLLOWED);
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("tab", { name: "Sources", exact: true }),
+  ).toBeFocused();
+  const picker = dialog.getByRole("combobox", {
+    name: "How new skills from agents start",
+  });
+  const { x, y, height } = await boxOf(picker);
+  // The picker's box begins where the word before it ends, and its edge may lie between two pixels.
+  const wordsEnd = { x: Math.floor(x) - 4, y, width: 3, height };
+  const before = await page.screenshot({ clip: wordsEnd });
+
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(picker).toBeFocused();
+  // The ring is there.
+  await expect(picker).toHaveCSS("box-shadow", /0px 0px 0px 3px/);
+  expect((await page.screenshot({ clip: wordsEnd })).equals(before)).toBe(true);
+});
+
 test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
   page,
 }) => {
@@ -160,7 +186,7 @@ test("shows the whole answer of Check now in a narrow window, under the facts wh
 });
 
 for (const width of [1280, 760, 400]) {
-  test(`keeps the table where it is while agents add no skills, at ${String(width)}px, also under a sentence that wraps`, async ({
+  test(`keeps the table where it is as the switch is pressed, at ${String(width)}px, also under a sentence that wraps`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
@@ -184,7 +210,9 @@ for (const width of [1280, 760, 400]) {
     await expect(arrives).toBeHidden();
     const on = await boxOf(table);
 
-    await openSkillSources(page, { ...picked, ...AGENTS_ADD_NONE }, LONG_NAME);
+    await page
+      .getByRole("switch", { name: "Agents can add and edit skills" })
+      .click();
     await expect(arrives).toBeVisible();
     await expect(sentence).toBeHidden();
     expect(await boxOf(table)).toEqual(on);

@@ -1196,6 +1196,19 @@ describe.each([
   });
 });
 
+describe.each([
+  "host.communicationGraph.readPairPage",
+  "environment.communicationGraph.readPairPage",
+] as const)("%s poll policy", (method) => {
+  it("reads the latest, and is never polled", () => {
+    expect(HOST_METHOD_POLL_TABLE[method]).toEqual({
+      mode: "latest",
+      joinResponseTimeoutMs: null,
+      poll: null,
+    });
+  });
+});
+
 describe("drafts.putBlob declared budget", () => {
   it("declares fifo, a four-minute join timeout, and no poll", () => {
     expect(HOST_METHOD_POLL_TABLE["drafts.putBlob"]).toEqual({

@@ -328,7 +328,11 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       epicId={EPIC_ID}
                       tileInstanceId="office-bot-mascots-tile"
                       agents={AGENTS}
+                      epicAgents={AGENTS}
+                      placedEvents={[]}
+                      asOfEvents={[]}
                       agentIds={AGENT_IDS}
+                      position={null}
                       events={[]}
                       hosts={[]}
                       initialHistoryCaughtUp
