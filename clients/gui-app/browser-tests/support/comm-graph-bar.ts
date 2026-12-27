@@ -1,5 +1,4 @@
 import { expect, type Page } from "@playwright/test";
-import { resize } from "./comm-graph-tile.ts";
 import type { Box } from "./fixtures.ts";
 
 /**
@@ -317,18 +316,24 @@ export function barFaults(bar: BarReading): string[] {
   return faults;
 }
 
-/** A tile width at which the button shows its words in every text size and font. */
+/** A width at which the live button shows its words in every text size and font. */
 const MOST_PX = 420;
 
+/** Gives the box the bar is in a width, and reads the bar laid out in it. */
+async function readBarAt(page: Page, width: number): Promise<BarReading> {
+  await page.getByTestId("comm-graph-transport").evaluate((bar, pixels) => {
+    bar.parentElement?.style.setProperty("width", `${String(pixels)}px`);
+  }, width);
+  return readBar(page);
+}
+
 /**
- * The tile width from which the live button shows its words, to 1/64px, found
- * by what the page shows.
+ * The width from which the live button shows its words, to 1/64px, found by what
+ * the page shows.
  */
-export async function wordsFrom(page: Page, height: number): Promise<number> {
-  const showsWordsAt = async (width: number): Promise<boolean> => {
-    await resize(page, { width, height });
-    return (await readBar(page)).words === "whole";
-  };
+async function wordsFrom(page: Page): Promise<number> {
+  const showsWordsAt = async (width: number): Promise<boolean> =>
+    (await readBarAt(page, width)).words === "whole";
   expect(await showsWordsAt(MOST_PX), "words at the most width").toBe(true);
   // Down to the icon, and no further: a bar narrower still hides its end marks,
   // which leaves the words room again.
@@ -346,42 +351,22 @@ export async function wordsFrom(page: Page, height: number): Promise<number> {
   return withWords;
 }
 
-/** What is wrong with the bar in a tile of `width`, which should show `form`. */
-export async function barFaultsAt(
-  page: Page,
-  size: { readonly width: number; readonly height: number },
-  form: "icon" | "words" | "either",
-): Promise<string[]> {
-  await resize(page, size);
-  const bar = await readBar(page);
-  const faults = barFaults(bar);
-  if (!bar.isOnButtonsLine) faults.push("time off the button's line");
-  if (form === "icon" && bar.icon !== "whole") faults.push("not the icon");
-  if (form === "words" && bar.words !== "whole") faults.push("not the words");
-  return faults.map((fault) => `${String(size.width)}px: ${fault}`);
-}
-
 /**
- * The bar a quarter pixel below and above the switch, and every 1/8px of the
- * pixel around it: the time stays whole on the button's line throughout.
+ * What is wrong with the bar a quarter pixel below and above the width where the
+ * live button gives up its words, and every 1/8px of the pixel around it: the
+ * time stays whole on the button's line throughout.
  */
-export async function switchFaults(
-  page: Page,
-  height: number,
-): Promise<string[]> {
-  const from = await wordsFrom(page, height);
-  const faults = [
-    ...(await barFaultsAt(page, { width: from - 0.25, height }, "icon")),
-    ...(await barFaultsAt(page, { width: from + 0.25, height }, "words")),
-  ];
+export async function switchFaults(page: Page): Promise<string[]> {
+  const from = await wordsFrom(page);
+  const faults: string[] = [];
   for (let eighth = -4; eighth <= 4; eighth += 1) {
-    if (Math.abs(eighth) === 2) continue;
+    const bar = await readBarAt(page, from + eighth / 8);
+    const found = barFaults(bar);
+    if (!bar.isOnButtonsLine) found.push("time off the button's line");
+    if (eighth === -2 && bar.icon !== "whole") found.push("not the icon");
+    if (eighth === 2 && bar.words !== "whole") found.push("not the words");
     faults.push(
-      ...(await barFaultsAt(
-        page,
-        { width: from + eighth / 8, height },
-        "either",
-      )),
+      ...found.map((fault) => `${String(from + eighth / 8)}px: ${fault}`),
     );
   }
   return faults;

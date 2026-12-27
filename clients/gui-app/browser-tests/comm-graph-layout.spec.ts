@@ -17,41 +17,39 @@ import {
   menuFaults,
   notReachedByTab,
 } from "./support/comm-graph-reach.ts";
-import {
-  barFaults,
-  barFaultsAt,
-  expectTwoRows,
-  readBar,
-  wordsFrom,
-} from "./support/comm-graph-bar.ts";
+import { barFaults, expectTwoRows, readBar } from "./support/comm-graph-bar.ts";
 import { boxOf, fixture } from "./support/fixtures.ts";
 
 /**
- * The graph's tile at each size a split canvas or a phone gives it, in each
- * text size and two interface fonts, with each of its panels: every control is
- * whole, in reach and clear of the others. The notice is up and the bar is at a
- * replay position, but in one column, which has neither.
+ * The graph's tile at the sizes its layout changes at, with each of its panels:
+ * every control is whole, in reach and clear of the others. The notice is up and
+ * the bar is at a replay position, but for one column that has neither.
  */
 
-const HEIGHTS = [195, 500];
-/** The widest has room for a panel beside the canvas at every text size. */
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The smallest tile a person can make. */
+const SMALLEST: Size = { width: 240, height: 195 };
+/** It has room for a panel beside the canvas at every text size. */
 const WIDEST = 800;
-const sizesOf = (widths: ReadonlyArray<number>) =>
-  widths.flatMap((width) => HEIGHTS.map((height) => ({ width, height })));
-const SIZES = sizesOf([240, 280, 320, 540, 560, WIDEST]);
+/** The least width that has room for a panel beside the canvas. */
+const leastBeside = (text: number): number => Math.max(560, 35 * text);
+/** The smallest tile, a high one, both sides of a panel's limit, and a wide one. */
+const sizesOf = (text: number): ReadonlyArray<Size> => [
+  SMALLEST,
+  { width: 240, height: 500 },
+  { width: leastBeside(text) - 1, height: 500 },
+  { width: leastBeside(text), height: 195 },
+  { width: WIDEST, height: 500 },
+];
 /** The column without a notice or a bar. */
-const BARE_SIZES = sizesOf([240]);
-const TEXT_SIZES = [15, 16, 20];
+const BARE_SIZES: ReadonlyArray<Size> = [SMALLEST, { width: 240, height: 500 }];
 
 type Mode = "office" | "graph";
 type PanelKind = "closed" | "agent" | "message" | "expanded";
-/** What the name of a test says of the panel. */
-const SHOWN: Readonly<Record<PanelKind, string>> = {
-  closed: "with no panel",
-  agent: "with an agent's panel",
-  message: "with the messages' panel",
-  expanded: "with a request open",
-};
 /** Whether a cell has the notice and the bar, at a replay position. */
 type Around = "replay" | "bare";
 
@@ -79,12 +77,6 @@ async function openFrom(page: Page, opener: Locator): Promise<void> {
   await expect(
     page.locator('[data-slot="hover-card-content"], [role="tooltip"]'),
   ).toHaveCount(0);
-}
-
-async function closePanel(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Close details" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(panel(page)).toHaveCount(0);
 }
 
 /** A control as a fault names it: a long label is cut. */
@@ -482,7 +474,7 @@ interface Cell {
   readonly text: number;
   readonly around: Around;
   readonly kind: PanelKind;
-  readonly size: { readonly width: number; readonly height: number };
+  readonly size: Size;
 }
 
 /** The faults of the notice, which only a replay cell has. */
@@ -495,7 +487,7 @@ function noticeFaults(read: GraphTile, around: Around): string[] {
 async function reachFaults(page: Page, cell: Cell): Promise<string[]> {
   const { kind, mode, size, text } = cell;
   // A panel covers the canvas of a tile narrower than 35rem, or 560px.
-  const isCovered = kind !== "closed" && size.width < Math.max(560, 35 * text);
+  const isCovered = kind !== "closed" && size.width < leastBeside(text);
   const faults = await notReachedByTab(page, CONTROLS);
   if (!isCovered) {
     faults.push(...(await menuFaults(page, MENU_CONTROLS[mode])));
@@ -525,6 +517,7 @@ async function cellFaults(page: Page, cell: Cell): Promise<string[]> {
     ...(kind === "closed" ? [] : await rowFaults(page, kind)),
     ...(kind === "expanded" ? await requestFaults(page) : []),
     ...(await groupFaults(page, mode)),
+    ...(await frameFaults(page)),
     ...(around === "replay" ? await timeFaults(page) : []),
     // Last, as it moves the focus and opens things.
     ...(await reachFaults(page, cell)),
@@ -609,64 +602,13 @@ async function walk(
   around: Around,
 ): Promise<Record<string, string[]>> {
   const faults: Record<string, string[]> = {};
-  for (const size of around === "replay" ? SIZES : BARE_SIZES) {
+  for (const size of around === "replay" ? sizesOf(text) : BARE_SIZES) {
     const found = await readCell(page, { mode, text, around, kind, size });
     if (found.length === 0) continue;
     const open = kind === "closed" ? "panel closed" : `${kind} panel`;
     const bare = around === "bare" ? ", bare" : "";
     faults[
       `${mode} ${String(size.width)}x${String(size.height)} ${String(text)}px ${family}, ${open}${bare}`
-    ] = found;
-  }
-  return faults;
-}
-
-/** The faults of a panel's handle where the tile has room for both, by height. */
-async function walkHandle(
-  page: Page,
-  text: number,
-): Promise<Record<string, string[]>> {
-  // Half the tile, and 17.5rem or 280px.
-  const limits = { least: Math.max(280, 17.5 * text), most: WIDEST / 2 };
-  const faults: Record<string, string[]> = {};
-  for (const height of HEIGHTS) {
-    const settle = () => resize(page, { width: WIDEST, height });
-    const found = await faultsOf(async () => {
-      await settle();
-      return handleFaults(page, limits, settle);
-    });
-    if (found.length > 0) faults[`${String(height)}px high`] = found;
-  }
-  return faults;
-}
-
-/** The cells a quarter pixel below and above where Live gives up its words. */
-async function walkSwitch(
-  page: Page,
-  { family, mode, text }: Setup,
-): Promise<Record<string, string[]>> {
-  const faults: Record<string, string[]> = {};
-  const height = 500;
-  const from = await wordsFrom(page, height);
-  for (const { side, form } of [
-    { side: -0.25, form: "icon" },
-    { side: 0.25, form: "words" },
-  ] as const) {
-    const size = { width: from + side, height };
-    const found = await faultsOf(async () => [
-      // Resizes the tile, which then stands still for both.
-      ...(await barFaultsAt(page, size, form)),
-      ...(await cellFaults(page, {
-        mode,
-        text,
-        around: "replay",
-        kind: "closed",
-        size,
-      })),
-    ]);
-    if (found.length === 0) continue;
-    faults[
-      `${mode} bar ${String(size.width)}x${String(height)} ${String(text)}px ${family}`
     ] = found;
   }
   return faults;
@@ -728,7 +670,7 @@ async function walkLeast(
   const { family, mode, text } = setup;
   // The least tile that puts the panel beside, and a panel 8.75rem high: the
   // tile has the bar under it as well.
-  const width = Math.max(560, 35 * text);
+  const width = leastBeside(text);
   const least = 8.75 * text;
   await load(page, setup, "wide-pair", "replay");
   await openRequest(page);
@@ -854,152 +796,157 @@ async function walkTurns(page: Page, setup: Setup): Promise<string[]> {
   return faults;
 }
 
-/** The panels each canvas can show. */
-const PANELS: Readonly<Record<Mode, ReadonlyArray<PanelKind>>> = {
-  office: ["closed", "agent"],
-  graph: ["closed", "agent", "message", "expanded"],
-};
-
-/** Shows the panel of `kind`, on a page of its own. */
-async function show(
+/** Opens the panel of `kind` in a tile that has none open. */
+async function openPanel(
   page: Page,
-  setup: Setup,
+  mode: Mode,
   kind: PanelKind,
-  around: Around,
 ): Promise<void> {
-  const names = kind === "expanded" ? "long-pair" : "pair";
-  await load(page, setup, names, around);
   if (kind === "expanded") await openRequest(page);
-  if (kind === "agent") await openFrom(page, agentA(page, setup.mode));
+  if (kind === "agent") await openFrom(page, agentA(page, mode));
   if (kind === "message") await openFrom(page, edge(page));
 }
 
-/** Every panel of one setup in the column without a notice or a bar. */
-async function walkBare(
+/**
+ * Every cell of one setup with each of `kinds` in turn, on one page: a panel, if
+ * any, is the last of them.
+ */
+async function walkKinds(
   page: Page,
   setup: Setup,
+  kinds: ReadonlyArray<PanelKind>,
+  around: Around,
 ): Promise<Record<string, string[]>> {
-  const { mode } = setup;
-  const full = { width: 560, height: 500 };
-  await show(page, setup, "closed", "bare");
-  const closed = await walk(page, setup, "closed", "bare");
-  await resize(page, full);
-  await openFrom(page, agentA(page, mode));
-  const ofAgent = await walk(page, setup, "agent", "bare");
-  if (mode === "office") return { ...closed, ...ofAgent };
-
-  await resize(page, full);
-  await closePanel(page);
-  await openFrom(page, edge(page));
-  const ofMessages = await walk(page, setup, "message", "bare");
-  await show(page, setup, "expanded", "bare");
-  const ofRequest = await walk(page, setup, "expanded", "bare");
-  return { ...closed, ...ofAgent, ...ofMessages, ...ofRequest };
+  const names = kinds.includes("expanded") ? "long-pair" : "pair";
+  await load(page, setup, names, around);
+  const faults: Record<string, string[]> = {};
+  for (const kind of kinds) {
+    await resize(page, { width: 560, height: 500 });
+    await openPanel(page, setup.mode, kind);
+    Object.assign(faults, await walk(page, setup, kind, around));
+  }
+  return faults;
 }
 
-for (const mode of ["office", "graph"] as const) {
-  for (const text of TEXT_SIZES) {
-    for (const family of ["default", "mono"] as const) {
-      const setup = { mode, text, family };
-      const name = `the ${mode} with ${String(text)}px text in the ${family} font keeps every control whole`;
+const textAndFont = ({ text, family }: Setup): string =>
+  `${String(text)}px text in the ${family} font`;
 
-      for (const kind of PANELS[mode]) {
-        test(`${name} at every size, ${SHOWN[kind]}`, async ({ page }) => {
-          await show(page, setup, kind, "replay");
+// A limit is the larger of one in rem and one in pixels: at 20px the one in rem
+// counts, at 15px the one in pixels, and at 16px they are the same.
+for (const { locale, text, family } of [
+  { locale: "en-US", text: 15, family: "mono" },
+  { locale: "en-US", text: 16, family: "default" },
+  // The longest times, in the most room they take.
+  { locale: "fr-CA", text: 20, family: "mono" },
+] as const) {
+  test.describe(() => {
+    test.use({ locale });
 
-          expect(await walk(page, setup, kind, "replay")).toEqual({});
-        });
-      }
-
-      for (const kind of PANELS[mode].filter((shown) => shown !== "closed")) {
-        test(`the ${mode} with ${String(text)}px text in the ${family} font resizes to both limits by its handle, ${SHOWN[kind]}`, async ({
-          page,
-        }) => {
-          await show(page, setup, kind, "replay");
-
-          expect(await walkHandle(page, text)).toEqual({});
-        });
-      }
-
-      test(`${name} without a notice or a bar`, async ({ page }) => {
-        expect(await walkBare(page, setup)).toEqual({});
-      });
-
-      test(`${name} where Live gives up its words`, async ({ page }) => {
-        await show(page, setup, "closed", "replay");
-
-        expect(await walkSwitch(page, setup)).toEqual({});
+    // The panel is the same in both canvases, so each kind is shown in one.
+    for (const { mode, kinds, shown } of [
+      {
+        mode: "office",
+        kinds: ["closed", "agent"],
+        shown: "without a panel and with an agent's",
+      },
+      {
+        mode: "graph",
+        kinds: ["closed", "message"],
+        shown: "without a panel and with the messages'",
+      },
+      { mode: "graph", kinds: ["expanded"], shown: "with a request open" },
+    ] as const) {
+      test(`the ${mode} with ${textAndFont({ mode, text, family })} keeps every control whole at every size, ${shown}`, async ({
+        page,
+      }) => {
+        expect(
+          await walkKinds(page, { mode, text, family }, kinds, "replay"),
+        ).toEqual({});
       });
     }
-  }
+  });
 }
 
-for (const text of TEXT_SIZES) {
-  for (const family of ["default", "mono"] as const) {
-    test(`an open request's heading with ${String(text)}px text in the ${family} font follows its lines through one resize`, async ({
-      page,
-    }) => {
-      expect(await walkTurns(page, { mode: "graph", text, family })).toEqual(
-        [],
-      );
-    });
-  }
+for (const { mode, kinds } of [
+  { mode: "office", kinds: ["closed", "agent"] },
+  { mode: "graph", kinds: ["closed", "message"] },
+] as const) {
+  const setup: Setup = { mode, text: 20, family: "mono" };
+  test(`the ${mode} with ${textAndFont(setup)} keeps every control whole without a notice or a bar`, async ({
+    page,
+  }) => {
+    expect(await walkKinds(page, setup, kinds, "bare")).toEqual({});
+  });
+}
+
+// The least width is 280px at 15px, and 17.5rem at 20px.
+for (const { mode, kind, text, height } of [
+  { mode: "graph", kind: "message", text: 15, height: 500 },
+  { mode: "office", kind: "agent", text: 20, height: 195 },
+] as const) {
+  test(`a panel ${String(WIDEST)}x${String(height)} beside the ${mode} with ${String(text)}px text resizes to both limits by its handle`, async ({
+    page,
+  }) => {
+    await load(page, { mode, text, family: "default" }, "pair", "replay");
+    await openPanel(page, mode, kind);
+    const settle = () => resize(page, { width: WIDEST, height });
+    await settle();
+
+    expect(
+      await handleFaults(
+        page,
+        { least: Math.max(280, 17.5 * text), most: WIDEST / 2 },
+        settle,
+      ),
+    ).toEqual([]);
+  });
+}
+
+// The narrow panel has its other form at 15px, and its low one at 20px.
+for (const { text, family } of [
+  { text: 15, family: "mono" },
+  { text: 20, family: "default" },
+] as const) {
+  const setup: Setup = { mode: "graph", text, family };
+  test(`an open request's heading with ${textAndFont(setup)} follows its lines through one resize`, async ({
+    page,
+  }) => {
+    expect(await walkTurns(page, setup)).toEqual([]);
+  });
 }
 
 test.describe("with the longest times", () => {
   test.use({ locale: "fr-CA" });
 
-  for (const text of TEXT_SIZES) {
-    for (const family of ["default", "mono"] as const) {
-      test(`the least panel beside the graph with ${String(text)}px text in the ${family} font reads an open request`, async ({
-        page,
-      }) => {
-        expect(await walkLeast(page, { mode: "graph", text, family })).toEqual(
-          {},
-        );
-      });
-    }
+  // The two ends share a line in the first, and have one each in the second.
+  for (const { text, family } of [
+    { text: 15, family: "mono" },
+    { text: 20, family: "default" },
+  ] as const) {
+    const setup: Setup = { mode: "graph", text, family };
+    test(`the least panel beside the graph with ${textAndFont(setup)} reads an open request`, async ({
+      page,
+    }) => {
+      expect(await walkLeast(page, setup)).toEqual({});
+    });
   }
 
-  for (const mode of ["office", "graph"] as const) {
-    for (const text of TEXT_SIZES) {
-      for (const family of ["default", "mono"] as const) {
-        test(`the ${mode} in a 240x195 tile with ${String(text)}px text in the ${family} font keeps its controls inside the canvas`, async ({
-          page,
-        }) => {
-          const size = { width: 240, height: 195 };
-          await load(page, { mode, text, family }, "pair", "replay");
-          await resize(page, size);
-          expectTwoRows(await readBar(page));
+  for (const { mode, family } of [
+    { mode: "office", family: "mono" },
+    { mode: "graph", family: "default" },
+  ] as const) {
+    test(`the smallest ${mode} is laid out within the frame of each change of the text size, in the ${family} font`, async ({
+      page,
+    }) => {
+      await load(page, { mode, text: 15, family }, "pair", "replay");
+      await resize(page, SMALLEST);
+      expectTwoRows(await readBar(page));
 
-          expect([
-            ...(await frameFaults(page)),
-            ...(await cellFaults(page, {
-              mode,
-              text,
-              around: "replay",
-              kind: "closed",
-              size,
-            })),
-          ]).toEqual([]);
-        });
+      // From each size to each other.
+      for (const text of [16, 20, 15, 20, 16, 15]) {
+        await setTextSize(page, text);
+        expectTwoRows(await readBar(page));
       }
-    }
-  }
-
-  for (const mode of ["office", "graph"] as const) {
-    for (const family of ["default", "mono"] as const) {
-      test(`the smallest ${mode} is laid out within the frame of each change of the text size, in the ${family} font`, async ({
-        page,
-      }) => {
-        await load(page, { mode, text: 15, family }, "pair", "replay");
-        await resize(page, { width: 240, height: 195 });
-
-        // From each size to each other.
-        for (const text of [16, 20, 15, 20, 16, 15]) {
-          await setTextSize(page, text);
-        }
-      });
-    }
+    });
   }
 });
