@@ -406,7 +406,7 @@ describe("History's rows", () => {
             folder: "",
           },
         },
-        "Folder for new skills in acme/playbook: the top of the repository",
+        "Folder for new skills in acme/playbook: the top of what is followed",
       ],
       [
         { setting: "later_traycer_skills", on: true },

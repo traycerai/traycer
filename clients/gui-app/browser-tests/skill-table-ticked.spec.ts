@@ -243,26 +243,50 @@ test("leaves the list where it is as the keyboard goes to the bar at its foot, a
     page.getByRole("button", { name: "alpha", exact: true }),
   ).toBeVisible();
   const pane = page.locator("[data-settings-panel-pane]");
-  await pane.evaluate((element) => {
-    element.scrollTop = 1500;
-  });
+  // The way from a row into the bar leads through the rows after it, so it is
+  // taken from the last one. There the pane has next to nothing left to scroll,
+  // and a scroll could not show: room under the list gives it some.
+  const room = 300;
+  await pane.evaluate((element, under) => {
+    element.style.paddingBottom = `${String(under)}px`;
+  }, room);
+  const scrollToTheEnd = () =>
+    pane.evaluate((element, under) => {
+      element.scrollTop = element.scrollHeight - element.clientHeight - under;
+    }, room);
+  const last = page.getByRole("checkbox", { name: "Select filler-199" });
+  // Again once the rows at the end are drawn, which can change the height.
+  await scrollToTheEnd();
   await nextFrames(page, 10);
-  const boxes = page.getByRole("checkbox", { name: /^Select filler-/ });
-  // The first row whose box can be seen.
-  const seen = await boxes.evaluateAll(
-    (all) =>
-      all.find((box) => box.getBoundingClientRect().top > 100)?.ariaLabel,
-  );
-  await page.getByRole("checkbox", { name: String(seen) }).click();
+  await scrollToTheEnd();
+  await nextFrames(page, 10);
+  await last.focus();
+  await page.keyboard.press("Space");
   const bar = page.getByTestId("skills-selection-action-bar");
   await expect(bar).toBeInViewport({ ratio: 1 });
-  await nextFrames(page, 10);
   const scrolled = () => pane.evaluate((element) => element.scrollTop);
-  const before = await scrolled();
+  const clear = bar.getByRole("button", { name: "Clear" });
 
-  await bar
-    .getByRole("button", { name: "Clear" })
-    .evaluate((button) => button.focus({ preventScroll: true }));
+  // Through the row's own controls, which may move the list to show
+  // themselves, and from the last of them into the bar.
+  let before = await scrolled();
+  for (let stops = 0; stops < 8; stops += 1) {
+    await nextFrames(page, 3);
+    before = await scrolled();
+    await page.keyboard.press("Tab");
+    if (await clear.evaluate((button) => button === document.activeElement))
+      break;
+  }
+  await expect(clear).toBeFocused();
+  await nextFrames(page, 3);
+  expect(await scrolled()).toBe(before);
+  // The list could have moved: it is not at its end.
+  expect(
+    await pane.evaluate(
+      (element) =>
+        element.scrollHeight - element.clientHeight - element.scrollTop,
+    ),
+  ).toBeGreaterThan(100);
   for (const name of ["Set mode", "Turn off", "Delete"]) {
     await page.keyboard.press("Tab");
     await expect(bar.getByRole("button", { name })).toBeFocused();
@@ -271,6 +295,11 @@ test("leaves the list where it is as the keyboard goes to the bar at its foot, a
   }
 
   // A box that the bar covers, which the keyboard brings out above it.
+  await pane.evaluate((element) => {
+    element.scrollTop = 1500;
+  });
+  await nextFrames(page, 10);
+  const boxes = page.getByRole("checkbox", { name: /^Select filler-/ });
   const { y: barTop } = await boxOf(bar);
   const covered = await boxes.evaluateAll(
     (all, top) =>
