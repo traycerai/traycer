@@ -3,15 +3,15 @@ title: "Hosts"
 description: "Understand the Traycer process that runs agents, terminals and file access on each of your machines."
 ---
 
-A **host** is the Traycer process that connects the app to workspace folders, files, terminals, git state and coding agents on one machine. Each machine you use runs its own host. The app can use a host on the same computer or on another machine you've added to your account.
+A **host** is the Traycer process that connects the app to workspace folders, files, terminals, git state and coding agents on one machine. Each machine you use runs its own host. The app can use a host on this computer, another computer you've connected or a [sandbox](/sandboxes-and-cloud/sandboxes).
 
-Traycer connects automatically to the host on this computer. If it can't reach that host, it tries another of your online hosts. If no computer is online, it connects to Traycer Cloud.
+Traycer connects automatically to the host on this computer. If it can't reach that host, it tries another of your online hosts. If no computer is online, it connects to [Traycer Cloud](/sandboxes-and-cloud/traycer-cloud).
 
 You can still draft a new Task or agent in Traycer Cloud. When the picker suggests **New Personal sandbox**, check the rate below the draft. Opening the composer costs nothing.
 
 After you start typing, choose **Start once** to load models and commands for this draft, or **Always start when I type** to start automatically on future drafts for your account on this device. To change your mind, choose **Turn off automatic startup** below the composer. You can also start from **Select model** before typing.
 
-The sandbox uses credits while awake, even if you never send the draft. **Send** uses the same sandbox. To mention project files with `@`, add a folder containing the files on that sandbox.
+The sandbox uses credits while awake, even if you never send the draft. Suspended and stopped sandboxes can still use credits for storage. **Send** uses the same sandbox. To mention project files with `@`, add a folder containing the files on that sandbox.
 
 ## What The Host Owns
 
@@ -24,7 +24,7 @@ The host owns live work that depends on the machine it runs on:
 - agents, and the provider and coding-agent setup that depends on tools installed on that machine
 - in-app browser sessions and [port forwards](/concepts/hosts/port-forwarding)
 
-Cloud sync carries your Tasks and their history across machines, but live work runs on one host at a time. You can move an agent to another host; terminals, files and diffs stay where they are. See [Sync and offline](/concepts/sync-and-offline).
+Cloud sync carries your Tasks and their history across machines. Each agent runs on one host at a time. If you move an agent, terminals, files and diffs stay where they are. See [Sync and offline](/concepts/sync-and-offline).
 
 ## Multiple Hosts
 
@@ -46,7 +46,7 @@ Traycer on native Windows and Traycer inside WSL are separate hosts, each with i
 | The **Start a new bot** dialog | Chooses where the new bot runs. |
 | **New terminal** | Chooses the host and folder where the terminal opens. |
 | The fork dialog | Chooses where the forked agent runs. |
-| Settings | Chooses which host's settings you view and change. |
+| Settings | Chooses which host to inspect. To change settings shared by several hosts, select their [environment](/sandboxes-and-cloud/environments). |
 
 ## Tabs And Their Host
 
@@ -66,7 +66,7 @@ Agents can work with agents on other hosts in the same Task. What works across h
 
 ## Where To Manage Hosts
 
-- [Settings › Host › Overview](/settings/host): status, updates, data, ports, installation and Doctor for each host.
+- [Hosts](/settings/host) in Settings shows the computers and sandboxes in the selected environment. For a Local computer, choose **Host**.
 - [Troubleshooting](/reference/troubleshooting): status words, startup messages, logs and reporting an issue.
 - [Resource monitor](/concepts/hosts/resource-monitor): CPU and memory for each host's agents and shells.
 - [Port forwarding](/concepts/hosts/port-forwarding): reaching a port on one machine from another.

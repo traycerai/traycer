@@ -105,6 +105,17 @@
             ]
           },
           {
+            "group": "Sandboxes and cloud",
+            "pages": [
+              "sandboxes-and-cloud/sandboxes",
+              "sandboxes-and-cloud/setup",
+              "sandboxes-and-cloud/environments",
+              "sandboxes-and-cloud/traycer-cloud",
+              "sandboxes-and-cloud/profile-sync",
+              "sandboxes-and-cloud/updating-from-1-x"
+            ]
+          },
+          {
             "group": "Account",
             "pages": [
               "account/sign-in",

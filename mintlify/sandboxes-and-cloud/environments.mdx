@@ -1,0 +1,63 @@
+---
+title: "Environments"
+description: "Choose whose settings a computer or sandbox uses, and where to put variables, secrets and repository setup."
+---
+
+An **environment** is a set of settings that computers and sandboxes use together. For example, if you add a variable to **Personal**, a bot on your Personal sandbox can use it even when your laptop is off.
+
+## Pick an Environment
+
+Open **Settings** and use the **Environment** picker. Choose **Manage** to open **Environments**. On a phone, the picker opens that page directly.
+
+| Pick | What you're editing |
+|---|---|
+| **Personal** | Your own setup. Computers and sandboxes running Personal share your provider profiles, connectors, skills and other environment settings. |
+| A team name | The team's setup. Changes can affect other people's work on team computers and sandboxes. |
+| **Local** | One computer's own settings. Choose Personal or a team to see **Secrets**, **Sandboxes** and **Storage**. |
+
+Selecting an environment changes which settings you're looking at. To have a local computer use Personal, [move it to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
+## Who Can Use a Team Sandbox?
+
+**Viewers** can see team settings. **Editors** can also change them. **Admins** can change settings, invite and remove people and change roles. See **Settings → Members** with the team selected.
+
+<Warning>
+  All team members, including Viewers, can use team sandboxes and connected services, spend team credits and interrupt or permanently delete a team sandbox. Another member's bot can read files on that sandbox. A private conversation doesn't make the machine private.
+</Warning>
+
+[Sharing a Task](/panels/sharing) determines who can see the work in that Task. It doesn't copy your Personal settings into a team's environment.
+
+## Variables
+
+Use **Variables & shells** for plain values, such as `NODE_ENV=test`. Choose **Add a variable**, enter the name and value, and check the environment on the save button. For example, **Save for Personal** applies the change to Personal.
+
+Use a secret for a token or password. Anyone who can read the variables can read their values.
+
+## Secrets
+
+In **Settings**, select **Personal** or your team and open **Secrets**. For a model provider's key, open **Providers** instead.
+
+Follow the instructions for the button you see.
+
+<AccordionGroup>
+  <Accordion title="Add secret">
+    Enter a name and value. Choose **Limit domains** to restrict where the secret can be sent, then click **Save secret**.
+
+    The secret is available to all sandboxes in this environment. Without a domain limit, it can be used with any domain the environment allows.
+  </Accordion>
+  <Accordion title="Add a secret">
+    For an HTTPS service, choose **API key or token** and enter the **Server address** the key should go to. For a database, choose **Database login** and enter the connection details. Check the variable names and destination, then click **Save**.
+  </Accordion>
+</AccordionGroup>
+
+On a sandbox, the bot can use a secret without seeing its value. Give it a login with only the permissions it needs.
+
+<Warning>
+  Check the secret's entry to see whether computers also receive it. If they do, programs on those computers can read the value. On a team computer, that includes programs run by other team members.
+</Warning>
+
+Replacing a secret changes the copy stored in that environment. If a credential leaked, revoke or replace it at the service that issued it too.
+
+## Repositories
+
+Open **Sandboxes → Setup** in the environment that needs the tools. You can [prepare an image for your GitHub repositories](/sandboxes-and-cloud/setup#add-a-repository). This doesn't move a local checkout into the environment.

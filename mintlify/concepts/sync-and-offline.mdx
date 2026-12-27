@@ -6,6 +6,8 @@ keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private age
 
 A Task's work is held by the [host](/concepts/hosts) that serves it, and synced to the cloud so that it reaches your other devices and the people you share the Task with. The sync indicator tells you where your latest changes are.
 
+[Profile sync](/sandboxes-and-cloud/profile-sync) lets computers and sandboxes use the same provider accounts and settings. Neither kind of sync copies a local checkout or uncommitted changes.
+
 ## The Sync Indicator
 
 The indicator sits in the status row at the top right of an open Task, next to the Task's usage and Sweep buttons. It isn't shown on phone-sized screens.
@@ -59,7 +61,9 @@ Closing a group of tabs waits for this answer before it closes any of them.
 
 An agent runs on one host at a time. While that host is reachable, you can follow the agent live from any of your devices.
 
-Traycer keeps a published copy of each agent using the Message interface in the cloud. When the agent's host is offline:
+If the agent runs in a suspended [sandbox](/sandboxes-and-cloud/sandboxes), sending a message can wake it and restart awake charges. An offline computer needs to reconnect.
+
+Traycer keeps a published copy of each agent using the Message interface in the cloud. When the agent's computer is offline:
 
 - Opening it shows the last published copy, read-only. Sending resumes when the host is back.
 - Click **Change host** to continue the same agent on another computer that runs Personal, or a team's agent on another of the team's hosts. Its published messages move with it. Files and uncommitted changes stay on the offline machine. An agent with no published messages can't move.
@@ -68,7 +72,7 @@ A collaborator's agent always opens from its last published copy, because it run
 
 ## Private And Shared Agents
 
-In a Task you share, collaborators can view and clone the agents you share with the Task, but never act in them. A private agent is visible only to you.
+In a Task you share, collaborators can view and clone the agents you share with the Task, but never act in them. A private agent is visible only to you. On a team sandbox, other team members can still use the same machine and read files there.
 
 The **Share my agents** switch in the [Sharing](/panels/sharing) panel shares or unshares every agent you have in the Task, including future ones.
 

@@ -1,12 +1,12 @@
 ---
 title: "Pricing"
-description: "Understand Traycer plans: Free for individuals, Sync for teams, and pay-as-you-go inference credits."
+description: "Understand Traycer plans: Free for individuals, Sync for teams, and credits for models and sandboxes."
 keywords: ['pricing', 'billing', 'plans', 'free', 'sync', 'credits', 'credit usage', 'credit bundles', 'subscription', 'cloud sync', 'team billing', 'team sharing', 'auto mode', 'judge', 'referrals']
 ---
 
 This page covers **Traycer Desktop** pricing. Using the IDE extension? See [Extension Pricing](/extension/pricing).
 
-Traycer pricing separates product access from inference usage.
+Your plan covers access to Traycer. Credits pay for Traycer inference and [sandboxes](/sandboxes-and-cloud/sandboxes).
 
 ## Plans
 
@@ -23,7 +23,7 @@ If you subscribed to an earlier plan (Lite, Pro, Ultra or Ultra+), you keep it f
 
 ## Inference Credits
 
-Credits pay for models accessed through the **Traycer** provider. They are optional and pay as you go. Neither Free nor Sync includes monthly credits.
+You can use the same credits for models accessed through the **Traycer** provider and for sandboxes. Neither Free nor Sync includes monthly credits.
 
 One credit is worth $1. To buy a bundle, open **Billing** in the [web dashboard](https://traycer.ai/billing) and click **Purchase Credits**. Bundle credits never expire.
 
@@ -31,14 +31,20 @@ A team buys credits into one pool that its members share. See [Team credits](/ac
 
 ## What Costs Credits
 
+### Sandboxes
+
+A [sandbox](/sandboxes-and-cloud/sandboxes#what-costs-credits) uses credits while awake, even when you use your own provider account. Suspended and stopped sandboxes use credits for storage. Check **Awake**, **Asleep** and **Paid from** before starting one. [Building a setup image](/sandboxes-and-cloud/setup) also uses credits.
+
+### Models
+
 Models available through the **Traycer** provider can consume inference credits. Credit usage is based on the upstream API pricing for the selected supported model, plus a **20% Traycer markup**.
 
 There are no fixed per-request fees. Cost can still vary by operation, selected model, reasoning effort, and provider-side pricing.
 
-Using other coding-agent paths, such as Claude Code, Codex, OpenCode, or Cursor, does **not** consume Traycer credits and does **not** include a Traycer markup. Those paths use their own account, API, or provider billing outside Traycer. Use [Agents & Models](/agents-and-models/coding-agents) for coding-agent setup.
+When you use your own Claude Code, Codex, OpenCode or Cursor account, the provider bills model usage directly. Traycer adds no markup to that usage. Sandbox charges still apply when you run there. Use [Agents & Models](/agents-and-models/coding-agents) for coding-agent setup.
 
 <Note>
-**Auto mode is the exception.** When a conversation runs in Auto mode, a judge model reviews its commands. With the judge set to **Automatic**, Traycer's hosted model reviews them whenever Traycer inference is available, and that uses credits, even in a Claude Code or Codex conversation. **Settings → Permissions → Judge** shows which judge is active and how it is billed. To keep Auto mode off your credits, choose a specific judge model there. See [Judge](/settings/permissions#judge).
+**Auto mode can also use credits.** When a conversation runs in Auto mode, a judge model reviews its commands. With the judge set to **Automatic**, Traycer's hosted model reviews them whenever Traycer inference is available, and that uses credits, even in a Claude Code or Codex conversation. **Settings → Permissions → Judge** shows which judge is active and how it is billed. To keep Auto mode off your credits, choose a specific judge model there. See [Judge](/settings/permissions#judge).
 </Note>
 
 ## Refer & Earn

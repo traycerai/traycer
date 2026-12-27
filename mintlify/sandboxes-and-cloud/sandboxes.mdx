@@ -1,0 +1,72 @@
+---
+title: "Sandboxes"
+description: "Run a bot on a cloud computer, check what it costs and decide how long to keep its files."
+---
+
+A **sandbox** is a computer Traycer runs for you. Start a bot there if you want it to keep working while your laptop is closed, or if you want a separate place to try a change. A sandbox has its own disk. It can't see files you left on your laptop.
+
+## Start a Sandbox
+
+<Steps>
+  <Step title="Choose where to run the Task">
+    In the composer for a new Task, open the computer picker. Choose **New Personal sandbox** to use your own settings and credits. For a team sandbox, choose the row with your team's name.
+  </Step>
+  <Step title="Check the size and price">
+    Click the gear beside the new sandbox to change **System**, **Region**, **Size** or **Disk**. Check the **Awake** and **Asleep** rates and **Paid from**, then click **Use these settings**.
+  </Step>
+  <Step title="Send your message">
+    Traycer starts the sandbox and delivers your message when it's ready. If you already started it while [drafting in Traycer Cloud](/sandboxes-and-cloud/traycer-cloud), **Send** uses that same sandbox.
+  </Step>
+</Steps>
+
+For an existing project, ask the bot to clone a repository it can access, then use **Add folder** to attach the checkout to the Task. To reuse a set of tools across new sandboxes, [set up the environment's image](/sandboxes-and-cloud/setup).
+
+<Warning>
+  Everyone on a team can use its sandboxes, read files there, interrupt work or destroy a sandbox. Use **Personal** for work you want to keep to yourself.
+</Warning>
+
+## Choose a Machine
+
+The picker shows the systems and sizes available in your region. For a large build, check memory and disk space as well as the number of CPUs.
+
+- **Linux** offers sizes that can grow as work needs more CPU or memory. For example, a sandbox can start at 2 vCPU and 4 GB of memory and grow to 16 vCPU and 64 GB. Check **Grows to** for the limit on your selection. The hourly rate can rise as the sandbox grows.
+- **Windows** runs Windows tools and commands. It has no desktop or Computer Use.
+
+If you see **Waiting for room**, there isn't space for the sandbox yet. You can keep waiting or choose **Cancel and keep the draft** when offered.
+
+## Suspend, Stop or Destroy
+
+Open **Settings**, choose the [environment](/sandboxes-and-cloud/environments), then open **Sandboxes → Your sandboxes**. Check what's running before you interrupt a sandbox.
+
+| Action | What happens | To work again |
+|---|---|---|
+| **Suspend** | Saves the disk and, when supported, pauses the running session in memory. | Click **Resume** or send a message to the bot. |
+| **Stop** | Ends running processes and keeps the disk. Save your work first. | Click **Start** and restart any commands you need. |
+| **Destroy** | Ends all sessions and permanently deletes the sandbox and its files. | Create another sandbox. |
+
+A disk snapshot keeps saved files when the sandbox sleeps. It doesn't guarantee that running commands will survive. On Linux, after 12 hours suspended, Traycer can discard the paused session and start from the saved disk next time. If Traycer shows a session expiry time, resume before then to keep the session.
+
+<Warning>
+  Push commits or copy important files elsewhere before you destroy a sandbox or its removal date arrives. A synced Task doesn't back up uncommitted changes.
+</Warning>
+
+## Idle Time and Automatic Removal
+
+Open the sandbox's menu and choose **Idle settings…**.
+
+- **Suspend when idle for** defaults to 10 minutes and has a minimum of 2 minutes. An active bot turn, a running command, a forwarded port in use or a browser tab on screen can keep the sandbox awake.
+- **Destroy when asleep for** defaults to 7 days suspended or stopped. Choose **never** to turn off this cleanup. Storage charges continue. A sandbox that runs out of credits can still be removed.
+
+Your environment can have different defaults. To change them for new sandboxes, open **Sandboxes → Defaults**, choose the size and times, then click **Save defaults**. Existing sandboxes keep their own settings.
+
+## What Costs Credits
+
+Closing the tab leaves the sandbox running. The awake rate applies even if you started a sandbox for a draft and never sent it. Suspended and stopped sandboxes use credits for storage. Check the rate on the sandbox before leaving it asleep.
+
+Starting or waking a sandbox requires enough credits to cover an hour. Check **Paid from** to see whether you or the team pays. A team allowance can also limit what you can spend. [Model usage](/account/pricing#what-costs-credits) is separate from the cost of the computer.
+
+## Network Access
+
+A sandbox has its own network. For example, `localhost` in a command refers to the sandbox. To reach a web server running there from your computer, use [port forwarding](/concepts/hosts/port-forwarding).
+
+A sandbox can reach public services such as package registries, subject to its network rules. It doesn't inherit your laptop's VPN or access to private services. If a request fails, check **Recent network events** on the sandbox and the destination set for the [secret](/sandboxes-and-cloud/environments#secrets) it uses. Limiting a secret to one domain controls where that credential goes. Other requests can still reach other sites.

@@ -26,15 +26,19 @@ With a team selected, the sidebar's **Team** group shows **Members**, **Billing*
 
 The **Members** page lists everyone on the team, with each member's activity, role and monthly bundle allocation.
 
-- **Roles.** Every member is an **Admin** or a **Member**. Only admins can click **Invite Members**.
+- **Roles.** A **Viewer** can see team settings. An **Editor** can also change them. An **Admin** can change settings, invite or remove people and change roles. People who had the former Member role now have Editor access.
 - **Invites.** An invited person shows as **Pending** until they open the team link.
 - **Removing members.** An admin removes one member from their row, or selects several and removes them together.
+
+<Warning>
+  Even Viewers can use team credits and connected services, interrupt work and permanently delete team sandboxes. Check [who can use a team sandbox](/sandboxes-and-cloud/environments#who-can-use-a-team-sandbox) before inviting someone.
+</Warning>
 
 ## Leave a Team
 
 There is no **Leave** button. To leave a team, ask one of its admins to remove you on the **Members** page.
 
-Admins can't remove themselves either, so an admin who wants to leave needs another admin to remove them. A team always keeps at least one admin: the last admin can't be removed or changed to a member.
+Admins can't remove themselves either, so an admin who wants to leave needs another admin to remove them. A team always keeps at least one admin: the last admin can't be removed or assigned a different role.
 
 ## Seats and Billing
 
@@ -48,7 +52,7 @@ Sync is billed per seat for the whole team: the seat count is the number of team
 
 ## Team Credits
 
-Team members share the team's credit pool for models accessed through the Traycer provider. On the team's **Billing** page:
+Team members share the team's credit pool for team sandboxes and models accessed through the Traycer provider. On the team's **Billing** page:
 
 - Click **Purchase Credits** to add credits to the pool.
 - Click **Configure Bundle Limits** to set how many credits each member can use per month.
@@ -75,7 +79,7 @@ Open **Settings** with the team selected and click **Delete team**. Deleting a t
   </Accordion>
 
   <Accordion title="Is there a paid plan for individuals?">
-    Individuals don't need one. Free includes cloud sync, remote hosts and the mobile app, and credit bundles pay for Traycer inference when you need it. Sync is the team plan, priced per seat; see [Pricing](/account/pricing).
+    Individuals don't need one. Free includes cloud sync, remote hosts and the mobile app, and credit bundles pay for Traycer inference and sandboxes. Sync is the team plan, priced per seat; see [Pricing](/account/pricing).
   </Accordion>
 
   <Accordion title="How is my team's privacy protected?">
