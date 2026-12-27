@@ -64,10 +64,14 @@ export function TaskWindowFrame({
     if (view === null) return;
     // A button that went away with the last view left the focus on the body.
     const { activeElement, body } = document;
-    if (activeElement === body || rootRef.current?.contains(activeElement)) {
+    if (
+      activeElement === body ||
+      rootRef.current?.contains(activeElement) ||
+      isInChatOf(tabId, activeElement)
+    ) {
       focusWindow();
     }
-  }, [view]);
+  }, [tabId, view]);
 
   if (!open) return null;
 
@@ -102,15 +106,7 @@ export function TaskWindowFrame({
             focusWindow();
           }}
           onFocusOutside={({ target }) => {
-            // A chat is drawn beside the shell, so `inert` does not reach it,
-            // and its message box takes the focus by itself as it opens.
-            if (
-              view !== null &&
-              target instanceof Element &&
-              resolveHostedTileOwningTab(target)?.id === tabId
-            ) {
-              focusWindow();
-            }
+            if (view !== null && isInChatOf(tabId, target)) focusWindow();
           }}
           onEscapeKeyDown={(event) => {
             const { target } = event;
@@ -132,5 +128,17 @@ export function TaskWindowFrame({
         </DialogPrimitive.Content>
       </div>
     </DialogPrimitive.Root>
+  );
+}
+
+/**
+ * Whether `target` is in a chat of the task. A chat is drawn beside the shell,
+ * so `inert` does not reach it, and its message box takes the focus by itself
+ * as it opens.
+ */
+function isInChatOf(tabId: string, target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    resolveHostedTileOwningTab(target)?.id === tabId
   );
 }

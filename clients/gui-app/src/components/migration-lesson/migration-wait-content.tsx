@@ -16,6 +16,11 @@ import {
 export function MigrationWaitContent(props: {
   readonly title: string;
   readonly description: string;
+  /**
+   * What a screen reader is told as it changes. The window keeps the focus from
+   * the wait to its failure, so the title and the description go unspoken then.
+   */
+  readonly spoken: string | null;
   /** What stands on the left of the bottom line. */
   readonly line: ReactNode;
   /** What stands on its right. */
@@ -27,7 +32,7 @@ export function MigrationWaitContent(props: {
         <DialogTitle size="lg">{props.title}</DialogTitle>
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
-      <BeforeNowShapes />
+      <BeforeNowShapes spoken={props.spoken} />
       <DialogFooter className="flex-row flex-wrap items-center justify-end">
         {props.line === null ? null : (
           <p className="mr-auto text-muted-foreground max-sm:basis-full">

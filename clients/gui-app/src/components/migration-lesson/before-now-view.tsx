@@ -173,10 +173,12 @@ const SHAPES = [
 ];
 
 /** The same view before anything is known of the chats: grey shapes. */
-export function BeforeNowShapes(): ReactNode {
+export function BeforeNowShapes(props: {
+  readonly spoken: string | null;
+}): ReactNode {
   return (
     <BeforeNowHalves
-      spoken={null}
+      spoken={props.spoken}
       beforeCount={null}
       nowTitle="After"
       nowCount={null}

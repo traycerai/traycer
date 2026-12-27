@@ -51,6 +51,12 @@ import type {
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
 
+/**
+ * How long the wait lasts for a lesson that is due but has no whole list. News
+ * of a chat can overtake each read of the list, and the next is 20 s later.
+ */
+const WHOLE_LIST_WITHIN_MS = 30_000;
+
 export interface MigrationLessonWindow {
   readonly shows: "lesson";
   readonly visit: LessonVisit;
@@ -173,14 +179,32 @@ function useTaskMoment(
     place,
     word?.state === "due" ? word.migratedAt : null,
   );
+  const settled = useEpicStore((state) => state.hasCurrentStatusSnapshot);
+  const list = useEpicStore(chatList);
+  const listIsLate = useListIsLate(
+    settled && word?.state === "due" && list === "on-its-way",
+  );
   return {
     word: word?.state ?? null,
-    settled: useEpicStore((state) => state.hasCurrentStatusSnapshot),
-    list: useEpicStore(chatList),
+    settled,
+    list: listIsLate ? "failed" : list,
     lessonWasClosed,
     firstLaunchWindowIsOpen: useFirstLaunchWindowIsOpen(),
     gone: useEpicStore(taskIsGone),
   };
+}
+
+function useListIsLate(waits: boolean): boolean {
+  const [isLate, setIsLate] = useState(false);
+  useEffect(() => {
+    if (!waits) return;
+    const timer = setTimeout(() => setIsLate(true), WHOLE_LIST_WITHIN_MS);
+    return () => {
+      clearTimeout(timer);
+      setIsLate(false);
+    };
+  }, [waits]);
+  return isLate;
 }
 
 /**
@@ -219,8 +243,12 @@ function useWaitWindow(
       connectionIsLost: migration.waitingForConnection === true,
     };
   }
-  // A failed session keeps its last state until the new one is there.
-  if (migration.status === "error" && session?.kind !== "establishing") {
+  // A failed session keeps its last state until the new one is there, also when
+  // that one takes so long that it is said to have failed.
+  const newOneIsComing =
+    session?.kind === "establishing" ||
+    (session?.kind === "failed" && session.successorPending === true);
+  if (migration.status === "error" && !newOneIsComing) {
     return { shows: "failure" };
   }
   return {
@@ -239,26 +267,29 @@ function useKeepWait(
   place: string | null,
   wait: MigrationWait & { readonly shows: boolean },
 ): void {
+  const handle = useOpenEpicHandle();
   const { shows, session, progress } = wait;
   const step = progress?.step ?? null;
   const percent = progress?.percent ?? null;
   useEffect(() => {
     if (place === null) return;
     if (!shows) {
-      endWait(place);
+      endWait(place, handle);
       return;
     }
     keepWait(place, {
       session,
       progress: step === null ? null : { step, percent },
     });
-  }, [place, session, shows, step, percent]);
+  }, [place, handle, session, shows, step, percent]);
   useEffect(
     () => () => {
       const { openTabOrder } = useEpicCanvasStore.getState();
-      if (place !== null && !openTabOrder.includes(tabId)) endWait(place);
+      if (place !== null && !openTabOrder.includes(tabId)) {
+        endWait(place, handle);
+      }
     },
-    [place, tabId],
+    [place, handle, tabId],
   );
 }
 
