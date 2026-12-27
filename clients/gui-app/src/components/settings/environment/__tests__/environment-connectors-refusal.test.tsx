@@ -1,7 +1,6 @@
 import {
   CHANGED_LINE,
   MOVED_SELECTION_VERSION,
-  accountItem,
   answerEnvironmentB,
   environmentARead,
   json,
@@ -247,7 +246,7 @@ describe("a GitHub removal on a list that was replaced", () => {
 
     await withHeldConnectorNotifications(async () => {
       await landReread(harness, reread);
-      chooseDisconnect(accountItem(scope, "octo-1"));
+      chooseDisconnect(scope);
       confirmDisconnect();
     });
 

@@ -341,7 +341,7 @@ describe("Unified catalogue service rows", () => {
 
       expect(offeredBy(selectedListItem)).toEqual(
         connected
-          ? ["Tools", "Disconnect for Acme"]
+          ? ["New bot", "Tools", "Disconnect for Acme"]
           : ["Reconnect", "Tools", "Disconnect for Acme"],
       );
       expect(standingOf(selectedListItem)).toBe(
@@ -896,9 +896,7 @@ describe("GitHub servers beside the generic sign-in", () => {
       const line = (await screen.findByText("Old GitHub")).closest("li");
       if (line === null) throw new Error("Old GitHub has no line.");
 
-      await waitForOffer(() =>
-        expect(offeredBy(line)).toEqual(["Disconnect for Acme"]),
-      );
+      await waitForOffer(() => expect(offeredBy(line)).toEqual(["Disconnect"]));
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);

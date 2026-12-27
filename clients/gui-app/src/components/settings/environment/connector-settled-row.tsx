@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
+import { useOpenLink } from "@/lib/links/open-link";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -685,6 +686,26 @@ function GitlabRow(
   );
 }
 
+function useAddTeamAction(
+  url: string | undefined,
+  page: ConnectorListPage,
+): ConnectorMenuItem[] {
+  const openLink = useOpenLink();
+  if (url === undefined) return [];
+  return [
+    {
+      label: "Add to a team",
+      opensPanel: false,
+      external: true,
+      destructive: false,
+      onSelect: () => {
+        page.onAddToTeam();
+        void openLink(url, "app", null);
+      },
+    },
+  ];
+}
+
 function RowFrame(
   props: RowParts & {
     /** A service-specific picker, where it has one. */
@@ -702,7 +723,8 @@ function RowFrame(
   const usedBy = useRowBots(service, usage, page.environmentId);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
-  const { difference, addToTeam } = rowExtras(listing, page);
+  const { difference, addToTeam, teamUrl } = rowExtras(listing, page);
+  const teamAction = useAddTeamAction(teamUrl, page);
   const givesBots = page.canEdit && takesBots(service);
   const webhook = useWebhookSwitch({
     listing,
@@ -714,7 +736,7 @@ function RowFrame(
     listing,
     page,
     rowMenu(
-      ownItems(props, need, personal),
+      [...teamAction, ...ownItems(props, need, personal)],
       slackBots,
       // A connector that is off still offers Tools; its panel says none are
       // listed.
@@ -774,9 +796,7 @@ function RowFrame(
                 url={addToTeam}
                 disabled={held}
                 size="default"
-                variant={
-                  listing.standing === "connected" ? "outline" : "default"
-                }
+                variant="default"
                 className={undefined}
                 onOpen={page.onAddToTeam}
               />
@@ -988,7 +1008,11 @@ function rowExtras(listing: ConnectorListing, page: ConnectorListPage) {
     "teamsAddUrl" in service
       ? service.teamsAddUrl
       : undefined;
-  return { difference, addToTeam };
+  return {
+    difference,
+    addToTeam: listing.standing === "connected" ? undefined : addToTeam,
+    teamUrl: listing.standing === "connected" ? addToTeam : undefined,
+  };
 }
 
 /** The menu without Tools, which only a listed server has. */

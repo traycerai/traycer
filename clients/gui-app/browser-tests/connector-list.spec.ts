@@ -736,6 +736,8 @@ test("an account's windows give focus back to what opened them", async ({
 
   const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
+  await expect(item(page, "Add account")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(item(page, "Agents")).toBeFocused();
@@ -827,7 +829,7 @@ test("closing a dialog gives focus back to what opened it", async ({
   await expect(add).toBeFocused();
 });
 
-for (const name of ["Edit", "Disconnect", "Remove"] as const) {
+for (const name of ["Edit", "Disconnect for Acme Team", "Remove"] as const) {
   test(`closing ${name} brings the row it came from back into sight`, async ({
     page,
   }) => {
@@ -1614,7 +1616,7 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
   await expect(buttonIn(page, "discord", "30 bots")).toBeVisible();
 
   await buttonIn(page, "discord", "More for Discord").click();
-  await item(page, "Disconnect").click();
+  await item(page, "Disconnect for Acme Team").click();
 
   const dialog = page.getByRole("dialog");
   const names = dialog.getByRole("listitem");
@@ -2110,9 +2112,7 @@ test("a row that fits a phone keeps its bots beside its name", async ({
   const githubName = await box(github.locator("[data-connector-name]"));
   const githubStatus = await box(github.locator("[data-connector-status]"));
   expect(githubStatus.top).toBeGreaterThanOrEqual(githubName.bottom - 1);
-  await expect(
-    github.getByRole("button", { name: /^\d+ repositories$/u }),
-  ).toBeVisible();
+  await expect(github).toContainText("12 repositories");
   const accountMenu = await box(buttonIn(page, "github", "More for GitHub"));
   expect(
     Math.abs(

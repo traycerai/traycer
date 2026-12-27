@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
@@ -13,6 +13,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useUsageBotLinks } from "./use-usage-bot-links";
 import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
 
@@ -27,7 +28,7 @@ export function BotServiceRemoval(props: {
   return props.service === "telegram" ? (
     <RemoveTelegram bot={bot} name={title} />
   ) : (
-    <RemoveWebhook bot={bot} />
+    <RemoveWebhook bot={bot} owner={props.bot} />
   );
 }
 
@@ -56,8 +57,11 @@ function RemoveTelegram(props: {
         type="button"
         variant="outline"
         size="sm"
-        disabled={removing}
-        onClick={() => setQuestion(unavailable ? "closed" : "asked")}
+        disabled={removing || (question === "asked" && reading)}
+        onClick={() => {
+          if (unavailable && telegram.unread !== null) telegram.unread.retry();
+          else setQuestion(unavailable ? "closed" : "asked");
+        }}
       >
         Remove from Telegram
         {question === "asked" && reading ? <MutedAgentSpinner /> : null}
@@ -77,21 +81,48 @@ function RemoveTelegram(props: {
   );
 }
 
+function editableWebhooks(webhooks: readonly ConnectorWebhook[] | undefined) {
+  return webhooks?.filter((webhook) => webhook.address !== null) ?? [];
+}
+
 /** A bot may have several webhooks. Ask about just the one pressed. */
-function RemoveWebhook({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
+function RemoveWebhook({
+  bot,
+  owner,
+}: {
+  readonly bot: ConnectorBotKey;
+  readonly owner: ConnectorUsageBot;
+}): ReactNode {
+  const { edit } = useUsageBotLinks();
   const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const [chosen, setChosen] = useState<ConnectorWebhook | null>(null);
   const read = useBotWebhooksQuery(bot, open || chosen !== null);
-  const editable =
-    read.data?.filter((webhook) => webhook.address !== null) ?? [];
-  const current = editable.find(
-    (webhook) => webhook.bindingId === chosen?.bindingId,
-  );
-  if (chosen !== null && current === undefined) setChosen(null);
+  const editable = editableWebhooks(read.data);
+  // A name alone cannot identify the right webhook in either the menu or
+  // the confirmation. Triggers shows the instructions for each binding.
+  const ambiguous =
+    new Set(editable.map(({ name }) => name.trim().toLowerCase())).size !==
+    editable.length;
+  const current = ambiguous
+    ? undefined
+    : editable.find((webhook) => webhook.bindingId === chosen?.bindingId);
+  const redirect = ambiguous && (open || chosen !== null);
+  const menuOpen = open && !redirect;
+  useEffect(() => {
+    if (!redirect) return;
+    // Let the menu release focus before the editor takes it.
+    const frame = requestAnimationFrame(() => {
+      edit(owner, "triggers", opener, null);
+      setOpen(false);
+      setChosen(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [redirect, edit, owner, opener]);
+  if (!redirect && chosen !== null && current === undefined) setChosen(null);
   return (
     <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenu open={menuOpen} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
           <Button ref={setOpener} type="button" variant="outline" size="sm">
             Remove webhook
@@ -100,7 +131,7 @@ function RemoveWebhook({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
         <DropdownMenuContent
           align="end"
           onCloseAutoFocus={(event) => {
-            if (chosen !== null) event.preventDefault();
+            if (chosen !== null || ambiguous) event.preventDefault();
           }}
         >
           {read.isPending ? (
@@ -118,14 +149,16 @@ function RemoveWebhook({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
               No webhooks you can remove
             </DropdownMenuItem>
           ) : null}
-          {editable.map((webhook) => (
-            <DropdownMenuItem
-              key={webhook.bindingId}
-              onSelect={() => setChosen(webhook)}
-            >
-              {webhook.name}
-            </DropdownMenuItem>
-          ))}
+          {ambiguous
+            ? null
+            : editable.map((webhook) => (
+                <DropdownMenuItem
+                  key={webhook.bindingId}
+                  onSelect={() => setChosen(webhook)}
+                >
+                  {webhook.name}
+                </DropdownMenuItem>
+              ))}
         </DropdownMenuContent>
       </DropdownMenu>
       {current === undefined ? null : (
