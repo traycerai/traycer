@@ -42,7 +42,7 @@ export function MigrationLessonExample(props: {
       <DialogContent
         layout="banded"
         showCloseButton={false}
-        className="flex h-184 flex-col sm:max-w-[min(66rem,calc(100%-2rem))]"
+        className="flex h-184 flex-col sm:max-w-[min(66rem,calc(100%-2rem),var(--safe-area-width))]"
       >
         <DialogHeader>
           <DialogTitle size="lg">What changed in old tasks</DialogTitle>
