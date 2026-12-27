@@ -496,6 +496,41 @@ function expected(test: Case, step: Step): List {
   return [first + 1, ...rest];
 }
 
+it.each(["before", "after"])(
+  "orders a same-millisecond arrival %s the person starting a turn",
+  (order) => {
+    const arrival = outsideRow(
+      priya(order === "before" ? "a-prior" : "z-later", at),
+    );
+    const assistant = turn("turn", at, [{ ...approval(false), timestamp: at }]);
+    const messages =
+      order === "before"
+        ? [arrival, person, assistant]
+        : [person, assistant, arrival];
+    const input: RenderedMessagesInput = {
+      ...renderedInput(messages),
+      events: [event("turn.started", "turn", person.messageId, at)],
+      activeTurn: {
+        ...runningActiveTurn(),
+        turnId: "turn",
+        userMessageId: person.messageId,
+        startedAt: at,
+        updatedAt: at,
+      },
+      runStatus: "running",
+    };
+    for (const view of [{ input, window: null }, indexed(input, null)]) {
+      const hook = renderHook(useView, {
+        initialProps: { ...view, focused: true },
+      });
+      expect(hook.result.current.list).toEqual(
+        order === "before" ? [1, "person"] : ["person", "approval", 1],
+      );
+      hook.unmount();
+    }
+  },
+);
+
 it("leaves an ordinary approval at the composer even after outside activity", () => {
   const input = frame(
     {

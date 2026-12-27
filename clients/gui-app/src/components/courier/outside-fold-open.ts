@@ -31,6 +31,16 @@ export function activityTargetKey(rowId: string, part: string): string {
   return rowId === part ? rowId : JSON.stringify([rowId, part]);
 }
 
+export function activityLineForRow(
+  targets: ReadonlyMap<string, { readonly line: string }>,
+  rowId: string,
+  part: string | undefined,
+): string | undefined {
+  return targets.get(
+    part === undefined ? rowId : activityTargetKey(rowId, part),
+  )?.line;
+}
+
 // A single indexed row can become several list rows. A post keeps the
 // same identity across that split and across Focused and Detailed.
 export function activitySourceId(row: TranscriptListRow): string {

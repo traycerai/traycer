@@ -1,4 +1,7 @@
-import { activityPartTargetKey } from "@/components/courier/outside-fold-open";
+import {
+  activityLineForRow,
+  activityPartTargetKey,
+} from "@/components/courier/outside-fold-open";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import {
@@ -393,9 +396,9 @@ export function foldedSliceEdges(
       edge.ordinal !== null && isUnplacedRowKey(edge.key)
         ? skeleton[edge.ordinal]?.rowId
         : (edge.activitySource ?? edge.key);
-    const target = key && targets.get(key);
+    const target = key && activityLineForRow(targets, key, undefined);
     if (!target || locateKey(rows, edge) !== -1) return edge;
-    return { ...edge, key: target.line };
+    return { ...edge, key: target };
   };
   return { first: replace(slice.first), last: replace(slice.last) };
 }
