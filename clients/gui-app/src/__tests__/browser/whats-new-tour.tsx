@@ -42,7 +42,7 @@ export function Fixture(): ReactNode {
   if (phase === "launch") {
     return (
       <div className="fixed inset-0">
-        <WhatsNewTour />
+        <WhatsNewTour setsUp={false} />
       </div>
     );
   }
@@ -61,7 +61,7 @@ export function Fixture(): ReactNode {
       </Dialog>
       {phase === "over-app" ? (
         <WhatsNewDialog>
-          <WhatsNewTour />
+          <WhatsNewTour setsUp={false} />
         </WhatsNewDialog>
       ) : null}
     </>

@@ -32,6 +32,8 @@ import { cn } from "@/lib/utils";
 
 const CAT = mascotLook("cat", "#e3ad55", "none", "glasses");
 const BLOB = mascotLook("blob", "#63c58e", "sprout", "none");
+/** What the bot in the pictures is called. */
+const BOT_NAME = "Pixel";
 
 interface SceneProps {
   /** The person used version 1. */
@@ -193,11 +195,11 @@ function BotsScene(props: SceneProps): ReactNode {
         <p className="whats-new-example">An example</p>
       )}
       <BotRow
-        title={upgrading ? "Rebuild the checkout" : bot.name}
+        title="Rebuild the checkout"
         time="now"
         look={upgrading ? CAT : bot.look}
         old={upgrading ? <MessageSquare className="whats-new-old" /> : null}
-        doing={upgrading ? "Working" : "Working on the checkout"}
+        doing="Working"
         workers={
           <span className="whats-new-workers">
             <i>
@@ -293,13 +295,13 @@ function ConnectorsScene(props: SceneProps): ReactNode {
           <span className="whats-new-person">M</span>
           <p>
             <b>Maya</b>
-            <mark>@{bot.name}</mark> what broke last night?
+            <mark>@{BOT_NAME}</mark> what broke last night?
           </p>
         </div>
         <div className="whats-new-post whats-new-answer">
           <Face look={bot.look} />
           <p>
-            <b>{bot.name}</b>A test timed out. Shall I fix it?
+            <b>{BOT_NAME}</b>A test timed out. Shall I fix it?
           </p>
         </div>
       </div>
@@ -396,7 +398,7 @@ function SkillsScene(props: SceneProps): ReactNode {
         <div>
           <div className="whats-new-suggests">
             <Face look={props.bot.look} />
-            <span>{props.bot.name} suggests an edit</span>
+            <span>{BOT_NAME} suggests an edit</span>
             <span className="whats-new-swap whats-new-verdict">
               <span className="whats-new-accept">Accept</span>
               <span className="whats-new-accepted">
