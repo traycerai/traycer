@@ -134,6 +134,30 @@ test("Tab goes from the Sources tab to the switch and through the table, past th
   }
 });
 
+test("leaves the word before a picker in a sentence uncovered as the keyboard comes to it", async ({
+  page,
+}) => {
+  await openSkillSources(page, { agentsChangeSkills: true }, FOLLOWED);
+  const dialog = page.getByRole("dialog");
+  await expect(
+    dialog.getByRole("tab", { name: "Sources", exact: true }),
+  ).toBeFocused();
+  const picker = dialog.getByRole("combobox", {
+    name: "How new skills from agents start",
+  });
+  const { x, y, height } = await boxOf(picker);
+  // The picker's box begins where the word before it ends, and its edge may lie between two pixels.
+  const wordsEnd = { x: Math.floor(x) - 4, y, width: 3, height };
+  const before = await page.screenshot({ clip: wordsEnd });
+
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(picker).toBeFocused();
+  // The ring is there.
+  await expect(picker).toHaveCSS("box-shadow", /0px 0px 0px 3px/);
+  expect((await page.screenshot({ clip: wordsEnd })).equals(before)).toBe(true);
+});
+
 test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
   page,
 }) => {
