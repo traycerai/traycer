@@ -23,6 +23,7 @@ import {
 import { activityArrival } from "@/components/chat/__tests__/chat-activity-navigation-fixtures";
 import { userRow } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { placeChatReaderAnchor } from "@/components/chat/chat-reader-anchor";
+import { readHeldActivity } from "@/components/chat/held-activity";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
@@ -49,7 +50,7 @@ function mountRows(initialProps: readonly ChatMessage[]) {
         openStore,
         skeleton: undefined,
       });
-      useRetainActivity(openStore, folded.lines, folded.targets);
+      useRetainActivity(openStore, folded.lines, folded.targets, null);
       return folded;
     },
     { initialProps },
@@ -73,6 +74,40 @@ function mountRows(initialProps: readonly ChatMessage[]) {
 describe("keeping an activity line open and the reader in place", () => {
   const middle = activityArrival(2);
   const below = userRow(10, "Still reading here", 200);
+
+  it("keeps a held line interactive while a partial index lacks its boundary", () => {
+    const store = createActivityGroupOpenStore(null);
+    const messages = [
+      ownerRow("before", DAY_ONE),
+      outsideRow(priya("first", DAY_ONE + 1)),
+      outsideRow({ ...priya("second", DAY_ONE + 2), place: ALERTS }),
+      ownerRow("six", DAY_ONE + 3),
+    ];
+    const full = draw(messages, [], asListed);
+    const key = full.rows[1].key;
+    const partial = draw(messages.slice(1), [], asListed);
+    expect(partial.rows[0].key).not.toBe(key);
+    const view = renderHook(
+      (held: boolean) => {
+        const projection = held ? partial : full;
+        const opened = useRetainActivity(
+          store,
+          projection.lines,
+          projection.targets,
+          held ? full.rows : null,
+        );
+        return readHeldActivity(full.rows, opened, projection.lines);
+      },
+      { initialProps: false },
+    );
+    act(() => store.getState().setOpen(key, true));
+    view.rerender(true);
+    expect(view.result.current[2].key).toBe(key + ":cards");
+    act(() => store.getState().setOpen(key, false));
+    expect(view.result.current[2].key).toBe("six");
+    view.rerender(false);
+    expect(view.result.current[2].key).toBe("six");
+  });
 
   it("does not open another line when a loaded boundary splits the open one", () => {
     const later = activityArrival(4);
@@ -235,7 +270,7 @@ describe("keeping an activity line open and the reader in place", () => {
     const store = createActivityGroupOpenStore(null);
     const view = renderHook(
       (folded: FoldedOutsideRows) =>
-        useRetainActivity(store, folded.lines, folded.targets),
+        useRetainActivity(store, folded.lines, folded.targets, null),
       { initialProps: cold },
     );
     act(() => {

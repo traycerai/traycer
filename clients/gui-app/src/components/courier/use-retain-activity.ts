@@ -61,13 +61,27 @@ export function useRetainActivity(
   store: StoreApi<ActivityGroupOpenState>,
   lines: FoldedOutsideRows["lines"],
   targets: FoldedOutsideRows["targets"],
+  held: FoldedOutsideRows["rows"] | null,
 ): readonly string[] {
   const opened = useOpenActivity(store);
-  const previous = useRef(lines);
+  const previous = useRef<FoldedOutsideRows["lines"] | null>(null);
   useLayoutEffect(() => {
+    // Clicks still address the saved rows while their replacement is
+    // incomplete. Leave those choices with the lines the person can see.
+    if (held) {
+      if (previous.current === null) {
+        const saved = new Map<string, ActivityLine>();
+        for (const row of held) {
+          if (row.kind === "hydrated" && row.activity)
+            saved.set(row.activity.line.id, row.activity.line);
+        }
+        previous.current = saved;
+      }
+      return;
+    }
     const before = previous.current;
     previous.current = lines;
-    if (before === lines) return;
+    if (!before || before === lines) return;
     const choices = store.getState();
     const moves = new Map<string, string>();
     for (const ids of [choices.openIds, choices.closedIds]) {
@@ -78,6 +92,6 @@ export function useRetainActivity(
       }
     }
     if (moves.size) store.setState(moveChoices(choices, moves));
-  }, [lines, store, targets]);
+  }, [held, lines, store, targets]);
   return opened;
 }

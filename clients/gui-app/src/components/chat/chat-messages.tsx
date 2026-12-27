@@ -3831,11 +3831,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       !transcriptWindow.skeletonComplete,
     openStore: activityGroupOpenStore,
   });
-  const openedActivity = useRetainActivity(
-    activityGroupOpenStore,
-    activityLines,
-    activityTargets,
-  );
   usePublishActivityLines(instanceId, activityLines);
   const outsideIndex = foldsActivity ? transcriptWindow?.skeleton : undefined;
   const dependentOmittedRowIds = joinedRowIds;
@@ -3868,6 +3863,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       renderedMessages,
       movedReader,
     ],
+  );
+  const openedActivity = useRetainActivity(
+    activityGroupOpenStore,
+    activityLines,
+    activityTargets,
+    savedPresentation?.rows ?? null,
   );
   const heldScreen = useMemo(
     () => savedPresentation && {
