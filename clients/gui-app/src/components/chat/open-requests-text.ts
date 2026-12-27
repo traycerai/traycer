@@ -1,5 +1,8 @@
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ChildChatRequest } from "@/components/chat/use-open-chat-requests";
+import type {
+  ChildChatApproval,
+  ChildChatRequest,
+} from "@/components/chat/use-open-chat-requests";
 
 /** What each kind of request is called, one and many. */
 export const KIND_NOUN: Readonly<
@@ -15,12 +18,42 @@ export function openRequestsHeadline(count: number): string {
   return `${count} ${count === 1 ? "needs" : "need"} you`;
 }
 
-/** An open request, and the child agent it is for when it is not ours. */
-export interface OpenRequestEntry {
-  readonly request: ChatRequest;
-  readonly childName: string | null;
-  /** The child's request with its chat, for its card above the message box. */
-  readonly child: ChildChatRequest | null;
+/**
+ * An open request, and the child agent it is for when it is not ours: `child`
+ * is what the child asks with its chat, for its card above the message box. An
+ * approval a child's turn waits on is no request, so it has none.
+ */
+export type OpenRequestEntry = {
+  /** The request's id, or the child's chat and approval ids. */
+  readonly id: string;
+  readonly kind: ChatRequest["kind"];
+} & (
+  | {
+      readonly request: ChatRequest;
+      readonly childName: null;
+      readonly child: null;
+    }
+  | {
+      readonly request: ChatRequest;
+      readonly childName: string;
+      readonly child: ChildChatRequest;
+    }
+  | {
+      readonly request: null;
+      readonly childName: string;
+      readonly child: ChildChatApproval;
+    }
+);
+
+/** What a child agent asks. */
+export type ChildRequestEntry = Extract<
+  OpenRequestEntry,
+  { readonly childName: string }
+>;
+
+/** The block an entry's card is marked by. An approval has none of its own. */
+export function entryBlockId(entry: OpenRequestEntry): string {
+  return entry.request === null ? entry.id : entry.request.blockId;
 }
 
 /** "3 Questions, 1 Permission": the open requests by kind. */
@@ -28,7 +61,7 @@ export function kindsText(entries: ReadonlyArray<OpenRequestEntry>): string {
   return (["permission", "input", "secret"] as const)
     .map((kind) => ({
       kind,
-      count: entries.filter((entry) => entry.request.kind === kind).length,
+      count: entries.filter((entry) => entry.kind === kind).length,
     }))
     .filter((entry) => entry.count > 0)
     .map(({ kind, count }) =>

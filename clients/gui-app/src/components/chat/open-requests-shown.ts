@@ -2,8 +2,11 @@ import { createContext, useContext, useMemo, useState } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ChatDockRequestsLine } from "@/components/chat/chat-dock-compact-context";
-import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
-import type { ChildChatRequest } from "@/components/chat/use-open-chat-requests";
+import {
+  entryBlockId,
+  type ChildRequestEntry,
+  type OpenRequestEntry,
+} from "@/components/chat/open-requests-text";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 
 /** The open requests as the dock's line shows them. */
@@ -55,8 +58,8 @@ interface OwnAnswer {
 interface ShownState {
   readonly shown: OpenRequestsShown | null;
   readonly place: OpenRequestPlace | null;
-  /** The child's request whose card stood above the message box last. */
-  readonly stoodRequestId: string | null;
+  /** The child's entry whose card stood above the message box last. */
+  readonly stoodEntryId: string | null;
   /** Whether the phone's sheet lists the requests (`OpenRequestsSheetChip`). */
   readonly sheetOpen: boolean;
 }
@@ -81,7 +84,7 @@ export const OpenRequestsShownContext =
 const nothingShown = (): ShownState => ({
   shown: null,
   place: null,
-  stoodRequestId: null,
+  stoodEntryId: null,
   sheetOpen: false,
 });
 const NOTHING_SHOWN = createStore<ShownState>(nothingShown);
@@ -134,7 +137,7 @@ export function useIsCurrentRequest(blockId: string): boolean {
   const slot = useContext(OpenRequestsShownContext);
   return useStore(slot === null ? NOTHING_SHOWN : slot.store, (state) => {
     const current = currentPlace(state.place);
-    return current !== null && current.entry.request.blockId === blockId;
+    return current !== null && entryBlockId(current.entry) === blockId;
   });
 }
 
@@ -215,8 +218,8 @@ export function firstOpen(
   entries: ReadonlyArray<OpenRequestEntry>,
   wanted: ReadonlyArray<OpenRequestEntry>,
 ): number {
-  for (const { request } of wanted) {
-    const at = entries.findIndex((entry) => entry.request.id === request.id);
+  for (const { id } of wanted) {
+    const at = entries.findIndex((entry) => entry.id === id);
     if (at !== -1) return at;
   }
   return -1;
@@ -225,7 +228,8 @@ export function firstOpen(
 /**
  * The child's request whose card stands above the message box, or `null`.
  * While the person steps through the requests it is the current one's, when
- * that is a child's, and stays while its answer is shown. At rest it is the
+ * that is a child's, and stays while its answer is shown. An approval's card
+ * shows no answer, so it goes once it is given. At rest it is the
  * first child's, but the one already standing stays while it is open: another
  * that opens never takes its place under the person's hands. A phone has no
  * room for one at rest and shows none.
@@ -233,25 +237,27 @@ export function firstOpen(
 export function standingChild(
   state: ShownState,
   phone: boolean,
-): ChildChatRequest | null {
-  const { place, stoodRequestId } = state;
+): ChildRequestEntry | null {
+  const { place, stoodEntryId } = state;
   const entries = state.shown?.entries ?? [];
-  if (place?.phase === "answered") return place.entry.child;
+  if (place?.phase === "answered") {
+    return place.entry.request === null ? null : childEntry(place.entry);
+  }
   const at = placeIndex(entries, place);
-  if (at !== -1) return entries[at].child;
+  if (at !== -1) return childEntry(entries[at]);
   if (phone || (place !== null && entries.length > 1)) return null;
-  const children = entries.flatMap(({ child }) =>
-    child === null ? [] : [child],
-  );
+  const children = entries.flatMap((entry) => childEntry(entry) ?? []);
   return (
-    children.find(({ request }) => request.id === stoodRequestId) ??
-    children.at(0) ??
-    null
+    children.find(({ id }) => id === stoodEntryId) ?? children.at(0) ?? null
   );
 }
 
+function childEntry(entry: OpenRequestEntry): ChildRequestEntry | null {
+  return entry.child === null ? null : entry;
+}
+
 /** {@link standingChild} of the chat this is drawn in. */
-export function useStandingChild(): ChildChatRequest | null {
+export function useStandingChild(): ChildRequestEntry | null {
   const slot = useContext(OpenRequestsShownContext);
   const phone = useIsMobileViewport();
   return useStore(slot === null ? NOTHING_SHOWN : slot.store, (state) =>

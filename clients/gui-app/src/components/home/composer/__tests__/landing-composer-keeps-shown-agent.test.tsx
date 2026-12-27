@@ -24,7 +24,9 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
+import * as preferences from "@/lib/persist/preference-storage";
+import { preferenceEditOutcome } from "@/lib/persist/apply-preference-operation";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { parseLandingRunSelections } from "@/stores/composer/composer-run-settings-persisted";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
@@ -202,7 +204,7 @@ function draftSettings(served: boolean): ChatRunSettings | null {
 afterEach(() => {
   setLandingDraftDesktopProjectionBridge(null);
   resetNegotiatedManifests();
-  bindAccountPreferences(null);
+  preferences.bindAccountPreferences(null);
 });
 
 beforeEach(() => {
@@ -370,7 +372,7 @@ describe("the Start page's New bot box after its computer changes", () => {
     expect(shownAgent()).toEqual(CLAUDE);
 
     act(() => {
-      bindAccountPreferences({
+      preferences.bindAccountPreferences({
         accountId: "user-b",
         legacyEmail: "user-b@example.com",
       });
@@ -454,7 +456,7 @@ function restartOn(hostId: string) {
 
 describe("settings of a desktop draft with text", () => {
   beforeEach(() => {
-    bindAccountPreferences({
+    preferences.bindAccountPreferences({
       accountId: "user-a",
       legacyEmail: "user-a@example.com",
     });
@@ -668,6 +670,67 @@ describe("who owns a desktop draft's selection", () => {
     expect(
       useComposerRunSettingsStore.getState().landingRunSettingsByDraftId,
     ).toEqual({});
+  });
+
+  it("sends only the draft key on a move and cannot recreate a removed pick", () => {
+    remember(HOST_ID, CODEX_RUN);
+    openDraft();
+    const moveTo = mountStartPage();
+    typeComposerContent();
+    expect(draftSettings(true)).toEqual(AUTOMATIC);
+    const writes = vi.spyOn(preferences, "withPreferenceOperation");
+    try {
+      moveTo(CODEX_HOST);
+      const operations = writes.mock.calls
+        .map(([operation]) => operation)
+        .filter((operation) => "draftKey" in operation);
+      expect(operations).toEqual([
+        { kind: "run-release-draft-profile", draftKey: DRAFT_ID },
+      ]);
+      const operation = accountPreferenceOperationSchema.parse(operations[0]);
+      expect(
+        preferenceEditOutcome(null, { version: 2, fields: [], operation }),
+      ).toEqual({ kind: "unchanged" });
+    } finally {
+      writes.mockRestore();
+    }
+  });
+
+  it("keeps another window's permission pick in either delivery order", () => {
+    remember(HOST_ID, WIDER);
+    openDraft();
+    mountStartPage();
+    const writes = vi.spyOn(preferences, "withPreferenceOperation");
+    try {
+      typeComposerContent();
+      const automatic = {
+        version: 2,
+        fields: [],
+        operation: accountPreferenceOperationSchema.parse(
+          writes.mock.calls.find(([op]) => op.kind === "run-draft")?.[0],
+        ),
+      };
+      const pick = {
+        version: 2,
+        fields: [],
+        operation: accountPreferenceOperationSchema.parse({
+          kind: "run-draft",
+          draftKey: DRAFT_ID,
+          settings: AUTOMATIC,
+          followsDefault: true,
+        }),
+      };
+      const earlier = preferenceEditOutcome(null, pick);
+      const seeded = preferenceEditOutcome(null, automatic);
+      if (earlier.kind !== "applied" || seeded.kind !== "applied")
+        throw new Error("expected both writes to seed an empty draft");
+      expect(preferenceEditOutcome(earlier.record, automatic)).toEqual({
+        kind: "unchanged",
+      });
+      expect(preferenceEditOutcome(seeded.record, pick)).toEqual(earlier);
+    } finally {
+      writes.mockRestore();
+    }
   });
 
   it("does not replace a second window's selection while the list loads", () => {

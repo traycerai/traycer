@@ -54,21 +54,28 @@ import {
   listeningAsk,
   type PermissionSubject,
 } from "@/components/chat/segments/request-card-text";
-import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import { ChildApprovalCard } from "@/components/chat/segments/child-approval-card";
+import {
+  RequestPermissionCard,
+  type ChildAgentLink,
+} from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
 import {
+  entryBlockId,
   KIND_NOUN,
   kindsText,
   openRequestsHeadline,
   openRequestsLabel,
   requestsSegmentId,
+  type ChildRequestEntry,
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import {
   useScopedChatSession,
+  type ChildChatApproval,
   type ChildChatRequest,
   type ChildRequestChat,
 } from "@/components/chat/use-open-chat-requests";
@@ -100,6 +107,10 @@ import {
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 
 type InputChatRequest = Extract<ChatRequest, { kind: "input" }>;
+type PermissionApproval = Extract<
+  ChatRequest,
+  { kind: "permission" }
+>["payload"]["approval"];
 
 interface OpenRequestReplyAction {
   readonly chatId: string;
@@ -152,21 +163,37 @@ function requestTitle(
           askedPost(approval.card.toolName, approval.card.description)
             ?.question ?? listeningAsk(listening)
         );
-      if (approval.kind === "fileEdit") {
-        return fileEditPathSummary(
-          approval.card.operation,
-          approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
-        );
-      }
-      const { toolName, description, input } = approval.card;
-      const shown =
-        askedPost(toolName, description)?.question ??
-        approvalDisplay(toolName, description, input).description;
-      return shown.length > 0 ? shown : toolName;
+      return approvalTitle(approval, workspaceRoots);
     }
     case "secret":
       return request.payload.name;
   }
+}
+
+function approvalTitle(
+  approval: PermissionApproval,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  if (approval.kind === "fileEdit") {
+    return fileEditPathSummary(
+      approval.card.operation,
+      approval.card.paths.map((path) => shownPath(path, workspaceRoots)),
+    );
+  }
+  const { toolName, description, input } = approval.card;
+  const shown =
+    askedPost(toolName, description)?.question ??
+    approvalDisplay(toolName, description, input).description;
+  return shown.length > 0 ? shown : toolName;
+}
+
+function entryTitle(
+  entry: OpenRequestEntry,
+  workspaceRoots: ReadonlyArray<string>,
+): string {
+  return entry.request === null
+    ? approvalTitle(entry.child, workspaceRoots)
+    : requestTitle(entry.request, workspaceRoots);
 }
 
 /**
@@ -183,13 +210,13 @@ export function OpenRequestsAnnouncer(props: {
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
   let words = "";
   if (place !== null) {
-    const { request, childName } = place.entry;
+    const { kind, childName } = place.entry;
     const whose = childName === null ? "" : ` for ${childName}`;
-    const title = requestTitle(
-      request,
+    const title = entryTitle(
+      place.entry,
       mentionRootsFromWorktreeBinding(worktreeBinding),
     );
-    words = `${place.at + 1} of ${place.among.length}. ${KIND_NOUN[request.kind].label}${whose}: ${title}`;
+    words = `${place.at + 1} of ${place.among.length}. ${KIND_NOUN[kind].label}${whose}: ${title}`;
   } else if (entries.length > 0) {
     words = openRequestsHeadline(entries.length);
   }
@@ -234,7 +261,7 @@ export function OpenRequestsStepper(props: {
       place === null && slot !== null
         ? standingChild(slot.store.getState(), phone)
         : null;
-    if (several && atRest !== null && entries[at].child === atRest) {
+    if (several && entries[at].id === atRest?.id) {
       at = (at + delta + entries.length) % entries.length;
     }
     // On a phone the keyboard would cover what the step lands on.
@@ -419,17 +446,17 @@ function OpenRequestRows(props: {
 }): ReactNode {
   const phone = useIsMobileViewport();
   return props.entries.map((entry, at) => {
-    const title = requestTitle(entry.request, props.workspaceRoots);
+    const title = entryTitle(entry, props.workspaceRoots);
     const onReply = props.onReply;
     const inputRequest =
       onReply !== null && entry.child === null && entry.request.kind === "input"
         ? entry.request
         : null;
     return (
-      <div key={entry.request.id} className="flex min-w-0 items-center gap-1">
+      <div key={entry.id} className="flex min-w-0 items-center gap-1">
         <button
           type="button"
-          data-request-row={entry.request.id}
+          data-request-row={entry.id}
           aria-current={props.current === at ? "true" : undefined}
           onClick={(event) => {
             // A click the keyboard made carries no press count.
@@ -441,7 +468,7 @@ function OpenRequestRows(props: {
           )}
         >
           <span className="text-ui-xs font-semibold text-muted-foreground">
-            {KIND_NOUN[entry.request.kind].label}
+            {KIND_NOUN[entry.kind].label}
             {entry.childName === null ? null : ` · ${entry.childName}`}
           </span>
           <span className="text-ui-sm font-medium break-words text-foreground">
@@ -467,24 +494,24 @@ function OpenRequestRows(props: {
 }
 
 /**
- * A child agent's open permission above the message box, drawn by the card its
- * own chat draws and answered there: one card at a time, the current request's
- * when it is a child's. It has a place of its own because it has none in this
+ * What a child agent asks permission for, above the message box, drawn by the
+ * card its own chat draws and answered there: one card at a time, the current
+ * request's when it is a child's. It has a place of its own because it has none in this
  * chat's transcript. A landing on it flashes as one in the transcript does,
  * and it is marked for as long as it is the current one.
  */
 export function ChildRequestSlot(props: {
-  readonly entry: ChildChatRequest;
+  readonly entry: ChildRequestEntry;
 }): ReactNode {
   const phone = useIsMobileViewport();
-  const { request, chat } = props.entry;
+  const { id, child } = props.entry;
+  const blockId = entryBlockId(props.entry);
   const slot = use(OpenRequestsShownContext);
   useLayoutEffect(() => {
-    if (slot !== null) slot.store.setState({ stoodRequestId: request.id });
-  }, [slot, request.id]);
+    if (slot !== null) slot.store.setState({ stoodEntryId: id });
+  }, [slot, id]);
   const place = currentPlace(useOpenRequestPlace());
-  const landing =
-    place !== null && place.entry.request.id === request.id ? place.landing : 0;
+  const landing = place !== null && place.entry.id === id ? place.landing : 0;
   const [faded, setFaded] = useState(0);
   useEffect(() => {
     const timer = window.setTimeout(
@@ -496,8 +523,8 @@ export function ChildRequestSlot(props: {
     };
   }, [landing]);
   const flash = useNavigationHighlightStore(
-    landing === 0 || landing === faded ? null : chat.id,
-    request.blockId,
+    landing === 0 || landing === faded ? null : child.chat.id,
+    blockId,
     landing,
   );
   return (
@@ -517,11 +544,11 @@ export function ChildRequestSlot(props: {
       >
         <NavigationHighlightStoreContext value={flash}>
           <ChatBlockNavigationAnchor
-            key={request.id}
-            blockId={request.blockId}
+            key={id}
+            blockId={blockId}
             className="rounded-4xl"
           >
-            <ChildRequestCard entry={props.entry} />
+            <ChildRequestCard entry={child} />
           </ChatBlockNavigationAnchor>
         </NavigationHighlightStoreContext>
       </div>
@@ -530,13 +557,14 @@ export function ChildRequestSlot(props: {
 }
 
 /**
- * A child agent's open permission, drawn by the card its own chat draws,
- * under the child's chat scope: its session, its host, its owner.
+ * What a child agent asks permission for, drawn by the card its own chat
+ * draws, under the child's chat scope: its session, its host, its owner.
  */
 function ChildRequestCard(props: {
-  readonly entry: ChildChatRequest;
+  readonly entry: ChildChatRequest | ChildChatApproval;
 }): ReactNode {
-  const { request, chat } = props.entry;
+  const { entry } = props;
+  const { chat } = entry;
   const scope = useChatAttachmentScope();
   const epicId = scope?.epicId ?? "";
   const { openTile } = useEpicTileNavigation();
@@ -558,63 +586,70 @@ function ChildRequestCard(props: {
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
+  const forChild: ChildAgentLink = {
+    name: chat.name,
+    onOpen: (event) => {
+      openTile(
+        {
+          node: buildOpenRef(),
+          target: { epicId },
+          gesture: "explicit",
+          modifiers: modifiersFromMouseEvent(event),
+          placement: null,
+          dedupe: true,
+          source: "direct_ui",
+        },
+        "user",
+      );
+    },
+  };
+  return (
+    <ChatAttachmentScopeContext.Provider value={childScope}>
+      {"request" in entry ? (
+        <RequestPermissionCard
+          subject={permissionSubjectOf(entry.request)}
+          stamp={{
+            requestId: entry.request.id,
+            input: null,
+            secret: null,
+            settlement: null,
+          }}
+          forChild={forChild}
+        />
+      ) : (
+        <ChildApprovalCard entry={entry} forChild={forChild} />
+      )}
+    </ChatAttachmentScopeContext.Provider>
+  );
+}
+
+function permissionSubjectOf(
+  request: ChildChatRequest["request"],
+): PermissionSubject {
   const { approval, listening } = request.payload;
-  let subject: PermissionSubject;
-  if (listening !== undefined) {
-    subject = { kind: "listening", listening };
-  } else if (approval.kind === "fileEdit") {
-    subject = {
+  if (listening !== undefined) return { kind: "listening", listening };
+  if (approval.kind === "fileEdit") {
+    return {
       kind: "fileEdit",
       paths: approval.card.paths,
       operation: approval.card.operation,
     };
-  } else {
-    const { toolName } = approval.card;
-    subject = {
-      kind: "tool",
-      segment: {
-        id: request.blockId,
-        kind: "approval",
-        toolName,
-        ...approvalDisplay(
-          toolName,
-          approval.card.description,
-          approval.card.input,
-        ),
-        decision: null,
-      },
-    };
   }
-  return (
-    <ChatAttachmentScopeContext.Provider value={childScope}>
-      <RequestPermissionCard
-        subject={subject}
-        stamp={{
-          requestId: request.id,
-          input: null,
-          secret: null,
-          settlement: null,
-        }}
-        forChild={{
-          name: chat.name,
-          onOpen: (event) => {
-            openTile(
-              {
-                node: buildOpenRef(),
-                target: { epicId },
-                gesture: "explicit",
-                modifiers: modifiersFromMouseEvent(event),
-                placement: null,
-                dedupe: true,
-                source: "direct_ui",
-              },
-              "user",
-            );
-          },
-        }}
-      />
-    </ChatAttachmentScopeContext.Provider>
-  );
+  const { toolName } = approval.card;
+  return {
+    kind: "tool",
+    segment: {
+      id: request.blockId,
+      kind: "approval",
+      toolName,
+      ...approvalDisplay(
+        toolName,
+        approval.card.description,
+        approval.card.input,
+      ),
+      decision: null,
+    },
+  };
 }
 
 /**

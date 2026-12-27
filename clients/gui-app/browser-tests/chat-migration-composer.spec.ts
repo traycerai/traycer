@@ -233,3 +233,59 @@ test("picture: agent", async ({ page }, testInfo) => {
   await expect(page.getByText(AGENT_NOTICE)).toBeVisible();
   await picture(page, testInfo, "agent");
 });
+
+test("a multiline draft regains its own height after the updating notice", async ({
+  page,
+}) => {
+  await openAt(page, { width: 900, height: 700 });
+  const box = messageBox(page);
+  await box.click();
+  for (const line of ["one", "two", "three", "four", "five"]) {
+    await page.keyboard.insertText(line);
+    await page.keyboard.press("Shift+Enter");
+  }
+  await nextFrames(page, 12);
+  const height = await box.evaluate((el) => el.getBoundingClientRect().height);
+  await give(page, "updating");
+  await expect(page.getByText(NOTICES.updating)).toBeVisible();
+  await page.evaluate(() => window.__migrationComposer?.endReason());
+  await expect(box).toContainText("five");
+  await expect
+    .poll(() => box.evaluate((el) => el.getBoundingClientRect().height))
+    .toBe(height);
+  expect(await sends(page)).toBe(0);
+});
+
+test("a question stays open when the update ends in Detailed", async ({
+  page,
+}) => {
+  await openAt(page, { width: 900, height: 600 });
+  await give(page, "updating");
+  await page.evaluate(() => window.__migrationComposer?.askQuestion());
+  const question = page.getByTestId("interview-card");
+  await expect(question).toBeVisible();
+  await expect(page.getByText(NOTICES.updating)).toBeVisible();
+  await nextFrames(page, 6);
+  const pane = page.getByTestId("chat-messages-scroll");
+  const stable = await pane.evaluate(async (node) => {
+    window.__migrationComposer?.endReason();
+    for (let i = 0; i < 12; ++i) {
+      await new Promise(requestAnimationFrame);
+      const question = document.querySelector('[data-testid="interview-card"]');
+      if (
+        !node.isConnected ||
+        !question?.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+      )
+        return false;
+    }
+    return true;
+  });
+  expect(stable).toBe(true);
+  await expect(page.getByText(NOTICES.updating)).toHaveCount(0);
+  await expect(question).toBeInViewport();
+  await expect(page.getByText("An earlier message")).toBeInViewport();
+  expect(await sends(page)).toBe(0);
+});

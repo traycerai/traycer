@@ -21,7 +21,10 @@ import {
   type OpenRequestPlace,
   type OpenRequestsShownSlot,
 } from "@/components/chat/open-requests-shown";
-import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
+import {
+  entryBlockId,
+  type OpenRequestEntry,
+} from "@/components/chat/open-requests-text";
 import {
   useRequestJump,
   type TakeBackJump,
@@ -34,8 +37,9 @@ import {
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
 import {
+  existingApprovalActionId,
   existingRequestActionId,
-  isRequestAnswerAccepted,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 
@@ -131,7 +135,7 @@ export function focusCurrentCard(
     if (document.activeElement !== focused || isListOpen(slot)) return;
     const card = queryMountedChatBlock(
       pane,
-      place.entry.request.blockId,
+      entryBlockId(place.entry),
     )?.querySelector<HTMLElement>("[data-request-card]");
     if (card) {
       card.tabIndex = -1;
@@ -158,7 +162,7 @@ const CARD_EDGE_PX = 40;
 function isRequestInView(pane: HTMLElement, entry: OpenRequestEntry): boolean {
   const box = queryMountedChatBlock(
     pane,
-    entry.request.blockId,
+    entryBlockId(entry),
   )?.getBoundingClientRect();
   if (box === undefined) return false;
   const view = pane.getBoundingClientRect();
@@ -186,6 +190,17 @@ function isPersonTyping(): boolean {
   );
 }
 
+/** The person's own answer to `entry`, in flight or taken by the host, or
+ *  `null`. */
+function ownAnswerId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
+  entry: OpenRequestEntry,
+): string | null {
+  return entry.request === null
+    ? existingApprovalActionId(state, entry.child.card.approvalId)
+    : existingRequestActionId(state, entry.id);
+}
+
 /**
  * The request the chat goes on to by itself as an answer's moment ends, or -1
  * to stay. Nothing else decides it, and it is asked only then: the host took
@@ -202,8 +217,12 @@ function nextByItself(
   if (session === null || place === null) return -1;
   const { answer } = place;
   if (answer === null || answer.stay) return -1;
-  const requestId = place.entry.request.id;
-  if (!isRequestAnswerAccepted(session.store.getState(), requestId)) return -1;
+  // One still in flight may lose to somebody else's.
+  const { acceptedActions } = session.store.getState();
+  if (
+    ownAnswerId({ pendingActions: {}, acceptedActions }, place.entry) === null
+  )
+    return -1;
   if (isListOpen(slot) || isPersonTyping()) return -1;
   return firstOpen(entries, answer.next);
 }
@@ -238,7 +257,7 @@ export function useRequestPlaceUpkeep(
   );
   const listOpen = sheetOpen || dockListOpen;
   const count = entries.length;
-  const requestId = place === null ? null : place.entry.request.id;
+  const entry = place === null ? null : place.entry;
   const phase = place === null ? null : place.phase;
   const current = currentPlace(place) !== null;
   const scrolled = place !== null && place.scrolled;
@@ -286,12 +305,10 @@ export function useRequestPlaceUpkeep(
 
   // The answer counts from the moment it is sent, not from when it settles.
   useLayoutEffect(() => {
-    if (slot === null || session === null || requestId === null)
-      return undefined;
+    if (slot === null || session === null || entry === null) return undefined;
     return session.store.subscribe((state, before) => {
-      const sent = existingRequestActionId(state, requestId) !== null;
-      if (sent === (existingRequestActionId(before, requestId) !== null))
-        return;
+      const sent = ownAnswerId(state, entry) !== null;
+      if (sent === (ownAnswerId(before, entry) !== null)) return;
       // A scroll before it no longer decides anything: the answered card
       // folds up, which can carry it out of view.
       updatePlace(slot, ({ among, at }) =>
@@ -303,7 +320,7 @@ export function useRequestPlaceUpkeep(
           : { answer: null },
       );
     });
-  }, [slot, session, requestId]);
+  }, [slot, session, entry]);
 
   // Whether the keyboard gave the person's last input.
   const byKeyboard = useRef(false);
@@ -405,7 +422,7 @@ export function useRequestPlaceUpkeep(
     // A tap beside an open list is that list's, which it closes.
     if (!phone || listOpen || place === null) return;
     if (on.closest(LOWER_SURFACES) !== null) return;
-    const card = queryMountedChatBlock(pane, place.entry.request.blockId);
+    const card = queryMountedChatBlock(pane, entryBlockId(place.entry));
     if (card?.contains(on) !== true) end();
   });
   useEffect(() => {

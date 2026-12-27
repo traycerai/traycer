@@ -36,6 +36,7 @@ import {
 import { useOpenRequests } from "@/components/chat/use-open-requests";
 import type { ChildRequestChat } from "@/components/chat/use-open-chat-requests";
 import { useRequestPlaceUpkeep } from "@/components/chat/use-request-place";
+import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import {
   chatDockKey,
   useChatDockOpenStore,
@@ -52,21 +53,35 @@ import {
  */
 export function OpenRequestsReader(): ReactNode {
   const slot = useContext(OpenRequestsShownContext);
-  const { asking, requests, childRequests } = useOpenRequests();
+  const { asking, requests, childRequests, childApprovals } = useOpenRequests();
+  // As in the worker's own chat: nothing fullscreen may cover what a turn waits
+  // for.
+  useFullscreenBlocker(childApprovals.length > 0);
   const read = useMemo<ReadonlyArray<OpenRequestEntry>>(
     () => [
       ...requests.map((request) => ({
+        id: request.id,
+        kind: request.kind,
         request,
         childName: null,
         child: null,
       })),
       ...childRequests.map((entry) => ({
+        id: entry.request.id,
+        kind: entry.request.kind,
         request: entry.request,
         childName: entry.chat.name,
         child: entry,
       })),
+      ...childApprovals.map((entry) => ({
+        id: `${entry.chat.id}:${entry.card.approvalId}`,
+        kind: "permission" as const,
+        request: null,
+        childName: entry.chat.name,
+        child: entry,
+      })),
     ],
-    [requests, childRequests],
+    [requests, childRequests, childApprovals],
   );
   // The feeds hand over new arrays on unrelated updates; the same requests
   // keep the same entries, so nothing downstream draws again for them.
@@ -178,7 +193,14 @@ function sameEntries(
     a.length === b.length &&
     a.every(
       (entry, at) =>
-        entry.request === b[at].request && entry.childName === b[at].childName,
+        entry.id === b[at].id &&
+        entry.request === b[at].request &&
+        entry.childName === b[at].childName &&
+        waitingCard(entry) === waitingCard(b[at]),
     )
   );
+}
+
+function waitingCard(entry: OpenRequestEntry): object | null {
+  return entry.request === null ? entry.child.card : null;
 }

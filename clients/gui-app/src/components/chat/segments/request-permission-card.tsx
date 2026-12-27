@@ -44,6 +44,8 @@ import {
   JudgeUnavailableLine,
   PostApprovalDetails,
 } from "@/components/chat/segments/composer-slot-approval-queue";
+import { AnsweredAbove } from "@/components/chat/segments/answered-above";
+import { useOpenSettingsOnChatHost } from "@/components/chat/segments/use-open-settings-on-chat-host";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
 import {
@@ -105,9 +107,7 @@ import { deriveToolInputSummary } from "@/lib/segment-summary";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
-import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
-import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { cn } from "@/lib/utils";
 
 type PermissionRequest = Extract<ChatRequest, { kind: "permission" }>;
@@ -130,9 +130,15 @@ function withShownPaths(
 }
 
 /** The child agent a request in its parent's chat is for. */
-interface ChildAgentLink {
+export interface ChildAgentLink {
   readonly name: string;
   readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+}
+
+interface PermissionCardProps {
+  readonly subject: PermissionSubject;
+  readonly stamp: ChatRequestStamp;
+  readonly forChild: ChildAgentLink | null;
 }
 
 /**
@@ -150,15 +156,29 @@ interface ChildAgentLink {
  *
  * `forChild` names the child agent whose request this is when the card is
  * drawn in its parent's chat, under the child's chat scope, with the way to
- * open the child.
+ * open the child. A worker's own chat draws a line to that chat in the card's
+ * place while it is open ({@link AnsweredAbove}).
  */
-export function RequestPermissionCard(props: {
-  readonly subject: PermissionSubject;
-  readonly stamp: ChatRequestStamp;
-  readonly forChild: ChildAgentLink | null;
-}): ReactNode {
+export function RequestPermissionCard(props: PermissionCardProps): ReactNode {
   const { stamp, forChild } = props;
   const session = useRequestSession(stamp.requestId, "permission");
+  const open = stamp.settlement === null && session.settlement === null;
+  const card = <PermissionCard {...props} session={session} />;
+  return forChild === null ? (
+    <AnsweredAbove waiting={open} kept={null}>
+      {card}
+    </AnsweredAbove>
+  ) : (
+    card
+  );
+}
+
+function PermissionCard(
+  props: PermissionCardProps & {
+    readonly session: RequestSession<"permission">;
+  },
+): ReactNode {
+  const { stamp, forChild, session } = props;
   const detailed = !useCourierSkin();
   const live = session.live;
   const approval = live?.payload.approval ?? null;
@@ -732,19 +752,6 @@ function PermissionJudgeReason(props: {
   return <RequestWhy>{props.reason.text}</RequestWhy>;
 }
 
-/** Settings on this chat's machine: the rules it names are the ones it applies. */
-function useOpenSettingsOnChatHost(): (opts: TabHostSettingsOpts) => void {
-  const scope = useChatAttachmentScope();
-  const { openSettings } = useSystemTabModalActions();
-  return useCallback(
-    (opts: TabHostSettingsOpts) => {
-      if (scope === null) return;
-      openSettings({ ...opts, hostId: scope.hostId });
-    },
-    [openSettings, scope],
-  );
-}
-
 /**
  * One line when the agent asked again in another way while an earlier request
  * is still open, with the jump to that one. A child's card in its parent's
@@ -1089,7 +1096,7 @@ function ListeningChoices(props: {
   ));
 }
 
-function OpenChildButton(props: {
+export function OpenChildButton(props: {
   readonly forChild: ChildAgentLink | null;
 }): ReactNode {
   const { forChild } = props;
