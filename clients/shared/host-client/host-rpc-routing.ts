@@ -63,8 +63,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe` with its pages,
- *   `environment.communicationGraph.readPage`, and the text and origin of
- *   their rows, `.readDetails`) and the chat serving witness
+ *   `environment.communicationGraph.readPage` and `.readPairPage`, and the
+ *   text and origin of their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
  *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
@@ -706,6 +706,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`environment.communicationGraph.subscribe`).
   "environment.communicationGraph.readDetails": "pool-only",
   "environment.communicationGraph.readPage": "pool-only",
+  "environment.communicationGraph.readPairPage": "pool-only",
   // The team's guide from its record: read and written with no computer of
   // the team running.
   "environment.configuration.guide.get": "pool-only",

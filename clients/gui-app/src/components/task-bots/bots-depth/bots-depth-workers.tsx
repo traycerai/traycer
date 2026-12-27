@@ -1,4 +1,4 @@
-import { use, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { Archive, PanelRightClose } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -8,7 +8,6 @@ import {
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { RowWorkers } from "@/components/task-bots/task-panel/task-bots-model";
-import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -22,7 +21,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
-import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { displayTitle } from "@/lib/display-title";
 import {
   filteredWorkers,
@@ -34,6 +32,7 @@ import {
   type WorkerFilter,
   type WorkerSort,
 } from "./bots-depth-model";
+import type { OpenWorkerTile } from "./use-open-worker-tile";
 
 /** How many workers the list shows at once; a factory row holds hundreds. */
 const PAGE_SIZE = 50;
@@ -67,7 +66,6 @@ function isWorkerSort(value: string): value is WorkerSort {
  * live ones then archived ones until they pick another.
  */
 export function BotsDepthWorkers(props: {
-  readonly epicId: string;
   readonly rows: ReadonlyArray<DepthRow>;
   readonly selected: DepthRow;
   /** The selected row first, then the rows under it. */
@@ -77,13 +75,13 @@ export function BotsDepthWorkers(props: {
   readonly failures: ReadonlyMap<string, boolean>;
   readonly filter: WorkerFilter;
   readonly onFilterChange: (filter: WorkerFilter) => void;
+  readonly onOpenWorker: OpenWorkerTile;
   readonly onFold: () => void;
 }): ReactNode {
   const { selected, tree, filter } = props;
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [sort, setSort] = useState<WorkerSort>("status");
-  const mobileTarget = use(MobileTileOpenTargetContext);
   const all = useMemo(
     () => treeWorkers(tree, props.workers),
     [tree, props.workers],
@@ -192,9 +190,7 @@ export function BotsDepthWorkers(props: {
                   named={worker.row.id !== selected.id}
                   activity={props.activity}
                   failures={props.failures}
-                  onOpen={() =>
-                    openTaskChat(props.epicId, worker.chat.id, mobileTarget)
-                  }
+                  onOpen={(event) => props.onOpenWorker(worker.chat, event)}
                 />
               </li>
             ))}
@@ -301,7 +297,7 @@ function WorkerRow(props: {
   readonly named: boolean;
   readonly activity: EpicAgentActivity;
   readonly failures: ReadonlyMap<string, boolean>;
-  readonly onOpen: () => void;
+  readonly onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
 }): ReactNode {
   const { worker } = props;
   const state = worker.archived
@@ -313,6 +309,9 @@ function WorkerRow(props: {
       data-testid="bots-depth-worker"
       className="flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
       onClick={props.onOpen}
+      onAuxClick={(event) => {
+        if (event.button === 1) props.onOpen(event);
+      }}
     >
       <WorkerMark className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{worker.title}</span>

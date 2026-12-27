@@ -737,17 +737,38 @@ export class BrowserSessionsRegistry {
   }
 
   /**
-   * Tells every host this process holds a live stream to for `userId` that
-   * they forgot their logins - once per host, not once per stream: streams
-   * are keyed by {window, epic, host, identity} and the frame speaks for the
-   * stream's account's whole slice on that host, so another account's
-   * streams are never told. Answers how many hosts were told.
+   * Fix the connections at the native prompt. A null result means all of
+   * this computer's original main connections went away before a write.
+   * Only then may a window's original direct connection take its place.
    */
-  forgetLoginsOnEveryHost(userId: string): number {
-    return this.sendOncePerHost(userId, {
-      kind: "forgetLogins",
-      hasBinaryPayload: false,
-    });
+  prepareForgetLogins(
+    userId: string,
+  ): () => ReadonlyMap<string, boolean | null> {
+    const routes = new Map<string, Array<() => boolean | null>>();
+    for (const stream of this.streams.values()) {
+      const send = stream.prepareForgetLogins(userId);
+      if (!send) continue;
+      const group = routes.get(stream.hostId);
+      if (group) group.push(send);
+      else routes.set(stream.hostId, [send]);
+    }
+    return () => {
+      const results = new Map<string, boolean | null>();
+      for (const [hostId, group] of routes) {
+        for (const send of group) {
+          try {
+            const sent = send();
+            results.set(hostId, sent);
+            if (sent !== null) break;
+          } catch {
+            // An uncertain write cannot be retried on another connection.
+            results.set(hostId, false);
+            break;
+          }
+        }
+      }
+      return results;
+    };
   }
 
   /**
@@ -872,7 +893,7 @@ export class BrowserSessionsRegistry {
    *
    * Hosts are pushed in parallel and a host's streams in order: one capture
    * per host, and a second stream is only tried when the first could not send
-   * at all - the rule {@link sendOncePerHost} applies to a jar action frame.
+   * at all.
    * Never rejects, like every other capture path: a host that cannot take the
    * jar is reported by not being counted.
    *
@@ -996,19 +1017,6 @@ export class BrowserSessionsRegistry {
       });
     for (const stream of this.streams.values()) stream.holdPrimaryRemoval(sent);
   }
-
-  private sendOncePerHost(
-    userId: string,
-    frame: BrowserSessionsClientFrame,
-  ): number {
-    const addressed = new Set<string>();
-    for (const stream of this.streams.values()) {
-      if (addressed.has(stream.hostId) || !stream.isOpenedFor(userId)) continue;
-      if (!stream.sendJarActionFrame(frame)) continue;
-      addressed.add(stream.hostId);
-    }
-    return addressed.size;
-  }
 }
 
 /** One connection's attach sync, and the deltas it buffers while it reads. */
@@ -1116,6 +1124,7 @@ class BrowserSessionsStream {
 
   private transport: BrowserSessionsHostTransport | null = null;
   private client: BrowserSessionsStreamClient | null = null;
+  private openPeriod = 0;
   private electronTabs: ElectronTabs | null = null;
   private forgetLedgerChanges: { dispose: () => void } | null = null;
 
@@ -1580,16 +1589,34 @@ class BrowserSessionsStream {
     this.sendClientFrame(frame);
   }
 
-  /**
-   * One `forgetLogins` / `clearSite` onto a LIVE stream. Answers whether it
-   * went, so the caller can report how many hosts were told; a stream that is
-   * not open took nothing.
-   */
-  sendJarActionFrame(frame: BrowserSessionsClientFrame): boolean {
-    if (!this.openedJarAuthorized || !this.ownerIsCurrent()) return false;
-    if (this.connectionStatus !== "open" || this.client === null) return false;
-    this.client.sendClientFrame(frame);
-    return true;
+  // This frame names no sites and carries no jar data. Bind it to the
+  // uninterrupted open period, even if the client survives a reconnect.
+  prepareForgetLogins(userId: string): (() => boolean | null) | null {
+    const client = this.client;
+    if (
+      !client ||
+      !this.isOpenedFor(userId) ||
+      this.connectionStatus !== "open"
+    )
+      return null;
+    const period = this.openPeriod;
+    return () => {
+      if (
+        this.openPeriod !== period ||
+        this.connectionStatus !== "open" ||
+        this.client !== client ||
+        !this.isOpenedFor(userId) ||
+        !this.ownerIsCurrent()
+      )
+        return null;
+      client.sendClientFrame({ kind: "forgetLogins", hasBinaryPayload: false });
+      // A failed socket write can synchronously put the stream into reconnect.
+      return (
+        this.client === client &&
+        this.openPeriod === period &&
+        this.connectionStatus === "open"
+      );
+    };
   }
 
   matchesRemotePartitionTarget(userId: string, hostId: string): boolean {
@@ -2346,6 +2373,7 @@ class BrowserSessionsStream {
     continuity: StreamContinuity,
   ): void {
     if (this.disposed) return;
+    if (status === "open") this.openPeriod++;
     this.connectionStatus = status;
     this.streamHeld = status === "reconnecting" && continuity === "held";
     if (status === "closed") this.notifyPreparationsUnavailable();

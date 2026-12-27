@@ -761,14 +761,11 @@ describe("the migration wait window", () => {
   });
 
   it("opens the lesson after a failed list read succeeds", async () => {
-    let listCanLoad = false;
     const task = await openTask({
       ...defaultTask(),
       firstFrameIsMigration: true,
       listAnswer: () =>
-        listCanLoad
-          ? Promise.resolve(listOf([]))
-          : Promise.reject(new Error("The task is still migrating")),
+        Promise.reject(new Error("The task is still migrating")),
     });
     await task.saySnapshot(
       { state: "expected" },
@@ -784,10 +781,10 @@ describe("the migration wait window", () => {
       NEXT_EPOCH,
     );
     await task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1);
-    await task.refreshList();
+    await task.waitForListFailure();
     expect(task.windowNode()).toBeNull();
 
-    listCanLoad = true;
+    task.setListAnswer(() => Promise.resolve(listOf([])));
     await task.refreshList();
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();

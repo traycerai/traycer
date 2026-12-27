@@ -644,10 +644,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * `refreshSeq` ordering against a poll that may be in flight, the same
    * signed-out and unverified branches, the same publish-then-adopt order.
    *
-   * What it does NOT share is reach. The host reads with its device
-   * credential, which authn scopes to the owner's personal hosts, so a push
-   * replaces the PERSONAL rows only and leaves the team rows to the bearer
-   * read, which keeps running beside it (`registered-hosts-broadcast.ts`).
+   * The subscription forwards only personal inventory. A push replaces the
+   * personal rows and leaves team rows to the account poll.
    *
    * TOTAL, like {@link refresh}: its caller is a stream callback with nobody
    * to reject to.
@@ -1493,12 +1491,9 @@ function projectFleetRows(
  * Which reader may speak for a registry row, read off the row's own
  * `owner.kind` (both readers ask with `include=owner`).
  *
- * The local host reads `GET /api/v3/hosts` with its DEVICE credential, which
- * authn scopes to the owner's personal hosts: its push never carries a team's
- * host. Only a person's bearer is also answered with the hosts of that
- * person's teams. So the push speaks for `personal` alone, and the bearer read
- * is the one reader of `team`. A row with no `owner` is personal - every team
- * row carries one, a `team` arm being the only way a row says a team owns it.
+ * The local subscription forwards personal inventory only. The bearer
+ * read covers all teams the person belongs to, so it alone can replace
+ * the team rows. A row with no `owner` counts as personal.
  */
 type RegistryScope = "personal" | "team";
 

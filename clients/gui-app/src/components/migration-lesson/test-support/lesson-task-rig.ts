@@ -135,6 +135,7 @@ export interface OpenedTask {
     securityEpoch: number,
     epoch: string,
   ) => Promise<void>;
+  readonly waitForListFailure: () => Promise<void>;
   readonly waitForWholeList: () => Promise<void>;
   readonly refreshList: () => Promise<void>;
   readonly refreshListRequest: () => Promise<void>;
@@ -573,6 +574,19 @@ export async function openTask(
     },
     roleChangeSupportCalls: () => roleChangeSupportCalls,
     changeAccess,
+    // The automatic read may already have failed. A second failure neither
+    // changes the failure flag nor advances the successful answer sequence.
+    waitForListFailure: async () => {
+      const { store } = taskProps.sessionHandle;
+      if (store.getState().chatRecordListFailed) return;
+      await new Promise<void>((resolve) => {
+        const unsubscribe = store.subscribe((state) => {
+          if (!state.chatRecordListFailed) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    },
     waitForWholeList: waitForCurrentWholeList,
     refreshList,
     refreshListRequest,

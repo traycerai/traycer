@@ -151,7 +151,6 @@ export class DraftRuntime {
   private moveHeld = false;
   private guardedFlush = false;
   private ordinaryFlushDepth = 0;
-  private invalidationNotice = 0;
   private readonly creationGeneration: number;
   private displacedSurfaceReleases: Set<() => void> | null = null;
 
@@ -593,12 +592,7 @@ export class DraftRuntime {
     );
   }
 
-  invalidationVersion(): number {
-    return this.invalidationNotice;
-  }
-
   notifyInvalidatedSource(): void {
-    this.invalidationNotice += 1;
     this.store.setState((state) => ({ ...state }));
   }
 

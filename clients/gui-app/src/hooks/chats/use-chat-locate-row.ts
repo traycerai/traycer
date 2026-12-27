@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMemo } from "react";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -268,7 +269,7 @@ export function useChatTranscriptRequester(
   const chatHostClient = args.client;
   // Asked of the peer that serves this chat's transcript, the same one its
   // stream is open on: an ordinal is only meaningful in that peer's window.
-  const chatHostId = chatHostClient?.getActiveHostId() ?? "";
+  const chatHostId = useRequesterHostId(chatHostClient) ?? "";
   const servingHostId =
     args.poolStream === undefined
       ? (args.servingHostId ?? chatHostId)

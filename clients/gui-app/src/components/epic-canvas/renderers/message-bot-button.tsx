@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -248,7 +247,6 @@ function useMessageBotTargets(
 } {
   const chats = useTaskSlice(handle, selectChats);
   const chatMigration = useTaskSlice(handle, selectChatMigration);
-  const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
     if (chats === null || sessionHostId === null) return "";
     const hostIds = new Set(
@@ -259,41 +257,76 @@ function useMessageBotTargets(
     );
     return [...hostIds].sort().join("\n");
   }, [chats, sessionHostId]);
-  useEffect(() => {
-    const hostIds = hostKey.length === 0 ? [] : hostKey.split("\n");
-    const unwatch = hostIds.flatMap((hostId) => [
-      subscribeHostOlderThanDataRefusal(hostId, taskId, refresh),
-      subscribeHostRowChanged(hostId, refresh),
-    ]);
-    let tiles = taskTiles(taskId);
-    unwatch.push(
-      useEpicCanvasStore.subscribe(() => {
-        const next = taskTiles(taskId);
-        if (next === tiles) return;
-        tiles = next;
-        refresh();
+  const manualRefresh = useRef<(() => void) | null>(null);
+  const refresh = useCallback(() => manualRefresh.current?.(), []);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const hostIds = hostKey.length === 0 ? [] : hostKey.split("\n");
+      const unwatch = hostIds.flatMap((hostId) => [
+        subscribeHostOlderThanDataRefusal(hostId, taskId, listener),
+        subscribeHostRowChanged(hostId, listener),
+      ]);
+      let tiles = taskTiles(taskId);
+      unwatch.push(
+        useEpicCanvasStore.subscribe(() => {
+          const next = taskTiles(taskId);
+          if (next === tiles) return;
+          tiles = next;
+          listener();
+        }),
+      );
+      manualRefresh.current = listener;
+      return () => {
+        manualRefresh.current = null;
+        for (const stop of unwatch) stop();
+      };
+    },
+    [hostKey, taskId],
+  );
+  const read = useMemo(
+    () =>
+      targetReader(() => {
+        if (
+          chats === null ||
+          chatMigration === null ||
+          sessionHostId === null
+        ) {
+          return null;
+        }
+        if (chatRow(chats.byId, chatId) === null) return null;
+        const state = {
+          epicId: taskId,
+          chats,
+          chatMigration,
+        };
+        return messageBotTargets(state, chatId, (bot) =>
+          personCanWriteIn(state, bot, sessionHostId),
+        );
       }),
-    );
-    return () => {
-      for (const stop of unwatch) stop();
-    };
-  }, [hostKey, taskId]);
-  const targets = useMemo(() => {
-    void version;
-    if (chats === null || chatMigration === null || sessionHostId === null) {
-      return null;
-    }
-    if (chatRow(chats.byId, chatId) === null) return null;
-    const state = {
-      epicId: taskId,
-      chats,
-      chatMigration,
-    };
-    return messageBotTargets(state, chatId, (bot) =>
-      personCanWriteIn(state, bot, sessionHostId),
-    );
-  }, [chatId, chatMigration, chats, sessionHostId, taskId, version]);
+    [chatId, chatMigration, chats, sessionHostId, taskId],
+  );
+  const targets = useSyncExternalStore(subscribe, read, read);
   return { targets, refresh };
+}
+
+// A reader belongs to one immutable set of chat rows and migration state.
+// Between their changes only which bots are writable can move.
+function targetReader(read: () => MessageBotTargets | null) {
+  let previous: MessageBotTargets | null = null;
+  return () => {
+    const next = read();
+    if (
+      previous !== null &&
+      next !== null &&
+      previous.primary.id === next.primary.id &&
+      previous.others.length === next.others.length &&
+      previous.others.every((bot, index) => bot.id === next.others[index]?.id)
+    ) {
+      return previous;
+    }
+    previous = next;
+    return next;
+  };
 }
 
 /** The tabs of the task's header, by identity: where an open published copy is read. */

@@ -4,7 +4,11 @@ import type {
   OfficeSeatPreference,
   OfficeSeatWant,
 } from "@/lib/comm-graph/office/office-seat-book";
+import { NO_SPARE_DESKS } from "@/lib/comm-graph/office/office-spare-desks";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type {
+  OfficeAgentInput,
   OfficeAgentStatus,
   OfficeDesk,
   OfficeFloor,
@@ -18,6 +22,11 @@ import {
   OFFICE_CHARACTER_WIDTH,
   OFFICE_TILE,
 } from "@/lib/comm-graph/office/office-types";
+import {
+  agent,
+  HQ,
+  teamOf,
+} from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view";
 
 /**
@@ -715,63 +724,84 @@ describe("OfficeSeatBook", () => {
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-2");
     expect(book.effectiveSeat("B")?.seatId).toBe("desk-1");
     assertNoDoubleBooking(book);
+  });
 
-    // The same swap under `stable: true` must NOT move anybody: a stable
-    // layout keeps a known agent in the seat it already has, so the plan's
-    // new (and here, contradictory) assignment is simply ignored for A and B.
-    const stableBook = new OfficeSeatBook();
-    const stableBefore = buildLayout({
-      seats: [
-        {
-          seatId: "desk-1",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(0, 0),
-        },
-        {
-          seatId: "desk-2",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(2, 0),
-        },
-      ],
-      desks: new Map([
+  /** A stable floor of four desks, `desk-1` to `desk-4`, planned as `desks`. */
+  function stableDesks(desks: ReadonlyArray<readonly [string, string]>) {
+    return buildLayout({
+      seats: ["desk-1", "desk-2", "desk-3", "desk-4"].map((seatId, index) => ({
+        seatId,
+        kind: "desk" as const,
+        roomId: ROOM,
+        floorIndex: 0,
+        deskTile: tile(index * 2, 0),
+      })),
+      desks: new Map(desks),
+      stable: true,
+    });
+  }
+
+  it.each([
+    {
+      name: "moves two agents a stable plan swaps",
+      desks: [
+        ["A", "desk-2"],
+        ["B", "desk-1"],
+      ] as const,
+      seats: ["desk-2", "desk-1"],
+      moved: ["A", "B"],
+    },
+    {
+      name: "keeps the seats of agents the plan gives no desk",
+      desks: [] as const,
+      seats: ["desk-1", "desk-2"],
+      moved: [],
+    },
+    {
+      name: "leaves an agent where it is when the plan moves it to a taken desk",
+      desks: [
+        ["A", "desk-1"],
+        ["B", "desk-1"],
+      ] as const,
+      seats: ["desk-1", "desk-2"],
+      moved: [],
+    },
+  ])("$name", ({ desks, seats, moved }) => {
+    const book = new OfficeSeatBook();
+    book.adopt(
+      stableDesks([
         ["A", "desk-1"],
         ["B", "desk-2"],
       ]),
-      stable: true,
-    });
-    stableBook.adopt(stableBefore, ["A", "B"], "keep");
-    const stableSwapped = buildLayout({
-      seats: [
-        {
-          seatId: "desk-1",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(0, 0),
-        },
-        {
-          seatId: "desk-2",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(2, 0),
-        },
-      ],
-      desks: new Map([
+      ["A", "B"],
+      "keep",
+    );
+
+    expect(book.adopt(stableDesks(desks), ["A", "B"], "keep")).toEqual(moved);
+
+    expect(
+      ["A", "B"].map((agentId) => book.effectiveSeat(agentId)?.seatId),
+    ).toEqual(seats);
+    assertNoDoubleBooking(book);
+  });
+
+  it("gives an arrival the desk a stable plan moved somebody out of", () => {
+    const book = new OfficeSeatBook();
+    book.adopt(stableDesks([["B", "desk-2"]]), ["B"], "keep");
+
+    book.adopt(
+      stableDesks([
         ["A", "desk-2"],
-        ["B", "desk-1"],
+        ["B", "desk-3"],
       ]),
-      stable: true,
-    });
-    const stableMoved = stableBook.adopt(stableSwapped, ["A", "B"], "keep");
-    expect(stableMoved).toEqual([]);
-    expect(stableBook.effectiveSeat("A")?.seatId).toBe("desk-1");
-    expect(stableBook.effectiveSeat("B")?.seatId).toBe("desk-2");
-    assertNoDoubleBooking(stableBook);
+      ["A", "B"],
+      "keep",
+    );
+
+    expect(book.assignedSeat("A")?.seatId).toBe("desk-2");
+    expect(book.assignedSeat("B")?.seatId).toBe("desk-3");
+    expect(book.needsCapacity()).toEqual([]);
+    assertNoDoubleBooking(book);
   });
 
   it("locates a seated agent, a walking agent and a cubby agent through the projector", () => {
@@ -910,101 +940,105 @@ describe("OfficeSeatBook", () => {
     assertNoDoubleBooking(book);
   });
 
-  it("never advertises an away agent's own assignment as free, even across an unstable re-adopt", () => {
-    const before = buildLayout({
-      seats: [
-        {
-          seatId: "c-a",
-          kind: "cubby",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(0, 0),
-        },
-        {
-          seatId: "c-b",
-          kind: "cubby",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(2, 0),
-        },
-        {
-          seatId: "R",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(4, 0),
-        },
-        {
-          seatId: "H",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(6, 0),
-        },
-      ],
-      desks: new Map([
-        ["A", "c-a"],
-        ["B", "c-b"],
-      ]),
-      stable: true,
+  /** Two cubbies, the desk `R` and a bed. */
+  function cubbiesDeskAndBed(
+    desks: ReadonlyArray<readonly [string, string]>,
+    stable: boolean,
+  ) {
+    return buildLayout({
+      seats: (
+        [
+          ["c-a", "cubby"],
+          ["c-b", "cubby"],
+          ["R", "desk"],
+          ["bed-1", "bed"],
+        ] as const
+      ).map(([seatId, kind], index) => ({
+        seatId,
+        kind,
+        roomId: ROOM,
+        floorIndex: 0,
+        deskTile: tile(index * 2, 0),
+      })),
+      desks: new Map(desks),
+      stable,
     });
-    const book = new OfficeSeatBook();
-    book.adopt(before, ["A", "B"], "keep");
-    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("H");
-    assertNoDoubleBooking(book);
+  }
 
-    // An unstable re-plan moves A's home assignment onto R while A's claim on
-    // H is still held. A is not sitting at R - it is away on its claim - so R
-    // must still read as spoken for.
-    const after = buildLayout({
-      seats: [
-        {
-          seatId: "c-a",
-          kind: "cubby",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(0, 0),
-        },
-        {
-          seatId: "c-b",
-          kind: "cubby",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(2, 0),
-        },
-        {
-          seatId: "R",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(4, 0),
-        },
-        {
-          seatId: "H",
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(6, 0),
-        },
-      ],
-      desks: new Map([
-        ["A", "R"],
-        ["B", "c-b"],
-      ]),
-      stable: false,
-    });
-    book.adopt(after, ["A", "B"], "keep");
+  const BOTH_IN_CUBBIES = [
+    ["A", "c-a"],
+    ["B", "c-b"],
+  ] as const;
+  const A_AT_THE_DESK = [
+    ["A", "R"],
+    ["B", "c-b"],
+  ] as const;
+
+  it("never advertises an away agent's own assignment as free, even across an unstable re-adopt", () => {
+    const book = new OfficeSeatBook();
+    book.adopt(cubbiesDeskAndBed(BOTH_IN_CUBBIES, true), ["A", "B"], "keep");
+    expect(book.claim("A", civic("bed", 0))?.seatId).toBe("bed-1");
+
+    // The re-plan moves A's home onto R while A is away in bed, so R is
+    // still spoken for.
+    book.adopt(cubbiesDeskAndBed(A_AT_THE_DESK, false), ["A", "B"], "keep");
+
+    expect(book.effectiveSeat("A")?.seatId).toBe("bed-1");
     expect(book.occupancy().get("R")).toBe("A");
     expect(book.claim("B", wake(ROOM, 0))).toBeNull();
     expect(book.needsCapacity()).toContain("B");
     assertNoDoubleBooking(book);
+  });
 
-    // A finally goes home: only now is R free for the wake that was shut out.
-    book.endClaim("A");
-    book.vacated("A");
+  it("keeps a wake's claim while the agent's home is a cubby", () => {
+    const book = new OfficeSeatBook();
+    book.adopt(cubbiesDeskAndBed(BOTH_IN_CUBBIES, true), ["A", "B"], "keep");
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("R");
+
+    book.adopt(cubbiesDeskAndBed(BOTH_IN_CUBBIES, true), ["A", "B"], "keep");
+
     expect(book.effectiveSeat("A")?.seatId).toBe("R");
-    const seated = book.claim("B", wake(ROOM, 0));
-    expect(seated?.seatId).toBe("H");
+    expect(book.heldClaimWant("A")).toBe("desk");
+    expect(book.claim("B", wake(ROOM, 0))).toBeNull();
+    assertNoDoubleBooking(book);
+  });
+
+  it("drops a wake's claim once the plan gives the agent a desk of its own", () => {
+    const layout = (desks: ReadonlyArray<readonly [string, string]>) =>
+      buildLayout({
+        seats: (
+          [
+            ["c-a", "cubby"],
+            ["c-b", "cubby"],
+            ["R", "desk"],
+            ["D", "desk"],
+          ] as const
+        ).map(([seatId, kind], index) => ({
+          seatId,
+          kind,
+          roomId: ROOM,
+          floorIndex: 0,
+          deskTile: tile(index * 2, 0),
+        })),
+        desks: new Map(desks),
+        stable: true,
+      });
+    const book = new OfficeSeatBook();
+    book.adopt(layout(BOTH_IN_CUBBIES), ["A", "B"], "keep");
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("D");
+
+    book.adopt(
+      layout([
+        ["A", "R"],
+        ["B", "c-b"],
+      ]),
+      ["A", "B"],
+      "keep",
+    );
+
+    expect(book.effectiveSeat("A")?.seatId).toBe("R");
+    expect(book.heldClaimWant("A")).toBeNull();
+    expect(book.claim("B", wake(ROOM, 0))?.seatId).toBe("D");
     assertNoDoubleBooking(book);
   });
 
@@ -1300,7 +1334,7 @@ describe("OfficeSeatBook", () => {
     // `vacated` before `endClaim` answers a question that has not been asked
     // yet: the agent never said it wanted to leave, so its claim is still
     // held and the seat is still its effective one.
-    book.vacated("A");
+    expect(book.vacated("A")).toBe(false);
     expect(book.effectiveSeat("A")?.seatId).toBe("desk-1");
     expect(book.occupant("desk-1")).toBe("A");
     assertNoDoubleBooking(book);
@@ -1308,7 +1342,7 @@ describe("OfficeSeatBook", () => {
     // The normal path still works afterwards.
     book.endClaim("A");
     expect(book.effectiveSeat("A")?.seatId).toBe("cubby-a");
-    book.vacated("A");
+    expect(book.vacated("A")).toBe(true);
     expect(book.occupant("desk-1")).toBeNull();
     assertNoDoubleBooking(book);
   });
@@ -2008,77 +2042,52 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
    * is the second defect, and it is this one call away.
    */
   it("takes a stable layout's own desks wholesale, leaving nobody in the shortfall", () => {
-    const kept = "kept-cubby";
-    const desk = "real-desk";
-    const first = buildLayout({
-      stable: true,
-      seats: [
-        {
-          seatId: kept,
-          kind: "cubby",
-          roomId: null,
-          floorIndex: 0,
-          deskTile: tile(1, 1),
-        },
-        {
-          seatId: desk,
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(4, 1),
-        },
-      ],
-      desks: new Map([["A", kept]]),
-    });
-    const book = new OfficeSeatBook();
-    book.adopt(first, ["A", "B"], "keep");
-    // The provisional shape of the defect: A lives in the cubby, and the desk
-    // the next plan means for it belongs to nobody yet.
-    expect(book.assignedSeat("A")?.seatId).toBe(kept);
+    const layout = (desks: ReadonlyArray<readonly [string, string]>) =>
+      buildLayout({
+        stable: true,
+        seats: [
+          {
+            seatId: "cubby",
+            kind: "cubby",
+            roomId: null,
+            floorIndex: 0,
+            deskTile: tile(1, 1),
+          },
+          {
+            seatId: "desk",
+            kind: "desk",
+            roomId: ROOM,
+            floorIndex: 0,
+            deskTile: tile(4, 1),
+          },
+        ],
+        desks: new Map(desks),
+      });
+    const provisional = layout([["A", "cubby"]]);
+    const settled = layout([
+      ["A", "cubby"],
+      ["B", "desk"],
+    ]);
+    // A woke onto the one desk before the feed settled.
+    const woken = (): OfficeSeatBook => {
+      const book = new OfficeSeatBook();
+      book.adopt(provisional, ["A", "B"], "keep");
+      expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("desk");
+      return book;
+    };
 
-    // The settle plan: the same two seats still exist - that is exactly why
-    // `"keep"` failed - but A is now meant to be at the desk and B in the
-    // cubby.
-    const settled = buildLayout({
-      stable: true,
-      seats: [
-        {
-          seatId: kept,
-          kind: "cubby",
-          roomId: null,
-          floorIndex: 0,
-          deskTile: tile(1, 1),
-        },
-        {
-          seatId: desk,
-          kind: "desk",
-          roomId: ROOM,
-          floorIndex: 0,
-          deskTile: tile(4, 1),
-        },
-      ],
-      desks: new Map([
-        ["A", desk],
-        ["B", kept],
-      ]),
-    });
+    const kept = woken();
+    kept.adopt(settled, ["A", "B"], "keep");
+    expect(kept.assignedSeat("B")).toBeNull();
+    expect(kept.needsCapacity()).toEqual(["B"]);
 
-    const keepMoved = new OfficeSeatBook();
-    keepMoved.adopt(first, ["A", "B"], "keep");
-    keepMoved.adopt(settled, ["A", "B"], "keep");
-    // The finding itself, pinned so the fix below is a change: A holds the
-    // cubby the plan gave B, B is left with nothing, and B is owed capacity
-    // the office already has.
-    expect(keepMoved.assignedSeat("A")?.seatId).toBe(kept);
-    expect(keepMoved.assignedSeat("B")).toBeNull();
-    expect(keepMoved.needsCapacity()).toEqual(["B"]);
-
+    const book = woken();
     const moved = book.adopt(settled, ["A", "B"], "fresh");
-    expect(book.assignedSeat("A")?.seatId).toBe(desk);
-    expect(book.assignedSeat("B")?.seatId).toBe(kept);
+
+    expect(book.effectiveSeat("A")?.seatId).toBe("cubby");
+    expect(book.assignedSeat("B")?.seatId).toBe("desk");
     expect(book.needsCapacity()).toEqual([]);
-    // And the caller still learns who has to walk: A's chair moved, B had no
-    // chair to move from.
+    // A has to walk back from the desk; B had no chair to move from.
     expect(moved).toEqual(["A"]);
     assertNoDoubleBooking(book);
   });
@@ -2127,5 +2136,457 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
     expect(book.effectiveSeat("A")?.seatId).toBe(cubby);
     expect(book.needsCapacity()).toEqual([]);
     assertNoDoubleBooking(book);
+  });
+});
+
+describe("OfficeSeatBook: the places people had", () => {
+  function place(
+    seatId: string,
+    kind: OfficeSeatKind,
+    roomId: string | null,
+    col: number,
+  ): SeatSpec {
+    return { seatId, kind, roomId, floorIndex: 0, deskTile: tile(col, 0) };
+  }
+  const SEATS: ReadonlyArray<SeatSpec> = [
+    place("desk-1", "desk", ROOM, 0),
+    place("desk-2", "desk", ROOM, 2),
+    place("desk-3", "desk", null, 4),
+    place("cubby-1", "cubby", ROOM, 6),
+    place("cubby-2", "cubby", ROOM, 8),
+    place("cubby-3", "cubby", ROOM, 14),
+    place("corner", "desk", null, 10),
+    { ...place("bed", "bed", null, 12), civicRoomId: "ward" },
+  ];
+
+  /** An office with each agent at the seat the plan gave it. */
+  function office(
+    desks: Readonly<Record<string, string>>,
+    stable: boolean,
+  ): OfficeLayout {
+    const layout = buildLayout({
+      seats: SEATS,
+      desks: new Map(Object.entries(desks)),
+      stable,
+    });
+    const seats = Array.from(
+      layout.seats,
+      ([id, seat]): [string, OfficeSeat] => [
+        id,
+        { ...seat, manager: id === "corner" },
+      ],
+    );
+    return { ...layout, seats: new Map(seats) };
+  }
+
+  /** A plan that seats these, none of whom need be there. */
+  function seat(
+    book: OfficeSeatBook,
+    desks: Readonly<Record<string, string>>,
+  ): void {
+    book.adopt(office(desks, true), Object.keys(desks), "keep");
+  }
+
+  /** A plan that seats these, all of whom are there. */
+  function be(
+    book: OfficeSeatBook,
+    desks: Readonly<Record<string, string>>,
+  ): void {
+    seat(book, desks);
+    book.noteWhoIsThere(Object.keys(desks));
+  }
+
+  function places(
+    book: OfficeSeatBook,
+    known: ReadonlyArray<string>,
+    there: ReadonlyArray<string>,
+  ): Readonly<Record<string, ReadonlyArray<string>>> {
+    return Object.fromEntries(
+      book.placesHad(new Set(known), (agentId) => there.includes(agentId)),
+    );
+  }
+
+  /** A and then B at the same desk, each while there. */
+  function oneAfterTheOther(): OfficeSeatBook {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { B: "desk-1" });
+    return book;
+  }
+
+  it("puts the latest to be there first, and keeps the one before for when the later one is gone", () => {
+    const book = oneAfterTheOther();
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({
+      "desk-1": ["B", "A"],
+    });
+    expect(places(book, ["A"], ["A"])).toEqual({ "desk-1": ["A"] });
+  });
+
+  it("puts those who are there before those who are not", () => {
+    const book = oneAfterTheOther();
+    seat(book, {});
+
+    expect(places(book, ["A", "B"], ["A"])).toEqual({
+      "desk-1": ["A", "B"],
+    });
+  });
+
+  it("names those who are not there also where somebody who is there was given the seat", () => {
+    const book = oneAfterTheOther();
+    seat(book, { C: "desk-1" });
+
+    expect(places(book, ["A", "B", "C"], ["A", "C"])).toEqual({
+      "desk-1": ["A", "B"],
+    });
+  });
+
+  it("forgets the desk an agent had once it is there at another", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { A: "desk-2" });
+
+    expect(places(book, ["A"], ["A"])).toEqual({ "desk-2": ["A"] });
+  });
+
+  it("keeps a desk and a cubby apart", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { A: "cubby-1" });
+    expect(places(book, ["A"], ["A"])).toEqual({
+      "desk-1": ["A"],
+      "cubby-1": ["A"],
+    });
+
+    be(book, { A: "desk-2" });
+    be(book, { A: "cubby-2" });
+
+    expect(places(book, ["A"], ["A"])).toEqual({
+      "desk-2": ["A"],
+      "cubby-2": ["A"],
+    });
+  });
+
+  it("makes the corner office and a bed nobody's place", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "corner", B: "bed" });
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({});
+  });
+
+  it("forgets every place when it takes up a fresh plan", () => {
+    const book = oneAfterTheOther();
+
+    book.adopt(office({ A: "desk-2" }, true), ["A"], "fresh");
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({});
+  });
+
+  it("remembers no places in an office that seats everybody anew", () => {
+    const book = new OfficeSeatBook();
+    book.adopt(office({ A: "desk-1" }, false), ["A"], "keep");
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({});
+  });
+
+  it("calls an agent misplaced when it has another seat than its own and nobody who is there is at that one", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(false);
+
+    seat(book, { A: "desk-2" });
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(true);
+
+    seat(book, { A: "desk-2", B: "desk-1" });
+    expect(book.isAnybodyMisplaced(new Set(["A", "B"]))).toBe(false);
+    // B is not there, so the desk is A's to go back to.
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(true);
+  });
+
+  it("calls nobody misplaced whose seat somebody who woke is at", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    seat(book, { A: "desk-2", B: "cubby-1" });
+    expect(book.claim("B", wake(ROOM, 0))?.seatId).toBe("desk-1");
+
+    expect(book.isAnybodyMisplaced(new Set(["A", "B"]))).toBe(false);
+  });
+
+  it("calls nobody misplaced who heads an office", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    seat(book, { A: "corner" });
+
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(false);
+  });
+
+  it("wakes an agent into the desk it had before any in its room", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-3" });
+    be(book, { A: "cubby-1" });
+
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("desk-3");
+  });
+
+  it.each<{
+    readonly owner: string;
+    readonly known: Readonly<Record<string, string>>;
+    readonly taken: string;
+  }>([
+    { owner: "somebody known", known: { A: "cubby-2" }, taken: "desk-2" },
+    { owner: "somebody gone", known: {}, taken: "desk-1" },
+  ])(
+    "lends a drawn desk that is nobody's place before one that is the place of $owner",
+    ({ known, taken }) => {
+      const book = new OfficeSeatBook();
+      be(book, { A: "desk-1" });
+      seat(book, { ...known, B: "cubby-1" });
+      book.noteSpareDesks({
+        ...NO_SPARE_DESKS,
+        seatIds: new Set(["desk-1", "desk-2"]),
+      });
+
+      // No room and no bullpen on this floor, so it is the drawn desks' turn.
+      expect(book.claim("B", wake(null, 1))?.seatId).toBe(taken);
+    },
+  );
+
+  it("wakes an agent into the desk it had when somebody had it later and left", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1" });
+
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("desk-1");
+  });
+
+  it("wakes those in a cubby who had a desk first, the latest at one before the others at it", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1", B: "cubby-2", C: "cubby-3", D: "desk-2" });
+
+    expect(book.inWakingOrder(["C", "D", "A", "B"])).toEqual(["B", "A", "C"]);
+  });
+
+  it("claims in that order when it works out who woke", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1", B: "cubby-2" });
+
+    book.recomputeClaims(
+      new Map([
+        ["A", "working"],
+        ["B", "working"],
+      ]),
+      ["A", "B"],
+    );
+
+    expect(book.effectiveSeat("B")?.seatId).toBe("desk-1");
+    expect(book.effectiveSeat("A")?.seatId).not.toBe("desk-1");
+  });
+
+  it("notes nobody who woke at a desk in the cubby they will go back to", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    const woken = book.claim("A", wake(ROOM, 0));
+
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({
+      [String(woken?.seatId)]: ["A"],
+    });
+  });
+
+  it("notes somebody who is in a bed at the seat they have", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    expect(book.claim("A", civic("bed", 0))?.seatId).toBe("bed");
+
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({ "cubby-1": ["A"] });
+  });
+
+  it("says which desks are lent", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    expect(book.lentDesks()).toEqual(new Map());
+
+    book.claim("A", wake(ROOM, 0));
+    expect(book.lentDesks()).toEqual(new Map([["desk-1", "held"]]));
+
+    book.endClaim("A");
+    expect(book.lentDesks()).toEqual(new Map([["desk-1", "releasing"]]));
+  });
+
+  it("seats somebody who woke at the very desk it has when a plan gives it that one", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    book.claim("A", wake(ROOM, 0));
+
+    seat(book, { A: "desk-1" });
+
+    expect(book.assignedSeat("A")?.seatId).toBe("desk-1");
+    expect(book.needsCapacity()).toEqual([]);
+  });
+});
+
+/** Who is who when these agents, and the HQ, are there, all on one computer. */
+function peopleOn(
+  hostId: string,
+  agents: ReadonlyArray<OfficeAgentInput>,
+): OfficePopulation {
+  const all = [HQ, ...agents].map((one) => ({ ...one, hostId }));
+  const ids = new Set(all.map(({ id }) => id));
+  return partitionOfficePopulation({
+    agents: all,
+    shownAgentIds: ids,
+    namedAgentIds: ids,
+    aheadAgentIds: ids,
+  });
+}
+
+describe("OfficeSeatBook: somebody on another computer", () => {
+  const X = agent("x", "hq", 30);
+  const Y = agent("y", "hq", 31);
+  const SEATS: ReadonlyArray<SeatSpec> = [1, 2].flatMap((number) => {
+    const at = {
+      roomId: null,
+      floorIndex: number - 1,
+      deskTile: tile(number * 4, 0),
+      hostId: number === 1 ? "first" : "second",
+    };
+    return [
+      { ...at, seatId: `desk-${number}`, kind: "desk" },
+      { ...at, seatId: `cubby-${number}`, kind: "cubby" },
+    ] as const;
+  });
+
+  /** A building for each of the two computers, with these desks planned. */
+  function buildings(
+    desks: ReadonlyArray<readonly [string, string]>,
+  ): OfficeLayout {
+    return buildLayout({
+      seats: SEATS,
+      desks: new Map(desks),
+      stable: true,
+      floors: [{ hostId: "first" }, { hostId: "second" }],
+    });
+  }
+
+  /** X at this seat on the first computer, and noted there. */
+  function onTheFirst(seatId: string): OfficeSeatBook {
+    const book = new OfficeSeatBook();
+    book.noteWhoIsWho(peopleOn("first", [X]));
+    book.adopt(buildings([["x", seatId]]), ["x"], "keep");
+    book.noteWhoIsThere(["x"]);
+    return book;
+  }
+
+  function moveToTheSecond(book: OfficeSeatBook, seatId: string): void {
+    book.noteWhoIsWho(peopleOn("second", [X]));
+    book.adopt(buildings([["x", seatId]]), ["x"], "keep");
+  }
+
+  it.each(["desk", "cubby"])(
+    "gives them the %s planned there, and keeps no place for them behind",
+    (kind) => {
+      const book = onTheFirst(`${kind}-1`);
+
+      moveToTheSecond(book, `${kind}-2`);
+
+      expect(book.assignedSeat("x")?.seatId).toBe(`${kind}-2`);
+      expect(book.placesHad(new Set(["x"]), () => true)).toEqual(new Map());
+      expect(book.isAnybodyMisplaced(new Set(["x"]))).toBe(false);
+    },
+  );
+
+  it("gives their old desk to somebody who stayed, also while they have none planned", () => {
+    const book = onTheFirst("desk-1");
+    const stayed = peopleOn("first", [Y]);
+    const members = new Map(stayed.members);
+    const moved = peopleOn("second", [X]).members.get("x");
+    if (moved === undefined) throw new Error("X is in no office");
+    members.set("x", moved);
+
+    book.noteWhoIsWho({ ...stayed, members });
+    book.adopt(buildings([["y", "desk-1"]]), ["x", "y"], "keep");
+
+    expect(book.assignedSeat("y")?.seatId).toBe("desk-1");
+    expect(book.assignedSeat("x")).toBeNull();
+  });
+
+  it("takes back the desk they had borrowed", () => {
+    const book = onTheFirst("cubby-1");
+    expect(book.claim("x", wake(null, 0))?.seatId).toBe("desk-1");
+
+    moveToTheSecond(book, "cubby-2");
+
+    expect(book.lentDesks()).toEqual(new Map());
+    expect(book.effectiveSeat("x")?.seatId).toBe("cubby-2");
+  });
+
+  it("leaves them their seat in an office that has one hall for every computer", () => {
+    const hall = (desks: Readonly<Record<string, string>>): OfficeLayout =>
+      buildLayout({
+        seats: [
+          {
+            seatId: "desk-1",
+            kind: "desk",
+            roomId: null,
+            floorIndex: 0,
+            deskTile: tile(0, 0),
+          },
+        ],
+        desks: new Map(Object.entries(desks)),
+        stable: true,
+        floors: [{ hostId: null }],
+      });
+    const book = new OfficeSeatBook();
+    book.noteWhoIsWho(peopleOn("first", [X]));
+    book.adopt(hall({ x: "desk-1" }), ["x"], "keep");
+
+    book.noteWhoIsWho(peopleOn("second", [X]));
+    book.adopt(hall({}), ["x"], "keep");
+
+    expect(book.assignedSeat("x")?.seatId).toBe("desk-1");
+  });
+});
+
+describe("OfficeSeatBook: a desk in the room of a team that is there", () => {
+  const [lead, member] = teamOf("a", 2, 20);
+  const solo = agent("s", "hq", 30);
+
+  it.each([
+    { who: "one of the team", agentId: member.id, given: "desk-1" },
+    { who: "somebody else", agentId: solo.id, given: "desk-2" },
+  ])("is for its own people: $who is given $given", ({ agentId, given }) => {
+    const at = { floorIndex: 0, deskTile: tile(0, 0) };
+    const layout = buildLayout({
+      seats: [
+        { ...at, seatId: "desk-1", kind: "desk", roomId: ROOM },
+        { ...at, seatId: "desk-2", kind: "desk", roomId: null },
+        { ...at, seatId: "cubby-1", kind: "cubby", roomId: null },
+      ],
+      desks: new Map([[agentId, "cubby-1"]]),
+      stable: true,
+    });
+    const book = new OfficeSeatBook();
+    book.noteWhoIsWho(peopleOn("first", [lead, member, solo]));
+    book.adopt(layout, [agentId], "keep");
+    book.noteSpareDesks({
+      ...NO_SPARE_DESKS,
+      plates: new Map([
+        [
+          ROOM,
+          [
+            {
+              group: lead.id,
+              agentIds: [lead.id, member.id],
+              seatedAgentIds: [lead.id, member.id],
+            },
+          ],
+        ],
+      ]),
+    });
+
+    expect(book.claim(agentId, wake(ROOM, 0))?.seatId).toBe(given);
   });
 });

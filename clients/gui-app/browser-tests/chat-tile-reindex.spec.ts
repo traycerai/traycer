@@ -167,10 +167,46 @@ test("reopening a closed chat in Focused shows its final replies on the first vi
 });
 
 const places = ["above", "end"] as const;
-for (const view of views)
+for (const view of views) {
   for (const place of places) {
-    test(`tile reindex ${view} ${place}`, async ({ page }, info) => {
-      test.setTimeout(150000);
+    test.describe(() => registerReindexTests(view, place));
+  }
+}
+
+function registerReindexTests(view: View, place: Place) {
+  test.describe.configure({ mode: "default" });
+  let tile: Page | undefined;
+  let opened = false;
+  let parked = false;
+  test.afterAll(async () => {
+    await tile?.close();
+  });
+
+  async function parkedReindexTile(browser: Browser) {
+    if (tile && parked) return tile;
+    if (!tile || !opened) {
+      await tile?.close();
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
+      await open(page, view, "");
+      await page.evaluate(() => window.__resetTile.start());
+      await finish(page, "burst");
+      await ready(page, view);
+      opened = true;
+    }
+    await park(tile, place);
+    parked = true;
+    return tile;
+  }
+
+  if (place === "above") {
+    test(`tile cold open before reindex ${view}`, async ({ browser }, info) => {
+      const page = await browser.newPage({
+        baseURL: test.info().project.use.baseURL,
+      });
+      tile = page;
       await open(page, view, "");
       const cold = await record(page);
       await page.evaluate(() => window.__resetTile.start());
@@ -179,60 +215,106 @@ for (const view of views)
       const initial = await stop(cold, info, "cold");
       const first = initial.findIndex((f) => f.visible.length > 0);
       expect(first).toBeGreaterThanOrEqual(0);
-      const coldFrames = initial.slice(first);
-      checkStationary(coldFrames, "cold", false);
-      await park(page, place);
-      const track = await record(page);
-      await nextFrames(page, 2);
-      for (let i = 0; i < 3; i++) await interrupt(page, "reset");
-      await checkRetainedAnchor(track);
-      await finish(page, "frame");
-      const frames = await stop(track, info, "resets");
-      const resetState = await page.evaluate(() => window.__resetTile.state());
-      expect(resetState.index[3]).toBe(true);
-      expect(resetState.epoch).toBe(4);
-      expect(resetState.through).toBe(rows);
-      expect(frames.some((f) => f.through < rows && f.epoch === 4)).toBe(true);
-      if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
-      checkStationary(frames, "interrupted reindex", false);
-      const reconnect = await record(page);
-      await nextFrames(page, 2);
-      await interrupt(page, "reconnect");
-      const beforeGap = await page.evaluate(
-        () => window.__resetTile.state().snapshotCount,
+      checkStationary(initial.slice(first), "cold", false);
+      opened = true;
+      parked = false;
+    });
+  } else {
+    test(`tile parks at end before reindex ${view}`, async ({ browser }) => {
+      const page = await parkedReindexTile(browser);
+      await expect(page.locator(scroll)).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
       );
-      await finish(page, "burst");
-      const state = await page.evaluate(() => window.__resetTile.state());
-      expect(state.epoch).toBe(4);
-      expect(state.log).toContain("omitted middle chunk");
-      await page.waitForFunction(
-        (n) => window.__resetTile.state().snapshotCount > n,
-        beforeGap,
-        { timeout: 6000 },
-      );
-      expect(
-        (await page.evaluate(() => window.__resetTile.state())).log,
-      ).toContain("requested gap recovery");
-      await finish(page, "burst");
-      const recovered = await page.evaluate(() => window.__resetTile.state());
-      expect(recovered.index[3]).toBe(true);
-      expect(recovered.through).toBe(rows);
-      expect(recovered.held).toBe(0);
-      checkStationary(
-        await stop(reconnect, info, "reconnect"),
-        "same epoch with gap",
-        place === "end",
-      );
-
-      const remount = await record(page);
-      await nextFrames(page, 2);
-      await page.evaluate(() => window.__resetTile.remount());
-      await nextFrames(page, 2);
-      await finish(page, "burst");
-      await ready(page, view);
-      checkStationary(await stop(remount, info, "remount"), "remount", false);
     });
   }
+
+  test(`tile reindex ${view} ${place}`, async ({ browser }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const track = await record(page);
+    await nextFrames(page, 2);
+    for (let i = 0; i < 3; i++) await interrupt(page, "reset");
+    await checkRetainedAnchor(track);
+    await finish(page, "frame");
+    const frames = await stop(track, info, "resets");
+    const resetState = await page.evaluate(() => window.__resetTile.state());
+    const expectedEpoch = epochBefore + 3;
+    expect(resetState.index[3]).toBe(true);
+    expect(resetState.epoch).toBe(expectedEpoch);
+    expect(resetState.through).toBe(rows);
+    expect(
+      frames.some((f) => f.through < rows && f.epoch === expectedEpoch),
+    ).toBe(true);
+    if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
+    checkStationary(frames, "interrupted reindex", false);
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile reconnect gap recovery ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const epochBefore = (await page.evaluate(() => window.__resetTile.state()))
+      .epoch;
+    const reconnect = await record(page);
+    await nextFrames(page, 2);
+    await interrupt(page, "reconnect");
+    const beforeGap = await page.evaluate(
+      () => window.__resetTile.state().snapshotCount,
+    );
+    await finish(page, "burst");
+    const state = await page.evaluate(() => window.__resetTile.state());
+    expect(state.epoch).toBe(epochBefore);
+    expect(state.log).toContain("omitted middle chunk");
+    await page.waitForFunction(
+      (n) => window.__resetTile.state().snapshotCount > n,
+      beforeGap,
+      { timeout: 6000 },
+    );
+    expect(
+      (await page.evaluate(() => window.__resetTile.state())).log,
+    ).toContain("requested gap recovery");
+    await finish(page, "burst");
+    const recovered = await page.evaluate(() => window.__resetTile.state());
+    expect(recovered.index[3]).toBe(true);
+    expect(recovered.through).toBe(rows);
+    expect(recovered.held).toBe(0);
+    checkStationary(
+      await stop(reconnect, info, "reconnect"),
+      "same epoch with gap",
+      place === "end",
+    );
+    opened = true;
+    parked = true;
+  });
+
+  test(`tile remount after reindex ${view} ${place}`, async ({
+    browser,
+  }, info) => {
+    test.setTimeout(150000);
+    const page = await parkedReindexTile(browser);
+    opened = false;
+    parked = false;
+    const remount = await record(page);
+    await nextFrames(page, 2);
+    await page.evaluate(() => window.__resetTile.remount());
+    await nextFrames(page, 2);
+    await finish(page, "burst");
+    await ready(page, view);
+    checkStationary(await stop(remount, info, "remount"), "remount", false);
+    opened = true;
+    parked = true;
+  });
+}
 
 for (const view of views) {
   test.describe(() => registerLiveTests(view, "reindex"));

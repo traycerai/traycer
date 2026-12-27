@@ -50,6 +50,7 @@
  * differ by one argument is a fact with a shelf life - re-derive it, do not
  * carry it forward.
  */
+import type { ApplyImage, ImageJob } from "@/lib/composer/composer-image-jobs";
 import { useCallback, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -211,6 +212,7 @@ function canCommitPendingImageRewrite(
 }
 
 async function runPendingImageIngestJob(args: {
+  readonly apply: ApplyImage;
   readonly signal: AbortSignal;
   readonly id: string;
   readonly bytes: Uint8Array<ArrayBuffer>;
@@ -353,13 +355,15 @@ async function runPendingImageIngestJob(args: {
       }
     }
     if (
-      !handle.rewriteImageAttachmentHashById(id, {
-        hash,
-        fileName: prepared.fileName,
-        mimeType: prepared.mimeType,
-        size: prepared.byteLength > 0 ? prepared.byteLength : null,
-        byHashEligible: prepared.byHashEligible,
-      })
+      !args.apply(() =>
+        handle.rewriteImageAttachmentHashById(id, {
+          hash,
+          fileName: prepared.fileName,
+          mimeType: prepared.mimeType,
+          size: prepared.byteLength > 0 ? prepared.byteLength : null,
+          byHashEligible: prepared.byHashEligible,
+        }),
+      )
     ) {
       // The user deleted the pending node before the write settled, so
       // the stored bytes are unrooted - reclaim them.
@@ -392,9 +396,7 @@ export function useComposerPendingImageIngest(args: {
   readonly editorRef: {
     readonly current: PendingImageIngestEditorHandle | null;
   };
-  readonly runPendingImageJob: (
-    job: (signal: AbortSignal) => Promise<void>,
-  ) => void;
+  readonly runPendingImageJob: (job: ImageJob) => void;
   /**
    * Names the budget toast's wording only. `null` on every chat surface -
    * none of them is a landing draft the user could close to free capacity.
@@ -440,8 +442,9 @@ export function useComposerPendingImageIngest(args: {
     ) => {
       const ownerLifetime = captureDraftOwnerLifetime();
       const ownerEpoch = currentDraftOwnerEpoch();
-      runPendingImageJob((signal) =>
+      runPendingImageJob((signal, apply) =>
         runPendingImageIngestJob({
+          apply,
           signal,
           id,
           bytes,
