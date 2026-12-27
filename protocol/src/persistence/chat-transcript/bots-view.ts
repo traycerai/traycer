@@ -1,4 +1,5 @@
-import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import { dashboardPreviewCall } from "./dashboard-preview-call";
+import { personMessageOf, personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { AssistantTurnRowPlan } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonFocusedClass } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
@@ -50,9 +51,38 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 15;
+export const BOTS_VIEW_RULE_VERSION = 16;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
+
+/** `projectToolSegment`: a top-level call the bots view draws. */
+export function toolDraws(block: ToolBlock): boolean {
+  if (drawsRequestCard(block)) return true;
+  const message = personMessageOf(block);
+  if (message !== null) return message.reached;
+  return liftedToolCard(block);
+}
+
+/** A host card that survives the removal of a subagent's private work. */
+export function liftedToolCard(block: ToolBlock): boolean {
+  if (
+    (block.artifact ?? null) !== null ||
+    block.skillChange !== undefined ||
+    block.connectorPost !== undefined ||
+    block.connectorLine !== undefined
+  )
+    return true;
+  if (drawsRequestCard(block)) return false;
+  return (
+    (block.agentMessageSend ?? null) === null &&
+    (block.webhook !== undefined ||
+      block.triggerProposal !== undefined ||
+      block.deferredTriggerProposal !== undefined ||
+      block.connectorProposal !== undefined ||
+      focusedSandboxCard(block) !== null ||
+      dashboardPreviewCall(block) !== null)
+  );
+}
 
 /**
  * Whether a call draws the card of the request it raised: a form, a secret, a

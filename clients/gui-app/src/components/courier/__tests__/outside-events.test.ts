@@ -77,6 +77,21 @@ function post(event: string | null): SubagentChildSegment {
 }
 
 describe("unpostedOutsideTexts", () => {
+  it("attributes an unnamed post to the only proven target", () => {
+    const row = turn([words("a", "ask"), post(null)]);
+    const messages = [
+      outside("ask", true),
+      {
+        ...row,
+        outsideInputs: {
+          origins: undefined,
+          byRow: new Map([[row.id, { outsideOnly: true, target: "ask" }]]),
+        },
+      },
+    ];
+    expect([...unpostedOutsideTexts(messages)]).toEqual([]);
+  });
+
   it.each<{
     readonly when: string;
     readonly messages: ReadonlyArray<ChatMessage>;
@@ -109,13 +124,13 @@ describe("unpostedOutsideTexts", () => {
       left: [],
     },
     {
-      when: "none for any message of a turn with a post that names none",
+      when: "both texts when an unnamed post has two possible targets",
       messages: [
         outside("ask", true),
         outside("more", true),
         turn([words("a", "ask"), words("b", "more"), post(null)]),
       ],
-      left: [],
+      left: ["a", "b"],
     },
     {
       when: "the text, where a post names none and Traycer wrote in the turn too",
