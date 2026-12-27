@@ -27,7 +27,7 @@ import {
   useEpicIndexSubtreeRead,
   type EpicIndexSubtreeAnswer,
   type EpicIndexSubtreeRead,
-} from "@/hooks/epic/use-epic-index-subtree-descendants";
+} from "@/hooks/epic/use-epic-index-subtree-read";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {

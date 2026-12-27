@@ -2,18 +2,19 @@ import {
   holdRecords,
   holdStatus,
   serveWholeListTask,
+  serveFreshExport,
   ARTIFACT_ID,
   queuedWrites,
   expectQueued,
   openRowMenu,
   exporting,
   openHandle,
-  USER_ID,
   type ServedTask,
   storeReaches,
 } from "./whole-list-records-hold-test-support";
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { AUTHENTICATED_USER_FIXTURE_ID as USER_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The computer refuses the task for good: the connection reads closed. */
@@ -118,10 +119,19 @@ async function exportUpToTheArchive(task: ServedTask) {
     if (type === "success" || type === "error") settled.resolve(type);
   });
   openRowMenu();
-  fireEvent.click(
-    await screen.findByTestId(`epic-sidebar-export-markdown-${ARTIFACT_ID}`),
+  const item = await screen.findByTestId(
+    `epic-sidebar-export-markdown-${ARTIFACT_ID}`,
   );
-  await act(() => building.promise);
+  const prematureSettlement = settled.promise.then((type): never => {
+    throw new Error(
+      `Export reported ${type} before reaching the archive builder`,
+    );
+  });
+  await Promise.race([
+    serveFreshExport(task, () => fireEvent.click(item)),
+    prematureSettlement,
+  ]);
+  await act(() => Promise.race([building.promise, prematureSettlement]));
   /** Hands the builder's archive over and answers how the export ended. */
   return async (): Promise<string> => {
     await act(async () => {

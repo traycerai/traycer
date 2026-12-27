@@ -102,7 +102,7 @@ vi.mock("@/lib/epic-selectors", async () => {
 });
 
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
-  useEpicExportArtifacts: () => ({
+  useEpicRecoveryExportArtifacts: () => ({
     mutate: state.exportMutate,
     isPending: false,
   }),

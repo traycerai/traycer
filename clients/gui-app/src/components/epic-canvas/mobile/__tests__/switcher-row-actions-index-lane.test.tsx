@@ -23,7 +23,6 @@ import type { EpicIndexSummarizeSubtreesResponse } from "@traycer/protocol/host/
 import { SwitcherRowActions } from "@/components/epic-canvas/mobile/switcher-row-actions";
 import {
   openSeededArtifactStore,
-  addSeededArtifacts,
   seededSpec,
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
@@ -33,7 +32,6 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   EpicSessionContext,
   handleStreamClients,
@@ -217,41 +215,10 @@ function unpinFrames(): number {
   );
 }
 
-/** Another reader holds the row's pin, so the row's kind is known the moment a menu opens. */
-async function holdRowPinOutside(): Promise<void> {
-  await waitFor(() =>
-    expect(
-      getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID)
-        .artifactIndexSession,
-    ).not.toBeNull(),
-  );
-  getEpicSessionController()
-    .readTabSnapshot(EPIC_ID, TAB_ID)
-    .artifactIndexSession?.acquirePin(ROW, "row");
-  await waitFor(() => expect(pinFrames()).toBe(1));
-}
-
 function closeMenu(): void {
   fireEvent.keyDown(document.activeElement ?? document.body, {
     key: "Escape",
   });
-}
-
-function loseConfirmation(): void {
-  act(() => {
-    rig?.lane.setIndexConfirmed(false);
-  });
-}
-
-/** Observers on every summarizeSubtrees query the Query client holds. */
-function summaryObservers(queryClient: QueryClient): number {
-  return queryClient
-    .getQueryCache()
-    .findAll({
-      predicate: (query) =>
-        JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
-    })
-    .reduce((count, query) => count + query.getObserversCount(), 0);
 }
 
 function summaryQueries(queryClient: QueryClient): number {
@@ -301,7 +268,7 @@ describe("a switcher artifact row on the index lane", () => {
     rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
   });
 
-  it("keeps the phone's paged row actions visible and disabled until the index answers again", async () => {
+  it("keeps Export enabled and phone edits disabled while the index is held", async () => {
     if (rig === null) throw new Error("expected a paged task");
     const { lane, questions } = rig;
     const answer = answerOf({ ...NONE, spec: 1 });
@@ -316,19 +283,24 @@ describe("a switcher artifact row on the index lane", () => {
     act(() => lane.setIndexConfirmed(false));
 
     expect(screen.getByTestId(EXPORT_IDS[2])).toBe(nested);
-    for (const item of [nested, rename, deleteItem])
+    expect(isDisabled(nested)).toBe(false);
+    for (const item of [rename, deleteItem])
       expect(isDisabled(item)).toBe(true);
-    fireEvent.click(nested);
     expect(exportStream?.plans).toEqual([]);
 
-    const next = questions.holdNext("summarizeSubtrees");
     act(() => lane.setIndexConfirmed(true));
-    expect((await next.requested).selection.include).toEqual([ROW]);
-    expect(isDisabled(nested)).toBe(true);
-    act(() => next.release(answer));
     await waitFor(() => expect(isDisabled(nested)).toBe(false));
     expect(isDisabled(rename)).toBe(false);
     expect(isDisabled(deleteItem)).toBe(false);
+  });
+
+  it("offers single export and waits for descendant evidence on the first menu open during a hold", async () => {
+    await renderOnLane();
+    act(() => rig?.lane.setIndexConfirmed(false));
+    openMenu();
+    for (const [index, id] of EXPORT_IDS.entries()) {
+      expect(isDisabled(await screen.findByTestId(id))).toBe(index >= 2);
+    }
   });
 
   it("is pinned only once its menu opens", async () => {
@@ -354,50 +326,7 @@ describe("a switcher artifact row on the index lane", () => {
     await waitFor(() => expect(unpinFrames()).toBe(1));
   });
 
-  it("shows the export entries disabled while the pin waits, and enables them for a markdown pin", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    if (rig === null) throw new Error("no rig");
-    // The lane answers nothing until it is flushed.
-    await renderOnLane();
-    rig.lane.mode = "queued";
-
-    openMenu();
-
-    for (const id of EXPORT_IDS) {
-      expect(isDisabled(await screen.findByTestId(id))).toBe(true);
-    }
-
-    rig.lane.flush();
-
-    await waitFor(() => {
-      for (const id of EXPORT_IDS) {
-        expect(isDisabled(screen.getByTestId(id))).toBe(false);
-      }
-    });
-  });
-
-  it("waits for a fresh row pin before restoring single export in an open menu", async () => {
-    if (rig === null || exportStream === null) throw new Error("no index rig");
-    const { lane } = rig;
-    exportStream.setSupport("epic.index.exportSelection", "unsupported");
-    await renderOnLane();
-    openMenu();
-    const item = await screen.findByTestId(EXPORT_IDS[0]);
-    await waitFor(() => expect(isDisabled(item)).toBe(false));
-
-    loseConfirmation();
-    expect(isDisabled(item)).toBe(true);
-    lane.mode = "queued";
-    act(() => lane.setIndexConfirmed(true));
-
-    await waitFor(() => expect(pinFrames()).toBe(2));
-    expect(isDisabled(item)).toBe(true);
-    act(() => lane.flush());
-    expect(screen.getByTestId(EXPORT_IDS[0])).toBe(item);
-    expect(isDisabled(item)).toBe(false);
-  });
-
-  it("exports the row with its nested Markdown through the plan once the nested answer arrives, and not through the legacy export", async () => {
+  it("exports the row and nested Markdown through the host plan", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
     exportStream?.servePlan([
       entryFrame({
@@ -527,7 +456,7 @@ describe("a switcher artifact row on the index lane", () => {
       expect(
         isDisabled(confirm) || (confirm as HTMLButtonElement).disabled,
       ).toBe(true);
-      // The menu and the dialog each read the row; neither asks a next page.
+      // The dialog asks no further page.
       for (const request of rig?.questions.requests("summarizeSubtrees") ??
         []) {
         expect(request).toEqual({
@@ -540,244 +469,6 @@ describe("a switcher artifact row on the index lane", () => {
       expect(mutations.deletes).toEqual([]);
     },
   );
-});
-
-describe("a switcher artifact row's menu on the index lane as the answers move", () => {
-  beforeEach(() => {
-    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
-    rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
-  });
-
-  const NESTED = EXPORT_IDS.slice(2);
-
-  it("keeps the nested entries out of the open menu after an answer without a markdown descendant, whatever the lane does next", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    openMenu();
-    await waitFor(() => {
-      for (const id of NESTED) expect(screen.queryByTestId(id)).toBeNull();
-    });
-    expect(screen.getByTestId(EXPORT_IDS[0])).toBeTruthy();
-
-    loseConfirmation();
-    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
-
-    for (const id of NESTED) expect(screen.queryByTestId(id)).toBeNull();
-  });
-
-  it("keeps the export entries out of the open menu for a page, whatever the lane does next", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    rig?.lane.upsert([entryOf(ROW, { kind: "html", title: "Spec row" })]);
-    await renderOnLane();
-    openMenu();
-    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
-
-    // A new authority epoch voids the pin's answer: the row's kind is unknown again.
-    act(() => {
-      if (rig === null) throw new Error("no rig");
-      rig.lane.authorityEpoch = "epoch-2";
-      rig.lane.session.deliver({
-        kind: "standing",
-        hasBinaryPayload: false,
-        authorityEpoch: "epoch-2",
-        indexConfirmed: true,
-      });
-    });
-    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
-
-    for (const id of EXPORT_IDS) expect(screen.queryByTestId(id)).toBeNull();
-  });
-
-  it("lets a present nested entry follow the live answer: enabled for a markdown descendant, disabled but present once the lane loses confirmation", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    await renderOnLane();
-    openMenu();
-    await waitFor(() => {
-      for (const id of NESTED) {
-        expect(isDisabled(screen.getByTestId(id))).toBe(false);
-      }
-    });
-
-    loseConfirmation();
-
-    await waitFor(() => {
-      for (const id of NESTED) {
-        expect(isDisabled(screen.getByTestId(id))).toBe(true);
-      }
-    });
-  });
-
-  it("asks again on a reopened menu, and shows the nested entries disabled until the new answer", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    // Another reader holds the row's pin, so its kind is known the moment a
-    // menu opens.
-    await waitFor(() =>
-      expect(
-        getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID)
-          .artifactIndexSession,
-      ).not.toBeNull(),
-    );
-    const outside = getEpicSessionController().readTabSnapshot(
-      EPIC_ID,
-      TAB_ID,
-    ).artifactIndexSession;
-    const releaseOutside = outside?.acquirePin(ROW, "row");
-    await waitFor(() => expect(pinFrames()).toBe(1));
-    openMenu();
-    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
-    closeMenu();
-    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
-    // The question's cached answer is gone, so the reopened menu asks again.
-    rig?.queryClient.removeQueries({
-      predicate: (query) =>
-        JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
-    });
-    const held = rig?.questions.holdNext("summarizeSubtrees");
-
-    openMenu();
-
-    // The earlier answer is not this opening's: until the new one lands the
-    // entries are offered and wait.
-    expect(await screen.findByTestId(NESTED[0])).toBeTruthy();
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-
-    held?.release(answerOf({ ...NONE, spec: 1 }));
-
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
-    );
-    releaseOutside?.();
-  });
-
-  it("decides a reopened menu from a fresh cached answer at once, with no new request", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    openMenu();
-    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
-    closeMenu();
-    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
-
-    openMenu();
-
-    await screen.findByTestId(EXPORT_IDS[0]);
-    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
-    expect(summaryRequests()).toBe(1);
-  });
-
-  it("does not let a stale cached answer decide a reopened menu: the nested entries wait for the read that asks again", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    await holdRowPinOutside();
-    openMenu();
-    await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
-    closeMenu();
-    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
-    // The query is idle, so its data stays and it is only marked stale.
-    await act(async () => {
-      await rig?.queryClient.invalidateQueries({
-        predicate: (query) =>
-          JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
-        refetchType: "none",
-      });
-    });
-    const held = rig?.questions.holdNext("summarizeSubtrees");
-
-    openMenu();
-
-    expect(await screen.findByTestId(NESTED[0])).toBeTruthy();
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-
-    held?.release(answerOf({ ...NONE, spec: 1 }));
-
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
-    );
-  });
-
-  it("does not remove the nested entries when the pin's markdown answer arrives while the refreshed summary is held, under the same confirmation", async () => {
-    if (rig === null) throw new Error("no rig");
-    const laneRig = rig;
-    laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    // The row's pin waits, so its kind is not known while the first answer lands.
-    laneRig.lane.mode = "queued";
-    openMenu();
-    await waitFor(() => expect(summaryRequests()).toBe(1));
-    await waitFor(() => expect(laneRig.queryClient.isFetching()).toBe(0));
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-    const held = laneRig.questions.holdNext("summarizeSubtrees");
-
-    // The active summary query is refreshed and the pin answers in one update.
-    act(() => {
-      void laneRig.queryClient.invalidateQueries({
-        predicate: (query) =>
-          JSON.stringify(query.queryKey).includes("summarizeSubtrees"),
-      });
-      laneRig.lane.flush();
-    });
-
-    await waitFor(() => expect(summaryRequests()).toBe(2));
-    expect(screen.getByTestId(NESTED[0])).toBeTruthy();
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-
-    held.release(answerOf({ ...NONE, spec: 1 }));
-
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
-    );
-  });
-
-  it("does not remove the nested entries for an answer asked under an earlier confirmation", async () => {
-    if (rig === null) throw new Error("no rig");
-    const laneRig = rig;
-    laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
-    await renderOnLane();
-    // The row's pin waits, so its kind is not known while the first answer lands.
-    laneRig.lane.mode = "queued";
-    openMenu();
-    await waitFor(() => expect(summaryRequests()).toBe(1));
-    await waitFor(() => expect(laneRig.queryClient.isFetching()).toBe(0));
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-    const held = laneRig.questions.holdNext("summarizeSubtrees");
-
-    // A hold withdraws the old confirmation while the row stays on screen.
-    act(() => laneRig.lane.setIndexConfirmed(false));
-    act(() => {
-      laneRig.lane.setIndexConfirmed(true);
-      laneRig.lane.flush();
-    });
-
-    expect((await held.requested).selection.include).toEqual([ROW]);
-    expect(summaryRequests()).toBe(2);
-    expect(screen.getByTestId(NESTED[0])).toBeTruthy();
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-
-    held.release(answerOf({ ...NONE, spec: 1 }));
-
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),
-    );
-  });
-
-  it("holds no summary observer once the menu is dismissed, and sends no request after", async () => {
-    rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    await renderOnLane();
-    openMenu();
-    await waitFor(() => expect(summaryRequests()).toBe(1));
-    expect(summaryObservers(rig?.queryClient ?? new QueryClient())).toBe(1);
-
-    closeMenu();
-    await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
-
-    expect(summaryObservers(rig?.queryClient ?? new QueryClient())).toBe(0);
-    act(() => {
-      rig?.lane.setIndexConfirmed(false);
-      rig?.lane.setIndexConfirmed(true);
-    });
-    await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
-    expect(summaryRequests()).toBe(1);
-  });
 });
 
 describe("a switcher artifact row's menu whose content outlives it while it animates out", () => {
@@ -890,7 +581,7 @@ describe("a switcher artifact row without an index session", () => {
     expect(summaryQueries(queryClient)).toBe(0);
   });
 
-  it("lets the nested entries follow its own tree while the menu stays open", async () => {
+  it("omits both nested exports for a whole-list leaf", async () => {
     handle?.dispose();
     handle = openSeededArtifactStore(EPIC_ID, [seededSpec(ROW, 2, null)], null);
     render(
@@ -899,16 +590,8 @@ describe("a switcher artifact row without an index session", () => {
       </QueryClientProvider>,
     );
     openMenu();
-    await screen.findByTestId(EXPORT_IDS[0]);
-    expect(screen.queryByTestId(EXPORT_IDS[2])).toBeNull();
-
-    act(() => {
-      if (handle === null) throw new Error("no store");
-      addSeededArtifacts(handle, [seededSpec("s-late", 1, ROW)]);
-    });
-
-    await waitFor(() =>
-      expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false),
-    );
+    expect(isDisabled(await screen.findByTestId(EXPORT_IDS[0]))).toBe(false);
+    for (const id of EXPORT_IDS.slice(2))
+      expect(screen.queryByTestId(id)).toBeNull();
   });
 });

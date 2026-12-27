@@ -7,13 +7,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { epicIndexCanExportSelectionRequestSchema } from "@traycer/protocol/host/epic/index-questions";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
-import { useHostQueryEntryHash } from "@/hooks/host/use-host-query";
 import {
   inspectIndexExportEligibility,
   type IndexExportEligibility,
@@ -178,20 +176,17 @@ export function useIndexExportEligibility(input: EligibilityInput) {
         sort,
       }),
     ) === localEvidence;
-  const method = "epic.index.canExportSelection";
-  const queryClient = useQueryClient();
-  const hash = useHostQueryEntryHash<HostRpcRegistry, typeof method>({
-    client,
-    method,
-    params,
-    cacheKeyIdentity: [pass.id, confirmation],
-  });
+  const serving =
+    client !== null &&
+    userId !== null &&
+    hostId !== null &&
+    confirmation !== null;
   const question = useEpicIndexQuestion({
     client,
     session,
-    method,
+    method: "epic.index.canExportSelection",
     params,
-    enabled: available && local.kind === "unknown" && isServing(binding),
+    enabled: available && local.kind === "unknown" && serving,
     keepPreviousAnswer: false,
     passId: pass.id,
     passIsCurrent: isCurrent,
@@ -204,7 +199,7 @@ export function useIndexExportEligibility(input: EligibilityInput) {
     question.data.eligible;
   const eligible =
     available &&
-    isServing(binding) &&
+    serving &&
     (local.kind === "eligible" || (local.kind === "unknown" && positive));
 
   return {
@@ -221,21 +216,6 @@ export function useIndexExportEligibility(input: EligibilityInput) {
         pass.renew();
       }
     },
-    confirm: async (): Promise<boolean> => {
-      if (!eligible || !isCurrent()) return false;
-      if (local.kind === "eligible") return true;
-      const entry = queryClient.getQueryCache().get(hash);
-      if (entry === undefined || !entry.isActive()) return false;
-      const updates = entry.state.dataUpdateCount;
-      const fresh = await question.refetch();
-      return (
-        isCurrent() &&
-        queryClient.getQueryCache().get(hash) === entry &&
-        entry.state.dataUpdateCount > updates &&
-        fresh.isSuccess &&
-        fresh.data.kind === "answer" &&
-        fresh.data.eligible
-      );
-    },
+    isCurrent,
   };
 }

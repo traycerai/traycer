@@ -2642,8 +2642,11 @@ export function createEpicReplicaRuntime(
       membershipLane.endReason !== null
     )
       return Promise.resolve(false);
-    if (!artifactMembershipNeedsSnapshot)
-      return Promise.resolve(currentArtifactRecordMode?.pair === "state1");
+    if (
+      currentArtifactRecordMode?.pair !== "state1" &&
+      !artifactMembershipNeedsSnapshot
+    )
+      return Promise.resolve(false);
     return startArtifactMembershipRead() ?? Promise.resolve(false);
   }
 
