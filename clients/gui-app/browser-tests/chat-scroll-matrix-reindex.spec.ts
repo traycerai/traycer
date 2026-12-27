@@ -621,6 +621,30 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
     });
   });
 
+  test("the reader stays on the same row when a turn above disappears while collapsed", async ({
+    page,
+  }) => {
+    await parkedCase(page, {
+      position: "near the tail",
+      label: "a turn above the reader disappears during collapse",
+      query: "",
+      assertsNoFollow: true,
+      events: async (p) => {
+        const before = await readingOrdinal(p);
+        if (before === null || before < 2) throw new Error("no earlier turn");
+        await p.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+        await nextFrames(p, 10);
+        await p.evaluate(() => window.__chatScrollProbe.dropTurn(0));
+        await nextFrames(p, 10);
+        await p.evaluate(() => window.__chatScrollProbe.show());
+        await expectRecovered(p, 2, 8_000);
+        await restHydrated(p);
+        expect(await readingOrdinal(p)).toBe(before - 2);
+      },
+      check: expectAtRest,
+    });
+  });
+
   test("the pane narrows and widens back with no turn running (near the tail)", async ({
     page,
   }) => {

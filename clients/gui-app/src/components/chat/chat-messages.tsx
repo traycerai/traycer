@@ -5574,9 +5574,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
-  // Continuously mirrors the last KNOWN-COHERENT scroll snapshot while the
-  // DOM is genuinely measurable (kept fresh by the rAF-throttled viewport
-  // update below, same cadence as `scrolledActiveUserMessageIdRef`). A
+  // Mirror the last measurable position on scroll and when the reading
+  // row finishes loading without another scroll event. A
   // top-level pane hide zeroes this tile's scroll container's measured
   // geometry in the SAME commit as the `visible` prop flipping false - a
   // hide-time read would already observe zeroed geometry, so the
@@ -5588,6 +5587,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     SaveChatTabStateInput,
     "identity"
   > | null>(null);
+  const placeholderAnchorRef = useRef<string | null>(null);
   const lastVisibleCourierBodyInsetRef =
     useRef<SavedCourierAnchorBodyInset | null>(null);
   // The raw `scrollTop` the last `scroll` event reported while this surface
@@ -6895,6 +6895,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const recordVisibleScrollSnapshot = useCallback(
     (snapshot: Omit<SaveChatTabStateInput, "identity">): void => {
       lastVisibleScrollSnapshotRef.current = snapshot;
+      const key = snapshot.anchorMessageId;
+      const index =
+        key === null ? undefined : rowIndexByKeyRef.current.get(key);
+      placeholderAnchorRef.current =
+        index !== undefined &&
+        listRowsRef.current[index]?.kind === "placeholder"
+          ? key
+          : null;
       lastVisibleCourierBodyInsetRef.current = captureCourierAnchorBodyInset({
         courierSkin,
         list: chatTimelineRef.current,
@@ -8762,10 +8770,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // write, even while `clientHeight` already reads non-zero - a guarded
       // live read in that window does not fail safely (return null); it can
       // silently resolve to the WRONG row (verified empirically: row 0, not
-      // the target). The mirror is only ever written from `handleScroll`,
-      // after LegendList's own state is internally coherent, so it never
-      // carries that failure mode - at worst it is one scroll event behind,
-      // which is still a position the reader genuinely was at.
+      // the target). Keep the last coherent capture from the visible list.
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
@@ -10380,9 +10385,32 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     transcriptWindow,
   ]);
 
+  // The last wheel can land on a placeholder. Measuring the real rows above
+  // it can shift its top without changing scrollTop. Wait for the list to
+  // apply that batch of sizes, then save the position the reader actually
+  // sees. A later scroll or hide always wins.
+  const refreshLoadedAnchor = useAnimationFrameThrottle((key: string) => {
+    if (
+      wasSurfaceVisibleRef.current &&
+      placeholderAnchorRef.current === key &&
+      lastVisibleScrollSnapshotRef.current?.anchorMessageId === key
+    ) {
+      captureLastVisibleScrollSnapshot();
+    }
+  });
+
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
-  }, [onTimelineItemSizeChanged]);
+    const key = placeholderAnchorRef.current;
+    if (key === null || !wasSurfaceVisibleRef.current) return;
+    const index = rowIndexByKeyRef.current.get(key);
+    if (
+      index !== undefined &&
+      listRowsRef.current[index]?.kind === "hydrated"
+    ) {
+      refreshLoadedAnchor(key);
+    }
+  }, [onTimelineItemSizeChanged, refreshLoadedAnchor]);
 
   // Use the exact slice handed to ChatTimeline. A bot can project away
   // every message, and a closed divider can be the only item left.
