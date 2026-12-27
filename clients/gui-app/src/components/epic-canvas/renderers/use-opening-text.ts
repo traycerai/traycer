@@ -18,10 +18,7 @@ import {
   transcriptIndexOf,
   type TranscriptIndex,
 } from "@/stores/chats/transcript-window";
-import {
-  holdsFirstScreen,
-  opensAtTheNewest,
-} from "@/stores/chats/use-first-screen-loaded";
+import { holdsFirstScreen } from "@/stores/chats/use-first-screen-loaded";
 import { useBotServiceNeedsStore } from "@/stores/task-bots/bot-service-needs-store";
 
 interface OpeningTextInput {
@@ -43,7 +40,7 @@ interface OpeningTextInput {
  * The chat ahead of its first snapshot, once this tile draws it.
  *
  * It is drawn only where the snapshot leaves it as it is: it fills the screen
- * the view opens on, nothing is to be jumped to, it is
+ * the view opens on, its whole index is here, nothing is to be jumped to, it is
  * no thread that quotes the message it started from, which only its bot's chat
  * has, and no service keeps its bot out, whose line under the text offers what
  * the reader's role in the task allows.
@@ -98,10 +95,7 @@ function opens(
   opening: ViewOpening,
 ): boolean {
   return (
-    // A Focused tail can draw its own messages before the index arrives.
-    // A saved reading place or history boundary still needs the index.
-    (transcriptWindow.skeletonComplete ||
-      (index === "focused" && opensAtTheNewest(opening))) &&
+    transcriptWindow.skeletonComplete &&
     (index === "focused" ||
       transcriptIndexOf(transcriptWindow) === "detailed") &&
     holdsFirstScreen({ snapshotLoaded: true, transcriptWindow }, index, opening)
