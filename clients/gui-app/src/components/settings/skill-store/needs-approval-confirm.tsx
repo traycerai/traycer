@@ -26,7 +26,7 @@ import {
   type CustomizedUpdate,
   type PartitionedRows,
 } from "./needs-approval-model";
-import { takenBackLines } from "./skill-dialog-words";
+import { declinedWhereMade, takenBackLines } from "./skill-dialog-words";
 import type { WaitingRow } from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
 import { useFocusAfterClose } from "./use-focus-after-close";
@@ -72,7 +72,6 @@ function acceptConfirmPrimary(
 
 function declineConfirmPrimary(rows: readonly WaitingRow[]): string {
   const count = rows.flatMap(({ changes }) => changes).length;
-  if (count === 1) return "Decline";
   return count === 2 ? "Decline both" : `Decline all ${String(count)}`;
 }
 
@@ -105,6 +104,18 @@ function bulkConfirmSpec(
 ): BulkConfirmSpec {
   const parts = partitionWaitingRows(rows);
   const summary = bulkConfirmSummary(kind, parts);
+  const [row] = rows;
+  if (kind === "decline" && rows.length === 1 && row.changes.length === 1)
+    return {
+      title: `Decline ${skillName(row.skill)}?`,
+      primaryLabel: "Decline",
+      primaryTargets: rows,
+      competing: [],
+      customizedCallouts: [],
+      takesBack: [declinedWhereMade(row.skill, row.changes[0])],
+      summaryLead: null,
+      summaryRows: [],
+    };
   if (kind === "decline") {
     return {
       title: "Decline selected changes?",

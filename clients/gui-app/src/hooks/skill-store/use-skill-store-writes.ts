@@ -625,12 +625,12 @@ function settleOperation(
   };
 }
 
-/** A new skill's settling says what agents now have; any other change's, only the choice. */
+/** The settling of a new skill that no agent has yet says what they have now; any other's, only the choice. */
 function settledNotice(
   skill: ListedSkill,
   settlement: SkillSettlement,
 ): string {
-  if (!isNewSkill(skill))
+  if (!isNewSkill(skill) || skill.inUse !== null)
     return settlement.choice === "accept" ? "Approved" : "Declined";
   return settlement.choice === "accept"
     ? `Approved. Agents can use ${settlement.change.name} now.`

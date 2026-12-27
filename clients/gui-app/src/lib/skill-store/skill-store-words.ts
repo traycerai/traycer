@@ -52,8 +52,11 @@ export function needsApproval(count: number): string {
     : `${String(count)} changes need approval.`;
 }
 
-/** A skill's name that another skill in the environment has, in Add skill. */
-export const NAME_ALREADY_HERE = "This name is in use. Rename it in the file.";
+/** Of a skill's name that another skill in the environment has. */
+export const NAME_IN_USE = "This name is in use.";
+/** What to do about a name, where it stands in a file that the person can change. */
+export const RENAME_IT = "Rename it in the file.";
+const NAME_ALREADY_HERE = `${NAME_IN_USE} ${RENAME_IT}`;
 
 /** Why the pull request for the skill `name`, added by hand, was not opened. */
 export function whyNotRaised(
@@ -356,7 +359,12 @@ export function skillsToReview(
   };
 }
 
-/** Approved prefill for `Review with an agent` and `Merge with an agent` on one waiting skill, named in it. */
+/** Prefill for `Merge with an agent` on a skill that several changes wait on. */
+export function mergeChangesPrompt(name: string, changes: number): string {
+  return `Merge these ${String(changes)} changes to ${name} into one and show me the result before you save it.`;
+}
+
+/** Approved prefill for `Review with an agent` on one waiting skill, named in it. */
 export function reviewSelectedWaitingPrompt(
   environmentName: string,
   items: readonly {

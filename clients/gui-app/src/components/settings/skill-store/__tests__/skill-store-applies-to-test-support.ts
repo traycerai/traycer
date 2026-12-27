@@ -12,8 +12,10 @@ import {
   findListRow,
   listedSkill,
   minutesAgo,
+  mountSkillsPage,
   taskBotRow,
   taskRow,
+  whoChoice,
   type ListedSkill,
   type Place,
   type PlaceRow,
@@ -196,4 +198,42 @@ export function skillAppliedTo(places: readonly Place[]): ListedSkill {
       changedAt: minutesAgo(10),
     },
   });
+}
+
+/** An admin's picker of the team's skill `notes`, opened where its button says `reach`. */
+export async function openPicker(
+  shell: SkillStoreShell,
+  reach: string,
+): Promise<{ readonly user: UserEvent; readonly panel: HTMLElement }> {
+  mountSkillsPage(shell, "team", "admin");
+  const user = setupUser();
+  const panel = await openSkillAndPanel(user, "notes", reach);
+  return { user, panel };
+}
+
+/** Picks "only some tasks and bots", and waits for the list. */
+export async function pickOnly(
+  user: UserEvent,
+  panel: HTMLElement,
+): Promise<void> {
+  await user.click(whoChoice(panel, "only"));
+  await within(panel).findByRole("checkbox", { name: "Roadmap" });
+}
+
+/** Presses the box of the task or bot `name`, once it is listed. */
+export async function press(
+  user: UserEvent,
+  panel: HTMLElement,
+  name: string,
+): Promise<void> {
+  await user.click(await within(panel).findByRole("checkbox", { name }));
+}
+
+export function applyButton(panel: HTMLElement): HTMLElement {
+  return within(panel).getByRole("button", { name: "Apply" });
+}
+
+/** The Roadmap task and its bot, as the list holds them together. */
+export function roadmapRows(panel: HTMLElement): readonly string[] {
+  return rowsIn(within(panel).getByRole("list", { name: ROADMAP.name }));
 }

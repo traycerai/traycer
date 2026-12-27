@@ -238,6 +238,7 @@ export function SkillDialog(props: {
           <SkillHistoryTab
             environmentId={environmentId}
             skill={skill}
+            listed={props.listed}
             openedAt={props.historyAt}
           />
         }
@@ -575,7 +576,7 @@ function SkillOpenChanges(props: {
             </Button>
           }
         >
-          {waitingLine(skill.waiting)}
+          {waitingLine(skill)}
         </SkillDialogStrip>
       )}
       {pullRequests.map((pullRequest) => (
