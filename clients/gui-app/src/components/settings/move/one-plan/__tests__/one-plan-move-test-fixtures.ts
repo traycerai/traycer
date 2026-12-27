@@ -564,7 +564,7 @@ function mergeModelProvidersAndSkills(
   state: AppliedCloudState,
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   directives: ExtractedItemDirectives,
-): readonly HostEffectiveSkill[] {
+): HostEffectiveSkill[] {
   for (const mpKey of state.modelProviderKeys) {
     if (
       !directives.modelProviders.some(
