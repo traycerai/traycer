@@ -185,6 +185,9 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Sent on the usage read by a caller that reads `unnamedBots`, likewise. */
+export const CONNECTOR_USAGE_UNNAMED_CAPABILITY = "connector-usage-unnamed";
+
 /** Only callers that opt in can read the number of triggers Disconnect ends in Jira. */
 export const CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY =
   "connector-usage-jira-disconnect-triggers";
@@ -373,7 +376,7 @@ const usageInstall = lazySchema(() => {
      * Null when it is no longer known.
      */
     connectedBy: identifier.nullable().optional(),
-    /** There are bots here that this reader may not see. */
+    /** There are bots here that this answer doesn't name. */
     moreBots: z.literal(true).optional(),
   };
   return z.discriminatedUnion("complete", [
@@ -398,6 +401,15 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /**
+     * How many of a service's bots no row names, though this person can see
+     * them: a row names 1,000 at most. Each counts once, whatever the number of
+     * its rows. Jira's leave out the bots with an app of their own, which the
+     * Jira list names. A service without such bots isn't here.
+     */
+    unnamedBots: z
+      .partialRecord(connectorProviderIdSchema, z.number().int().positive())
+      .optional(),
     /** Running triggers that Disconnect ends in Jira. Absent when unknown. */
     jiraDisconnectTriggers: z.number().int().nonnegative().optional(),
     /** The bots that have a webhook here. A webhook is a bot's, with no install. */
