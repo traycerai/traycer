@@ -11,7 +11,10 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { Selection } from "@tiptap/pm/state";
 import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
+import {
+  confirmTaskMessage,
+  openChatWithMainAuth,
+} from "./chat-draft-send-recovery.fixture";
 import {
   CHECKED_DRAFT_MANIFEST,
   checkedComputerDrafts,
@@ -82,16 +85,16 @@ async function mountSubmit(two: Renderer) {
     await import("@/components/chat/composer/picker/composer-picker-store");
   const ready = Promise.withResolvers<void>();
   const editorRef = { current: null };
-  const { container } = render(
+  const surface = (isActive: boolean) =>
     createElement(ComposerDraftEditorHarness, {
       ...address,
       hostId: target.hostId,
       editorRef,
       selectionRef: { current: null },
-      isActive: false,
+      isActive,
       onReady: ready.resolve,
-    }),
-  );
+    });
+  const { container, rerender } = render(surface(false));
   await ready.promise;
   const box = screen.getByRole("textbox", { name: "test" });
   const input = container.querySelector<HTMLElement>("[data-composer-editor]");
@@ -118,6 +121,7 @@ async function mountSubmit(two: Renderer) {
   const messageIds: string[] = [];
   const sourceContents: JsonContent[] = [];
   const results: Array<string | null> = [];
+  const sideDrafts: Array<string | undefined> = [];
   const { result } = renderHook(() =>
     useChatComposerSubmit({
       taskId: address.chatId,
@@ -160,7 +164,10 @@ async function mountSubmit(two: Renderer) {
         messageIds.push(dispatched.messageId);
         return true;
       },
-      onSideChat: null,
+      onSideChat: (input) => {
+        sideDrafts.push(input.draftDeliveries?.[0]?.draftId);
+        return true;
+      },
       targetHostId: target.hostId,
       queueEditTargetId: null,
       supplyFiles: () => null,
@@ -175,6 +182,8 @@ async function mountSubmit(two: Renderer) {
     messageIds,
     sourceContents,
     results,
+    sideDrafts,
+    setActive: (active: boolean) => rerender(surface(active)),
     beginComposerInput,
   };
 }
@@ -296,6 +305,69 @@ it.each([
       expect(mounted.box.textContent).toBe(insertion.splitFlush ? "" : "new ");
     } finally {
       projections.release();
+      cleanup();
+    }
+  },
+);
+
+it.each([
+  "immediately",
+  "after acknowledgement",
+  "after editing",
+  "after switching back",
+  "/btw",
+  "/side",
+] as const)(
+  "sends a second message once from the same desktop editor %s",
+  async (when) => {
+    const { main, renderer } = await openChatWithMainAuth(harness);
+    const mounted = await mountSubmit(renderer);
+    const { view } = mounted.editor;
+    const write = (text: string) => {
+      mounted.beginComposerInput(view);
+      view.dispatch(view.state.tr.insertText(text));
+    };
+    const submit = () => mounted.result.current.submitDraft("enter");
+    try {
+      mounted.setActive(true);
+      act(() => write("first"));
+      act(submit);
+      const first = mounted.messageIds[0];
+      if (!first) throw new Error("first send was not accepted");
+      await act(async () => main.flush());
+      expect(mounted.box.textContent).toBe("");
+      const side = when === "/btw" || when === "/side";
+      const question = side ? when + " second" : "second";
+      act(() => {
+        write(question);
+        if (when === "immediately") submit();
+      });
+      act(() => confirmTaskMessage(renderer, first));
+      await act(async () => main.flush());
+      if (when === "after editing") act(() => write("!"));
+      if (when === "after switching back") {
+        mounted.setActive(false);
+        mounted.setActive(true);
+        expect(screen.getByRole("textbox", { name: "test" })).toBe(mounted.box);
+      }
+      if (side) {
+        const draft = renderer.composer.readComposerDraftSnapshot(address);
+        expect(draft.draftId).toEqual(expect.any(String));
+        act(submit);
+        expect(mounted.sideDrafts).toEqual([draft.draftId]);
+        expect(mounted.sentContents).toEqual(["first"]);
+        return;
+      }
+      if (when !== "immediately") act(submit);
+      const second = when === "after editing" ? "second!" : "second";
+      expect(mounted.sentContents).toEqual(["first", second]);
+      expect(mounted.sourceContents).toEqual([lines("first"), lines(second)]);
+      expect(mounted.results).toEqual([first, expect.any(String)]);
+      expect(
+        renderer.session.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(2);
+      expect(mounted.box.textContent).toBe("");
+    } finally {
       cleanup();
     }
   },
