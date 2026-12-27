@@ -23,6 +23,7 @@ import {
   HostRuntimeProvider,
   type HostRpcRegistry,
 } from "@/lib/host";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   act,
@@ -279,7 +280,11 @@ function pillLiveRegion(container: HTMLElement): HTMLElement {
 async function waitForPill(): Promise<void> {
   await waitFor(() => {
     expect(screen.queryByTestId("epic-connection-status-probe")).not.toBeNull();
+    const directory = getHostBindingSnapshot()?.directory;
+    expect(directory?.hasConcludedDiscovery()).toBe(true);
+    expect(directory?.isRefreshing()).toBe(false);
   });
+  await act(async () => {});
 }
 
 /**

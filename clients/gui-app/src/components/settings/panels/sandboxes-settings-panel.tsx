@@ -1059,6 +1059,7 @@ function SandboxListToolbar(props: {
           <Input
             ref={searchRef}
             value={filter.search}
+            inputMode="search"
             placeholder="Search"
             aria-label="Search by name or task"
             className="pl-7"

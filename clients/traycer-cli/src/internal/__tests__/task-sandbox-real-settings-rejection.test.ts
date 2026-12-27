@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import {
   sandboxCatalogue,
   recordingOutput,
 } from "./task-cloud-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 const originalCreateCliCredentialsStore =
   credentialsStore.createCliCredentialsStore;
@@ -114,7 +115,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  await rm(home, { recursive: true, force: true });
+  const dir = home;
+  home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("sandbox defaults settings through the real environment transport", () => {
