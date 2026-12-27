@@ -1,3 +1,4 @@
+import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type {
   IStreamSession,
@@ -18,6 +19,7 @@ import {
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import * as Y from "yjs";
 import { displayTitle } from "@/lib/display-title";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import {
   serializeArtifactMarkdown,
   type ArtifactExportSource,
@@ -316,74 +318,59 @@ type BeforeExportBody = (
   signal: AbortSignal,
 ) => Promise<void>;
 
-interface PlanProgress {
-  readonly ids: Set<string>;
-  readonly plannedIds: Set<string>;
-  readonly artifacts: ArtifactExportSource[];
-  planSkips: number;
-  bodySkips: number;
-}
+type RememberExportProgress = (
+  readProgress: () => IndexedArtifactExport | null,
+) => void;
 
-async function consumeEntry({
-  progress,
-  frame,
+export async function readArtifactExportBodies({
   client,
   epicId,
-  signal,
+  authorityEpoch,
+  sources,
+  planSkips,
   beforeBody,
+  rememberProgress,
+  signal,
 }: {
-  readonly beforeBody: BeforeExportBody | undefined;
-  readonly progress: PlanProgress;
-  readonly frame: Exclude<ExportFrame, { kind: "end" | "unavailable" }>;
   readonly client: ExportStreamClient;
   readonly epicId: string;
-  readonly signal: AbortSignal;
-}): Promise<void> {
-  if (progress.ids.has(frame.artifactId)) throw interrupted();
-  progress.ids.add(frame.artifactId);
-  if (frame.kind === "skipped") {
-    progress.planSkips += 1;
-    return;
-  }
-  if (frame.parentId !== null && !progress.plannedIds.has(frame.parentId)) {
-    throw interrupted();
-  }
-  progress.plannedIds.add(frame.artifactId);
-  await beforeBody?.(frame.artifactId, signal);
-  const markdown = await readBody(client, epicId, frame, signal);
-  signal.throwIfAborted();
-  if (markdown === null) progress.bodySkips += 1;
-  progress.artifacts.push({
-    id: frame.artifactId,
-    title: displayTitle(frame.title, frame.artifactKind),
-    parentId: frame.parentId,
-    markdown,
-  });
-}
-
-export async function readSingleIndexedArtifactExport(input: {
-  readonly client: ExportStreamClient;
-  readonly epicId: string;
-  readonly artifactId: string;
   readonly authorityEpoch: string;
-  readonly title: string;
-  readonly beforeBody?: BeforeExportBody;
+  readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
+  readonly planSkips: number;
+  readonly beforeBody: BeforeExportBody | undefined;
+  readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
-  const { client, epicId, artifactId, authorityEpoch, title, signal } = input;
-  await input.beforeBody?.(artifactId, signal);
-  const markdown = await readBody(
-    client,
-    epicId,
-    { artifactId, authorityEpoch },
-    signal,
-  );
-  return {
-    artifacts: [{ id: artifactId, title, parentId: null, markdown }],
-    planned: 1,
-    read: markdown === null ? 0 : 1,
-    skipped: markdown === null ? 1 : 0,
-  };
+  const artifacts: ArtifactExportSource[] = sources.map((source) => ({
+    ...source,
+    markdown: null,
+  }));
+  let read = 0;
+  const result = (): IndexedArtifactExport => ({
+    artifacts,
+    planned: artifacts.length,
+    read,
+    skipped: planSkips + artifacts.length - read,
+  });
+  rememberProgress?.(() => (read > 0 ? result() : null));
+
+  // A waiting body must leave room to read the rest of the branch. Keep the
+  // number of live document leases bounded even for large archives.
+  await mapWithConcurrency(sources, 2, async (source, index) => {
+    await beforeBody?.(source.id, signal);
+    const markdown = await readBody(
+      client,
+      epicId,
+      { artifactId: source.id, authorityEpoch },
+      signal,
+    );
+    signal.throwIfAborted();
+    if (markdown !== null) {
+      artifacts[index] = { ...source, markdown };
+      read += 1;
+    }
+  });
+  return result();
 }
 
 export async function readIndexedArtifactExport(args: {
@@ -391,25 +378,31 @@ export async function readIndexedArtifactExport(args: {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
+  readonly rememberProgress?: RememberExportProgress;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
-  const { client, request, authorityEpoch, signal, beforeBody } = args;
+  const {
+    client,
+    request,
+    authorityEpoch,
+    signal,
+    beforeBody,
+    rememberProgress,
+  } = args;
   signal.throwIfAborted();
   const abort = new AbortController();
   const cancel = (): void =>
     abort.abort(
-      signal.reason instanceof ArtifactExportReadDeferred
+      signal.reason instanceof ArtifactExportReadDeferred ||
+        abortCauseOf(signal.reason) === "timeout"
         ? signal.reason
         : interrupted(),
     );
   signal.addEventListener("abort", cancel, { once: true });
-  const progress: PlanProgress = {
-    ids: new Set(),
-    plannedIds: new Set(),
-    artifacts: [],
-    planSkips: 0,
-    bodySkips: 0,
-  };
+  const seen = new Set<string>();
+  const planned = new Set<string>();
+  const sources: Array<Omit<ArtifactExportSource, "markdown">> = [];
+  let planSkips = 0;
   let plan: OpenExportPlan | null = null;
   try {
     plan = openPlan(client, request, authorityEpoch, abort);
@@ -420,27 +413,33 @@ export async function readIndexedArtifactExport(args: {
       if (done) throw interrupted();
       if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
       if (frame.kind === "end") {
-        if (
-          frame.entries !== progress.plannedIds.size ||
-          frame.skipped !== progress.planSkips
-        ) {
+        if (frame.entries !== sources.length || frame.skipped !== planSkips)
           throw interrupted();
-        }
-        return {
-          artifacts: progress.artifacts,
-          planned: frame.entries,
-          read: frame.entries - progress.bodySkips,
-          skipped: frame.skipped + progress.bodySkips,
-        };
+        return await readArtifactExportBodies({
+          client,
+          epicId: request.epicId,
+          authorityEpoch,
+          sources,
+          planSkips,
+          beforeBody,
+          rememberProgress,
+          signal: abort.signal,
+        });
       }
-      await consumeEntry({
-        progress,
-        frame,
-        client,
-        epicId: request.epicId,
-        signal: abort.signal,
-        beforeBody,
-      });
+      if (seen.has(frame.artifactId)) throw interrupted();
+      seen.add(frame.artifactId);
+      if (frame.kind === "skipped") {
+        planSkips += 1;
+      } else {
+        if (frame.parentId !== null && !planned.has(frame.parentId))
+          throw interrupted();
+        planned.add(frame.artifactId);
+        sources.push({
+          id: frame.artifactId,
+          title: displayTitle(frame.title, frame.artifactKind),
+          parentId: frame.parentId,
+        });
+      }
       plan.credit();
     }
   } finally {

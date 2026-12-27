@@ -174,35 +174,45 @@ async function exportWithAuthority(
   const stop = authority.watch(abort);
   try {
     const { artifacts, planned, read, skipped } =
-      await readArtifactExportWithRetry(abort.signal, (signal) =>
-        readWhileArtifactExportReady(
-          signal,
-          authority.watchReadiness,
-          authority.ready,
-          async (signal) => {
-            await waitForArtifactExportStructure(handle, signal);
-            const { stream, authorityEpoch } = authority;
-            if (stream.getMethodSupport(BODY_METHOD) === "unsupported")
-              throw new Error("The export is unavailable.");
-            if (stream.getMethodSchemaVersion(BODY_METHOD) === null)
-              throw new ArtifactExportReadDeferred();
-            const options = {
-              client: stream,
-              authorityEpoch,
-              signal,
-              beforeBody: (id: string, bodySignal: AbortSignal) =>
-                waitForArtifactExportEdits(handle, id, bodySignal),
-            };
-            if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
-              throw new ArtifactExportReadDeferred();
-            if (!planSupported(stream))
-              throw new Error("The export is unavailable.");
-            return readIndexedArtifactExport({
-              ...options,
-              request: input.request,
-            });
-          },
-        ),
+      await readArtifactExportWithRetry(
+        abort.signal,
+        (signal, rememberProgress) =>
+          readWhileArtifactExportReady(
+            signal,
+            authority.watchReadiness,
+            authority.ready,
+            async (signal) => {
+              await waitForArtifactExportStructure(handle, signal);
+              const { stream, authorityEpoch } = authority;
+              if (stream.getMethodSupport(BODY_METHOD) === "unsupported")
+                throw new Error("The export is unavailable.");
+              if (stream.getMethodSchemaVersion(BODY_METHOD) === null)
+                throw new ArtifactExportReadDeferred();
+              const options = {
+                client: stream,
+                authorityEpoch,
+                signal,
+                beforeBody: (id: string, bodySignal: AbortSignal) =>
+                  waitForArtifactExportEdits(handle, id, bodySignal),
+              };
+              if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
+                throw new ArtifactExportReadDeferred();
+              if (!planSupported(stream))
+                throw new Error("The export is unavailable.");
+              return readIndexedArtifactExport({
+                ...options,
+                request: input.request,
+                ...(input.archive
+                  ? {
+                      rememberProgress: (progress) =>
+                        rememberProgress(() =>
+                          authority.ready() ? progress() : null,
+                        ),
+                    }
+                  : {}),
+              });
+            },
+          ),
       );
     abort.signal.throwIfAborted();
     if (!authority.isCurrent()) throw new Error("The export was interrupted.");

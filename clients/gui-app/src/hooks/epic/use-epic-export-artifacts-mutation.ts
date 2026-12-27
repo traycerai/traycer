@@ -18,7 +18,7 @@ import {
 } from "@/lib/artifacts/fresh-artifact-export";
 import {
   ArtifactExportReadDeferred,
-  readSingleIndexedArtifactExport,
+  readArtifactExportBodies,
   supportsCurrentExportBody,
 } from "@/lib/artifacts/index-artifact-export";
 import { useMutation } from "@tanstack/react-query";
@@ -77,6 +77,7 @@ interface EpicExportArtifactsOutcome {
   readonly saved: SavedFile | null;
   /** Artifacts written, nested ones included. */
   readonly artifactCount: number;
+  readonly skipped: number;
   /** Titles of the documents a paused task never received, so not written. */
   readonly leftOut: readonly string[];
 }
@@ -179,9 +180,9 @@ async function exportLatestFromHost({
   const stop = peer.watch(check);
   try {
     check();
-    const artifacts = await readArtifactExportWithRetry(
+    const { artifacts, read, skipped } = await readArtifactExportWithRetry(
       abort.signal,
-      async (signal) => {
+      async (signal, rememberProgress) => {
         await waitForArtifactExportStructure(handle, signal);
         const state = handle.store.getState();
         if (
@@ -213,43 +214,38 @@ async function exportLatestFromHost({
         if (!supportsCurrentExportBody(version))
           throw new Error("The export is unavailable.");
         const plan = arrangeArtifactExport(latest, picks, input.includeNested);
+        const ready = () =>
+          handle.store.getState().recordsTransportStatus === "open";
         return readWhileArtifactExportReady(
           signal,
           handle.store.subscribe,
-          () => handle.store.getState().recordsTransportStatus === "open",
-          async (signal) => {
-            const result: Array<{
-              readonly id: string;
-              readonly parentId: string | null;
-              readonly title: string;
-              readonly markdown: string;
-            }> = [];
-            for (const artifact of plan) {
-              await waitForArtifactExportEdits(handle, artifact.id, signal);
-              const body = await readSingleIndexedArtifactExport({
-                client: peer.stream,
-                epicId: handle.epicId,
-                artifactId: artifact.id,
-                title: artifact.title,
-                authorityEpoch: mode.authorityEpoch,
-                signal,
-              });
-              const markdown = body.artifacts.at(0)?.markdown ?? null;
-              if (markdown === null)
-                throw new Error("The export was interrupted.");
-              result.push({ ...artifact, markdown });
-            }
-            return result;
-          },
+          ready,
+          (signal) =>
+            readArtifactExportBodies({
+              client: peer.stream,
+              epicId: handle.epicId,
+              authorityEpoch: mode.authorityEpoch,
+              sources: plan,
+              planSkips: 0,
+              beforeBody: (id, bodySignal) =>
+                waitForArtifactExportEdits(handle, id, bodySignal),
+              rememberProgress: input.archive
+                ? (progress) =>
+                    rememberProgress(() => (ready() ? progress() : null))
+                : undefined,
+              signal,
+            }),
         );
       },
     );
     const first = artifacts.at(0);
-    if (!first) throw new Error("No artifacts could be exported.");
+    if (!first || read === 0)
+      throw new Error("No artifacts could be exported.");
     const output = await createArtifactExport({
       artifacts,
       format: input.format,
       archive: input.archive,
+      skipUnreadable: true,
       archiveTitle: input.includeNested
         ? first.title
         : (input.archiveTitle ?? first.title),
@@ -268,7 +264,8 @@ async function exportLatestFromHost({
           },
         },
       ),
-      artifactCount: artifacts.length,
+      artifactCount: read,
+      skipped,
       leftOut: [],
     };
   } finally {
@@ -445,17 +442,24 @@ function useWholeListExport(source: "host" | "recovery") {
                   admission,
                 ),
                 artifactCount: serialized.length,
+                skipped: 0,
                 leftOut: leftOut.map((artifact) => artifact.title),
               };
             },
           ),
-    onSuccess: ({ saved, artifactCount, leftOut }, input) => {
+    onSuccess: ({ saved, artifactCount, skipped, leftOut }, input) => {
       if (saved !== null) {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
           format: input.format,
           artifact_count: artifactCount,
           include_nested: input.includeNested,
         });
+        if (skipped > 0) {
+          toast.warning(
+            `Exported ${artifactCount} of ${artifactCount + skipped} artifacts.`,
+          );
+          return;
+        }
         // No Share/Download split on this surface, deliberately: its controls
         // promise an "Export", which a share sheet honours as truthfully as a
         // save dialog does, so there is no mislabelled control to correct -

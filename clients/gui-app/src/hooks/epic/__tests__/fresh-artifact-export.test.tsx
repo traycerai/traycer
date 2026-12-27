@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { unzipSync } from "fflate";
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
@@ -295,7 +296,7 @@ it.each(["whole", "paged"] as const)(
     const rig = await exportRig(mode, true);
     rig.stream.serveBodies(() => undefined);
     act(() => rig.start());
-    await waitFor(() => expect(rig.stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
     act(() => rig.connection(false));
     expect(saves).toHaveLength(0);
     expect(notify).not.toHaveBeenCalled();
@@ -316,14 +317,17 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "reports the existing failure after the %s export connection does not return",
   async (mode) => {
-    const rig = await exportRig(mode, false);
-    rig.stream.serveBodies(() => undefined);
+    const rig = await exportRig(mode, true);
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT) body.emitDoc("Before disconnect");
+    });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => {
       rig.start();
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(rig.stream.bodies).toHaveLength(1);
+    expect(rig.stream.bodies).toHaveLength(2);
+    expect(rig.stream.bodies[0].closed).toBe(true);
     await act(async () => {
       rig.connection(false);
       await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1);
@@ -342,12 +346,67 @@ it.each(["whole", "paged"] as const)(
 );
 
 it.each(["whole", "paged"] as const)(
+  "keeps the readable part of a %s archive at the deadline",
+  async (mode) => {
+    const rig = await exportRig(mode, true);
+    const warn = vi.spyOn(toast, "warning");
+    dispose.push(() => warn.mockRestore());
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT)
+        body.emitUnavailable("bodyUnavailable", false);
+      else body.emitDoc("The readable child");
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS - 1);
+    });
+    expect(rig.stream.bodies.map((body) => body.closed)).toEqual([false, true]);
+    expect(saves).toHaveLength(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    vi.useRealTimers();
+
+    expect(await savedText(true)).toContain("The readable child");
+    expect(
+      Object.keys(unzipSync(new Uint8Array(await saves[0].arrayBuffer()))),
+    ).toEqual(["Plan/Detail.md"]);
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
+    );
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "fails a %s archive with no readable texts by the deadline",
+  async (mode) => {
+    const rig = await exportRig(mode, true);
+    rig.stream.serveBodies((body) => {
+      body.emitUnavailable("bodyUnavailable", false);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    });
+
+    expect(notify).toHaveBeenCalledWith(
+      expect.anything(),
+      "Failed to export artifacts",
+    );
+    expect(saves).toHaveLength(0);
+  },
+);
+
+it.each(["whole", "paged"] as const)(
   "waits for the syncing %s body before it saves",
   async (mode) => {
     const rig = await exportRig(mode, true);
     rig.stream.serveBodies(() => undefined);
     act(() => rig.start());
-    await waitFor(() => expect(rig.stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
     const root = rig.stream.bodies[0];
     const editing = new Y.Doc();
     dispose.push(() => editing.destroy());
@@ -366,7 +425,6 @@ it.each(["whole", "paged"] as const)(
       root.emitUpdate(Y.encodeStateAsUpdate(editing, prior));
       root.emitSync("synced");
     });
-    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
     rig.stream.bodies[1].emitDoc("Child body");
     expect(await savedText(true)).toContain("Current Cached body");
   },

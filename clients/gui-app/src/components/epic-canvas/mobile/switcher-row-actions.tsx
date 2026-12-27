@@ -137,12 +137,7 @@ interface RowMenuInput {
   readonly deleteRoute: ChatWriteRoute;
   /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
-  /**
-   * Whether the row takes a document export, and whether a nested one would
-   * carry more than the row: `null` while that is not known yet, when the
-   * entries are shown and not pressable, so none appears in an open menu.
-   */
-  readonly exportable: boolean | null;
+  readonly exportable: boolean;
   readonly exportPending: boolean;
   readonly closePending: boolean;
   readonly onExport: (
@@ -189,7 +184,7 @@ function rowMenuEntries(
   });
   const outward = [
     ...shareEntries,
-    ...(input.exportable !== true
+    ...(!input.exportable
       ? []
       : [
           exportEntry("markdown", false),
@@ -237,12 +232,6 @@ function rowMenuEntries(
     },
   ];
 }
-
-/**
- * Whether a nested export of a lane row carries more than the row: left out
- * for a row that takes no export, and `null` until both the row's kind and
- * the summary are known.
- */
 
 /** Whether a row pin's answer is a Markdown artifact; `null` while it waits. */
 function pinnedMarkdown(pin: ArtifactPinView | null): boolean | null {

@@ -1,4 +1,5 @@
 import {
+  abortCauseOf,
   composeRequestAbort,
   untilAborted,
 } from "@traycer-clients/shared/auth/request-abort";
@@ -24,7 +25,10 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import { ArtifactExportReadDeferred } from "./index-artifact-export";
+import {
+  ArtifactExportReadDeferred,
+  type IndexedArtifactExport,
+} from "./index-artifact-export";
 
 interface ExportPeer {
   readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
@@ -81,18 +85,37 @@ export function captureArtifactExportPeer(
   return { stream, viewerIsCurrent, isCurrent, watch };
 }
 
-/** A retry re-reads the plan, never joining bodies from before and after a reconnect. */
-export async function readArtifactExportWithRetry<T>(
+/**
+ * Each attempt has its own plan and bodies. Only the deadline can keep the
+ * current attempt's partial archive.
+ */
+export async function readArtifactExportWithRetry(
   lifetime: AbortSignal,
-  read: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
+  read: (
+    signal: AbortSignal,
+    rememberProgress: (progress: () => IndexedArtifactExport | null) => void,
+  ) => Promise<IndexedArtifactExport>,
+): Promise<IndexedArtifactExport> {
   const budget = composeRequestAbort(lifetime, UNARY_RESPONSE_TIMEOUT_MS);
   try {
     for (;;) {
       budget.signal.throwIfAborted();
+      const attempt: { progress: (() => IndexedArtifactExport | null) | null } =
+        { progress: null };
       try {
-        return await untilAborted(read(budget.signal), budget.signal);
+        return await untilAborted(
+          read(budget.signal, (progress) => {
+            attempt.progress = progress;
+          }),
+          budget.signal,
+        );
       } catch (error) {
+        lifetime.throwIfAborted();
+        const partial =
+          error === budget.signal.reason && abortCauseOf(error) === "timeout"
+            ? (attempt.progress?.() ?? null)
+            : null;
+        if (partial !== null) return partial;
         if (!(error instanceof ArtifactExportReadDeferred)) throw error;
       }
       const { initialDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
@@ -183,6 +206,7 @@ export async function readWhileArtifactExportReady<T>(
     return await untilAborted(read(attempt.signal), attempt.signal);
   } finally {
     signal.removeEventListener("abort", cancel);
+    attempt.abort();
     stop();
   }
 }
