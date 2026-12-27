@@ -311,6 +311,8 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
+  /** Which view opens folded activity from an index that describes it. */
+  readonly outsideView?: "worker" | "focused" | undefined;
   /** A named, empty Focused reply between the auxiliary snapshot and its class update. */
   readonly emptyPendingTail?: string | undefined;
   /**
@@ -3764,6 +3766,7 @@ function seatWindowSnapshot(
           ...emptyTranscriptWindow(),
           screenScope: scopeForRows(reconciledWindow, input.rowCount),
           focused: window.focused,
+          outsideView: window.outsideView,
           exchangePeers: window.exchangePeers,
           // A settling turn is frozen into an unplaced live record before the
           // host assigns its durable row an ordinal. That stand-in is not tied
@@ -7027,6 +7030,7 @@ function voidedTranscriptWindow(
     ...emptyTranscriptWindow(),
     screenScope: scopeForRows(window, input.rowCount),
     focused: window.focused,
+    outsideView: window.outsideView,
     exchangePeers: window.exchangePeers,
     epoch: input.epoch,
     rowCount: input.rowCount,
@@ -10762,8 +10766,17 @@ export function userRowPresence(window: TranscriptWindow): WindowRowPresence {
   return window.skeletonComplete ? "absent" : "unknown";
 }
 
+/** A closed line can draw these rows entirely from the index. */
+export function indexedActivity(
+  entry: RowSkeletonEntry | null | undefined,
+): boolean {
+  const kind = entry?.outside?.kind;
+  return kind === "arrival" || kind === "work";
+}
+
 /**
- * Whether the LAST row's body is held.
+ * Whether the last row is held, including a line the index draws in full.
+ * Neither an outside arrival nor the work answering it is a person's send.
  *
  * The gate the session store gates pending-send reconciliation on, and the
  * reason that gate exists: those reconcilers ask "did the transcript record
@@ -10779,7 +10792,13 @@ export function userRowPresence(window: TranscriptWindow): WindowRowPresence {
  */
 export function isTailHydrated(window: TranscriptWindow): boolean {
   const last = transcriptTailEnd(window) - 1;
-  return last < 0 || isOrdinalSeated(window, last);
+  return (
+    last < 0 ||
+    isOrdinalSeated(window, last) ||
+    (window.outsideView !== undefined &&
+      window.skeletonComplete &&
+      indexedActivity(window.skeleton[last]))
+  );
 }
 
 /**
@@ -10832,7 +10851,8 @@ export function holdsEveryRecordFrom(
   messageId: string,
 ): boolean {
   if (window.focused !== null) return false;
-  if (!isTailHydrated(window)) return false;
+  if (window.rowCount > 0 && !isOrdinalSeated(window, window.rowCount - 1))
+    return false;
   if (window.liveMessages.some((message) => message.messageId === messageId)) {
     if (window.snapshotProvisionalMessageIds.includes(messageId)) return false;
     const ordinal = skeletonOrdinalByRowId(window.skeleton).get(messageId);
@@ -11383,7 +11403,11 @@ export function transcriptHydrationGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
 ): readonly OrdinalRange[] {
-  return availableHydrationGaps(window, range, takesNoPlace);
+  const gaps = availableHydrationGaps(window, range, takesNoPlace);
+  // Explicit runs name the rows of opened conversations. A continuous
+  // viewport or speculative page must never fill the closed lines between.
+  if (window.outsideView === undefined || range.runs !== undefined) return gaps;
+  return gapsAround(gaps, (at) => indexedActivity(window.skeleton[at]));
 }
 
 function availableHydrationGaps(
@@ -11489,9 +11513,13 @@ export function planTranscriptHydration(
 ): OrdinalRange | null {
   if (window.invalidated) return null;
   const tailEnd = transcriptTailEnd(window);
-  // Rows that take no place are never loaded for their own sake, but a jump or
-  // a find can still require one.
-  if (tailEnd === 0) return firstRequiredGap(window, required);
+  // Until the index can identify folded rows, only a jump, a question
+  // or another explicit hold can ask for a body.
+  if (
+    tailEnd === 0 ||
+    (window.outsideView !== undefined && !window.skeletonComplete)
+  )
+    return firstRequiredGap(window, required);
   const pendingTail = firstUnresolvedSetupRange(window, {
     fromOrdinal: tailEnd - 1,
     toOrdinal: tailEnd,

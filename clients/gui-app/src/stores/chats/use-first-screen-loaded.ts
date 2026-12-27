@@ -137,6 +137,25 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
+      const ahead = state.openingTranscript;
+      // A mixed row can be the only body needed to draw the opening
+      // transcript. The list cannot hold it until this screen is ready.
+      if (
+        !state.snapshotLoaded &&
+        ahead !== null &&
+        !ahead.frozen &&
+        ahead.transcriptWindow.outsideView !== undefined &&
+        ahead.transcriptWindow.skeletonComplete
+      ) {
+        const screen = firstScreenOf(
+          { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
+          view,
+          null,
+        );
+        return screen.loaded
+          ? notHereYet(false)
+          : { ...screen, chatLoaded: false };
+      }
       const screen = firstScreenOf(state, view, held);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
@@ -342,7 +361,7 @@ function firstScreenOf(
   if (ordinals === null) return unknown;
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };
-  if (index === "detailed")
+  if (index === "detailed" && transcript.outsideView !== "worker")
     return detailedScreenOf(state, opening, {
       from: Math.min(
         ordinals[0],
@@ -353,7 +372,17 @@ function firstScreenOf(
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
-  if (lastGap >= 0 && last - ordinals[0] + 1 > ordinals.length) {
+  if (
+    lastGap >= 0 &&
+    transcript.outsideView !== undefined &&
+    !transcript.skeletonComplete
+  )
+    return unknown;
+  if (
+    lastGap >= 0 &&
+    (transcript.outsideView === "worker" ||
+      last - ordinals[0] + 1 > ordinals.length)
+  ) {
     return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
   }
   return {
