@@ -281,7 +281,6 @@ export function useSignedOutTerminalDefaultAccount(
       : null,
     ACCOUNT_PROBE_WAIT_MS,
     needsList || probing || applying,
-    useState<string | null>(null),
   );
   return !waiting && !(needsList && waitFrom === "first-list");
 }
@@ -459,7 +458,6 @@ function defaultStillSettling(input: {
  */
 export function useDeferredDefaultProfileId(
   input: DeferredDefaultProfileInput,
-  expiration: AccountWaitExpiration,
 ): DeferredDefaultProfileResult {
   const {
     requestId,
@@ -516,7 +514,6 @@ export function useDeferredDefaultProfileId(
     settling ? requestId : null,
     DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
     settling,
-    expiration,
   );
   return {
     profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
@@ -524,22 +521,17 @@ export function useDeferredDefaultProfileId(
   };
 }
 
-type AccountWaitExpiration = readonly [
-  expired: string | null,
-  setExpired: (id: string | null) => void,
-];
-
 /** Whether `requestId` is still inside its one wait, which a pause does not extend. */
 function useAccountWait(
   requestId: string | null,
   budgetMs: number,
   pending: boolean,
-  [expired, setExpired]: AccountWaitExpiration,
 ): boolean {
   const deadline = useRef<{
     readonly requestId: string;
     readonly at: number;
   } | null>(null);
+  const [expired, setExpired] = useState<string | null>(null);
   const settled = requestId !== null && !pending;
   if (settled && expired !== null) setExpired(null);
   const waitingFor = requestId === expired ? null : requestId;
@@ -563,6 +555,6 @@ function useAccountWait(
       Math.max(0, deadline.current.at - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [settled, waitingFor, budgetMs, setExpired]);
+  }, [settled, waitingFor, budgetMs]);
   return pending && waitingFor !== null;
 }
