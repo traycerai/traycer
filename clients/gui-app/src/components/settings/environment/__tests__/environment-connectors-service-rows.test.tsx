@@ -341,7 +341,7 @@ describe("Unified catalogue service rows", () => {
 
       expect(offeredBy(selectedListItem)).toEqual(
         connected
-          ? ["Tools", "Disconnect for Acme"]
+          ? ["New bot", "Tools", "Disconnect for Acme"]
           : ["Reconnect", "Tools", "Disconnect for Acme"],
       );
       expect(standingOf(selectedListItem)).toBe(

@@ -18,7 +18,7 @@ import {
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
-import { choose } from "./connector-list-test-support";
+import { choose, menuOf } from "./connector-list-test-support";
 import {
   EnvironmentBPerson,
   EnvironmentAViewAllowed,
@@ -76,7 +76,7 @@ describe("GitHub's per-account actions", () => {
         choose(accountItem(github, "octo-1"), "Connect octo-1"),
     },
   ])(
-    "shows one spinner on GitHub's line and none on a button while $pressed is held",
+    "shows one spinner on GitHub's row and none on a button while $pressed is held",
     async ({ account, press }) => {
       const world = newWorld([account]);
       const held = Promise.withResolvers<EnvironmentTransportAnswer>();
@@ -107,7 +107,7 @@ describe("GitHub's per-account actions", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+    choose(accountItem(github, "octo-1"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() =>
@@ -230,7 +230,7 @@ describe("GitHub's per-account actions", () => {
     expect(environmentB.reads()).toBe(1);
     const reads = servicesReads(harness);
 
-    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+    choose(accountItem(github, "octo-1"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
@@ -269,7 +269,7 @@ describe("GitHub's per-account actions", () => {
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
       await screen.findByTestId("env-b-person");
-      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+      choose(accountItem(github, "octo-1"), "Disconnect for Acme");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       return {
@@ -360,7 +360,7 @@ describe("GitHub's per-account actions", () => {
       const github = await githubItem();
       const reads = servicesReads(harness);
 
-      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+      choose(accountItem(github, "octo-1"), "Disconnect for Acme");
       confirmDisconnect();
 
       await waitFor(() =>
@@ -384,7 +384,7 @@ describe("GitHub's per-account actions", () => {
       // The removed line is gone, so focus lands on GitHub's own button.
       await waitFor(() =>
         expect(document.activeElement).toBe(
-          within(github).getByRole("button", { name: "Add account" }),
+          within(github).getByRole("button", { name: "More for GitHub" }),
         ),
       );
     },
@@ -400,7 +400,7 @@ describe("GitHub's per-account actions", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+    choose(accountItem(github, "octo-1"), "Disconnect for Acme");
     confirmDisconnect();
 
     expect(
@@ -479,9 +479,7 @@ describe("a GitHub start refused after the page unmounted", () => {
     fireEvent.click(
       within(await githubItem()).getByRole("button", { name: "Dismiss" }),
     );
-    expect(
-      await screen.findByRole("button", { name: "Add account" }),
-    ).toBeTruthy();
+    expect(menuOf(await githubItem())).toContain("Add account");
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });
@@ -592,7 +590,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       );
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
-      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
+      choose(accountItem(github, "octo-1"), "Disconnect for Acme");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       const retained = environmentARead(harness);
@@ -664,8 +662,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
       harness,
       path,
       button: within(github).getByRole("button", { name: "More for octo-1" }),
-      press: () =>
-        choose(accountItem(github, "octo-1"), "Disconnect from Acme"),
+      press: () => choose(accountItem(github, "octo-1"), "Disconnect for Acme"),
       becomes: (source: ConfigurationSource) => view.rerender(page(source)),
     };
   }
@@ -778,7 +775,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     const harness = mountGithub(newWorld([account]), "editor", [], []);
     renderPage(harness);
 
-    choose(accountItem(await githubItem(), "octo-1"), "Disconnect from Acme");
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect for Acme");
 
     expect(screen.getByRole("dialog", { name: QUESTION }).textContent).toBe(
       `${QUESTION}CancelDisconnect`,
@@ -808,7 +805,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     const button = github.getByRole("button", { name: "More for octo-1" });
     const behind = github.getByRole("button", { name: "Stop waiting" });
     await idle(harness);
-    choose(accountItem(await githubItem(), "octo-1"), "Disconnect from Acme");
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect for Acme");
 
     fireEvent.click(
       within(screen.getByRole("dialog", { name: QUESTION })).getByRole(

@@ -33,7 +33,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { AddToBotButton } from "../add-to-bot-button";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "../connector-bots";
@@ -173,7 +173,7 @@ function usedBy(
 }
 
 const addButton = (): HTMLElement =>
-  screen.getByRole("button", { name: "Add to a bot" });
+  screen.getByRole("button", { name: "Add a bot" });
 
 const firstMessage = (): HTMLTextAreaElement =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "First message" });
@@ -204,38 +204,47 @@ afterEach(() => {
   });
 });
 
-describe("making a new bot from Add to a bot", () => {
+describe("making a new bot from Add a bot", () => {
   it.each([
     {
       site: "an unused Sentry row",
       environmentId: "env-sentry-unused",
       renderRow: (environmentId: string): ReactNode => (
-        <ConnectorBotsButton
-          usedBy={usedBy(environmentId, [], "Acme")}
-          whenNone={
-            <AddToFirstBotButton
-              usedBy={usedBy(environmentId, [], "Acme")}
-              catalogueId="sentry"
-              canEdit
-              adding={null}
-              held={false}
-            />
-          }
-          expanded={false}
-          onToggle={() => undefined}
-        />
+        <>
+          <ConnectorBotsButton
+            usedBy={usedBy(environmentId, [], "Acme")}
+            expanded={false}
+            onToggle={() => undefined}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy(environmentId, [], "Acme")}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
+          />
+        </>
       ),
     },
     {
       site: "a Sentry row's bot list",
       environmentId: "env-sentry-listed",
       renderRow: (environmentId: string): ReactNode => (
-        <ConnectorBotList
-          usedBy={usedBy(environmentId, [USING_BOT], "Acme")}
-          catalogueId="sentry"
-          canEdit
-          adding={null}
-        />
+        <>
+          <ConnectorBotList
+            usedBy={usedBy(environmentId, [USING_BOT], "Acme")}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy(environmentId, [USING_BOT], "Acme")}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
+          />
+        </>
       ),
     },
   ])(
@@ -272,7 +281,7 @@ describe("making a new bot from Add to a bot", () => {
     },
   );
 
-  it("opens NewBotWindow with an empty message box for a non-Sentry connector", async () => {
+  it("prefills the first message for Linear with its organization", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
         <AddToBotButton
@@ -281,8 +290,6 @@ describe("making a new bot from Add to a bot", () => {
           catalogueId="linear"
           place="Acme"
           triggersOn={null}
-          variant="default"
-          size="default"
           using={[]}
           adding={null}
           held={false}
@@ -311,11 +318,12 @@ describe("making a new bot from Add to a bot", () => {
   it("still opens NewBotWindow when every bot has PagerDuty already, and gives the focus back", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
+        <AddConnectorBotButton
           usedBy={usedBy("env-pagerduty", [USING_BOT], "Acme")}
           catalogueId="pagerduty"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -350,19 +358,12 @@ describe("making a new bot from Add to a bot", () => {
   it("skips the picker and opens NewBotWindow immediately when the environment has no editable bots", async () => {
     const { server } = await draw([], () => (
       <NewBotWindowHost>
-        <ConnectorBotsButton
+        <AddConnectorBotButton
           usedBy={usedBy("env-empty", [], null)}
-          whenNone={
-            <AddToFirstBotButton
-              usedBy={usedBy("env-empty", [], null)}
-              catalogueId="sentry"
-              canEdit
-              adding={null}
-              held={false}
-            />
-          }
-          expanded={false}
-          onToggle={() => undefined}
+          catalogueId="sentry"
+          canEdit
+          adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -385,7 +386,7 @@ describe("making a new bot from Add to a bot", () => {
 
   it("stays shown and focusable while its row is held, and opens nothing", async () => {
     await draw([EDITABLE_BOT], () => (
-      <AddToFirstBotButton
+      <AddConnectorBotButton
         usedBy={usedBy("env-held", [], null)}
         catalogueId="sentry"
         canEdit
@@ -404,14 +405,15 @@ describe("making a new bot from Add to a bot", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("returns focus to the pressed Add to a bot button when Escape closes NewBotWindow", async () => {
+  it("returns focus to the pressed Add a bot button when Escape closes NewBotWindow", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
+        <AddConnectorBotButton
           usedBy={usedBy("env-focus", [USING_BOT], null)}
           catalogueId="sentry"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -437,11 +439,12 @@ describe("making a new bot from Add to a bot", () => {
   it("opens no choice of a bot over NewBotWindow, and opens it again once that is closed", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
+        <AddConnectorBotButton
           usedBy={usedBy("env-asked", [USING_BOT], null)}
           catalogueId="sentry"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -490,17 +493,15 @@ describe("making a new bot from Add to a bot", () => {
         <div key={row.era}>
           <ConnectorBotsButton
             usedBy={usedBy("env-redraw", row.bots, null)}
-            whenNone={
-              <AddToFirstBotButton
-                usedBy={usedBy("env-redraw", row.bots, null)}
-                catalogueId="sentry"
-                canEdit
-                adding={null}
-                held={false}
-              />
-            }
             expanded={false}
             onToggle={() => undefined}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy("env-redraw", row.bots, null)}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
           />
         </div>
       );
@@ -512,7 +513,8 @@ describe("making a new bot from Add to a bot", () => {
       </NewBotWindowHost>
     ));
 
-    await userEvent.click(addButton());
+    const addBeforeRedraw = addButton();
+    await userEvent.click(addBeforeRedraw);
     await userEvent.click(
       screen.getByRole("button", { name: "Ship the release" }),
     );
@@ -526,12 +528,15 @@ describe("making a new bot from Add to a bot", () => {
       redraw({ era: 2, bots: [USING_BOT] });
     });
 
-    expect(
-      screen.queryByRole("button", { name: "Add to a bot", hidden: true }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "1 bot", hidden: true }),
-    ).toBeTruthy();
+    expect(addBeforeRedraw.isConnected).toBe(false);
+    const addAfterRedraw = screen.getByRole("button", {
+      name: "Add a bot",
+      hidden: true,
+    });
+    expect(addAfterRedraw).not.toBe(addBeforeRedraw);
+    const count = screen.getByRole("button", { name: "1 bot", hidden: true });
+    expect(addAfterRedraw.parentElement).toBe(count.parentElement);
+    expect(count).toBeTruthy();
     expect(screen.getByRole("dialog", { name: /New bot/u })).toBeTruthy();
     expect(firstMessage().value).toBe("Review this issue");
   });
