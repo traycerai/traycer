@@ -5,47 +5,93 @@
  * the choices and makes them at the end, each as one ordinary change with its
  * own result and its own undo.
  *
- * Three requests, `read`, `save` and `takeBack`, and one answer for all
- * three. The rules both sides keep:
+ * `read`, `save` and `takeBack` get the same kind of answer. Nothing is
+ * pushed: a client that wants to see changes reads again. Every chat id is the
+ * one `epic.listChatsDuringMigration` uses. Optional and off the released
+ * floor: a client offers no choice on a computer without it.
  *
- * 1. The first outcome of a `requestId` counts for good. The same id with the
- *    same content always gets the same `results`: before the end, after it,
- *    and when the choice was changed or removed since. The rest of the answer
- *    is as things are now. The id with other content is an error. So a client
- *    without an answer sends the same request again, and never takes a `read`
- *    for what became of a press.
- *    This holds as long as the computer keeps the task's choices. After that
- *    every `save` and `takeBack` gets `expired` for each chat: final, nothing
- *    is written, and the rest of the answer is empty.
- * 2. No answer makes a client send an ordinary change by itself, `too-late`
- *    to the first sending of a `save` included: another device may have moved
- *    the chat in between. The chat stays where it is until the person asks
- *    again.
- * 3. While a choice is `waiting` this computer can still make it, so a client
- *    sends no ordinary change for that chat. It sends `takeBack` first, and
- *    the change only after `taken-back`. A choice that is being made or has
- *    been made is never `taken-back`: that is `too-late`.
- * 4. `seen` that does not fit means another device changed the choice since.
- *    That chat is refused with `changed-since-asked`, the others are not
- *    affected.
- * 5. `life` that does not fit: every chat is refused with `not-allowed`, and
- *    nothing is kept.
- * 6. A choice is about the place it names, whatever the migration gives the
- *    chat. A thread goes right under the chosen bot: `parentChatId` is that
- *    bot, and any other is refused with `not-a-bot`.
- * 7. A choice that ended `refused` is final: the computer never tries it
- *    again. Its entry goes when the chat's place is changed in the ordinary
- *    way, or the chat is deleted.
- * 8. Who asks is looked at before all else, also for a request that was
- *    answered before: the person must have access to the task now, and `life`
- *    must be the task's as it is now. Else rule 5 or `none`, and nothing of
- *    the earlier answer.
+ * What the computer does:
  *
- * Nothing is pushed: a client that wants to see changes reads again. Every
- * chat id is the one `epic.listChatsDuringMigration` uses.
+ * 1. It takes the requests of one person for one task one after another. The
+ *    first of these that applies decides:
+ *    - The person may not use it here now, for example without access to the
+ *      task: `none`, also for a request that was answered before.
+ *    - `life` is not the task's as it is now: every chat is refused with
+ *      `not-allowed`.
+ *    - It no longer keeps the task's choices: `expired` for every chat, and
+ *      `none` for a `read`. Final: nothing is written any more.
+ *    - It knows the `requestId`: the same content gets the same `results`
+ *      again, whatever became of the choice since, and the rest of the answer
+ *      is as things are now. Other content is an error.
+ *    - The data has moved: `too-late` for every chat of a `save`.
+ *    - `seen` is not the number of the chat's entry, so another device changed
+ *      the choice since: that chat is refused with `changed-since-asked`.
+ *    - A `takeBack` succeeds while the choice is `waiting` and is not being
+ *      made, also after the data has moved. Else `too-late`: it is being made,
+ *      was made, ended `refused`, was taken back before, or has no entry.
+ *    - A `save` succeeds if rules 2 and 3 let it.
+ *    The last three are asked for each chat by itself: one that is refused
+ *    does not stop the others.
+ * 2. A chat goes only to a chat that is certainly a bot now and that no
+ *    standing choice makes something else, else `not-a-bot`; an archived bot
+ *    is `bot-archived`. A choice stands until it is taken back. A thread goes
+ *    right under that bot: any other `parentChatId` is `not-a-bot` too, and so
+ *    is a bot that the same request names among its `chats`. A chat that other
+ *    standing choices go to stays a bot: to make it something else is refused
+ *    with `under-a-choice`, unless every one of them goes elsewhere in the
+ *    same request. All of it is judged by the choices as they stand after the
+ *    request, and there only the chats count that were saved. So neither the
+ *    order of the chats nor a refused one leaves a choice under a chat that is
+ *    going to be no bot.
+ * 3. At most {@link CHAT_CHOICES_MAX_CHATS} choices stand for one task, not
+ *    counting those `taken-back`: the chats past that, in the order of the
+ *    request, are refused with `too-many`.
+ *    Of the taken back ones it keeps the same number, the newest, and forgets
+ *    the older: a chat without an entry fits only `seen` 0, so a write that
+ *    knows a forgotten number is still refused. That bounds every answer.
+ * 4. A choice is about the place it names, whatever the migration gives the
+ *    chat. One that ended `refused` is final and never tried again.
+ * 5. Once the data has moved, an ordinary change or undo of the chat wins over
+ *    its choice, also when it led away and back: the entry goes with its
+ *    `undo`, whatever became of the choice, and one that was still `waiting` is
+ *    not made. The `results` of its press stay. The entry of a deleted chat
+ *    goes too. When the bot the chat was to go to was changed since the save,
+ *    also away and back, the choice ends `refused` with `changed-since-asked`.
  *
- * Optional and off the released floor. A client offers no choice on a
- * computer without it.
+ * What a client does:
+ *
+ * 6. It reads every answer through {@link chatChoicesAnswerFor}. What that
+ *    refuses counts as no answer, like an error. After no answer, and after
+ *    `none`, it sends the same request again: only its own `results` settle a
+ *    press, never a `read`.
+ * 7. It takes an answer only for the opening of the task and the connection it
+ *    asked on. Within one `life` the answer with the highest `number` stands,
+ *    and an older one gives nothing but its `results`. Two exceptions: an
+ *    answer that says `expired` ends its `life` whatever the numbers, so the
+ *    client drops all it has of it and takes nothing but `results` from the
+ *    answers of it that still come; and `none` hides the list until the next
+ *    answer.
+ * 8. No answer makes it send an ordinary change by itself, `too-late` to the
+ *    first sending of a `save` included: another device may have moved the
+ *    chat in between. The chat stays where it is until the person asks again.
+ * 9. For a chat whose choice is `waiting` it sends no ordinary change, since
+ *    this computer can still make the choice. It asks for the `mark` of
+ *    `epic.previewChatRoleChange` first, then sends the `takeBack`, and only
+ *    after `taken-back` the change with that very mark. A mark from after the
+ *    take back would hide that somebody moved the chat while the answer was
+ *    away. Without a mark from before, the person is asked again.
+ * 10. To take back what one press did, `seen` is the `number` in that press's
+ *    own result, never the one in the newest `choices`: that can be another
+ *    device's choice.
+ * 11. Different writes are on their way at the same time, so it waits for the
+ *    outcome of one before it sends another that depends on it. Each has a
+ *    `requestId` of its own, kept for every repeat of it.
+ *
+ * Closed in 1.0: the kinds of request and answer, the statuses of `results`
+ * and `choices`, the kinds of place and the kinds of connection. A reader
+ * refuses the whole answer for a value it does not know, so a new one needs a
+ * new major version. Open text, to be extended at will: a refusal's `reason`,
+ * a connection's `provider` and the `reason` of `none`.
  */
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
@@ -58,8 +104,8 @@ import {
 } from "@traycer/protocol/host/epic/chat-role-change";
 
 /**
- * The most chats one request may name, and the most choices that can stand for
- * one task: a chat past that is refused with `too-many`.
+ * The most chats one request may name, the most choices that can stand for one
+ * task, and the most that are kept once they were taken back.
  */
 export const CHAT_CHOICES_MAX_CHATS = 100;
 
@@ -156,11 +202,18 @@ const refusedSchema = lazySchema(() =>
 );
 
 /**
+ * Each save and each take back gives the chat's entry a new number, and none
+ * is used twice. What becomes of a choice leaves its number as it is.
+ */
+const choiceNumberSchema = lazySchema(() => z.number().int().positive());
+
+/**
  * What a `save` or a `takeBack` did for one chat:
  *
- * - `saved`, `taken-back`: done, and stored on that computer.
- * - `too-late`: no choice can be saved any more (`save`), or this one is being
- *   made or was made (`takeBack`). Nothing was done.
+ * - `saved`, `taken-back`: done, and stored on that computer. `number` is the
+ *   one this press gave the entry, also when it is said again later.
+ * - `too-late`: no choice can be saved any more (`save`), or there is none to
+ *   take back any more (`takeBack`). Nothing was done.
  * - `expired`: the computer no longer keeps the task's choices.
  * - `refused`: nothing was done for this chat.
  */
@@ -168,18 +221,17 @@ const chatChoiceResultSchema = lazySchema(() =>
   z.discriminatedUnion("status", [
     z.object({
       chatId: chatIdSchema,
-      status: z.enum(["saved", "taken-back", "too-late", "expired"]),
+      status: z.enum(["saved", "taken-back"]),
+      number: choiceNumberSchema,
+    }),
+    z.object({
+      chatId: chatIdSchema,
+      status: z.enum(["too-late", "expired"]),
     }),
     refusedSchema,
   ]),
 );
 export type ChatChoiceResult = z.infer<typeof chatChoiceResultSchema>;
-
-/**
- * Each save and each take back gives the chat's entry a new number, and none
- * is used twice. What becomes of a choice leaves its number as it is.
- */
-const choiceNumberSchema = lazySchema(() => z.number().int().positive());
 
 const standingChoiceShape = {
   chatId: chatIdSchema,
@@ -223,9 +275,8 @@ export const chatChoicesResponseSchema = lazySchema(() =>
         kind: z.literal("choices"),
         life: lifeSchema,
         /**
-         * Rises with every change of anything below. An answer can be
-         * overtaken by a later one: from one with a lower number than a client
-         * has for the same `life`, it takes nothing but `results`.
+         * Rises with every change of anything below but `results`, so also
+         * when `open` ends.
          */
         number: z.number().int().nonnegative(),
         /**
@@ -243,7 +294,19 @@ export const chatChoicesResponseSchema = lazySchema(() =>
         /** All that is kept for this person and this task. */
         choices: z
           .array(chatChoiceSchema)
-          .refine(namesEachChatOnce, REPEATED_CHAT),
+          .refine(namesEachChatOnce, REPEATED_CHAT)
+          .refine(
+            (choices) => {
+              const takenBack = choices.filter(
+                (choice) => choice.status === "taken-back",
+              ).length;
+              return (
+                takenBack <= CHAT_CHOICES_MAX_CHATS &&
+                choices.length - takenBack <= CHAT_CHOICES_MAX_CHATS
+              );
+            },
+            { message: "More choices than are kept for one task." },
+          ),
         /**
          * What `epic.changeChatRole` takes to undo a choice that `changed`, in
          * the order in which they have to be undone: the last one made comes
@@ -267,6 +330,14 @@ export const chatChoicesResponseSchema = lazySchema(() =>
           return undo.every((entry) => changed.has(entry.chatId));
         },
         { message: "An undo belongs to a choice that changed its chat." },
+      )
+      .refine(
+        ({ results, open, places, choices, undo }) =>
+          !results.some((result) => result.status === "expired") ||
+          (results.every((result) => result.status === "expired") &&
+            !open &&
+            places.length + choices.length + undo.length === 0),
+        { message: "Once the choices have expired, nothing is left of them." },
       ),
     z.object({
       kind: z.literal("none"),
@@ -276,6 +347,32 @@ export const chatChoicesResponseSchema = lazySchema(() =>
   ]),
 );
 export type ChatChoicesResponse = z.infer<typeof chatChoicesResponseSchema>;
+
+/**
+ * The answer to `request`, as a client may use it: it has the shape of 1.0,
+ * and one result for exactly the chats of the request, each an outcome that
+ * this kind of request can have. `null` otherwise. The transport hands on an
+ * answer of the same version unread, and the schema alone cannot see the
+ * request.
+ */
+export function chatChoicesAnswerFor(
+  request: ChatChoicesRequest,
+  answer: unknown,
+): ChatChoicesResponse | null {
+  const read = chatChoicesResponseSchema.safeParse(answer);
+  if (!read.success) return null;
+  if (read.data.kind === "none") return read.data;
+  const { results } = read.data;
+  const asked =
+    request.kind === "read" ? [] : request.chats.map((chat) => chat.chatId);
+  const named = new Set(results.map((result) => result.chatId));
+  const otherOutcome = request.kind === "save" ? "taken-back" : "saved";
+  return named.size === asked.length &&
+    asked.every((chatId) => named.has(chatId)) &&
+    results.every((result) => result.status !== otherOutcome)
+    ? read.data
+    : null;
+}
 
 export const epicChatChoicesV10 = defineRpcContract({
   method: "epic.chatChoices",

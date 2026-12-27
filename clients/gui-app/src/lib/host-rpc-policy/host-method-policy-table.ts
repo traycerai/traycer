@@ -1557,7 +1557,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // and again after a reconnect or Retry.
   "epic.listChatsDuringMigration": { ...LATEST_SCHEDULING, poll: null },
   // One method reads what a person chose for the end of a migration, saves a
-  // choice and takes one back.
+  // choice and takes one back. Writes with other parameters do not wait for
+  // each other here: the app does that where one depends on another.
   "epic.chatChoices": {
     mode: (params) => (params.kind === "read" ? "latest" : "fifo"),
     joinResponseTimeoutMs: null,
