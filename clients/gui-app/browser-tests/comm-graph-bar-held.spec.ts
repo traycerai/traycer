@@ -511,10 +511,10 @@ const textWidth = (page: Page): Promise<number> =>
       return range.getBoundingClientRect().width;
     });
 
-/** The boxes of the track and of the two controls that stand beside it. */
+/** The boxes of the track, and of the controls and the time beside it. */
 async function boxesBesideTrack(page: Page) {
   return Promise.all(
-    ["track", "speed", "follow-live"].map((part) =>
+    ["track", "speed", "follow-live", "cursor-time"].map((part) =>
       boxOf(page.getByTestId(`comm-graph-transport-${part}`)),
     ),
   );
@@ -693,4 +693,95 @@ test.describe("a resize while the track is held", () => {
     }
     await page.mouse.up();
   });
+});
+
+test.describe("a finger on the track while the mouse holds it", () => {
+  test.use({ hasTouch: true, viewport: { width: 1000, height: 600 } });
+
+  for (const { name, touches, events } of [
+    {
+      name: "taps",
+      touches: [
+        { type: "touchStart", at: [0.2] },
+        { type: "touchEnd", at: [] },
+      ],
+      events: ["pointerdown", "pointerup", "lostpointercapture"],
+    },
+    {
+      name: "moves and is taken away",
+      touches: [
+        { type: "touchStart", at: [0.2] },
+        { type: "touchMove", at: [0.3] },
+        { type: "touchCancel", at: [] },
+      ],
+      events: [
+        "pointerdown",
+        "pointermove",
+        "pointercancel",
+        "lostpointercapture",
+      ],
+    },
+  ] as const) {
+    test(`that ${name} leaves the drag to the mouse`, async ({ page }) => {
+      const letFontIn = await openBeforeFont(page, {
+        query: "",
+        fallback: "system-ui",
+      });
+      const box = await boxOf(track(page));
+      const y = box.y + box.height / 2;
+      const x = (fraction: number) => box.x + box.width * fraction;
+      // Message 16 of 11 to 20, and 17 of the 11 to 22 held in the end.
+      await page.mouse.move(x(0.57), y);
+      await page.mouse.down();
+      await expect(asked(page)).toHaveText("message 16");
+      const marksAtPress = await markPlaces(page);
+      const boxesAtPress = await boxesBesideTrack(page);
+      const textAtPress = await textWidth(page);
+      const expectHeld = async () => {
+        await expect(asked(page)).toHaveText("message 16");
+        expect(await markPlaces(page)).toEqual(marksAtPress);
+        expect(await boxesBesideTrack(page)).toEqual(boxesAtPress);
+      };
+      await feed(page, "Next message arrives");
+      await feed(page, "Next message arrives");
+
+      const finger = await track(page).evaluateHandle((element) => {
+        const seen: string[] = [];
+        for (const type of [
+          "pointerdown",
+          "pointermove",
+          "pointerup",
+          "pointercancel",
+          "lostpointercapture",
+        ]) {
+          element.addEventListener(type, (event) => {
+            if (event instanceof PointerEvent && event.pointerType === "touch")
+              seen.push(type);
+          });
+        }
+        return seen;
+      });
+      const devtools = await page.context().newCDPSession(page);
+      for (const { type, at } of touches) {
+        await devtools.send("Input.dispatchTouchEvent", {
+          type,
+          touchPoints: at.map((fraction) => ({ x: x(fraction), y })),
+        });
+      }
+      await expect.poll(() => finger.jsonValue()).toEqual(events);
+      await frames(page);
+
+      await expectHeld();
+      await letFontIn();
+      expect(await textWidth(page)).not.toBe(textAtPress);
+      await expectHeld();
+      await page.mouse.move(x(0.57), y + 1);
+      await expectHeld();
+      await page.mouse.move(x(0.35), y);
+      await expect(asked(page)).toHaveText("message 14");
+
+      await page.mouse.up();
+      await expect(marks(page)).toHaveCount(12);
+    });
+  }
 });

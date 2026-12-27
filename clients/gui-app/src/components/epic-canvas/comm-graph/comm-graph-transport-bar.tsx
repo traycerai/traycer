@@ -475,13 +475,19 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
     return () => observer.disconnect();
   }, [trackRef]);
 
+  // The pointer that began the drag. Until it is let go, no other one moves the
+  // cursor or ends the drag, such as a second finger on the track.
+  const dragPointerRef = useRef<number | null>(null);
+
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
+      if (dragPointerRef.current !== null) return;
       const pointer = pointerOnTrack(event.clientX);
       if (pointer === null) return;
       // Capture so a drag that leaves the track keeps scrubbing instead of
       // stopping wherever the pointer crossed the edge.
       event.currentTarget.setPointerCapture(event.pointerId);
+      dragPointerRef.current = event.pointerId;
       // A drag carries no label. It never did: with the pointer captured the
       // ticks stopped receiving it, so none of their tooltips could open.
       setHoverPointer(null);
@@ -495,8 +501,10 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
     (event: PointerEvent<HTMLDivElement>) => {
       const pointer = pointerOnTrack(event.clientX);
       if (pointer === null) return;
-      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-        onSeekToFraction(pointer.fraction);
+      if (dragPointerRef.current !== null) {
+        if (dragPointerRef.current === event.pointerId) {
+          onSeekToFraction(pointer.fraction);
+        }
         return;
       }
       // Armed from a move as well as from entering, because a track that
@@ -519,10 +527,15 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
   // holds the pointer, so a drag that ends outside the track would leave the
   // hover set. Releasing clears the tick and keeps the delay paid - the
   // pointer has not left.
-  const handleRelease = useCallback(() => {
-    setHoverPointer(null);
-    onDragEnd();
-  }, [onDragEnd]);
+  const handleRelease = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (dragPointerRef.current !== event.pointerId) return;
+      dragPointerRef.current = null;
+      setHoverPointer(null);
+      onDragEnd();
+    },
+    [onDragEnd],
+  );
 
   const handlePointerLeave = useCallback(() => {
     cancelHoverDelay();
@@ -579,6 +592,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handleRelease}
+      onPointerCancel={handleRelease}
       onLostPointerCapture={handleRelease}
       onPointerLeave={handlePointerLeave}
       onKeyDown={handleKeyDown}

@@ -87,14 +87,13 @@ afterEach(() => {
 
 describe("a drag on the transport bar", () => {
   /**
-   * jsdom lays nothing out: a track that holds the pointer, and gives up 10px of
-   * the bar to each letter of the live button's longest label.
+   * jsdom lays nothing out: a track that gives up 10px of the bar to each letter
+   * of the live button's longest label.
    */
   beforeEach(() => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       () => new DOMRect(0, 0, 510 - 10 * longestLiveLabel(), 24),
     );
-    vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
   });
 
   function longestLiveLabel(): number {
