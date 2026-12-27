@@ -3595,6 +3595,8 @@ const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
 export interface ViewportRange extends OrdinalRange {
+  /** Disjoint runs of the first screen above a collapsed tail. */
+  readonly openingEpoch?: number;
   /** Speculative rows above the gap never count as visible for eviction or retries. */
   readonly readAheadFrom?: number | undefined;
 }
@@ -9328,6 +9330,7 @@ function buildChatSessionStore(
       readonly deadline: number;
       readonly speculative: boolean;
       readonly fillingSilentTail?: boolean;
+      readonly foldedOpening?: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -10595,12 +10598,13 @@ function buildChatSessionStore(
     ): boolean => {
       // During a live turn a later read can carry writes a previous one
       // missed. Leave the streaming repair sequence in charge of those reads.
-      if (writingTurnId() !== null) return false;
+      const writing = writingTurnId() !== null;
       // Only an exact match is safe for a middle gap. A wider request can
       // be truncated before the saved row. This map shares the ledger's cap.
       for (const { write, wait } of hydrationRequestMarks.values()) {
         if (
           wait !== null &&
+          (!writing || wait.foldedOpening) &&
           !wait.speculative &&
           wait.epoch === epoch &&
           wait.range.fromOrdinal === range.fromOrdinal &&
@@ -11409,7 +11413,8 @@ function buildChatSessionStore(
       const mark: HydrationRequestMark = {
         ...requestMark,
         chargedTurnRounds,
-        wait: writingTurnId() === null ? request : null,
+        wait:
+          request.foldedOpening || writingTurnId() === null ? request : null,
       };
       hydrationRequestMarks.set(requestId, mark);
       sendLoadRange(client, request, declaration);
@@ -11794,13 +11799,52 @@ function buildChatSessionStore(
     const hydrationClient = (): ChatStreamClientHandle | null =>
       readingCache || readsResting || disposed ? null : streamClient;
 
-    const sendPlannedHydration = (tryCache: boolean): void => {
-      const client = hydrationClient();
-      if (client === null) return;
-      // A reply or an elapsed pressure window can release the latest demand.
+    // A single loadRange cannot cross the folded parts between these
+    // runs. Start them together, newest first, under the ordinary range
+    // ledger, which also accepts their answers in any order.
+    const readFoldedScreen = (
+      client: ChatStreamClientHandle,
+      transcript: TranscriptWindow,
+    ): boolean => {
+      const screen = visibleTranscriptRange;
+      if (screen?.openingEpoch !== transcript.epoch || !screen.runs)
+        return false;
+      const gaps = transcriptHydrationGaps(transcript, screen);
+      for (const range of gaps.toReversed()) {
+        if (
+          keepHydrationWait(range, transcript, {
+            required: true,
+            passive: false,
+          })
+        )
+          continue;
+        // Evicting a request would coalesce disjoint runs across hidden rows.
+        if (hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS)
+          break;
+        const request: HydrationRequest = {
+          requestId: uuidv4(),
+          epoch: transcript.epoch,
+          range,
+          foldedOpening: true,
+          deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+          speculative: false,
+        };
+        awaitHydration(request);
+        sendHydrationRequest(client, request, null, false);
+      }
+      return gaps.length > 0;
+    };
+
+    // A reply or an elapsed pressure window can release the latest demand.
+    const releaseUpcomingRead = () => {
       syncViewportSettle();
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
+    };
+    const sendPlannedHydration = (tryCache: boolean): void => {
+      const client = hydrationClient();
+      if (client === null) return;
+      releaseUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
@@ -11809,6 +11853,7 @@ function buildChatSessionStore(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
+      if (readFoldedScreen(client, transcriptWindow)) return;
       const required = requiredHydrationOrdinalsOf(state);
       const ordinary = nextHydrationRange(state, required);
       const passive =
@@ -11840,9 +11885,7 @@ function buildChatSessionStore(
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
-      if (isTail) {
-        pendingTail = request;
-      }
+      if (isTail) pendingTail = request;
       awaitHydration(request);
       sendHydrationRequest(
         client,
@@ -12977,6 +13020,7 @@ function buildChatSessionStore(
         (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
           visibleTranscriptRange !== null &&
+          range.openingEpoch === visibleTranscriptRange.openingEpoch &&
           sameOrdinalDemand(range, visibleTranscriptRange));
       if (unchanged) {
         // A tab can change visibility without moving. Change only the hint,

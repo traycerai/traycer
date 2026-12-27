@@ -4,6 +4,8 @@ import {
   chatSubscribeV172,
   chatSubscribeV173,
   chatSubscribeV174,
+  chatSubscribeV175,
+  chatSubscribeV176,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -144,6 +146,24 @@ describe("chat.subscribe@1.73", () => {
     expect(parsed).toHaveProperty("snapshot");
     expect(parsed).not.toHaveProperty("snapshot.indexSuffix");
   });
+});
+
+it("only 1.76 priming can describe a long folded screen", () => {
+  const entries = Array.from({ length: 4096 }, () => entry);
+  const frame = snapshotFrame({ ...priming, entries }, null);
+  expect(chatSubscribeV175.serverFrameSchema.safeParse(frame).success).toBe(
+    false,
+  );
+  const schema = chatSubscribeV176.serverFrameSchema;
+  expect(schema.safeParse(frame).success).toBe(true);
+  expect(
+    schema.safeParse(snapshotFrame({ ...bridge, entries }, 2)).success,
+  ).toBe(false);
+  expect(
+    schema.safeParse(
+      snapshotFrame({ ...priming, entries: [...entries, entry] }, null),
+    ).success,
+  ).toBe(false);
 });
 
 describe("projectChatServerFrameForVersion", () => {

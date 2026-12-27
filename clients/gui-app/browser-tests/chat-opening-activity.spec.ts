@@ -1,0 +1,76 @@
+import { expect, test } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures";
+
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 1440, height: 960 },
+]) {
+  for (const mode of ["split", "complete", "suffix"]) {
+    test(`opens around a late reply at ${String(viewport.width)} with a ${mode} index`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.goto(
+        fixture("courier-old-chat-eye") +
+          "?shell&history=new&long=1&ahead=64&activity=" +
+          mode,
+      );
+      const rows = page.locator("[data-row-key]");
+      if (mode === "split") {
+        await page.waitForFunction(() => window.__eyeProbe?.indexPending());
+        await nextFrames(page, 4);
+        await expect(rows).toHaveCount(0);
+        await page.evaluate(() => window.__eyeProbe?.finishIndex());
+      }
+      await page.waitForFunction(() => window.__eyeProbe?.gapPending(), null, {
+        timeout: 5000,
+      });
+      await nextFrames(page, 4);
+      await expect(rows).toHaveCount(0);
+      const reads = await page.evaluate(() => window.__eyeProbe?.reads);
+      expect(reads).toEqual([
+        [29, 29],
+        [0, 17],
+      ]);
+      const positions = await page.evaluate(async (finish) => {
+        window.__eyeProbe?.sendGap();
+        const positions = new Map<string, Set<number>>();
+        let painted = 0;
+        while (painted < 12) {
+          await new Promise(requestAnimationFrame);
+          for (const row of document.querySelectorAll<HTMLElement>(
+            "[data-row-key]",
+          )) {
+            const key = row.dataset.rowKey;
+            const { top, bottom } = row.getBoundingClientRect();
+            if (
+              !key ||
+              top >= window.innerHeight ||
+              bottom <= 0 ||
+              !row.checkVisibility({
+                checkOpacity: true,
+                checkVisibilityCSS: true,
+              })
+            )
+              continue;
+            const points = positions.get(key) ?? new Set<number>();
+            points.add(Math.round(top));
+            positions.set(key, points);
+          }
+          if (positions.size > 0) painted++;
+          if (painted === 2 && finish) window.__eyeProbe?.finishIndex();
+        }
+        return [...positions]
+          .filter(([, points]) => points.size > 1)
+          .map(([key, points]) => [key, [...points]]);
+      }, mode === "suffix");
+      expect(positions).toEqual([]);
+      await expect(
+        page.getByText("Did we finish the review?"),
+      ).toBeInViewport();
+      await expect(page.getByTestId("outside-fold").last()).toContainText(
+        "598",
+      );
+    });
+  }
+}

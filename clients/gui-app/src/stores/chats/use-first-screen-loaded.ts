@@ -7,12 +7,15 @@ import { shallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
-  openingScreenOrdinals,
+  openingScreenPlan,
   foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
-import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
+import {
+  heldOrdinalLookup,
+  sparseOrdinalRange,
+} from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
   isTailHydrated,
@@ -53,6 +56,7 @@ export interface FirstScreenView {
 
 interface FirstScreen {
   readonly readAheadFrom?: number | undefined;
+  readonly foldedTail?: boolean;
   readonly chatLoaded: boolean;
   readonly loaded: boolean;
   /** The rows to load, or two `null`s while the index does not name them. */
@@ -172,6 +176,7 @@ export function useFirstScreenLoaded(
       const ahead = openingActivityScreen(state, view);
       if (ahead !== null) return ahead;
       const screen = firstScreenOf(state, view, held);
+
       // A hidden tile can still land a jump on a complete page. Defer only
       // the read for replies missing from its borrowed full window.
       if (
@@ -190,7 +195,7 @@ export function useFirstScreenLoaded(
         (view.replaces || state.connectionStatus === "open")
       )
         return { ...screen, chatLoaded: false };
-      return screen;
+      return screen.foldedTail ? NOTHING_TO_LOAD : screen;
     },
     sameFirstScreen,
   );
@@ -215,7 +220,16 @@ export function useFirstScreenLoaded(
       .reportVisibleTranscriptRange({ fromOrdinal, toOrdinal, readAheadFrom });
     return () => store.getState().reportVisibleTranscriptRange(null);
   }, [fromOrdinal, loaded, readAheadFrom, store, toOrdinal]);
-  useHeldRows(store, heldOrdinals);
+  useLayoutEffect(() => {
+    if (!screen.foldedTail) return;
+    const range = sparseOrdinalRange(heldOrdinals);
+    if (!range) return;
+    store
+      .getState()
+      .reportVisibleTranscriptRange({ ...range, openingEpoch: screen.epoch });
+    return () => store.getState().reportVisibleTranscriptRange(null);
+  }, [store, heldOrdinals, screen.foldedTail, screen.epoch]);
+  useHeldRows(store, screen.foldedTail ? NO_ORDINALS : heldOrdinals);
   useEffect(() => {
     // A slow first page is still loading. A timeout can retire a view
     // switch, but cannot stand in for the first visible message bodies.
@@ -377,7 +391,7 @@ function firstScreenOf(
   // A deferred snapshot is waiting for the store's own tail read. The
   // final index chunk alone cannot give its viewport anything to draw.
   if (!chatLoaded && transcript.outsideView !== undefined) return unknown;
-  const ordinals = openingScreenOrdinals({
+  const plan = openingScreenPlan({
     window: transcript,
     index,
     opening,
@@ -385,7 +399,21 @@ function firstScreenOf(
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });
-  if (ordinals === null) return unknown;
+  if (plan === null) return unknown;
+  if (plan.unresolved) return { ...unknown, foldedTail: true };
+  const { ordinals } = plan;
+  if (
+    plan.folded &&
+    chatLoaded &&
+    ordinals.some((ordinal) => lacksBody(transcript, ordinal))
+  ) {
+    return {
+      ...unknown,
+      foldedTail: true,
+      heldOrdinals: ordinals,
+      epoch: transcript.epoch,
+    };
+  }
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };
   const outsideView = outsideActivityView(

@@ -305,6 +305,8 @@ export interface TranscriptWindow {
   readonly screenScope?: object | undefined;
   /** Changes for a new index stream, even in the same epoch. */
   readonly screenStream?: object | undefined;
+  /** Only this suffix of the carried order came with the current snapshot. */
+  readonly openingSuffixFrom?: number | undefined;
   /**
    * The rule the host built this window's index by when it is the Focused
    * index: only the rows Focused lists, with reduced bodies. `null` for the
@@ -4040,11 +4042,14 @@ function primeIndexTail(
     return {
       ...boundedBase,
       carriedSkeleton: display,
+      openingSuffixFrom: suffix.fromOrdinal,
       indexRevision: suffix.indexRevision,
       indexRevisionRebuilding: false,
     };
   }
-  return boundedBase;
+  return boundedBase.openingSuffixFrom === undefined
+    ? boundedBase
+    : { ...boundedBase, openingSuffixFrom: undefined };
 }
 
 /** A fence follows its row across a move. A deleted row has no fence. */
@@ -5520,7 +5525,12 @@ function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
   return window.skeletonComplete &&
     (window.carriedSkeleton.length > 0 ||
       window.interruptedSendOrdinals !== null)
-    ? { ...window, carriedSkeleton: [], interruptedSendOrdinals: null }
+    ? {
+        ...window,
+        carriedSkeleton: [],
+        openingSuffixFrom: undefined,
+        interruptedSendOrdinals: null,
+      }
     : window;
 }
 
@@ -5569,6 +5579,7 @@ function orderBeforeRestream(
     return {
       screenScope: {},
       screenStream: {},
+      openingSuffixFrom: undefined,
       carriedSkeleton: [],
       interruptedSendOrdinals: null,
     };

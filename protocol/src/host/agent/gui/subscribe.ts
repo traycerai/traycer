@@ -9596,7 +9596,9 @@ function indexSuffixFor<
             .nullable(),
           indexRevision: z.number().int().nonnegative(),
           fromOrdinal: z.number().int().nonnegative(),
-          entries: z.array(entry).max(256),
+          entries: z
+            .array(entry)
+            .max(entry === rowSkeletonEntrySchemaV176 ? 4096 : 256),
           // Earlier Focused rows may settle during the same publication.
           // Deliver those changes atomically, even if no later frame arrives.
           updated: z
@@ -9609,6 +9611,7 @@ function indexSuffixFor<
             .max(256)
             .optional(),
         })
+        .refine(({ base, entries }) => base === null || entries.length <= 256)
         .optional(),
     ),
   };

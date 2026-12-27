@@ -1,3 +1,8 @@
+import {
+  outsideRow,
+  priya,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost } from "./chat-tile-reindex-host";
@@ -114,6 +119,11 @@ import { TaskShell } from "./task-shell";
 
 interface EyeProbe {
   readonly ready: boolean;
+  readonly finishIndex: () => void;
+  readonly sendGap: () => void;
+  readonly reads: readonly number[][];
+  readonly indexPending: () => boolean;
+  readonly gapPending: () => boolean;
   /** The host's answer, kept back by `?held`: the chat's rows arrive. */
   readonly answer: () => void;
   /** The chat ahead of that answer, with `?ahead`. */
@@ -487,6 +497,20 @@ let transcript: Chat["messages"] = EMPTY
       ...(SUBAGENT ? [subagentMessage()] : []),
     ];
 
+const activity = PARAMS.get("activity");
+const reads: number[][] = [];
+let finishIndex: (() => void) | null = null;
+let sendGap: (() => void) | null = null;
+if (activity) {
+  for (let i = 0; i < 11; i++)
+    transcript.push(outsideRow(priya("prior-" + String(i), NEW_AT + 1000 + i)));
+  transcript.push(
+    userMessage("between", "Did we finish the review?", NEW_AT + 2000),
+  );
+  for (let i = 0; i < 598; i++)
+    transcript.push(outsideRow(priya("last-" + String(i), NEW_AT + 3000 + i)));
+}
+
 let liveCallbacks: ChatStreamCallbacks | null = null;
 /** `__eyeProbe.answer()` was called. */
 let answered = false;
@@ -567,8 +591,41 @@ function sendSnapshot(
     return;
   }
   const chat = pagedChat(callbacks);
-  callbacks.onWindowedSnapshot(pagedAnswer(chat));
-  callbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
+  const answer = pagedAnswer(chat);
+  if (activity === "suffix") {
+    const { snapshot } = answer;
+    callbacks.onWindowedSnapshot({
+      ...answer,
+      snapshot: {
+        ...snapshot,
+        indexRevision: null,
+        indexSuffix: {
+          base: null,
+          indexRevision: 1,
+          fromOrdinal: 0,
+          entries: [...chat.skeleton],
+        },
+      },
+    });
+  } else callbacks.onWindowedSnapshot(answer);
+  const index = indexOf(ADDRESS, chat);
+  if (activity === "split" || activity === "suffix") {
+    const { chunk } = index;
+    const cut = 8;
+    callbacks.onSkeletonChunk({
+      ...index,
+      chunk: { ...chunk, entries: chunk.entries.slice(0, cut), isFinal: false },
+    });
+    finishIndex = () =>
+      callbacks.onSkeletonChunk({
+        ...index,
+        chunk: {
+          ...chunk,
+          fromOrdinal: cut,
+          entries: chunk.entries.slice(cut),
+        },
+      });
+  } else callbacks.onSkeletonChunk(index);
 }
 
 function wholeAnswer(
@@ -736,14 +793,21 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
         resetHost.range(callbacks, request);
         return;
       }
-      setTimeout(
-        () =>
-          callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request)),
-        0,
-      );
+      const reply = () =>
+        callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request));
+      if (activity) {
+        reads.push([request.fromOrdinal, request.toOrdinal]);
+        const gap = transcript.length - 599;
+        if (request.fromOrdinal <= gap && request.toOrdinal >= gap) {
+          sendGap = reply;
+          return;
+        }
+      }
+      setTimeout(reply, 0);
     },
     requestResnapshot: () => resetHost?.resnapshot(),
-    heldRecordsLine: () => null,
+    heldRecordsLine: () =>
+      activity ? CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR : null,
     close: () => resetHost?.detach(callbacks),
   };
 });
@@ -1160,6 +1224,11 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {
   ready: true,
+  reads,
+  indexPending: () => finishIndex !== null,
+  gapPending: () => sendGap !== null,
+  finishIndex: () => finishIndex?.(),
+  sendGap: () => sendGap?.(),
   sendText: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
     const chat = pagedChat(liveCallbacks);

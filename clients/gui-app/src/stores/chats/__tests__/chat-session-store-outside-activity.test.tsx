@@ -25,10 +25,12 @@ import {
 } from "./chat-transcript-views-harness";
 import {
   answerLastAsk,
+  answerAsk,
+  askAt,
   chatOf,
   snapshotOf,
 } from "./focused-exchange-chat-fixtures";
-import { hostSkeleton } from "./held-records-host-fixture";
+import { hostAnswer, hostSkeleton } from "./held-records-host-fixture";
 import { emitOpeningText } from "./opening-text-frames";
 
 const handles: ChatSessionStoreHandle[] = [];
@@ -108,6 +110,42 @@ function coldChat(
     ).result;
   return {
     draw,
+    prime: (fromOrdinal: number) => {
+      const tail = snapshotOf(chat, 60);
+      callbacks.onWindowedSnapshot(
+        inIndex(index, {
+          ...full,
+          snapshot: {
+            ...full.snapshot,
+            ...tail.snapshot,
+            chatKind: kind,
+            chatRole: { kind },
+            indexRevision: null,
+            indexSuffix: {
+              base: null,
+              indexRevision: 1,
+              fromOrdinal,
+              entries: entries.slice(fromOrdinal),
+            },
+          },
+        }),
+      );
+    },
+    unavailable: () => {
+      const request = askAt(stream, -1);
+      const reply = hostAnswer(chat, request, request.epoch);
+      callbacks.onRange({
+        ...reply,
+        range: {
+          ...reply.range,
+          messages: [],
+          incompleteRowIds: reply.range.rowIds,
+        },
+      });
+    },
+    answer: (at: number) => answerAsk(stream, chat, askAt(stream, at)),
+    disconnect: (status: "closed" | "reconnecting") =>
+      callbacks.onConnectionStatus(status, null, null, null),
     chunk,
     live: () => callbacks.onWindowedSnapshot(snapshot),
     full: () => callbacks.onWindowedSnapshot(full),
@@ -394,5 +432,51 @@ it.each([
     expect(chat.asked()).toEqual([[60, 79]]);
     act(chat.serve);
     expect(loaded.current).toBe(true);
+  },
+);
+
+it("asks together for the screen above a primed line and accepts reversed answers", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+  ]);
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => chat.answer(0));
+  expect(ready.current).toBe(true);
+  expect(chat.state().transcriptWindow.skeletonComplete).toBe(false);
+  act(() => chat.chunk(0, 80));
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toHaveLength(2);
+});
+it("leaves unconfirmed carried history out of a short priming suffix", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(50);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  expect(chat.asked()).toEqual([]);
+  act(() => chat.chunk(0, 50));
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+  ]);
+});
+it.each(["closed", "reconnecting", "unavailable"] as const)(
+  "ends the folded opening wait on %s",
+  (reason) => {
+    const chat = coldChat("focused", "bot", current, [51]);
+    chat.prime(0);
+    const ready = chat.draw(AT_THE_NEWEST);
+    expect(ready.current).toBe(false);
+    expect(chat.asked()).toEqual([[51, 51]]);
+    act(() => {
+      if (reason === "unavailable") chat.unavailable();
+      else chat.disconnect(reason);
+    });
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(1);
   },
 );

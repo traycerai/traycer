@@ -1,3 +1,7 @@
+import {
+  hasOutsideStamp,
+  outsideArrival,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTabPersistenceIdentity } from "./chat-tab-persistence-key";
@@ -20,6 +24,7 @@ import {
 } from "@/stores/chats/chat-tab-state-cache";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
+  isOrdinalSeated,
   spanMessages,
   spanEvents,
   type HydratedSpan,
@@ -148,6 +153,60 @@ function pendingClassifications({
   };
 }
 
+// A served tail may arrive before its index. Its messages prove that
+// counting raw rows could hide a gap, but cannot say which bodies to read.
+function servedActivity(window: TranscriptWindow, at: number): boolean {
+  const span = window.spans.find(
+    (s) => s.fromOrdinal <= at && at < s.fromOrdinal + s.rowIds.length,
+  );
+  if (!span) return false;
+  return span.messageIds.some((id) => {
+    const record = window.records.messages.get(id)?.record;
+    if (record?.role === "assistant")
+      return record.blocks.some(hasOutsideStamp);
+    return (
+      record?.role === "user" &&
+      record.providerHistory !== "excluded" &&
+      record.message.kind === "external" &&
+      outsideArrival(record.message, id, "unknown") !== null
+    );
+  });
+}
+
+// Only the priming suffix of this snapshot proves classes ahead of the
+// stream. Other carried rows can be displayed but cannot authorize a read.
+function openingTail(window: TranscriptWindow, atEnd: boolean) {
+  const served =
+    atEnd &&
+    window.outsideView !== undefined &&
+    isOrdinalSeated(window, window.rowCount - 1);
+  const partial = served && !window.skeletonComplete;
+  const suffixFrom = window.openingSuffixFrom ?? window.rowCount;
+  let unknown = false;
+  return {
+    folded: false,
+    entry(ordinal: number) {
+      if (partial && ordinal >= window.skeletonStreamCoveredThrough) {
+        if (ordinal >= suffixFrom)
+          return window.carriedSkeleton[ordinal] ?? null;
+        unknown = true;
+      }
+      return window.skeleton[ordinal] ?? null;
+    },
+    plan(ordinals: number[], moreAbove: boolean) {
+      const unresolved =
+        unknown &&
+        (moreAbove || ordinals.some((at) => !isOrdinalSeated(window, at))) &&
+        (this.folded || servedActivity(window, window.rowCount - 1));
+      return {
+        ordinals: ordinals.sort((left, right) => left - right),
+        folded: served && this.folded,
+        unresolved,
+      };
+    },
+  };
+}
+
 /**
  * The rows that fill the screen a view opens on, oldest first: around the row
  * the saved place opens at, and upwards from the end of the chat where that is
@@ -159,6 +218,11 @@ function pendingClassifications({
 export function openingScreenOrdinals(
   input: OpeningScreenInput,
 ): readonly number[] | null {
+  const plan = openingScreenPlan(input);
+  return plan && !plan.unresolved ? plan.ordinals : null;
+}
+
+export function openingScreenPlan(input: OpeningScreenInput) {
   const { window, index, opening, screenHeightPx, exchangePeers } = input;
   const row = openingRow(input);
   if (row === null) return null;
@@ -172,18 +236,24 @@ export function openingScreenOrdinals(
     window.outsideView === "worker",
     index === "focused",
   );
+  const tail = openingTail(
+    window,
+    outsideView !== undefined && row.ordinal === window.rowCount,
+  );
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
-    const entry = window.skeleton[ordinal] ?? null;
+    const entry = tail.entry(ordinal);
     if (
       outsideView !== undefined &&
       ordinal !== row.needed &&
       indexedActivity(entry)
-    )
+    ) {
+      tail.folded = true;
       return;
+    }
     // A full index can stand in for Focused on open or switch. Its loaded
     // work rows have bodies but disappear when the view changes.
     if (
@@ -212,7 +282,7 @@ export function openingScreenOrdinals(
   for (let at = opensAt + 1; at < window.rowCount && hasRoom(); at += 1)
     place(at);
   for (; above >= head && hasRoom(); above -= 1) place(above);
-  return ordinals.sort((left, right) => left - right);
+  return tail.plan(ordinals, above >= head);
 }
 
 /**
