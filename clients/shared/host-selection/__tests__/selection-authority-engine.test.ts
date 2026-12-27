@@ -1247,7 +1247,7 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
       parseSelectionChange({
         ...engine.snapshot(),
         previousEffectiveHostId: null,
-      })?.recoveringHostIds ?? [];
+      })?.editorRecoveries?.map((entry) => entry.hostId) ?? [];
     expect(recovering()).toEqual([]);
     engine.ingestEvidence("A", a, {
       ...sessionEvidence("H", "session", "established", 0),
@@ -1267,10 +1267,57 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
       attachRequest(engine.allocateAttachSeq("B"), []),
     );
     const parsed = parseSelectionAttachResult(second);
-    expect(parsed?.ok && parsed.snapshot.recoveringHostIds).toEqual(["H"]);
+    expect(parsed?.ok && parsed.snapshot.editorRecoveries).toEqual([
+      { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+    ]);
     expect(recovering()).toEqual(["H"]);
     clock.advance(1);
     expect(recovering()).toEqual([]);
+    authority.dispose();
+  });
+
+  it("expires overlapping editor waits separately while the replacement stays healthy", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const a = attachReporter(engine, "A");
+    const b = attachReporter(engine, "B");
+    const deadlines = () =>
+      engine.snapshot().editorRecoveries?.map((entry) => entry.deadline) ?? [];
+    const limit = EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "established", 0));
+    engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "established", clock.now()),
+    );
+    clock.advance(10_000);
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s2", "lost", clock.now()),
+    );
+    engine.ingestEvidence(
+      "B",
+      b,
+      sessionEvidence("H", "s3", "established", clock.now()),
+    );
+    expect(deadlines()).toEqual([limit, limit + 20_000]);
+    clock.advance(limit - 20_000);
+    expect(deadlines()).toEqual([limit + 20_000]);
+    clock.advance(20_000);
+    expect(deadlines()).toEqual([]);
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("ready");
     authority.dispose();
   });
 
@@ -1291,14 +1338,16 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     engine.ingestEvidence("A", a, sessionEvidence("H", "s1", "lost", 0));
     for (let i = 0; i < 3; i++) {
       if (i > 0) clock.advance(15000);
-      expect(engine.snapshot().recoveringHostIds).toEqual(["H"]);
+      expect(engine.snapshot().editorRecoveries).toEqual([
+        { hostId: "H", deadline: EFFECTIVE_HOST_POST_SESSION_CEILING_MS },
+      ]);
       engine.ingestEvidence(
         "A",
         a,
         hostAbsentRefusal("H", String(i), "park", clock.now()),
       );
     }
-    expect(engine.snapshot().recoveringHostIds).toBeUndefined();
+    expect(engine.snapshot().editorRecoveries).toBeUndefined();
     expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
     authority.dispose();
   });

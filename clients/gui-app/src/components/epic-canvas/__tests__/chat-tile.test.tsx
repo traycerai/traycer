@@ -18316,6 +18316,92 @@ describe("<ChatTile />", () => {
     },
   );
 
+  it("allows a fresh wait for a second restart after the chat fully recovered", async () => {
+    const { authority, content } = await openChatOnComputer(true, "local");
+    const editor = screen.getByTestId("composer-editor");
+    const lose = () => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      authority.loseSession(HOST_ID);
+    };
+    act(lose);
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.advance(20_000);
+      authority.connectComputer(HOST_ID);
+    });
+    await content("Returned between restarts", true);
+    act(() => {
+      authority.advance(65_000);
+      lose();
+      authority.stopComputer(HOST_ID, "snapshot");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.advance(5_000);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+    expect(editor.textContent).toContain("kept words");
+    act(() => {
+      authority.advance(85_000);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+  });
+
+  it("releases a closed editor on time when only the other window has reconnected", async () => {
+    const { authority, content } = await openChatOnComputer(true, "local");
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    const directory = vi
+      .spyOn(MOCK_HOST_DIRECTORY, "findById")
+      .mockImplementation((id) =>
+        id === HOST_ID ? null : readAuthorityDirectoryEntry(id),
+      );
+    act(() => {
+      authority.stopComputer(HOST_ID, "snapshot");
+      publishPoolDirectoryChange();
+    });
+    const advance = async (ms: number) => {
+      act(() => {
+        authority.advance(ms);
+      });
+      await advanceLegendListTime(ms);
+    };
+    await advance(16_500);
+    act(() => authority.connectOtherWindowFirst(HOST_ID));
+    await advance(73_499);
+    expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+    await advance(1);
+    expect(
+      authority.snapshot().leases.find((l) => l.hostId === HOST_ID)?.status,
+    ).toBe("ready");
+    expect(
+      __getChatSessionRegistryForTests()
+        .listHandles()
+        .some((handle) => handle.servingHostId === POOL_HOST_ID),
+    ).toBe(true);
+    await content("Published copy after a sibling reconnects", false);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatDraftPlainText()).toBe("kept words");
+    directory.mockRestore();
+    act(() => {
+      authority.connectComputer(HOST_ID);
+      publishPoolDirectoryChange();
+    });
+    await advanceLegendListTime(0);
+    await content("Back on the computer", true);
+    expect(screen.getByTestId("composer-editor").textContent).toContain(
+      "kept words",
+    );
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
   it("keeps the live editor when a local team computer is briefly listed as remote during restart", async () => {
     const { authority, content } = await openChatOnComputer(true, "local");
     const editor = screen.getByTestId("composer-editor");

@@ -52,6 +52,7 @@
 import {
   normalizeSelectionServing,
   SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type EditorRecovery,
   type HostLeaseSnapshot,
   type HostSignIn,
   type LiveSessionAnnouncement,
@@ -81,7 +82,7 @@ import { type SelectionEvidenceTarget } from "./transport-evidence";
 export interface SelectionKernelSnapshot {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
-  readonly recoveringHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   readonly attached: boolean;
   /**
@@ -855,9 +856,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       ...(change.returnWatchHostIds === undefined
         ? {}
         : { returnWatchHostIds: change.returnWatchHostIds }),
-      ...(change.recoveringHostIds === undefined
+      ...(change.editorRecoveries === undefined
         ? {}
-        : { recoveringHostIds: change.recoveringHostIds }),
+        : { editorRecoveries: change.editorRecoveries }),
       ...(change.fleetMembership === undefined
         ? {}
         : { fleetMembership: change.fleetMembership }),
@@ -901,9 +902,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     const returnWatchHostIds = selectionIsFresher
       ? snapshot.returnWatchHostIds
       : this.current.returnWatchHostIds;
-    const recoveringHostIds = selectionIsFresher
-      ? snapshot.recoveringHostIds
-      : this.current.recoveringHostIds;
+    const editorRecoveries = selectionIsFresher
+      ? snapshot.editorRecoveries
+      : this.current.editorRecoveries;
     const fleetMembership = selectionIsFresher
       ? snapshot.fleetMembership
       : this.current.fleetMembership;
@@ -911,7 +912,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       attached: true,
       ...(departedHostIds === undefined ? {} : { departedHostIds }),
       ...(returnWatchHostIds === undefined ? {} : { returnWatchHostIds }),
-      ...(recoveringHostIds === undefined ? {} : { recoveringHostIds }),
+      ...(editorRecoveries === undefined ? {} : { editorRecoveries }),
       ...(fleetMembership === undefined ? {} : { fleetMembership }),
       targetHostId: selectionIsFresher
         ? snapshot.targetHostId

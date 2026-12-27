@@ -1251,14 +1251,9 @@ function useReturningRoute(
   waiting: boolean,
   peer: ChatPeerState,
 ): ChatPeerState {
-  const lease = useHostLease(hostId);
   const [held, setHeld] = useState<string | null>(null);
   const ended =
-    hostId !== null &&
-    !waiting &&
-    held === hostId &&
-    peer === "holding" &&
-    lease?.status === "restarting-expected";
+    hostId !== null && !waiting && held === hostId && peer === "holding";
   const next = waiting || ended ? hostId : null;
   if (next !== held) setHeld(next);
   if (ended) return "offline";
@@ -1307,7 +1302,7 @@ function useReturningChatOwner(
     route,
     canAcquire: !keepOwner || listed || ownerPoolState !== "offline",
     // Acquisition happens in an effect after the directory row returns.
-    keepShown: keepOwner || (liveOwner && ownerPoolState === "ready" && listed),
+    keepShown: liveOwner && recovering,
   };
 }
 

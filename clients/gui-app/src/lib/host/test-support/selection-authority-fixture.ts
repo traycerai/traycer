@@ -115,9 +115,9 @@ function deliverSelection(
     ...(snapshot.returnWatchHostIds === undefined
       ? {}
       : { returnWatchHostIds: snapshot.returnWatchHostIds }),
-    ...(snapshot.recoveringHostIds === undefined
+    ...(snapshot.editorRecoveries === undefined
       ? {}
-      : { recoveringHostIds: snapshot.recoveringHostIds }),
+      : { editorRecoveries: snapshot.editorRecoveries }),
     selectionRevision: snapshot.revision,
   });
   return snapshot;
