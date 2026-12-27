@@ -220,19 +220,10 @@ export function TaskMessageReader(props: SourceProps) {
       const record = cache.getQueryData<HostOwnership>(key);
       return record?.hostId === hostId ? record.owner : null;
     };
-    const current = () => {
-      if (!authorized()) return false;
-      const source = directoryHostOwner(hostId);
-      const live = source === "local" ? localOwner() : source;
-      if (ownLocal && source === "local" && !live) return true;
-      const expected = ownLocal ? live : owner;
-      if (!expected) return false;
-      recipient.current ??= expected;
-      if (
-        recipient.current.id !== expected.id ||
-        recipient.current.kind !== expected.kind
-      )
-        return false;
+    const ownerMatches = (
+      live: HostOwnerRead | null,
+      expected: HostOwnerRead,
+    ) => {
       const row = readHostDirectoryEntry(hostId);
       if (
         !row ||
@@ -248,6 +239,21 @@ export function TaskMessageReader(props: SourceProps) {
       )
         return false;
       return ownerAllowed(expected);
+    };
+    const current = () => {
+      if (!authorized()) return false;
+      const source = directoryHostOwner(hostId);
+      const live = source === "local" ? localOwner() : source;
+      if (ownLocal && source === "local" && !live) return true;
+      const expected = ownLocal ? live : owner;
+      if (!expected) return false;
+      recipient.current ??= expected;
+      if (
+        recipient.current.id !== expected.id ||
+        recipient.current.kind !== expected.kind
+      )
+        return false;
+      return ownerMatches(live, expected);
     };
     const fail = (unsupported: boolean) =>
       publish(hostId, {

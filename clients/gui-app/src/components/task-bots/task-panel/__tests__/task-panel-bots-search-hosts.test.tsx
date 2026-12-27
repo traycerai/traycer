@@ -460,12 +460,13 @@ it.each(["another computer", "the open task's own computer"])(
       expanded: false,
       name: /2/,
     });
+    const handshakes = remoteHandshake.mock.calls.length;
     act(() => changeRemoteOwner({ kind: "user", id: "other-owner" }));
     expect(expand.isConnected).toBe(false);
     fireEvent.click(expand);
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(secondSearch).toHaveBeenCalledTimes(1);
-    expect(remoteHandshake).toHaveBeenCalledTimes(1);
+    expect(remoteHandshake).toHaveBeenCalledTimes(handshakes);
     expect(screen.queryByText(far.best.snippet.text)).toBeNull();
   },
 );

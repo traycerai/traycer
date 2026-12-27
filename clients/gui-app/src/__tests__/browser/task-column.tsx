@@ -29,6 +29,7 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -593,6 +594,15 @@ function Drawer() {
 
 export function Column(): ReactNode {
   const [session, setSession] = useState(held ? null : SESSION);
+  useEffect(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+  }, []);
   useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
