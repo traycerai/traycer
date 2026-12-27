@@ -3437,6 +3437,8 @@ export interface ChatSessionStoreOptions {
    * absent, every refusal is final.
    */
   readonly taskRefusesAccess?: () => boolean;
+  /** A settled deletion of this exact session's row. */
+  readonly chatDeleted?: (ownerUserId: string) => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -18547,7 +18549,17 @@ function buildChatSessionStore(
         options.taskRefusesAccess?.() === false;
       // The set-aside card says why too (`closeExplainsItself`), and a chat
       // whose refusal isn't settled still shows that it is opening.
+      const knownDeletion = (reason: StreamCloseReason): boolean => {
+        if (
+          reason.kind !== "fatalError" ||
+          reason.details.code !== "CHAT_NOT_VISIBLE"
+        )
+          return false;
+        const owner = get().access?.ownerUserId ?? get().chat?.userId;
+        return !!owner && options.chatDeleted?.(owner) === true;
+      };
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        knownDeletion(reason) ||
         refusalUnsettled(reason) ||
         fatalCloseHasOwnSurface(reason) ||
         closeExplainsItself(reason);

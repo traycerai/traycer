@@ -1,4 +1,22 @@
-import { useEffect, type ReactNode } from "react";
+import { cloudChatQueryKeys } from "@/lib/query-keys/cloud-chat-query-keys";
+import { hostQueryKeys } from "@/lib/query-keys";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type {} from "./deleted-thread-probe";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
+import { useEffect, useMemo, type ReactNode } from "react";
+import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
+import { listenForOwnChatDeletions } from "@/hooks/chats/deleted-chat-tile-observer";
+import { useEpicDeleteChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { createRoot } from "react-dom/client";
 import {
   createMemoryHistory,
@@ -83,6 +101,7 @@ const INSTANCE_IDS = [
  * draws it dark and `?dir=rtl` right to left.
  */
 const PARAMS = new URLSearchParams(window.location.search);
+const DESKTOP = PARAMS.has("deletions");
 const PATH_PARAM = PARAMS.get("path");
 const PATH_LEVEL =
   PATH_PARAM === null ? null : Math.max(2, Math.floor(Number(PATH_PARAM)));
@@ -214,10 +233,12 @@ function pathRows(level: number): ReadonlyArray<ChatProjection> {
 }
 
 const PICKS = PARAMS.get("picks") === "1";
+const restoring = DESKTOP && PARAMS.has("restore");
+const saved = restoring ? sessionStorage.getItem("thread-tab") : null;
 const CHAT_ROWS = [
   ...(PATH_LEVEL === null ? DEFAULT_ROWS : pathRows(PATH_LEVEL)),
   ...(PICKS ? [chat(DOCS_BOT_ID, "Docs bot", { chatKind: "bot" })] : []),
-];
+].filter((row) => !saved || row.id !== T_ID);
 const SPEC: ArtifactProjection = {
   id: SPEC_ID,
   kind: "spec",
@@ -254,14 +275,40 @@ session.store.setState({
     : {}),
   // The task's chat list has answered, so the header can name a path.
   chatRecordListAuthoritative: true,
+  ...(DESKTOP ? { snapshotLoaded: true } : {}),
 });
 
 function tile(id: string, instanceId: string, name: string): EpicCanvasTileRef {
-  return { id, instanceId, type: "chat", name, hostId: HOST_ID };
+  return {
+    id,
+    instanceId,
+    type: "chat",
+    name,
+    hostId: HOST_ID,
+    ...(DESKTOP ? { ownerUserId: OWNER_ID } : {}),
+  };
 }
 
 const SPLIT = new URLSearchParams(window.location.search).get("split") === "1";
 const SEED_X = PARAMS.get("seedX") === "1";
+const copy = makePublishedChatTileRef({
+  taskId: EPIC_ID,
+  chatId: T_ID,
+  ownerUserId: OWNER_ID,
+  ownerHostId: HOST_ID,
+  hostId: HOST_ID,
+  name: T_TITLE,
+});
+function restoredThread() {
+  if (saved) {
+    const ref = parseTileRef(JSON.parse(saved));
+    if (!ref) throw new Error("Missing saved thread");
+    return ref;
+  }
+  const ref = { ...copy, instanceId: INSTANCE_IDS[3] };
+  sessionStorage.setItem("thread-tab", JSON.stringify(serializeTileRef(ref)));
+  return ref;
+}
 const TILES = [
   tile(BOT_ID, INSTANCE_IDS[0], BOT_TITLE),
   ...(SPLIT
@@ -270,7 +317,8 @@ const TILES = [
         tile(A_ID, INSTANCE_IDS[1], A_TITLE),
         ...(SEED_X ? [tile(X_ID, INSTANCE_IDS[2], "Ancestor X")] : []),
       ]),
-  tile(T_ID, INSTANCE_IDS[3], T_TITLE),
+  restoring ? restoredThread() : tile(T_ID, INSTANCE_IDS[3], T_TITLE),
+  ...(SPLIT && DESKTOP ? [copy] : []),
 ];
 const TILE_INSTANCE_IDS = TILES.map((ref) => ref.instanceId);
 const tabRef = { kind: "epic" as const, id: TAB_ID };
@@ -294,7 +342,9 @@ useEpicCanvasStore.setState({
               {
                 kind: "pane",
                 id: "thread-path-phone-primary",
-                tabInstanceIds: [INSTANCE_IDS[0]],
+                tabInstanceIds: DESKTOP
+                  ? [INSTANCE_IDS[0], copy.instanceId]
+                  : [INSTANCE_IDS[0]],
                 activeTabId: INSTANCE_IDS[0],
                 previewTabId: null,
                 activationHistory: [INSTANCE_IDS[0]],
@@ -332,9 +382,11 @@ useEpicCanvasStore.setState({
       }
     : {},
 });
-setMobileApp(true);
-setMobileAppPlatform("ios");
-setPhoneLayoutOnly(true);
+if (!DESKTOP) {
+  setMobileApp(true);
+  setMobileAppPlatform("ios");
+  setPhoneLayoutOnly(true);
+}
 useSideTabStripStore.getState().setCollapsed(true);
 useAuthStore.setState({
   status: "signed-in",
@@ -346,13 +398,16 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
 });
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
   const otherOwner =
     new URLSearchParams(window.location.search).get("snapshotOwner") ===
     "other";
+  const reply = otherOwner
+    ? "Reply from other-owner."
+    : "One reply in the thread.";
   const message = bubbleReply(
     "thread-path-phone-reply",
-    otherOwner ? "Reply from other-owner." : "One reply in the thread.",
+    chatId === BOT_ID ? "The release checklist is ready." : reply,
     STARTED_AT + 60_000,
   );
   callbacks.onConnectionStatus("open", null, null, null);
@@ -360,15 +415,15 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
     kind: "snapshot",
     hasBinaryPayload: false,
     epicId: EPIC_ID,
-    chatId: T_ID,
+    chatId,
     snapshot: {
       pendingRequests: [],
       chat: {
-        id: T_ID,
-        parentId: BOT_ID,
+        id: chatId,
+        parentId: chatId === BOT_ID ? null : BOT_ID,
         userId: otherOwner ? "other-owner" : OWNER_ID,
         hostId: HOST_ID,
-        title: T_TITLE,
+        title: chatId === BOT_ID ? BOT_TITLE : T_TITLE,
         createdAt: STARTED_AT,
         updatedAt: STARTED_AT + 60_000,
         isTitleEditedByUser: false,
@@ -392,7 +447,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       access: otherOwner
         ? { role: "viewer", ownerUserId: "other-owner", canAct: false }
         : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
-      chatRole: { kind: "thread" },
+      chatRole: chatId === BOT_ID ? { kind: "bot" } : { kind: "thread" },
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       history: { value: { version: 1, state: "new" }, revision: 1 },
@@ -415,7 +470,8 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
 }
 
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
-  if (chatId === T_ID) setTimeout(() => sendSnapshot(callbacks), 0);
+  if (chatId === T_ID || (DESKTOP && chatId === BOT_ID))
+    setTimeout(() => sendSnapshot(callbacks, chatId), 0);
   return {
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
@@ -480,9 +536,72 @@ const localHost = {
   displayName: "This computer",
   availability: "available" as const,
 };
+const cloudAnswer = Promise.withResolvers<{
+  deletedChats: { chatId: string; ownerUserId: string }[];
+}>();
+if (DESKTOP)
+  recordNegotiatedHostMethods(HOST_ID, [
+    "epic.readDeletedChats",
+    "epic.resolveCloudChatHead",
+    "epic.readCloudChatPart",
+    "epic.chatReplicaRead",
+    "epic.listCloudChatPayloads",
+    "epic.listCloudChats",
+    "epic.deleteChat",
+  ]);
+const publication = {
+  identity: { taskId: EPIC_ID, chatId: T_ID, ownerUserId: OWNER_ID },
+  ownerHostId: HOST_ID,
+  createdAt: STARTED_AT,
+  visibility: "task" as const,
+  title: T_TITLE,
+  isTitleEditedByUser: false,
+  parentChatId: BOT_ID,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: STARTED_AT,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: true,
+};
+if (saved) {
+  // Reproduce a previously read, unpublished copy before the independent
+  // readDeletedChats call finishes. Neither answer proves a deletion.
+  queryClient.setQueryData(
+    cloudChatQueryKeys.read(HOST_ID, OWNER_ID, publication.identity, ""),
+    { chat: publication, outcome: { kind: "unpublished" } },
+  );
+  const method = "epic.chatReplicaRead";
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method<HostRpcRegistry, typeof method>(HOST_ID, method, {
+        epicId: EPIC_ID,
+        chatId: T_ID,
+      }),
+      OWNER_ID,
+    ],
+    { outcome: { status: "absent" } },
+  );
+}
 const fixtureMessengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "thread-path-phone",
   extra: {
+    "epic.readDeletedChats": () => cloudAnswer.promise,
+    "epic.listCloudChats": () => ({ chats: [] }),
+    "epic.chatReplicaRead": () => ({ outcome: { status: "absent" as const } }),
+    "epic.listCloudChatPayloads": () => ({
+      outcome: { status: "ok" as const, refs: [] },
+    }),
+    "epic.resolveCloudChatHead": () => ({
+      chat: publication,
+      outcome: { status: "unpublished" as const },
+    }),
+    "epic.deleteChat": () => ({
+      deleted: true,
+      publicationChatId: T_ID,
+      outcome: "applied" as const,
+    }),
     "epic.readThreadStarts": () => ({ threads: [] }),
   },
 });
@@ -503,7 +622,17 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
       createRendererContextFixture({ bearerToken: "fixture" }),
     );
   }, [binding]);
-  return props.children;
+  const requester = useMemo(
+    () => binding?.hostClient.createRequesterForHostId(HOST_ID) ?? null,
+    [binding],
+  );
+  return DESKTOP ? (
+    <EpicSessionHostClientContext value={requester}>
+      {props.children}
+    </EpicSessionHostClientContext>
+  ) : (
+    props.children
+  );
 }
 
 export function ThreadPathPhoneFixture(): ReactNode {
@@ -522,7 +651,13 @@ export function ThreadPathPhoneFixture(): ReactNode {
                 <SnapshotLoadingProvider
                   value={{ snapshotLoaded: true, snapshotFetchError: null }}
                 >
-                  <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                  {DESKTOP ? (
+                    <EpicViewTabContext value={TAB_ID}>
+                      <DesktopPanes />
+                    </EpicViewTabContext>
+                  ) : (
+                    <MobileEpicTileView epicId={EPIC_ID} tabId={TAB_ID} />
+                  )}
                 </SnapshotLoadingProvider>
                 <StableTileSurfaceHost
                   renderRecordBody={renderHostedChatSurfaceBody}
@@ -548,3 +683,74 @@ createRoot(container).render(
     <ThreadPathPhoneFixture />
   </RouterContextProvider>,
 );
+
+// The desktop variant shares the real thread sessions and a mock computer.
+// Delay the cloud answer until the restored layout has painted.
+function DesktopPanes() {
+  const root = useEpicCanvasStore((s) => s.canvasByTabId[TAB_ID]?.root);
+  useHeldChatDeletions(EPIC_ID);
+  const { mutateAsync } = useEpicDeleteChat();
+  useEffect(() => {
+    const stop = listenForOwnChatDeletions();
+    window.deletedThread = {
+      count: () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+            ?.tilesByInstanceId ?? {},
+        ).filter((t) => t?.id === T_ID || t?.id === copy.id).length,
+      hasDraft: () =>
+        JSON.stringify(useComposerDraftStore.getState().drafts).includes(
+          "Please keep these notes",
+        ),
+      deleteHere: async () => {
+        await mutateAsync({ epicId: EPIC_ID, chatId: T_ID, hostId: HOST_ID });
+      },
+      remove: (reason) => {
+        if (reason === "offline") runner.setLocalHost(null);
+        else
+          session.store.getState().applyChatRecordDeltas([
+            {
+              kind: "remove",
+              epicId: EPIC_ID,
+              ownerUserId: OWNER_ID,
+              originHostId: HOST_ID,
+              ownerEpoch: 1,
+              chatId: T_ID,
+              reason,
+            },
+          ]);
+        session.store.setState((s) => ({
+          chats: {
+            allIds: s.chats.allIds.filter((id) => id !== T_ID),
+            byId: Object.fromEntries(
+              Object.entries(s.chats.byId).filter(([id]) => id !== T_ID),
+            ),
+          },
+        }));
+      },
+      confirmRestore: () => {
+        cloudAnswer.resolve({
+          deletedChats: [{ chatId: T_ID, ownerUserId: OWNER_ID }],
+        });
+      },
+    };
+    return () => {
+      stop();
+      delete window.deletedThread;
+    };
+  }, [mutateAsync]);
+  return (
+    <div className="task-ground-scope canvas-token-scope relative flex h-full w-full">
+      {root
+        ? collectPanes(root).map((pane) => (
+            <div
+              key={pane.id}
+              className="relative flex min-w-0 flex-1 flex-col"
+            >
+              <TabGroupView epicId={EPIC_ID} tabId={TAB_ID} pane={pane} />
+            </div>
+          ))
+        : null}
+    </div>
+  );
+}

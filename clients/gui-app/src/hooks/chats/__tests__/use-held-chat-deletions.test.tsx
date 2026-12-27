@@ -49,6 +49,8 @@ import {
   replaceMountedEpicSession,
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { FollowMountedEpicSession } from "@/lib/registries/test-support/follow-mounted-epic-session";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -304,6 +306,45 @@ describe("in a build without a cloud address", () => {
 describe("in a build with a cloud address", () => {
   beforeEach(() => {
     settleProcessHostRpcTierPlan(poolEntry);
+  });
+
+  it("checks a restored publication once without a held row or a second list and spares another owner", async () => {
+    const prior = useEpicCanvasStore.getState();
+    const tabId = prior.openEpicTab(EPIC_ID, "Task");
+    const tile = (ownerUserId: string) =>
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "deleted",
+        ownerUserId,
+        ownerHostId: OWN_COMPUTER.hostId,
+        hostId: personalRemoteEntry.hostId,
+        name: "Restored",
+      });
+    const gone = tile(VIEWER);
+    const peer = tile("other");
+    try {
+      const task = await moveTask([], {
+        peerId: personalRemoteEntry.hostId,
+        servedBy: [personalRemoteEntry.hostId, poolEntry.hostId],
+        lists: [[]],
+        deleted: () => DELETED,
+      });
+      expect(task.askedPeers()).toEqual([]);
+      act(() => {
+        prior.openTileInTab(tabId, peer);
+        prior.openTileInTab(tabId, gone);
+      });
+      const tiles = () =>
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId;
+      expect(tiles()?.[gone.instanceId]).toBeDefined();
+      await waitFor(() => expect(tiles()?.[gone.instanceId]).toBeUndefined());
+      expect(tiles()?.[peer.instanceId]).toBeDefined();
+      await pass(DELETED_POLL_MS + LIST_POLL_MS);
+      expect(task.askedPeers()).toEqual([personalRemoteEntry.hostId]);
+    } finally {
+      cleanup();
+      useEpicCanvasStore.setState(prior, true);
+    }
   });
 
   it("drops the held chats the cloud names deleted, by cloud id and owner, after a second list has left them out", async () => {

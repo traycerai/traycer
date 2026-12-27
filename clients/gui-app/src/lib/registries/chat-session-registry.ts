@@ -2523,6 +2523,18 @@ function useChatSessionBinding(
               redialHostForRetry(servingHostId);
             },
             fatalCloseNotification,
+            chatDeleted: (ownerUserId) => {
+              const epic = getOpenEpicRegistry().peek(factoryEpicId);
+              return (
+                epic !== null &&
+                epic.userId === userId &&
+                chatRetractionReason(epic.store.getState(), {
+                  chatId: factoryChatId,
+                  hostId,
+                  ownerUserId,
+                }) === "deleted"
+              );
+            },
             taskRefusesAccess: () => {
               const epic = getOpenEpicRegistry().peek(factoryEpicId);
               return epic === null || taskRefusesAccess(epic.store.getState());

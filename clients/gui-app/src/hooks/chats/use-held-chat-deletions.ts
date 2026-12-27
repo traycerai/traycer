@@ -1,4 +1,16 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  deletedChatKey,
+  deletionSession,
+  observeDeletedChatTiles,
+} from "./deleted-chat-tile-observer";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReadDeletedChatsResponse } from "@traycer/protocol/host/epic/deleted-chats";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
@@ -23,21 +35,12 @@ type HeldChatSourceHosts = Readonly<Record<string, string | null>>;
 
 const NONE_HELD: HeldChatSourceHosts = {};
 
-function deletedChatKey(cloudChatId: string, ownerUserId: string): string {
-  return JSON.stringify([cloudChatId, ownerUserId]);
-}
-
-/** Drops each held chat that `answer` names, by its cloud id and its owner. */
+/** Drops each held chat that the cloud names, by its cloud id and its owner. */
 function dropDeletedHeldChats(
   store: EpicStore,
   held: HeldChatSourceHosts,
-  answer: ReadDeletedChatsResponse,
+  deleted: ReadonlySet<string>,
 ): void {
-  const deleted = new Set(
-    answer.deletedChats.map((chat) =>
-      deletedChatKey(chat.chatId, chat.ownerUserId),
-    ),
-  );
   const { chats, applyConfirmedChatMutation } = store.getState();
   for (const [chatId, originHostId] of Object.entries(held)) {
     const ownerUserId = Object.hasOwn(chats.byId, chatId)
@@ -79,6 +82,14 @@ function useHeldChatSourceHosts(store: EpicStore | null): HeldChatSourceHosts {
   );
 }
 
+function deletedIds(answer: ReadDeletedChatsResponse | undefined) {
+  return new Set(
+    (answer?.deletedChats ?? []).map((chat) =>
+      deletedChatKey(chat.chatId, chat.ownerUserId),
+    ),
+  );
+}
+
 /**
  * Whether the session has applied a chat list after its first one. The list
  * that follows a switch often leaves out chats the next one names.
@@ -103,10 +114,14 @@ function useSecondListAnswered(store: EpicStore | null): boolean {
  * Never asked of the computer a chat lives on. Routed account-wide: the viewer's
  * own serving computer or the server pool answers, and in a build without a
  * cloud address the session's own peer. Asked only while such chats are left
- * after a second list.
+ * after a second list, or once for a tab with a known publication.
  */
 export function useHeldChatDeletions(epicId: string): void {
-  const store = useMaybeOpenEpicHandle()?.store ?? null;
+  const handle = useMaybeOpenEpicHandle();
+  const session = useMemo(() => handle && deletionSession(handle), [handle]);
+  const store = handle?.store ?? null;
+  const queryClient = useQueryClient();
+  const [demand, setDemand] = useState<OpenEpicStoreHandle | null>(null);
   const client = usePoolTierHostClient(useEpicSessionHostClient());
   const held = useHeldChatSourceHosts(store);
   const secondListAnswered = useSecondListAnswered(store);
@@ -114,6 +129,12 @@ export function useHeldChatDeletions(epicId: string): void {
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const hostId = useReactiveHostReadiness(client).hostId;
   const supported = useHostMethodSupport(hostId, METHOD) === true;
+  const pollHeld = secondListAnswered && Object.keys(held).length > 0;
+  const enabled =
+    supported &&
+    cloudAuthorized &&
+    epicId.length > 0 &&
+    viewerUserId.length > 0;
   const { data } = useHostQuery<HostRpcRegistry, typeof METHOD>({
     cacheKeyIdentity: [viewerUserId],
     client,
@@ -121,14 +142,8 @@ export function useHeldChatDeletions(epicId: string): void {
     params: { epicId },
     preflight: cloudVerdictPreflight(METHOD),
     options: {
-      enabled:
-        secondListAnswered &&
-        Object.keys(held).length > 0 &&
-        supported &&
-        cloudAuthorized &&
-        epicId.length > 0 &&
-        viewerUserId.length > 0,
-      poll: true,
+      enabled: enabled && (pollHeld || (handle !== null && demand === handle)),
+      poll: pollHeld,
       // An answer also counts for a task that is opened or moved again before
       // the next poll was due.
       staleTime: HOST_METHOD_POLL_TABLE[METHOD].poll.intervalMs,
@@ -137,10 +152,22 @@ export function useHeldChatDeletions(epicId: string): void {
       retry: false,
     },
   });
-  // A deletion is final, so an answer read for an earlier session of this task
-  // still holds for this one.
+  const deleted = useMemo(
+    () => deletedIds(enabled ? data : undefined),
+    [data, enabled],
+  );
   useEffect(() => {
-    if (store === null || data === undefined) return;
-    dropDeletedHeldChats(store, held, data);
-  }, [data, held, store]);
+    if (store !== null && pollHeld && deleted.size > 0)
+      dropDeletedHeldChats(store, held, deleted);
+  }, [deleted, held, store, pollHeld]);
+  useEffect(() => {
+    if (!session || session.handle.epicId !== epicId || !viewerUserId) return;
+    return observeDeletedChatTiles({
+      ...session,
+      viewer: viewerUserId,
+      client: queryClient,
+      deleted,
+      onDemand: (needed) => setDemand(needed ? session.handle : null),
+    });
+  }, [session, epicId, viewerUserId, queryClient, deleted]);
 }

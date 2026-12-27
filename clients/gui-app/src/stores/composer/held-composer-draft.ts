@@ -203,6 +203,23 @@ function merged(earlier: HeldText, later: HeldText): HeldText {
   };
 }
 
+/** A passive tab close must not claim (or erase) another window's writing. */
+export function hasHeldComposerWriting(address: ChatDraftAddress): boolean {
+  const prefix = prefixOf(address);
+  if (prefix === null) return false;
+  const own = entries.get(prefix);
+  if (own && !isEmptyLandingDraftContent(own.content)) return true;
+  return withStorage("read", true, (storage) =>
+    storageKeys(storage).some((key) => {
+      if (!key.startsWith(prefix)) return false;
+      const entry = parseEntry(storage.getItem(key));
+      return entry !== null && !isEmptyLandingDraftContent(entry.content);
+    }),
+  );
+}
+
+export const subscribeHeldComposerDrafts = subscribe;
+
 /** What this window holds for the chat, or `null`. */
 export function heldComposerDraft(
   address: ChatDraftAddress,
